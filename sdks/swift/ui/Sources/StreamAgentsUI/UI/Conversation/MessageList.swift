@@ -13,21 +13,17 @@ import SwiftUI
 /// and a button brings the end back into view whenever it is out of it.
 ///
 /// Handles older-message pagination, thinking indicators, active tool calls, turn errors,
-/// generative UI, and custom rendering through ``SessionComponentFactory``.
+/// generative UI, and custom rendering through ``AgentSessionComponentFactory``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageList<
-    Factory: SessionComponentFactory,
-    Renderers: AIUIRendererList,
-    EmptyContent: View,
-    Footer: View
+    Factory: AgentSessionComponentFactory,
+    Renderers: AIUIRendererList
 >: View {
     @ObservedObject public var state: AgentSessionState
     public let ui: AIUIHost<Renderers>?
     public let actions: AIConversationActions
     public let showToolCalls: Bool?
     public let componentFactory: Factory
-    public let emptyContent: () -> EmptyContent
-    public let footer: () -> Footer
 
     // Where the turns in view are, read when what is above them changes.
     @State private var positions = AITurnPositions()
@@ -41,20 +37,31 @@ public struct MessageList<
 
     public init(
         state: AgentSessionState,
-        ui: AIUIHost<Renderers>? = nil,
+        ui: AIUIHost<Renderers>?,
         actions: AIConversationActions = [],
         showToolCalls: Bool? = nil,
-        componentFactory: Factory = DefaultSessionComponentFactory.shared,
-        @ViewBuilder emptyContent: @escaping () -> EmptyContent,
-        @ViewBuilder footer: @escaping () -> Footer
+        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
     ) {
         self.state = state
         self.ui = ui
         self.actions = actions
         self.showToolCalls = showToolCalls
         self.componentFactory = componentFactory
-        self.emptyContent = emptyContent
-        self.footer = footer
+    }
+
+    public init(
+        state: AgentSessionState,
+        actions: AIConversationActions = [],
+        showToolCalls: Bool? = nil,
+        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
+    ) where Renderers == NoAIUIRenderers {
+        self.init(
+            state: state,
+            ui: nil,
+            actions: actions,
+            showToolCalls: showToolCalls,
+            componentFactory: componentFactory
+        )
     }
 
     public var body: some View {
@@ -83,7 +90,13 @@ public struct MessageList<
             above: above,
             positions: positions,
             content: { height in
-                turnList(turns, isThinking: isThinking, loadOlder: loadOlder, height: height)
+                turnList(
+                    turns,
+                    isThinking: isThinking,
+                    loadOlder: loadOlder,
+                    effectiveShowToolCalls: effectiveShowToolCalls,
+                    height: height
+                )
             }
         )
         .environmentObject(ratings)
@@ -95,18 +108,25 @@ public struct MessageList<
         _ turns: [AIMessageTurn],
         isThinking: Bool,
         loadOlder: (@MainActor () async -> Void)?,
+        effectiveShowToolCalls: Bool,
         height: CGFloat
     ) -> some View {
         if turns.isEmpty {
             // The footer can say why a first message isn't there, such as an error to retry.
             VStack(spacing: layout.spacingMd) {
-                emptyContent()
-                footer()
+                componentFactory.makeEmptyView()
+                componentFactory.makeFooter(state: state, showToolCalls: effectiveShowToolCalls)
             }
             .padding(.horizontal, layout.spacingMd)
             .frame(maxWidth: .infinity, minHeight: height)
         } else {
-            turnStack(turns, isThinking: isThinking, loadOlder: loadOlder, height: height)
+            turnStack(
+                turns,
+                isThinking: isThinking,
+                loadOlder: loadOlder,
+                effectiveShowToolCalls: effectiveShowToolCalls,
+                height: height
+            )
         }
     }
 
@@ -116,6 +136,7 @@ public struct MessageList<
         _ turns: [AIMessageTurn],
         isThinking: Bool,
         loadOlder loadOlderMessages: (@MainActor () async -> Void)?,
+        effectiveShowToolCalls: Bool,
         height: CGFloat
     ) -> some View {
         LazyVStack(spacing: layout.spacingXs) {
@@ -139,7 +160,7 @@ public struct MessageList<
                         AIThinkingView()
                     }
                     if isLatest {
-                        footer()
+                        componentFactory.makeFooter(state: state, showToolCalls: effectiveShowToolCalls)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -158,52 +179,6 @@ public struct MessageList<
         }
         .padding(.horizontal, layout.spacingMd)
         .padding(.bottom, layout.spacingMd)
-    }
-}
-
-@available(iOS 15.0, macOS 12.0, *)
-public extension MessageList where
-    Factory == DefaultSessionComponentFactory,
-    Renderers == NoAIUIRenderers,
-    EmptyContent == DefaultSessionEmptyState,
-    Footer == DefaultConversationFooter
-{
-    init(
-        state: AgentSessionState,
-        showToolCalls: Bool? = nil
-    ) {
-        self.init(
-            state: state,
-            ui: nil,
-            actions: [],
-            showToolCalls: showToolCalls,
-            componentFactory: .shared,
-            emptyContent: { DefaultSessionEmptyState() },
-            footer: { DefaultConversationFooter(state: state, showToolCalls: showToolCalls) }
-        )
-    }
-}
-
-@available(iOS 15.0, macOS 12.0, *)
-public extension MessageList where
-    Renderers == NoAIUIRenderers,
-    EmptyContent == DefaultSessionEmptyState,
-    Footer == DefaultConversationFooter
-{
-    init(
-        state: AgentSessionState,
-        showToolCalls: Bool? = nil,
-        componentFactory: Factory
-    ) {
-        self.init(
-            state: state,
-            ui: nil,
-            actions: [],
-            showToolCalls: showToolCalls,
-            componentFactory: componentFactory,
-            emptyContent: { DefaultSessionEmptyState() },
-            footer: { DefaultConversationFooter(state: state, showToolCalls: showToolCalls) }
-        )
     }
 }
 

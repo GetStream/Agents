@@ -6,8 +6,8 @@ import Combine
 import StreamCore
 import SwiftUI
 
-/// Multi-line prompt composer with optional photo attachments, voice dictation, send/stop
-/// controls, and customizable slots via ``AIComposerViewFactory`` or leading/trailing closures.
+/// Multi-line prompt composer with optional photo attachments, voice dictation, and send/stop
+/// controls, customizable via ``AIComposerViewFactory``.
 ///
 /// ## Basic usage
 ///
@@ -78,29 +78,28 @@ public struct MessageComposer<ComposerFactory: AIComposerViewFactory>: View {
     }
 }
 
-/// Internal factory used by ``MessageComposer``'s slot-based initializers.
+/// Configurable ``AIComposerViewFactory`` used by ``MessageComposer``'s convenience initializer.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
-public struct SlotMessageComposerFactory<LeadingActions: View, TrailingActions: View>: AIComposerViewFactory {
-    let placeholder: String?
-    let enableAttachments: Bool
-    let enableVoiceDictation: Bool
-    let leadingActions: (() -> LeadingActions)?
-    let trailingActions: (() -> TrailingActions)?
+public struct ConfigurableMessageComposerFactory: AIComposerViewFactory {
+    public let placeholder: String?
+    public let enableAttachments: Bool
+    public let enableVoiceDictation: Bool
 
-    @ViewBuilder
-    public func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
-        if let leadingActions {
-            leadingActions()
-        } else if enableAttachments {
-            AddAttachmentsButton(onTap: options.onTap)
-        }
+    public init(
+        placeholder: String? = nil,
+        enableAttachments: Bool = true,
+        enableVoiceDictation: Bool = true
+    ) {
+        self.placeholder = placeholder
+        self.enableAttachments = enableAttachments
+        self.enableVoiceDictation = enableVoiceDictation
     }
 
     @ViewBuilder
-    public func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> some View {
-        if let trailingActions {
-            trailingActions()
+    public func makeLeadingComposerView(options: AIComposerLeadingViewOptions) -> some View {
+        if enableAttachments {
+            AddAttachmentsButton(onTap: options.onTap)
         }
     }
 
@@ -131,31 +130,7 @@ public struct SlotMessageComposerFactory<LeadingActions: View, TrailingActions: 
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension MessageComposer {
-    /// Creates a composer with optional placeholder, attachment/dictation toggles, and custom
-    /// leading/trailing action slots.
-    init<LeadingActions: View, TrailingActions: View>(
-        state: AgentSessionState,
-        placeholder: String? = nil,
-        enableAttachments: Bool = true,
-        enableVoiceDictation: Bool = true,
-        viewModel: AIComposerViewModel? = nil,
-        leadingActions: (() -> LeadingActions)? = nil,
-        trailingActions: (() -> TrailingActions)? = nil
-    ) where ComposerFactory == SlotMessageComposerFactory<LeadingActions, TrailingActions> {
-        self.init(
-            state: state,
-            viewModel: viewModel,
-            viewFactory: SlotMessageComposerFactory(
-                placeholder: placeholder,
-                enableAttachments: enableAttachments,
-                enableVoiceDictation: enableVoiceDictation,
-                leadingActions: leadingActions,
-                trailingActions: trailingActions
-            )
-        )
-    }
-
+public extension MessageComposer where ComposerFactory == ConfigurableMessageComposerFactory {
     /// Creates a composer with optional placeholder and attachment/dictation toggles.
     init(
         state: AgentSessionState,
@@ -163,15 +138,15 @@ public extension MessageComposer {
         enableAttachments: Bool = true,
         enableVoiceDictation: Bool = true,
         viewModel: AIComposerViewModel? = nil
-    ) where ComposerFactory == SlotMessageComposerFactory<EmptyView, EmptyView> {
+    ) {
         self.init(
             state: state,
-            placeholder: placeholder,
-            enableAttachments: enableAttachments,
-            enableVoiceDictation: enableVoiceDictation,
             viewModel: viewModel,
-            leadingActions: nil,
-            trailingActions: nil
+            viewFactory: ConfigurableMessageComposerFactory(
+                placeholder: placeholder,
+                enableAttachments: enableAttachments,
+                enableVoiceDictation: enableVoiceDictation
+            )
         )
     }
 }

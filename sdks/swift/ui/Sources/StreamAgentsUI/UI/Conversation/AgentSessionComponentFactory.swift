@@ -4,7 +4,7 @@
 
 import SwiftUI
 
-/// Parameters passed to ``SessionComponentFactory/makeUserMessage(params:)``.
+/// Parameters passed to ``AgentSessionComponentFactory/makeUserMessage(params:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct UserMessageParams {
     public let message: AIMessage?
@@ -22,7 +22,7 @@ public struct UserMessageParams {
     }
 }
 
-/// Parameters passed to ``SessionComponentFactory/makeAssistantMessage(params:)`` and
+/// Parameters passed to ``AgentSessionComponentFactory/makeAssistantMessage(params:)`` and
 /// ``AIMessageItem``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AssistantMessageParams {
@@ -62,7 +62,7 @@ public struct AssistantMessageParams {
     }
 }
 
-/// Parameters passed to ``SessionComponentFactory/makeAttachment(params:)``.
+/// Parameters passed to ``AgentSessionComponentFactory/makeAttachment(params:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AttachmentParams {
     public let attachment: MessageAttachment
@@ -74,7 +74,7 @@ public struct AttachmentParams {
     }
 }
 
-/// Parameters passed to ``SessionComponentFactory/makeReplyActions(params:)``.
+/// Parameters passed to ``AgentSessionComponentFactory/makeReplyActions(params:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct ReplyActionsParams {
     public let message: AIMessage
@@ -90,7 +90,7 @@ public struct ReplyActionsParams {
     }
 }
 
-/// Parameters passed to ``SessionComponentFactory/makeToolAuthorization(params:)``.
+/// Parameters passed to ``AgentSessionComponentFactory/makeToolAuthorization(params:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct ToolAuthorizationParams {
     public let call: ToolCall
@@ -111,14 +111,54 @@ public struct ToolAuthorizationParams {
     }
 }
 
-/// Customizes how ``AgentSessionView`` and ``MessageList`` render individual message components.
+/// Customizes every visual slot of ``AgentSessionView`` and ``MessageList``.
 ///
 /// Every method has a default implementation so you only override the slots you want to customize.
-/// ``makeReplyActions(params:)`` returns nothing by default (matching Android's
-/// `SessionComponentFactory`); override it to render ``AIReplyActionsView`` or custom actions.
+/// ``makeReplyActions(params:)`` returns nothing by default; override it to render
+/// ``AIReplyActionsView`` or custom actions.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
-public protocol SessionComponentFactory {
+public protocol AgentSessionComponentFactory {
+    // MARK: - Screen & List Chrome
+
+    associatedtype TopBarView: View
+    func makeTopBar(hasMessages: Bool) -> TopBarView
+
+    associatedtype EmptyStateView: View
+    func makeEmptyView() -> EmptyStateView
+
+    associatedtype ConnectingView: View
+    func makeConnectingView() -> ConnectingView
+
+    associatedtype ConnectionFailedView: View
+    func makeConnectionFailedView(
+        failed: SessionConnectionState.Failed,
+        onRetry: @escaping @MainActor () -> Void
+    ) -> ConnectionFailedView
+
+    associatedtype OfflineBannerView: View
+    func makeOfflineBanner(onRetry: @escaping @MainActor () -> Void) -> OfflineBannerView
+
+    associatedtype FooterView: View
+    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> FooterView
+
+    associatedtype SuggestionsContentView: View
+    func makeSuggestionsView(
+        suggestions: [String],
+        onSuggestionTap: @escaping @MainActor (String) -> Void
+    ) -> SuggestionsContentView
+
+    func makeMessageList<Renderers: AIUIRendererList>(
+        state: AgentSessionState,
+        ui: AIUIHost<Renderers>?,
+        showToolCalls: Bool?
+    ) -> AnyView
+
+    associatedtype MessageComposerView: View
+    func makeMessageComposer(state: AgentSessionState) -> MessageComposerView
+
+    // MARK: - Message Components
+
     associatedtype UserMessageView: View
     func makeUserMessage(params: UserMessageParams) -> UserMessageView
 
@@ -136,7 +176,60 @@ public protocol SessionComponentFactory {
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension SessionComponentFactory {
+public extension AgentSessionComponentFactory {
+    func makeTopBar(hasMessages: Bool) -> some View {
+        EmptyView()
+    }
+
+    func makeEmptyView() -> some View {
+        DefaultSessionEmptyState()
+    }
+
+    func makeConnectingView() -> some View {
+        DefaultSessionConnectingState()
+    }
+
+    func makeConnectionFailedView(
+        failed: SessionConnectionState.Failed,
+        onRetry: @escaping @MainActor () -> Void
+    ) -> some View {
+        SessionErrorState(failed: failed, onRetry: onRetry)
+    }
+
+    func makeOfflineBanner(onRetry: @escaping @MainActor () -> Void) -> some View {
+        OfflineBanner(onRetry: onRetry)
+    }
+
+    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> some View {
+        DefaultConversationFooter(state: state, showToolCalls: showToolCalls)
+    }
+
+    func makeSuggestionsView(
+        suggestions: [String],
+        onSuggestionTap: @escaping @MainActor (String) -> Void
+    ) -> some View {
+        SuggestionsView(suggestions: suggestions) { onSuggestionTap($0.text) }
+    }
+
+    func makeMessageList<Renderers: AIUIRendererList>(
+        state: AgentSessionState,
+        ui: AIUIHost<Renderers>?,
+        showToolCalls: Bool?
+    ) -> AnyView {
+        AnyView(
+            MessageList(
+                state: state,
+                ui: ui,
+                showToolCalls: showToolCalls,
+                componentFactory: self
+            )
+        )
+    }
+
+    func makeMessageComposer(state: AgentSessionState) -> some View {
+        MessageComposer(state: state)
+    }
+
     func makeUserMessage(params: UserMessageParams) -> some View {
         AIUserMessageView(
             factory: self,
@@ -169,8 +262,8 @@ public extension SessionComponentFactory {
     }
 }
 
-/// Default ``SessionComponentFactory`` used by ``AgentSessionView`` and ``MessageList``.
+/// Default ``AgentSessionComponentFactory`` used by ``AgentSessionView`` and ``MessageList``.
 @available(iOS 15.0, macOS 12.0, *)
-public final class DefaultSessionComponentFactory: SessionComponentFactory {
-    public static let shared = DefaultSessionComponentFactory()
+public final class DefaultAgentSessionComponentFactory: AgentSessionComponentFactory {
+    public static let shared = DefaultAgentSessionComponentFactory()
 }

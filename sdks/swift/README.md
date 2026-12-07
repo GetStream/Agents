@@ -135,11 +135,11 @@ the call from the agent's own reply, and a state made with `signIn`
 session itself, or on the first message when `startsImmediately: false`.
 
 Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`, `AIMessageItem`,
-`MessageComposer`, `Suggestions`, `ToolCallsPanel`, `ToolAuthorizationCard`,
+`MessageComposer`, `SuggestionsView`, `ToolCallsPanel`, `ToolAuthorizationCard`,
 `SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`ToolApprovalCard` and `AIAppearance` live
-in `StreamAgentsCore`; `VoiceView`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`,
-`VoiceGlow`, and `VoiceWave` live in `StreamAgentsVoice`). Customize message rendering with
-`SessionComponentFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
+in `StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
+`VoiceControls`, `VoiceGlow`, and `VoiceWave` live in `StreamAgentsVoice`). Customize chat rendering with
+`AgentSessionComponentFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers

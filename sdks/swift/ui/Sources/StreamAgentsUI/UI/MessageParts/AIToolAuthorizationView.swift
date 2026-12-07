@@ -15,10 +15,10 @@ import SwiftUI
 /// AIToolAuthorizationView(call: call, state: state)
 /// ```
 ///
-/// It asks with the factory's ``SessionComponentFactory/makeToolAuthorization(params:)``, a
+/// It asks with the factory's ``AgentSessionComponentFactory/makeToolAuthorization(params:)``, a
 /// ``ToolAuthorizationCard`` by default. To ask in your own design, return yours there.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIToolAuthorizationView<Factory: SessionComponentFactory>: View {
+public struct AIToolAuthorizationView<Factory: AgentSessionComponentFactory>: View {
     var factory: Factory
     var call: ToolCall
     var state: AgentSessionState
@@ -28,7 +28,7 @@ public struct AIToolAuthorizationView<Factory: SessionComponentFactory>: View {
     ///   - call: The tool call that may wait for a sign-in.
     ///   - state: The conversation that signs the person in, or declines it.
     public init(
-        factory: Factory = DefaultSessionComponentFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory.shared,
         call: ToolCall,
         state: AgentSessionState
     ) {

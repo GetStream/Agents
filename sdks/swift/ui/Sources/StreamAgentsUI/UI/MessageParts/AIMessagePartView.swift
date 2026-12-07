@@ -9,7 +9,7 @@ import SwiftUI
 /// question or its sign-in, when it waits for the person), or a neutral placeholder for a
 /// step this SDK doesn't know.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIMessagePartView<Factory: SessionComponentFactory>: View {
+public struct AIMessagePartView<Factory: AgentSessionComponentFactory>: View {
     var factory: Factory
     var part: MessagePart
     var state: AgentSessionState?
@@ -25,7 +25,7 @@ public struct AIMessagePartView<Factory: SessionComponentFactory>: View {
     ///   - state: The conversation that answers a tool call's question or sign-in, to ask them.
     ///   - font: The font of the step, `AIAppearance.fonts.messagePart` by default.
     public init(
-        factory: Factory = DefaultSessionComponentFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory.shared,
         part: MessagePart,
         state: AgentSessionState? = nil,
         font: Font? = nil

@@ -13,24 +13,17 @@ import SwiftUI
 ///
 /// Handles iOS microphone permission requests cleanly before starting a call, displays the live
 /// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, tool approval cards
-/// (``ToolApprovalCard``), and ``VoiceControls``.
+/// (``ToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
+/// ``VoiceViewFactory``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct VoiceView<
-    TopBar: View,
-    Indicator: View,
-    Captions: View,
-    Controls: View
->: View {
+public struct VoiceView<Factory: VoiceViewFactory>: View {
     @ObservedObject public var state: VoiceState
     public let visual: VoiceVisual
     public let autoStart: Bool
     public let containerColor: Color?
     public let indicatorColors: [Color]?
     public let listeningColors: [Color]
-    public let topBar: () -> TopBar
-    public let indicator: (_ phase: CallConnectionState, _ audioLevel: Double?) -> Indicator
-    public let captions: (_ caption: VoiceCaption?) -> Captions
-    public let controls: (_ state: VoiceState, _ onStart: @escaping @MainActor () -> Void) -> Controls
+    public let viewFactory: Factory
 
     @State private var permissionError: String?
     @State private var didAutoStart = false
@@ -44,10 +37,7 @@ public struct VoiceView<
         containerColor: Color? = nil,
         indicatorColors: [Color]? = nil,
         listeningColors: [Color] = VoiceIndicator.defaultListeningColors,
-        @ViewBuilder topBar: @escaping () -> TopBar,
-        @ViewBuilder indicator: @escaping (_ phase: CallConnectionState, _ audioLevel: Double?) -> Indicator,
-        @ViewBuilder captions: @escaping (_ caption: VoiceCaption?) -> Captions,
-        @ViewBuilder controls: @escaping (_ state: VoiceState, _ onStart: @escaping @MainActor () -> Void) -> Controls
+        viewFactory: Factory = DefaultVoiceViewFactory.shared
     ) {
         self.state = state
         self.visual = visual
@@ -55,10 +45,7 @@ public struct VoiceView<
         self.containerColor = containerColor
         self.indicatorColors = indicatorColors
         self.listeningColors = listeningColors
-        self.topBar = topBar
-        self.indicator = indicator
-        self.captions = captions
-        self.controls = controls
+        self.viewFactory = viewFactory
     }
 
     public var body: some View {
@@ -66,11 +53,17 @@ public struct VoiceView<
         let displayedError = permissionError ?? state.error
 
         VStack(spacing: 0) {
-            topBar()
+            viewFactory.makeTopBar()
 
             Spacer(minLength: 16)
 
-            indicator(state.phase, state.audioLevel)
+            viewFactory.makeIndicator(
+                phase: state.phase,
+                audioLevel: state.audioLevel,
+                visual: visual,
+                colors: indicatorColors,
+                listeningColors: listeningColors
+            )
 
             Spacer(minLength: 12)
 
@@ -91,9 +84,9 @@ public struct VoiceView<
                 .padding(.bottom, 12)
             }
 
-            captions(state.caption)
+            viewFactory.makeCaptions(caption: state.caption)
 
-            controls(state, requestPermissionAndStart)
+            viewFactory.makeControls(state: state, onStart: requestPermissionAndStart)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(bg.ignoresSafeArea())
@@ -135,91 +128,5 @@ public struct VoiceView<
         #else
         state.start()
         #endif
-    }
-}
-
-@available(iOS 15.0, macOS 12.0, *)
-public extension VoiceView where
-    TopBar == EmptyView,
-    Indicator == VoiceIndicator,
-    Captions == VoiceCaptions,
-    Controls == VoiceControls
-{
-    /// Creates a drop-in voice screen with default indicator, captions, and controls.
-    init(
-        state: VoiceState,
-        visual: VoiceVisual = .glow,
-        autoStart: Bool = false,
-        containerColor: Color? = nil,
-        indicatorColors: [Color]? = nil,
-        listeningColors: [Color] = VoiceIndicator.defaultListeningColors
-    ) {
-        self.init(
-            state: state,
-            visual: visual,
-            autoStart: autoStart,
-            containerColor: containerColor,
-            indicatorColors: indicatorColors,
-            listeningColors: listeningColors,
-            topBar: { EmptyView() },
-            indicator: { phase, audioLevel in
-                VoiceIndicator(
-                    phase: phase,
-                    audioLevel: audioLevel,
-                    visual: visual,
-                    colors: indicatorColors,
-                    listeningColors: listeningColors
-                )
-            },
-            captions: { caption in
-                VoiceCaptions(caption: caption)
-            },
-            controls: { state, onStart in
-                VoiceControls(state: state, onStart: onStart)
-            }
-        )
-    }
-}
-
-@available(iOS 15.0, macOS 12.0, *)
-public extension VoiceView where
-    Indicator == VoiceIndicator,
-    Captions == VoiceCaptions,
-    Controls == VoiceControls
-{
-    /// Creates a voice screen with a custom top bar and default indicator, captions, and controls.
-    init(
-        state: VoiceState,
-        visual: VoiceVisual = .glow,
-        autoStart: Bool = false,
-        containerColor: Color? = nil,
-        indicatorColors: [Color]? = nil,
-        listeningColors: [Color] = VoiceIndicator.defaultListeningColors,
-        @ViewBuilder topBar: @escaping () -> TopBar
-    ) {
-        self.init(
-            state: state,
-            visual: visual,
-            autoStart: autoStart,
-            containerColor: containerColor,
-            indicatorColors: indicatorColors,
-            listeningColors: listeningColors,
-            topBar: topBar,
-            indicator: { phase, audioLevel in
-                VoiceIndicator(
-                    phase: phase,
-                    audioLevel: audioLevel,
-                    visual: visual,
-                    colors: indicatorColors,
-                    listeningColors: listeningColors
-                )
-            },
-            captions: { caption in
-                VoiceCaptions(caption: caption)
-            },
-            controls: { state, onStart in
-                VoiceControls(state: state, onStart: onStart)
-            }
-        )
     }
 }

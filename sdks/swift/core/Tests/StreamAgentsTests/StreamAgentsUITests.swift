@@ -2,9 +2,10 @@ import Foundation
 import StreamAgentsCore
 import StreamAgentsUI
 import StreamAgentsVoice
+import SwiftUI
 import Testing
 
-/// Unit tests for StreamAgentsUI formatting and StreamAgentsVoice presets.
+/// Unit tests for StreamAgentsUI formatting, view factory ergonomics, and StreamAgentsVoice presets.
 @MainActor
 @Suite struct StreamAgentsUITests {
     @Test func toolCallDurationFormatsMillisecondsSecondsAndMinutes() {
@@ -21,5 +22,53 @@ import Testing
         #expect(VoiceVisual.glow != VoiceVisual.wave)
         #expect(VoiceVisual(rawValue: "glow") == .glow)
         #expect(VoiceVisual(rawValue: "custom") != .glow)
+    }
+
+    @Test func defaultAndCustomFactoriesSatisfyViewSignaturesWithoutExplicitGenerics() {
+        // Verifies compile-time generic type inference for all public views with both default and custom factories.
+        func checkViews(sessionState: AgentSessionState, voiceState: VoiceState) {
+            let _: AgentSessionView<DefaultAgentSessionComponentFactory, NoAIUIRenderers> =
+                AgentSessionView(state: sessionState)
+            let _: AgentSessionView<CustomSessionFactory, NoAIUIRenderers> =
+                AgentSessionView(state: sessionState, componentFactory: CustomSessionFactory())
+
+            let _: MessageList<DefaultAgentSessionComponentFactory, NoAIUIRenderers> =
+                MessageList(state: sessionState)
+            let _: MessageList<CustomSessionFactory, NoAIUIRenderers> =
+                MessageList(state: sessionState, componentFactory: CustomSessionFactory())
+
+            let _: MessageComposer<DefaultAIComposerViewFactory> =
+                MessageComposer(state: sessionState)
+            let _: MessageComposer<ConfigurableMessageComposerFactory> =
+                MessageComposer(state: sessionState, placeholder: "Ask...", enableAttachments: false)
+
+            let _: SuggestionsView = SuggestionsView(suggestions: ["One", "Two"]) { _ in }
+
+            let _: VoiceView<DefaultVoiceViewFactory> = VoiceView(state: voiceState)
+            let _: VoiceView<CustomVoiceFactory> = VoiceView(state: voiceState, viewFactory: CustomVoiceFactory())
+        }
+
+        // Verify the function reference compiles and the factory singletons exist.
+        _ = checkViews
+        #expect(DefaultAgentSessionComponentFactory.shared === DefaultAgentSessionComponentFactory.shared)
+        #expect(DefaultVoiceViewFactory.shared === DefaultVoiceViewFactory.shared)
+    }
+}
+
+@MainActor
+private final class CustomSessionFactory: AgentSessionComponentFactory {
+    func makeTopBar(hasMessages: Bool) -> some View {
+        Text(hasMessages ? "Active" : "New")
+    }
+
+    func makeEmptyView() -> some View {
+        Text("Empty")
+    }
+}
+
+@MainActor
+private final class CustomVoiceFactory: VoiceViewFactory {
+    func makeTopBar() -> some View {
+        Text("Voice Header")
     }
 }

@@ -66,14 +66,7 @@ struct ChatScreen: View {
                 MessageList(
                     state: state,
                     ui: chat.ui,
-                    emptyContent: {
-                        Welcome(isIncognito: isIncognito)
-                    },
-                    footer: {
-                        if case .thinking(let label?) = state.status {
-                            AITypingIndicatorView(text: label)
-                        }
-                    })
+                    componentFactory: ConversationFactory(isIncognito: isIncognito))
             }
         }
         .environment(\.brand, brand)
@@ -112,7 +105,7 @@ struct ChatScreen: View {
     private var composerBar: some View {
         VStack(spacing: 0) {
             if isWelcoming {
-                Suggestions(suggestions: Self.starters) { state.createResponse($0) }
+                SuggestionsView(suggestions: Self.starters) { state.createResponse($0.text) }
             }
             if let failure = failure ?? chat.failure ?? stateFailure ?? chat.sessionFailure {
                 HStack(spacing: 8) {
@@ -200,6 +193,26 @@ struct ChatScreen: View {
         } catch {
             failure = error.localizedDescription
             return nil
+        }
+    }
+}
+
+/// Custom empty state and thinking footer for `ChatScreen`'s `MessageList`.
+private final class ConversationFactory: AgentSessionComponentFactory {
+    let isIncognito: Bool
+
+    init(isIncognito: Bool) {
+        self.isIncognito = isIncognito
+    }
+
+    func makeEmptyView() -> some View {
+        Welcome(isIncognito: isIncognito)
+    }
+
+    @ViewBuilder
+    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> some View {
+        if case .thinking(let label?) = state.status {
+            AITypingIndicatorView(text: label)
         }
     }
 }
