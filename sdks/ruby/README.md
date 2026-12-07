@@ -57,14 +57,24 @@ the conversation on in writing again; `session.voice.started?` says which.
 agent.chat { |session| session.responses.create("What changed in v3?") }
 ```
 
+`params:` is the short form for string arguments: each name is required, and its value says
+what it is for. A block that takes keywords is handed the arguments it names, and a call
+missing a required one fails with an error the model is told:
+
+```ruby
+agent.tools.register("weather_lookup", description: "Look up the current weather for a location",
+                     params: { location: "a city or region" }) do |location:|
+  weather_in(location)
+end
+```
+
 A tool can say how the backend treats its calls, and its block can take the call it runs for
-as a second argument:
+as its first argument, ahead of the arguments:
 
 ```ruby
 agent.tools.register("book_flight", description: "Book a flight for the caller",
                      parameters: { type: "object", properties: { flight_id: { type: "string" } } },
-                     timeout: 20, approval: "Book flight {flight_id}?") do |args, tool_call_context|
-  tool_call_context.update("checking seats")
+                     timeout: 20, approval: "Book flight {flight_id}?") do |tool_call_context, args|
   tool_call_context.disallow_interruptions
   bookings.book(args["flight_id"], user: tool_call_context.user.id, key: tool_call_context.id)
 end
@@ -81,13 +91,31 @@ end
 
 `tool_call_context.id` is the id the model gave the call, which a call sent again keeps, so it
 is the key to make a side effect happen once; `session_id`, `turn_id`, `user` and `conversation`
-say where it came from. `update(text)` says how the call is going: a voice agent tells the
-caller in its own words once nobody is talking. `say(text)` has it say `text` as written, which
-a speech-to-speech model may paraphrase. `disallow_interruptions` keeps the call going from then
-on, for a write that must not stop halfway, and raises `CallNotHeldError` when the call had
+say where it came from. `disallow_interruptions` keeps the call going from then on, for a write that must not stop halfway, and raises `CallNotHeldError` when the call had
 already been stopped. A Ruby thread cannot be stopped from outside, so a call that was cancelled
 or ran out of time keeps running with `tool_call_context.cancelled?` true, and its answer is
 dropped. A call the router addresses to another watcher (`run: false`) is left alone.
+
+A running session can be given tools of its own and have them taken back. The agent's tools are
+left as they are, and no other session gets these:
+
+```ruby
+extra = GetStream::VisionAgents::Tools.new
+extra.register("reserve_table", description: "Reserve a table",
+               parameters: { type: "object", properties: { table: { type: "string" } }, required: ["table"] }) do |args|
+  tables.reserve(args["table"])
+end
+session.add_tools(extra)
+session.remove_tool("reserve_table")
+```
+
+The router waits for the turn in progress and every call in flight, and the model is offered the
+change from the next turn, so neither is called from inside one of the session's tools, nor is
+`fork`, which waits for them. A name the session already has is refused with a 409: remove it,
+then add it again. `remove_tool` takes the agent's own tools too, and the name can then be added
+with another function. Only a 4xx is a refusal: an add or a removal answered with another status,
+such as a gateway's 502, or whose answer was lost (`RouterError#status` 0), keeps its tools
+running here until the name is changed again.
 
 ## Credentials
 
@@ -104,15 +132,16 @@ agent = api.agent("support", cost_tracking: { env: "production" })
 With no arguments the client reads its credentials from the environment: `url` from
 `STREAM_ACCELERATION_URL`, then Stream's hosted router, and the rest from
 `STREAM_ACCELERATION_CUSTOMER_ID`, `STREAM_API_KEY` and `STREAM_API_SECRET`. Pass them only
-when they come from somewhere else. The hosted router is us-east4's unless
-`region: "europe-west4"` or `STREAM_ACCELERATION_REGION` names another region. The hosted router is reached through Stream's
+when they come from somewhere else. The hosted router routes to the nearest healthy region unless
+`region: "europe-west4"` or `STREAM_ACCELERATION_REGION` pins it to one region. The hosted router is reached through Stream's
 authenticating proxy, which is on by default for it; a self-hosted deployment behind the
 same proxy passes `authenticate: true` or sets `STREAM_ACCELERATION_AUTHENTICATE`. A monitoring link needs
 `STREAM_API_KEY` and `STREAM_API_SECRET` whichever way the router is reached.
 
 ## Checked against the spec
 
-Every resource method (`api.agent`, `api.router`, `api.simulations`, `api.memories`) is built
+Every resource method (`api.agent`, `api.router`, `api.simulations`, `api.memories`,
+`api.spend_limits`, `api.teams`) is built
 on one method per HTTP verb, which looks the path up in a table generated from
 `acceleration/api/openapi.yaml`, so a path, query parameter or body key the spec does not
 have is refused before anything is sent. Answers are the router's JSON as string-keyed
@@ -156,30 +185,38 @@ answer it on that session, with the worker's own credential acting for `message.
 shows it the photos sent with it (`message.images`, by URL).
 `get_or_create_agent` refuses such a message.
 
-A worker can also run an agent's tools for every session under it, whoever opened it, such
-as a conversation started from a browser. The tools are hosted under the agent's config name:
+A worker can also run the app's tools, registered once on the client for every agent, for any
+session, whoever opened it, such as a conversation started from a browser. The router offers a
+tool to a session only where a tool group of its agent's agent.yaml names it:
 
 ```ruby
-support = GetStream::VisionAgents::Client.new.agent("support")
-support.tools.register("lookup_order", description: "An order by id",
-                       parameters: { type: "object", properties: { id: { type: "string" } } }) do |args|
+client = GetStream::VisionAgents::Client.new
+client.tools.register("lookup_order", description: "An order by id", timeout: 30,
+                      parameters: { type: "object", properties: { id: { type: "string" } } }) do |args|
   orders.find(args["id"])
 end
 
-dispatch = GetStream::VisionAgents::Dispatch.new
-dispatch.host(support, tool_timeout: 30)
-dispatch.run
+client.run_dispatch
 ```
+
+A worker that also answers calls or messages hosts them with `dispatch.host(client)` before
+`dispatch.run`.
+
+The worker logs the tools it runs as it starts, a tool that raises, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. It writes to
+standard error unless the client is given a `logger:` (any `Logger`, or anything with `info`
+and `warn`, such as `Rails.logger`); `Client.new(logger: nil)`, or `client.logger = nil`, keeps
+it quiet.
 
 A tool can say who runs it and how it is shown: `executor: "client"` for one a person's device
 runs (this process still answers it, once the device has reported), and `display_title:` for
 the words shown while it runs, such as `"Checking your order"`.
 
 The tools are declared each time the router says it is ready, and each call runs on its own
-thread. `tool_timeout` is how many seconds the router waits for one tool call; nil takes its default of 30 seconds. A hosted tool takes the
-same `interruptible:`, `timeout:` and `approval:` (asked on a voice call), is handed its call,
-and is cancelled when the router gives up on it. Hosting alone is enough
-to `run`, and a router that refuses the tools ends `run` with the reason.
+thread. A tool's `timeout:` is how many seconds the router waits for one of its calls; without
+one it waits 30 seconds. A hosted tool takes the same `interruptible:` and `approval:` (asked on
+a voice call), is handed its call, and is cancelled when the router gives up on it. Hosting
+alone is enough to `run`, and a router that refuses the tools ends `run` with the reason.
 
 A dispatched call names the session it is for: `join(call)` opens it with voice, on the call
 the caller is already in.
@@ -216,7 +253,12 @@ agent.join { ... }
 ```
 
 `sync` stores the directory as a config named after it, in one request. A key `agent.yaml`
-does not know is refused. `.agent_sync` records the fingerprint, which is the one the Go,
+does not know is refused. `floor_control` is the model that controls the agent's floor, and how
+long a caller may wait once they stop (`{model: stream/chorus-asr, max_wait_ms: 800}`, with
+`max_wait_ms` optional; `{}` for no choice, which follows the router's default;
+`{model: flow-controller}` keeps the flow controller whatever that default; left out, the stored
+choice stays).
+`.agent_sync` records the fingerprint, which is the one the Go,
 Python and JavaScript SDKs take, so syncing on every start only reads the config back when
 nothing changed. What the code sets wins over what the directory says.
 
@@ -265,15 +307,47 @@ agent.chat do |session|
   branch = session.fork(response_id: first, title: "asked again")
 end
 
-page = api.agent("support").sessions.query(user_id: "u1", state: "live", limit: 20)
-page = api.agent("support").sessions.query(user_id: "u1", state: "live", cursor: page["next_cursor"]) if page["has_more"]
-api.agent("support").sessions.search("billing")["items"]
+sessions = api.agent("support").sessions
+page = sessions.query(filter: { user_id: "u1" }, limit: 20)
+page = sessions.query(filter: { user_id: "u1" }, limit: 20, cursor: page["next_cursor"]) if page["has_more"]
+sessions.query(filter: { "$or" => [{ project_id: "docs" }, { project_id: "billing" }] })
+sessions.query(filter: { project_id: { "$in" => %w[docs billing] }, review_score: { "$gte" => 4 } })
+sessions.query(sort: [{ field: "pinned" }, { field: "last_message_at", direction: -1 }])  # pinned first
+sessions.search("billing", filter: { project_id: "docs" })["items"]
 ```
 
 `query` and `search` answer a page, `{items, has_more, next_cursor}`; pass `next_cursor` back
-as `cursor` with the same filters for the next one. `query` narrows by `project_id`,
-`user_id`, `modality`, `state` (`live` or `ended`) and `agent_id`; `search` takes the same
-but `project_id`. `responses.list` and `responses.items.list` page the same way, and
+as `cursor` with the same filter and sort for the next one. The agent is always the one asked.
+
+`filter` is the router's own filter, key for key, with string or symbol keys:
+
+| Key            | Value                                                                        |
+| -------------- | ---------------------------------------------------------------------------- |
+| `project_id`   | `"docs"`, `{ "$eq" => "docs" }` or `{ "$in" => [...] }` (up to 50)             |
+| `review_score` | `1..5`, or `{ "$eq" / "$gt" / "$gte" / "$lt" / "$lte" => n }`; server side only |
+| `user_id`      | `"u1"` or `{ "$eq" => "u1" }`; server side only                                |
+| `text`         | `{ "$q" => "words" }`, which is what `search` sets                             |
+| `$and`, `$or`  | 1 to 10 filters each, nested at most 3 deep                                  |
+
+The keys of one filter narrow together. `text` and `user_id` go at the top level or straight
+inside the top-level `$and`, never inside an `$or`. Any other key is a 400.
+
+`sort` is an array of `{ field:, direction: }`, direction `-1` (the default) or `1`:
+`last_message_at`; `pinned`, alone or followed by `last_message_at`; `review_score` (server
+side only); `relevance`, only with a `text`. Left out, it is `last_message_at` newest first.
+`search` takes the same `filter` (without a `text`), `limit` and `cursor` and no `sort`: it is
+ordered by relevance.
+
+```ruby
+session.pin                                      # or sessions.pin(session_id)
+session.unpin                                    # or sessions.unpin(session_id)
+sessions.update(session_id, pinned: true)["pinned_at"]
+```
+
+A pinned session carries `pinned_at`, and one that is not has no such key. Pinning does not
+move a session in `last_message_at` order; sort by `pinned` to list the pinned ones first.
+
+`responses.list` and `responses.items.list` page the same way, and
 `responses.items.each` follows the cursor itself.
 
 A written conversation is kept in Stream Chat unless it is opened with `incognito: true`.
@@ -289,7 +363,7 @@ api.agent("support").sessions.update(session_id, title: "Pricing")  # an ended s
 ```
 
 `update` takes `title`, `description`, `custom`, `llm`, `stt`, `tts`, `sts`,
-`voice`, `thinking`, `temperature`, `max_output_tokens` and `verbosity`; a field left out is
+`voice`, `thinking`, `temperature`, `max_output_tokens`, `verbosity` and `pinned`; a field left out is
 left as it is.
 
 `session.close` stops a conversation and keeps everything it recorded and remembered.
@@ -309,6 +383,88 @@ guest = api.guest_user(name: "Visitor")          # id, token, expires_at
 api.as_guest(guest).agent("support").sessions.query
 api.claim_guest_user(guest["id"], "user-42")     # once they sign up
 ```
+
+## Spend limits and teams
+
+A backend caps what the organization, its apps, keys, end users, teams and usage categories may
+spend in each day, week, two weeks or month. An amount is dollars, exactly: an Integer, a String
+such as `"12.50"`, a `Rational` or a `GetStream::VisionAgents::USD`, never a Float. The router
+counts in millionths of a dollar, and so does `USD`.
+
+```ruby
+api = GetStream::VisionAgents::Client.new
+limits = api.spend_limits
+limits.create(:organization, interval: :monthly, amount: 20_000)
+
+# Every key of app 1234 may spend $50 a day, and the CI key $10, then $25, then no limit of its own.
+limits.create(:api_key, app_id: "1234", interval: :daily, amount: 50)
+limits.create(:api_key, app_id: "1234", api_key: "mz7kq2xa9b", interval: :daily, amount: 10, note: "CI key")
+ci = limits.list(subject: :api_key, app_id: "1234", api_key: "mz7kq2xa9b").first
+limits.set_amount(ci["id"], 25)
+limits.delete(ci["id"])
+
+# Every user of app 1234 may spend $20 a day, and user-42 $50.
+limits.create(:user, app_id: "1234", interval: :daily, amount: 20)
+limits.create(:user, app_id: "1234", user_id: "user-42", interval: :daily, amount: 50)
+
+# Created or changed, whichever the team needs.
+api.teams.set_limit("finance", interval: :monthly, amount: 8_000)
+
+api.agent("support").sessions.create(team: "finance")
+finance = GetStream::VisionAgents::Client.new(team: "finance")
+
+limits.reset(:user, app_id: "1234", user_id: "user-42", intervals: [:weekly], reason: "refunded a failed run")
+
+amount = GetStream::VisionAgents.usd("12.50") # from a form or a config file
+```
+
+Work counts under a team, and so against its limits, three ways. Whichever comes first wins,
+and a session is counted under one team at most:
+
+1. The team signed into the token. `Client.new(team: "finance")` signs it, with any
+   `usage_categories:`, into every token it mints, and names them in
+   `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+   already carries its own, so it cannot be given a team. A session cannot be moved off the
+   token's team, so a `team:` naming another is refused with a 400.
+2. `sessions.create(team: "finance")`, from a backend. A device sending a team is refused with
+   a 403.
+3. The agent's tag: `tags: team: finance` in its `agent.yaml` counts that agent's sessions under
+   the team. A tag that is no team name is refused when the agent is synced.
+
+Answers are the router's JSON, in micros: `GetStream::VisionAgents::USD.micros(limit["limit_micros"])`
+prints as `$20000.00`. `usage` reads what a subject spent against its limits, and `grant` gives
+it a one-time amount past them. Work a limit refuses raises `RouterError` with status 402 and
+code `spend_limit_reached`, or 429 `user_limit_reached` for one end user's. All of it is server
+side only.
+
+## A user's own accounts
+
+A connection is one account at a connector, such as a user's Linear, that an agent's tools act
+through. A backend creates one for a user, sends the user's browser to the provider's consent,
+and reads whether it connected:
+
+```ruby
+connections = api.connections
+connection = connections.create("linear", user_id: "alice")
+consent = connections.authorize(connection["id"], return_url: "https://app.example.com/settings",
+                                                  user_id: "alice")
+# Open consent["launch_url"] in a popup from a page of the return URL's origin, and post it
+# consent["handoff_token"]. The attempt ends at consent["expires_at"].
+
+connections.get(connection["id"], user_id: "alice")["status"] # pending until alice consents
+mine = connections.list(user_id: "alice")
+connections.delete(connection["id"], user_id: "alice")
+```
+
+Each call takes the user, and the SDK sends it as the owner and in `X-Stream-User-Id`, so the
+two never differ. Another user's connection is not found, the same as one that does not exist.
+An app's connection is reached by every call, one naming a user included, but `list` with a
+`user_id` lists only that user's. Leave `user_id` out for the app's own connection, which any
+of its agents may be bound to (a client built with its own `user_id:` still sends that one). All of it is server side only.
+
+Any request can name its user the same way: `api.get`, `post`, `put`, `patch`, `delete` and
+`socket` take `user_id:` and send it in `X-Stream-User-Id` with the client's own credential.
+`Backend#acting_for` still works but is deprecated: one client serves every user.
 
 ## The router
 

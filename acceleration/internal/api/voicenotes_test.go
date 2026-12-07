@@ -184,6 +184,7 @@ func (s *VoiceNotesSuite) TestAVoiceNoteTheProviderFailsOnIsAModelFailureAndNoth
 
 	s.Equal(http.StatusServiceUnavailable, status)
 	s.Equal(codeModelFailed, failure.Code)
+	s.NotContains(failure.Message, "answered 500", "the vendor's words are left for the log")
 	s.nothingWasAsked(opened)
 }
 
@@ -465,8 +466,8 @@ func (s *VoiceNotesSuite) TestTextAloneOnRespondIsAnsweredAsBefore() {
 	s.heard(since, 0)
 }
 
-// Empty text without a voice note is refused as createResponse refuses it, a 400
-// invalid_request: it was a validation_failed while the text had a minimum length.
+// Empty text without a voice note is refused by RespondRequest.Resolve as a 400
+// validation_failed naming the text field, just as createResponse refuses it.
 func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequest() {
 	opened := s.noting()
 
@@ -475,8 +476,9 @@ func (s *VoiceNotesSuite) TestEmptyTextWithoutAVoiceNoteOnRespondIsAnInvalidRequ
 	var refused ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &refused), string(payload))
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid_request", refused.Error.Code)
-	s.Equal("there is nothing to answer", refused.Error.Message)
+	s.Equal(codeValidationFailed, refused.Error.Code)
+	s.Contains(refused.Error.Message, "there is nothing to answer")
+	s.Contains(refused.Error.Message, "body.text")
 }
 
 // Text with no voice note keeps the 1 MiB limit a request had before voice notes, on respond
@@ -489,6 +491,10 @@ func (s *VoiceNotesSuite) TestTextOverTheDefaultLimitWithoutAVoiceNoteIsRefusedA
 		},
 		"respond with a request id": func(opened Session) (int, []byte) {
 			return s.serverClient.call(http.MethodPost, s.respond(opened), map[string]any{"text": big, "request_id": s.utils.uuid()})
+		},
+		"respond with a photo": func(opened Session) (int, []byte) {
+			return s.serverClient.call(http.MethodPost, s.respond(opened), RespondRequest{
+				Text: big[:1<<20], RequestId: pointerTo(s.utils.uuid()), Images: &[]ImageSource{{Url: "data:image/png;base64," + big[:1<<10]}}})
 		},
 		"createResponse": func(opened Session) (int, []byte) {
 			return s.serverClient.call(http.MethodPost, s.responses(opened), CreateResponseRequest{Text: big})

@@ -80,6 +80,18 @@ var modelCapabilities = map[string]llm.Capabilities{
 		DefaultEffort:    "high",
 		StreamsReasoning: false,
 	},
+	"gemini-4-hydrogen": {
+		ReasoningEfforts: []string{lowEffort, "medium", "high", "xhigh"},
+		DefaultEffort:    "high",
+		StreamsReasoning: false,
+	},
+	// Neon takes Hydrogen's four levels; without its own entry the Gemini 4 family would
+	// refuse xhigh on it.
+	"gemini-4-neon": {
+		ReasoningEfforts: []string{lowEffort, "medium", "high", "xhigh"},
+		DefaultEffort:    "high",
+		StreamsReasoning: false,
+	},
 }
 
 // fallbackCapabilities is the older Gemini 3 line, where minimal is still the floor. There
@@ -146,6 +158,7 @@ func New(options Options) (*openaicompat.LLM, error) {
 		Model:             options.Model,
 		StatsModel:        options.Model,
 		APIKey:            options.APIKey,
+		KeyVar:            apiKeyEnvVar,
 		BaseURL:           options.BaseURL,
 		Capabilities:      model,
 		RequestFields: func(_ llm.ResponseParams, effort string) map[string]any {

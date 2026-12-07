@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -37,10 +40,36 @@ func (s *SpecSuite) TestAConfigsKeytermsBecomeTheSessions() {
 	s.Equal([]string{"Vision Agents", "Stream"}, spec.Keyterms)
 }
 
+func (s *SpecSuite) TestAConfigsCacheLifetimeRidesOnEveryModelRequest() {
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", PromptCacheTTL: "1h"})
+
+	s.Equal("1h", spec.LLMOverwrites().PromptCacheTTL)
+	s.Empty(FromConfig(store.AgentConfig{CustomerID: "acme"}).LLMOverwrites().PromptCacheTTL)
+}
+
 func (s *SpecSuite) TestAConfigsReviewInstructionsAreWhatItsCallsAreReviewedBy() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", ReviewInstructions: "Score the upsell."})
 
 	s.Equal("Score the upsell.", spec.ReviewInstructions)
+}
+
+func (s *SpecSuite) TestAConfigsMaxWaitIsWhatItsSessionsEndTurnsBy() {
+	chosen := store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 900}
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", FloorControl: chosen})
+
+	s.Equal(chosen, spec.FloorControl)
+	s.Equal(audiofloor.EndOfTurn{MaxWaitMs: 900}, EndOfTurnOf(spec.FloorControl))
+	s.Equal(audiofloor.EndOfTurn{}, EndOfTurnOf(store.FloorControl{Model: store.FloorControlChorusASR}), "no wait chosen is the server's default")
+}
+
+func (s *SpecSuite) TestAConfigsFloorControlIsWhatItsSessionsAreRuledBy() {
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", FloorControl: store.FloorControl{Model: store.FloorControlChorusASR}})
+
+	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR}, spec.FloorControl)
+	s.Equal(audiofloor.Act, FloorModeOf(spec.FloorControl))
+	unset := FromConfig(store.AgentConfig{CustomerID: "acme"}).FloorControl
+	s.True(unset.IsZero())
+	s.Equal(audiofloor.Off, FloorModeOf(unset), "none chosen is the default flow controller")
 }
 
 func (s *SpecSuite) TestAConfigsVariedGreetingIsVariedInTheSession() {
@@ -70,6 +99,20 @@ func (s *SpecSuite) TestThePromptIsWhatTheAgentWasToldWithoutTheClock() {
 		Timezone: "Europe/Amsterdam"}
 
 	s.Equal(agent.NavigatingInstructions+"\n\nBe brief.\n\nKeep links whole.", spec.prompt())
+}
+
+func (s *SpecSuite) TestAConfigsUIIsToldAfterItsInstructions() {
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Instructions: "Be brief.", UIInstructions: "Draw a card."})
+	spec.ServerInstructions = "Keep links whole."
+
+	s.Equal("Be brief.\n\nDraw a card.\n\nKeep links whole.", spec.prompt())
+}
+
+func (s *SpecSuite) TestASessionWithoutUIIsNotToldTheConfigsUI() {
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Instructions: "Be brief.", UIInstructions: "Draw a card."})
+	spec.NoUI = true
+
+	s.Equal("Be brief.", spec.prompt())
 }
 
 func (s *SpecSuite) TestAConfigsConnectorBindingsBecomeTheSessions() {
@@ -118,18 +161,24 @@ func (s *SpecSuite) TestATextSessionNamingNoAgentIDIsKeyedUnderNoneACallerNamed(
 }
 
 // A call's transcript goes into the conversation's agent channel, else the agent id's, as
-// chatlog.New picks it from the Channel the transcript factory passes: a conversation_id of
-// another channel type, or none at all, is the agent id's.
+// chatlog.New picks it from the ChannelType and Channel the transcript factory passes: a
+// conversation_id of another channel type, one naming no channel, or none at all, is the
+// agent id's.
 func (s *SpecSuite) TestATranscriptGoesIntoTheConversationsAgentChannelElseTheAgentIds() {
-	for conversation, want := range map[string][2]string{
-		"agent:support-0199": {"support-0199", "agent:support-0199"},
-		"messaging:X":        {"", "agent:front-desk"},
-		"X":                  {"", "agent:front-desk"},
-		"":                   {"", "agent:front-desk"},
+	for conversation, want := range map[string][3]string{
+		"agent:support-0199": {"agent", "support-0199", "agent:support-0199"},
+		"agent:a:b":          {"agent", "a:b", "agent:a:b"},
+		"agent:":             {"", "", "agent:front-desk"},
+		"messaging:X":        {"", "", "agent:front-desk"},
+		"agentX":             {"", "", "agent:front-desk"},
+		"X":                  {"", "", "agent:front-desk"},
+		"":                   {"", "", "agent:front-desk"},
 	} {
 		spec := Spec{ConversationID: conversation, AgentID: "front-desk"}
-		s.Equal(want[0], spec.ConversationChannel(), conversation)
-		s.Equal(want[1], spec.TranscriptChannel(), conversation)
+		channelType, channel := spec.ConversationChannel()
+		s.Equal(want[0], channelType, conversation)
+		s.Equal(want[1], channel, conversation)
+		s.Equal(want[2], spec.TranscriptChannel(), conversation)
 	}
 }
 
@@ -146,7 +195,7 @@ func (s *SpecSuite) TestASessionNamedLikeAThreadChannelIsNoThread() {
 func (s *SpecSuite) TestAConfigsSandboxBecomesTheSessions() {
 	spec := FromConfig(store.AgentConfig{
 		CustomerID: "acme",
-		Sandbox:    daytonaProvider,
+		Sandbox:    store.AgentSandbox{Provider: daytonaProvider},
 	})
 
 	s.Equal(daytonaProvider, spec.Sandbox)
@@ -155,7 +204,7 @@ func (s *SpecSuite) TestAConfigsSandboxBecomesTheSessions() {
 func (s *SpecSuite) TestHowAConfigsSandboxIsBuiltBecomesTheSessions() {
 	options := sandbox.Config{Setup: []string{"pip install bpy==5.2.2"}, TimeoutMs: 300_000, MemoryGB: 4}
 
-	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Sandbox: daytonaProvider, SandboxOptions: options})
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Sandbox: store.AgentSandbox{Provider: daytonaProvider, Options: options}})
 
 	s.Equal(options, spec.SandboxOptions)
 }
@@ -220,7 +269,7 @@ func (s *SpecSuite) TestAConfigsNameIsCarriedOnTheSession() {
 }
 
 func (s *SpecSuite) TestModelOverwritesBeatTheConfigsRoutes() {
-	spec := FromConfig(store.AgentConfig{CustomerID: "acme", LLM: "llm-flow", STT: "stt-fast"})
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "llm-flow", STT: "stt-fast"}})
 	spec.CallID = "call-1"
 	spec.ModelOverwrites = store.ModelOverwrites{LLM: "llm-thinking"}
 
@@ -233,7 +282,7 @@ func (s *SpecSuite) TestModelOverwritesBeatTheConfigsRoutes() {
 func (s *SpecSuite) TestAConversationOnAMockDecidesOnTheMockToo() {
 	// What a load test measures is the router. A real flow controller would spend money
 	// and add a provider's wait to every turn of it.
-	spec := FromConfig(store.AgentConfig{CustomerID: "acme", LLM: "mock/mock-llm"})
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "mock/mock-llm"}})
 	spec.CallID = "call-1"
 
 	s.Require().NoError(spec.Normalize())
@@ -242,7 +291,7 @@ func (s *SpecSuite) TestAConversationOnAMockDecidesOnTheMockToo() {
 }
 
 func (s *SpecSuite) TestAConversationOnARealModelDecidesOnTheFlowModel() {
-	spec := FromConfig(store.AgentConfig{CustomerID: "acme", LLM: "llm-fast"})
+	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "llm-fast"}})
 	spec.CallID = "call-1"
 
 	s.Require().NoError(spec.Normalize())
@@ -388,18 +437,58 @@ func (s *SpecSuite) TestHistoryAndAConversationThatKeepsItsOwnAreRefusedTogether
 	s.ErrorContains(spec.Normalize(), "conversation_id", "even though incognito drops the id")
 }
 
-func (s *SpecSuite) TestAProjectIsAlsoACostLabel() {
+func (s *SpecSuite) TestABackendsProjectIsAlsoACostLabel() {
 	spec := s.spec(nil)
-	spec.Project = "Health"
+	spec.NameProject(new("Health"), auth.KindServer)
 
 	s.Require().NoError(spec.Normalize())
 
 	s.Equal("Health", spec.Tags["project"], "billing should not need the caller to say it twice")
 }
 
+func (s *SpecSuite) TestADevicesProjectIsNoCostLabel() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
+		spec := s.spec(nil)
+		spec.NameProject(new("Health"), kind)
+
+		s.Require().NoError(spec.Normalize())
+
+		s.Equal("Health", spec.Project)
+		s.NotContains(spec.Tags, "project", kind)
+	}
+}
+
+func (s *SpecSuite) TestAProjectIsAsShortAsATag() {
+	long := strings.Repeat("h", 300)
+	device, backend, tagged, reopened := s.spec(nil), s.spec(nil), s.spec(nil), s.spec(nil)
+	device.NameProject(&long, auth.KindAuthenticated)
+	backend.NameProject(&long, auth.KindServer)
+	tagged.NameProject(&long, auth.KindAuthenticated)
+	tagged.Tags = routing.Tags{"project": "spelled-out"}
+	reopened.Project, reopened.Reopened = long, time.Now()
+	reopened.CallID, reopened.Text, reopened.PersistConversation, reopened.ConversationID = "", true, true, "agent:c-1"
+
+	s.ErrorIs(device.Normalize(), routing.ErrRequest)
+	s.ErrorIs(backend.Normalize(), routing.ErrRequest)
+	s.ErrorIs(tagged.Normalize(), routing.ErrRequest)
+	s.NoError(reopened.Normalize(), "its row is there already")
+}
+
+func (s *SpecSuite) TestAProjectNamedOverAMergedTagLeavesTheOthers() {
+	spec := s.spec(nil)
+	spec.Tags = routing.Tags{"environment": "dev"}
+	spec.NameProject(new("Health"), auth.KindServer)
+	s.Require().NoError(spec.Normalize())
+
+	spec.NameProject(new("Billing"), auth.KindServer)
+	s.Require().NoError(spec.Normalize())
+
+	s.Equal(routing.Tags{"environment": "dev", "project": "Billing"}, spec.Tags)
+}
+
 func (s *SpecSuite) TestAnExplicitProjectTagWins() {
 	spec := s.spec(nil)
-	spec.Project = "Health"
+	spec.NameProject(new("Health"), auth.KindServer)
 	spec.Tags = routing.Tags{"project": "spelled-out"}
 
 	s.Require().NoError(spec.Normalize())
@@ -428,4 +517,31 @@ func (s *SpecSuite) TestLLMOverwritesCarryOnlyTheSafeKnobs() {
 	// session's instructions on the request that creates it, which a device may not send.
 	s.Empty(over.Instructions)
 	s.Empty(over.Target)
+}
+
+func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInKeyOrder() {
+	row := store.AgentSession{Tags: map[string]string{"shared": "row"}}
+	config := routing.Tags{"shared": "config"}
+	for i := range routing.TagLimit - 1 {
+		row.Tags[fmt.Sprintf("row%02d", i)] = "r"
+		config[fmt.Sprintf("config%02d", i)] = "c"
+	}
+	spec := Spec{Tags: config}
+
+	spec.KeepTags(row)
+
+	s.Len(spec.Tags, routing.TagLimit)
+	s.Equal("row", spec.Tags["shared"])
+	s.Equal("r", spec.Tags["row14"])
+	s.NoError(spec.Tags.Validate())
+
+	spec = Spec{Tags: routing.Tags{"config00": "c", "config01": "c"}}
+	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
+	s.Equal(routing.Tags{"config00": "c", "config01": "c", "row": "r"}, spec.Tags)
+
+	// A project the row keeps is merged into the tags later, so its slot stays free.
+	spec = Spec{Tags: config, ProjectTag: "support"}
+	spec.KeepTags(store.AgentSession{Tags: map[string]string{"row": "r"}})
+	s.Len(spec.Tags, routing.TagLimit-1)
+	s.NotContains(spec.Tags, projectTag)
 }

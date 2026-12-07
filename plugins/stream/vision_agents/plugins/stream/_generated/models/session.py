@@ -8,7 +8,9 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.session_end_fault import SessionEndFault
 from ..models.session_end_reason import SessionEndReason
+from ..models.session_end_stage import SessionEndStage
 from ..models.session_modality import SessionModality
 from ..models.session_mode import SessionMode
 from ..models.session_state import SessionState
@@ -49,10 +51,25 @@ class Session:
             an incognito session.
         custom (SessionCustom | Unset):
         description (str | Unset):
-        end_reason (SessionEndReason | Unset): Why the session ended: agent_hangup, the agent hung up; transferred, the
-            agent handed the caller to a person; hangup, the caller left; start, nobody joined the call in time; unanswered,
-            the call placed was never answered; voicemail, an answering machine picked up the call placed, and the agent
-            left its message or hung up.
+        end_fault (SessionEndFault | Unset): Whose doing a session's end was: none, the agent or the app ended it;
+            caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier;
+            customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend
+            limits.
+        end_reason (SessionEndReason | Unset): Why the session ended, with whose fault it was and the stage it came at:
+            agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a
+            person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start,
+            nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never
+            answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent
+            left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or
+            replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down
+            (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of
+            the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the
+            call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the
+            customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage
+            conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no
+            turn (fault customer_credit, stage conversation).
+        end_stage (SessionEndStage | Unset): How far a session had got when it ended: ringing, before a person was on
+            the line of a phone call; conversation, once the session was open.
         forked_from (str | Unset): The session this one continued from, empty for one opened fresh.
         incognito (bool | Unset): Nothing about this session was recorded. It is reported so a caller can see that what
             they asked for is what they got, but it is never read back from storage: an incognito session has no row to read
@@ -89,6 +106,12 @@ class Session:
         video (SessionVideo | Unset):
         voice (str | Unset): The voice speaking, in the provider's own terms. It is the provider's default when the
             session asked for none.
+        team (str | Unset): The team the session's usage is counted under: the team the caller's token was signed for,
+            else the one the session was opened with, else its agent config's tags: team. Absent for a session counted under
+            none.
+        pinned_at (datetime.datetime | Unset): When the session was pinned. Absent for one that is not pinned.
+        region (str | Unset): The shard the session is kept in, which answers for its logs. Set on a listed session of a
+            deployment with shards.
     """
 
     agent_id: str
@@ -107,7 +130,9 @@ class Session:
     conversation_id: str | Unset = UNSET
     custom: SessionCustom | Unset = UNSET
     description: str | Unset = UNSET
+    end_fault: SessionEndFault | Unset = UNSET
     end_reason: SessionEndReason | Unset = UNSET
+    end_stage: SessionEndStage | Unset = UNSET
     forked_from: str | Unset = UNSET
     incognito: bool | Unset = UNSET
     instructions: str | Unset = UNSET
@@ -128,6 +153,9 @@ class Session:
     usage: CallUsage | Unset = UNSET
     video: SessionVideo | Unset = UNSET
     voice: str | Unset = UNSET
+    team: str | Unset = UNSET
+    pinned_at: datetime.datetime | Unset = UNSET
+    region: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -169,9 +197,17 @@ class Session:
 
         description = self.description
 
+        end_fault: str | Unset = UNSET
+        if not isinstance(self.end_fault, Unset):
+            end_fault = self.end_fault.value
+
         end_reason: str | Unset = UNSET
         if not isinstance(self.end_reason, Unset):
             end_reason = self.end_reason.value
+
+        end_stage: str | Unset = UNSET
+        if not isinstance(self.end_stage, Unset):
+            end_stage = self.end_stage.value
 
         forked_from = self.forked_from
 
@@ -223,6 +259,14 @@ class Session:
 
         voice = self.voice
 
+        team = self.team
+
+        pinned_at: str | Unset = UNSET
+        if not isinstance(self.pinned_at, Unset):
+            pinned_at = self.pinned_at.isoformat()
+
+        region = self.region
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -253,8 +297,12 @@ class Session:
             field_dict["custom"] = custom
         if description is not UNSET:
             field_dict["description"] = description
+        if end_fault is not UNSET:
+            field_dict["end_fault"] = end_fault
         if end_reason is not UNSET:
             field_dict["end_reason"] = end_reason
+        if end_stage is not UNSET:
+            field_dict["end_stage"] = end_stage
         if forked_from is not UNSET:
             field_dict["forked_from"] = forked_from
         if incognito is not UNSET:
@@ -295,6 +343,12 @@ class Session:
             field_dict["video"] = video
         if voice is not UNSET:
             field_dict["voice"] = voice
+        if team is not UNSET:
+            field_dict["team"] = team
+        if pinned_at is not UNSET:
+            field_dict["pinned_at"] = pinned_at
+        if region is not UNSET:
+            field_dict["region"] = region
 
         return field_dict
 
@@ -317,9 +371,9 @@ class Session:
 
         id = d.pop("id")
 
-        modality = SessionModality(d.pop("modality"))
+        modality = SessionModality._decode(d.pop("modality"))
 
-        state = SessionState(d.pop("state"))
+        state = SessionState._decode(d.pop("state"))
 
         user_id = d.pop("user_id")
 
@@ -354,12 +408,26 @@ class Session:
 
         description = d.pop("description", UNSET)
 
+        _end_fault = d.pop("end_fault", UNSET)
+        end_fault: SessionEndFault | Unset
+        if isinstance(_end_fault, Unset):
+            end_fault = UNSET
+        else:
+            end_fault = SessionEndFault._decode(_end_fault)
+
         _end_reason = d.pop("end_reason", UNSET)
         end_reason: SessionEndReason | Unset
         if isinstance(_end_reason, Unset):
             end_reason = UNSET
         else:
-            end_reason = SessionEndReason(_end_reason)
+            end_reason = SessionEndReason._decode(_end_reason)
+
+        _end_stage = d.pop("end_stage", UNSET)
+        end_stage: SessionEndStage | Unset
+        if isinstance(_end_stage, Unset):
+            end_stage = UNSET
+        else:
+            end_stage = SessionEndStage._decode(_end_stage)
 
         forked_from = d.pop("forked_from", UNSET)
 
@@ -381,7 +449,7 @@ class Session:
         if isinstance(_mode, Unset):
             mode = UNSET
         else:
-            mode = SessionMode(_mode)
+            mode = SessionMode._decode(_mode)
 
         _model_overwrites = d.pop("model_overwrites", UNSET)
         model_overwrites: ModelOverwrites | Unset
@@ -426,6 +494,17 @@ class Session:
 
         voice = d.pop("voice", UNSET)
 
+        team = d.pop("team", UNSET)
+
+        _pinned_at = d.pop("pinned_at", UNSET)
+        pinned_at: datetime.datetime | Unset
+        if isinstance(_pinned_at, Unset):
+            pinned_at = UNSET
+        else:
+            pinned_at = datetime.datetime.fromisoformat(_pinned_at)
+
+        region = d.pop("region", UNSET)
+
         session = cls(
             agent_id=agent_id,
             call_id=call_id,
@@ -443,7 +522,9 @@ class Session:
             conversation_id=conversation_id,
             custom=custom,
             description=description,
+            end_fault=end_fault,
             end_reason=end_reason,
+            end_stage=end_stage,
             forked_from=forked_from,
             incognito=incognito,
             instructions=instructions,
@@ -464,6 +545,9 @@ class Session:
             usage=usage,
             video=video,
             voice=voice,
+            team=team,
+            pinned_at=pinned_at,
+            region=region,
         )
 
         session.additional_properties = d

@@ -1,6 +1,9 @@
 package dlc
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 const (
 	codeOptedOut         = "opted_out"
@@ -24,6 +27,12 @@ func (r *refusal) Unwrap() error { return r.err }
 
 func refused(code string, err error) error { return &refusal{code: code, err: err} }
 
+// NewRefusal is a refusal of the gate with the given code, for a test of what a caller does
+// with one: the gate itself needs a database to refuse.
+func NewRefusal(code string) error {
+	return refused(code, fmt.Errorf("%w: %s", ErrRefused, code))
+}
+
 // RefusalCode is which rule of the gate refused err, or "" when err is no refusal of the gate
 // with a code.
 func RefusalCode(err error) string {
@@ -43,4 +52,15 @@ func RefusalResets(code string) bool {
 		return true
 	}
 	return false
+}
+
+// TierLimit is which of its organization's tier limits refused err: country, per_day,
+// recipients_per_day or concurrent. It is "" for any other error, a refusal of the sandbox or of
+// an opt-out among them.
+func TierLimit(err error) string {
+	switch code := RefusalCode(err); code {
+	case codeCountry, codePerDay, codeRecipientsPerDay, codeConcurrent:
+		return code
+	}
+	return ""
 }

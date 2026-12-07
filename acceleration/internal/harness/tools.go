@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -65,6 +67,9 @@ type ToolApproval struct {
 // Tools is the set a harness was configured with.
 type Tools struct {
 	Tools []Tool `yaml:"tools"`
+	// Deferred are tools not offered until the model loads them with load_tool, after
+	// finding them with search_tool. The agent offers both whenever there are any.
+	Deferred []Tool `yaml:"-"`
 }
 
 // Lookup returns a tool by name.
@@ -254,16 +259,16 @@ func (t Tools) SourceOrder() string {
 // Validate reports the first tool the harness could not use.
 func (t Tools) Validate() error {
 	seen := map[string]struct{}{}
-	for _, tool := range t.Tools {
+	for _, tool := range slices.Concat(t.Tools, t.Deferred) {
 		if tool.Name == "" {
 			return stack.Wrap(errors.New("harness: every tool needs a name"))
 		}
 		if tool.Description == "" {
 			return stack.Wrap(fmt.Errorf("harness: tool %s has no description, so the model would "+
-				"never know when to use it", tool.Name))
+				"never know when to use it", quote.Value(tool.Name)))
 		}
 		if _, duplicate := seen[tool.Name]; duplicate {
-			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", tool.Name))
+			return stack.Wrap(fmt.Errorf("harness: tool %s is declared twice", quote.Value(tool.Name)))
 		}
 		seen[tool.Name] = struct{}{}
 	}

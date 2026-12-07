@@ -31,30 +31,35 @@ func (s *AgentSuite) toldBeforeReported(told <-chan Heard, release func(), text 
 	case <-time.After(settleFor):
 		s.FailNow("the owner was never told what was heard")
 	}
-	s.Never(func() bool { return countOf[Heard](s.reported()) > 0 }, 200*time.Millisecond, 5*time.Millisecond,
+	events := s.events
+	s.Never(func() bool { return countOf[Heard](events.seen()) > 0 }, 200*time.Millisecond, 5*time.Millisecond,
 		"the words were reported heard before the owner was told of them")
 	release()
 	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 }, "the words were never reported heard")
 }
 
 func (s *AgentSuite) TestTheOwnerIsToldOfACallersWordsBeforeTheyAreReportedHeard() {
-	told, release := s.holdsHeard()
-	s.join(false)
-	alice := stt.Participant{ID: "alice"}
-	s.speak(alice)
+	s.onFakeClock(func() {
+		told, release := s.holdsHeard()
+		s.join(false)
+		alice := stt.Participant{ID: "alice"}
+		s.speak(alice)
 
-	s.says(alice, "who is this?")
+		s.says(alice, "who is this?")
 
-	s.toldBeforeReported(told, release, "who is this?")
+		s.toldBeforeReported(told, release, "who is this?")
+	})
 }
 
 func (s *AgentSuite) TestTheOwnerIsToldOfWordsTypedIntoACallBeforeTheyAreReportedHeard() {
-	told, release := s.holdsHeard()
-	s.join(false)
+	s.onFakeClock(func() {
+		told, release := s.holdsHeard()
+		s.join(false)
 
-	go func() { _, _ = s.agent.RespondTo(s.ctx, "my order number is 12", nil, options.LLM{}) }()
+		go func() { _, _ = s.agent.RespondTo(s.ctx, "my order number is 12", nil, options.LLM{}) }()
 
-	s.toldBeforeReported(told, release, "my order number is 12")
+		s.toldBeforeReported(told, release, "my order number is 12")
+	})
 }
 
 func (s *AgentSuite) TestTheOwnerIsToldOfWhatANativeModelHeardBeforeItIsReportedHeard() {

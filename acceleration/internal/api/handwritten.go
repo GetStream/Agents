@@ -30,14 +30,25 @@ func documentHandWritten(api huma.API) {
 				registry.Schema(reflect.TypeFor[ToolResultCommand](), true, ""),
 				registry.Schema(reflect.TypeFor[ToolApprovalCommand](), true, ""),
 			},
+			// The frames the server sends that a client keeps state from.
+			"x-server-frames": []*huma.Schema{
+				registry.Schema(reflect.TypeFor[ToolCallState](), true, ""),
+			},
 		},
 		Method:  http.MethodGet,
 		Path:    "/v1/agents/sessions/{id}/events",
 		Summary: "Watch the conversation and answer the model's tool calls",
 		Description: "A WebSocket, which OpenAPI cannot describe past the upgrade. Frames are JSON objects " +
 			"carrying a `type` and the fields of that event.\n" +
-			"The server sends what the conversation did: `joined`, `heard`, `responding`, " +
-			"`response_delta`, `responded` (pending_work remains true while tools or delegated work " +
+			"The server sends what the conversation did: `joined` (on_call: whether the agent is on the " +
+			"session's call, false for one holding the conversation in writing; sent again each time voice " +
+			"starts or stops, and the only frame that says it did), `speech_started` and `speech_stopped` " +
+			"(participant, line_id and at, anchoring a caller's utterance chronologically ahead of any " +
+			"overlapping reply), `heard` (carrying line_id and optional revision, provider_finality and " +
+			"capture_status), `responding` (carrying optional in_reply_to naming the caller's line_id), " +
+			"`response_delta` (carrying optional replace: true when superseding accumulated text and revision), " +
+			"`reasoning_delta` (turn_id and text: the next piece of the model's thinking " +
+			"on a written reply, never spoken), `responded` (pending_work remains true while tools or delegated work " +
 			"are outstanding), `said` (a line the agent says as written rather than asking the model, " +
 			"such as its greeting, with the purpose it has), `speaking` (an utterance started being heard: " +
 			"turn_id, synthesis_id, the text the voice had been sent for it by then, at, when the call's " +
@@ -53,12 +64,17 @@ func documentHandWritten(api huma.API) {
 			"`decision`, `delegated`, `task_settled` (files " +
 			"lists what the work's code handed back, each a name, mime_type, url and size, uploaded " +
 			"to a persistent conversation's channel and attached to the reply), " +
-			"`task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_updated`, `tool_ran`, `transferred`, `pressed`, `looked_up`, " +
+			"`task_cancelled`, `tool_call`, `tool_held`, `tool_approval_ignored`, `tool_result_ignored`, `tool_started`, `tool_updated`, `tool_ran`, " +
+			"`tool_call.started`, `tool_call.progress`, `tool_call.finished`, `transferred`, `pressed`, `looked_up`, " +
 			"`backchannel`, `interrupted` (turn_id; with synthesis_id, heard_ms, message_start and " +
 			"message_end, the utterance being heard when it was cut, how many milliseconds of it had been, " +
 			"and where all it had been sent is in the reply's message, when any of it had), " +
 			"`overlap_decided`, `conversation_compacted`, " +
 			"`models_changed`, `error` and `left`.\n" +
+			"Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. " +
+			"They have the values of the HTTP answer to the same failure. A failed model is " +
+			"`model_failed`. A failed database or network is `unavailable`. " +
+			"Any other failure of the router is `internal_error`. " +
 			"An `error` frame for a turn the prompt injection screen refused carries `code` " +
 			"`prompt_injection`, and the turn's `responded` has empty text: what streamed before " +
 			"the verdict is not the answer.\n" +
@@ -118,6 +134,13 @@ func documentHandWritten(api huma.API) {
 			"failed and cancelled. tool_started includes tool_call_id, tool, turn_id and started_at, and " +
 			"pre_speech when the tool's connector binding sets one in its policy; " +
 			"tool_ran also includes tool_call_id, and files when the tool was run_code, as on task_settled.\n" +
+			"`tool_call.started`, `tool_call.progress` and `tool_call.finished` (`ToolCallState`) are a " +
+			"call's state as a client shows it, whoever runs the call: tool_call_id, tool, turn_id, status " +
+			"(in_progress, waiting for a person's approval, success, failed or cancelled), display_title (what " +
+			"the call is doing, as its tool was declared with), progress (the last " +
+			"`tool_update`, the binding's pre_speech or the approval question), started_at, duration_ms, " +
+			"approved_at, rejected_at, error and custom (the data of the last `tool_update` that " +
+			"carried any, kept once the call finishes). Each carries the whole state: keep the last per tool_call_id.\n" +
 			"A respond command carrying request_id emits command_accepted with a nested command " +
 			"receipt (request_id, user_message_id, assistant_message_id, state, duplicate). Personal " +
 			"persistent text sessions require this ID. A retry with the same text and images returns " +
@@ -146,14 +169,16 @@ func documentHandWritten(api huma.API) {
 			"uncertain writes. Ordinary status watchers should leave this disabled. Persistent text " +
 			"command recovery is unchanged.\n" +
 			"The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, " +
-			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. A " +
+			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` " +
+			"is server-side only. From an end user's device the socket answers with an `error` " +
+			"(`context` `command`), says nothing and stays open. A " +
 			"session's instructions are its agent config's, so there is no command to change them. " +
 			"A `tool_call` is the only frame that must be answered: everything else is a " +
 			"report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` " +
 			"and `name` of the person whose turn asked for it, when the router knows) and " +
 			"`conversation` (`cid` when the conversation is kept, and the session's `custom`). " +
 			"Every watcher sees every `tool_call`, and `run` says whether this one is to run it: " +
-			"only a watcher that runs the tool answers, and a result from any other is dropped. A " +
+			"only a watcher that runs the tool answers, and a result from any other is dropped while the call waits. A " +
 			"watcher says which tools it runs with `tools` when it attaches. Without it, it runs " +
 			"the session's tools when it is on the side that created the session: a backend for a " +
 			"session a backend created, the same person for one a device created. A tool a backend " +
@@ -162,20 +187,37 @@ func documentHandWritten(api huma.API) {
 			"`tool_cancel` (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or " +
 			"the caller interrupted a call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; " +
 			"their result must repeat both values so a result cannot be adopted by another command " +
-			"or turn.\n" +
+			"or turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call " +
+			"with `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both " +
+			"are sent. A `tool_result` naming no call is answered with an `error` (`context` `tool`). " +
+			"One no call waits for (answered already, cancelled, timed out, naming another call, or a " +
+			"call of a durable command without its `request_id` and `turn_id`) is answered with " +
+			"`tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, " +
+			"each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the " +
+			"session still waits on, which is sent whole, and `reason`, a sentence saying why; the " +
+			"socket stays open. Every watcher is sent both. A result sent in the " +
+			"moment its call times out may be taken and lost without either. A result from a watcher " +
+			"that does not run a call still waiting for it is dropped without a word, since the " +
+			"watcher that runs it answers. Once the call waits no longer, a result from any watcher, " +
+			"running it or not, is answered with `tool_result_ignored` like any other. An `id` that " +
+			"is not a string names no call.\n" +
 			"While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) " +
 			"to keep the call going when the caller talks over the agent, which would otherwise " +
 			"cancel a call to an `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it " +
-			"was held, or `tool_cancel` when the call had already stopped. " +
+			"was held, or `tool_cancel` when the call had already stopped, its `id` the call's whole id, " +
+			"or the first 128 bytes of the one sent when the session knows no such call. " +
 			"An explicit `interrupt` still cancels a held call. It may also send `tool_update` " +
-			"(`tool_call_id`, `text`, `verbatim`) to say how the call is going: the agent tells a " +
+			"(`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the agent tells a " +
 			"voice caller in its own words once nobody is talking, and a persistent conversation " +
 			"shows `text` as the summary of the call's step until it ends. On speech-to-speech, " +
 			"OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; " +
 			"other models only report it. With `verbatim` true, " +
-			"the agent says or posts `text` as written instead. A newer update replaces one not yet " +
-			"said, and a call's result replaces both. Every watcher is sent `tool_updated` (`id`, " +
-			"`turn_id`, `tool`, `text`, `verbatim`) for each update. An update or hold from a watcher " +
+			"the agent says or posts `text` as written instead. From an end user's device `verbatim` " +
+			"is ignored, so the update is handled as one without it. A newer update replaces one not yet " +
+			"said, and a call's result replaces both. `custom`, an object, replaces the call's `custom` " +
+			"in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and " +
+			"is not said. Every watcher is sent `tool_updated` (`id`, " +
+			"`turn_id`, `tool`, `text`, `verbatim`, `custom`) for each update with text. An update or hold from a watcher " +
 			"that does not run the call is dropped.\n" +
 			"On a voice call, a call to a tool declared with an `approval` is asked about out loud " +
 			"instead, and sent only once the caller said yes, with `approved` true; a watcher does " +
@@ -192,10 +234,11 @@ func documentHandWritten(api huma.API) {
 			"minutes, it is not sent and the model is told so. It needs no `tool_result`. " +
 			"A `tool_approval` no call waits for (answered already, stopped, or naming another " +
 			"`request_id` or `turn_id`) is answered with `tool_approval_ignored`: the " +
-			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was, " +
-			"and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. " +
-			"The call of a durable command answered with its `request_id` and no `turn_id` is " +
-			"answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
+			"`tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was " +
+			"and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, " +
+			"which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every " +
+			"watcher is sent it. The call of a durable command answered with its `request_id` and no " +
+			"`turn_id` is answered so too, its `reason` naming the missing `turn_id`. A call outside a durable " +
 			"command waits for its `tool_result`, so an approval sent before it without a " +
 			"`request_id` gets no answer.\n" +
 			"`tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. " +
@@ -207,7 +250,7 @@ func documentHandWritten(api huma.API) {
 			"replies. Frames are never attached automatically to conversational turns.\n" +
 			"A watcher that may lose its connection, such as to the router restarting, asks for a " +
 			"resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame " +
-			"after it except `hearing` carries a `cursor`. To reconnect, open the socket again with " +
+			"after it except `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with " +
 			"the same credentials and `cursor` set to the last one received: the frames sent after " +
 			"it are sent again, then the live ones. A session keeps its last 256 frames for this, " +
 			"for as long as it is held: a persistent text session until 5 minutes after its last " +
@@ -220,7 +263,22 @@ func documentHandWritten(api huma.API) {
 			"it is never run again, so a client that still wants the answer asks once more under a " +
 			"new request id. A session the router stopped on its way down closes a resumable socket " +
 			"with 1012 (service restart) rather than 1000, which is the cue to reconnect. A socket " +
-			"that does not ask to resume is sent the frames and the close it always was.",
+			"relayed from another node closes with 1011 (the relay to the session ended) when the " +
+			"watcher the node running the session held for it is given back while the session goes " +
+			"on, or when that node has not been heard from for 90 seconds (it is asked every 30, so " +
+			"the socket closes within 2 minutes of the node going away): a resumable socket can " +
+			"reconnect to go on watching. A socket that does not ask to resume is sent no `resumed` " +
+			"and no `cursor`, and a session stopped on the router's way down closes it with 1000; a " +
+			"relayed one is still closed with 1011 as above, which ends it.\n" +
+			"A browser answers the router's WebSocket pings without telling the page, so a page " +
+			"whose network went away without a close cannot tell its socket is dead until TCP gives " +
+			"up, minutes later. A watcher that asks with `healthcheck=true` is sent " +
+			"`{\"type\": \"healthcheck\", \"interval_ms\": 10000}` every `interval_ms` from when it " +
+			"opens, whatever else it is sent. A healthcheck carries no `cursor` and is never sent again " +
+			"to a socket that resumes. A router from before healthchecks ignores `healthcheck=true`, so " +
+			"a client starts watching only once its first healthcheck arrives. From then on, a client " +
+			"that has read no frame for two or three intervals treats the socket as gone: it closes " +
+			"it and opens it again, with `cursor` when it asked to resume.",
 		Parameters: []*huma.Param{
 			{Name: "id", In: "path", Description: "The session, as returned when it was created.", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "interim", In: "query", Description: "Also send `hearing` frames, which are the words as they are revised.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
@@ -230,6 +288,7 @@ func documentHandWritten(api huma.API) {
 			{Name: "resumable", In: "query", Description: "Send `resumed` first and a `cursor` on every frame after it, so the socket can be resumed.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "cursor", In: "query", Description: "Resume after this frame's `cursor`, sending again what came after it. Implies `resumable`.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "request_id", In: "query", Description: "A command to report the receipt of in `resumed`, for a watcher that was waiting on it.", Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "healthcheck", In: "query", Description: "Send a `healthcheck` frame every `interval_ms`, so a client that cannot see the WebSocket pings, such as a browser, can tell its socket is dead.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
@@ -253,20 +312,21 @@ func documentHandWritten(api huma.API) {
 			"`invalid_request`. `call_id` may be left out: the router makes " +
 			"one up for the records. A `text` session is refused, because the socket carries audio. " +
 			"A field that `createSession` refuses from an end user's device is refused here too: " +
-			"`history` and `call` are server-side only. A `call` is refused from a backend too, " +
-			"with an `error` frame carrying `code` and `error_type`: the socket carries the audio, " +
+			"`history`, `instructions`, `call`, `phone`, the models and limits, `greeting` and `tags` are " +
+			"server-side only. A `call` is refused from a backend too. The socket sends the audio, " +
 			"so the session joins no Stream call.\n" +
 			"The server answers `session`, with the `Session` and the `sample_rate` in use. Then " +
 			"binary frames are PCM16 mono at that rate in both directions: the caller's audio in, " +
 			"and the agent's speech out at the pace it would be heard on a call. A `cleared` frame " +
 			"says speech already sent was thrown away because the caller cut in. Tool calls and " +
 			"every other event go over the session's events socket, as they do for a call.\n" +
-			"A refused start is an `error` frame with `error`, the message, and the socket closes. " +
-			"An `error` frame for a field refused from a device also carries `code` and " +
-			"`error_type`, the `code` and `type` that `createSession` answers the same field with, " +
-			"and so does a session refused for money: `account_suspended` (`permission`), or " +
-			"`insufficient_credits`, `system_limit_reached` or `spend_limit_reached` " +
-			"(`payment_required`).\n" +
+			"A refused start is an `error` frame, and the socket closes. The frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` " +
+			"and `type` that `createSession` answers the same refusal with. A session refused for " +
+			"money is `account_suspended` (`permission`), or `insufficient_credits`, " +
+			"`system_limit_reached` or `spend_limit_reached` (`payment_required`).\n" +
+			"A caller who has spent their daily quota is refused the handshake with 429 and " +
+			"`Retry-After`, and a speech-to-speech conversation that spends it closes.\n" +
 			"The session lasts as long as the socket. Closing the socket, or sending `stop`, ends " +
 			"the conversation. A conversation that ends closes the socket.",
 		Responses: map[string]*huma.Response{
@@ -305,9 +365,24 @@ func documentHandWritten(api huma.API) {
 			"long the caller waited for the first of them. `messages[].content` is a string, or an " +
 			"array of parts `[{type: text|image_url, ...}]`. Assistant messages replay `tool_calls: " +
 			"[{id, name, arguments, signature}]`, with arguments encoded as a JSON string and " +
-			"optional opaque signature. Tool-result messages use `role: tool` and `tool_call_id` to " +
-			"correlate their content. Completed tool calls include the same replay fields; " +
-			"incomplete responses additionally report `incomplete_reason` (such as " +
+			"optional opaque signature, and may replay their thinking as `reasoning: [{text, " +
+			"signature, redacted, after_tool_calls, after_text}]`, the list a `complete` that did " +
+			"not fail reported, unchanged: a provider that signs its thinking (Anthropic) is sent " +
+			"each block again where it stood, after `after_tool_calls` of the turn's tool calls " +
+			"and, before the first of them, after `after_text` bytes (UTF-8) of its text; every " +
+			"other provider ignores it. A position the turn does not have, or out of order, is " +
+			"refused. Send the blocks with what came before them unchanged too (the same " +
+			"instructions, tools and earlier messages, new turns only appended): when that " +
+			"changed, Claude may refuse the request or answer with the block's stale reasoning. " +
+			"Tool-result messages use `role: tool` and `tool_call_id` to correlate their content. " +
+			"Completed tool calls include the same replay fields. A provider that signs its " +
+			"thinking also sends a `reasoning` frame `{id, block}` as each block finishes, " +
+			"between the `delta`s of the text around it, for display: replay only what " +
+			"`complete` reports, which leaves out a failed response's blocks and any block a " +
+			"replay could not put back exactly (one after a tool call when text follows a call, " +
+			"one after a call dropped for arguments that do not parse, one after two texts with " +
+			"no thinking between them, and every block after those). A `complete`'s " +
+			"incomplete status additionally reports `incomplete_reason` (such as " +
 			"`max_output_tokens`). The LLM `started` frame advertises `tool_history: true` when tool " +
 			"replay is supported. Content parts use `[{type: text|image_url, ...}]` with images on " +
 			"`image_url: {url, detail}`. Use `vlm` to select image-capable models. A model that does " +
@@ -319,9 +394,13 @@ func documentHandWritten(api huma.API) {
 			"produced before being cut off.\n" +
 			"Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz " +
 			"mono by default, and returns the model's own voice as binary audio alongside JSON " +
-			"frames: `speech_started` and `speech_stopped` when the model's own detector hears the " +
-			"caller begin and finish, `input_transcript` and `output_transcript` for what it heard " +
-			"and said, `response_started` and `response_complete` around each reply, and `tool_call` " +
+			"frames: `speech_started` and `speech_stopped` (with `segment_id` and optional audio " +
+			"offsets) when the model's own detector hears the caller begin and finish, " +
+			"`input_transcript` and `output_transcript` (each carrying `segment_id`, monotonic " +
+			"`revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`, `group_closed`, " +
+			"`capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for what " +
+			"it heard and said, `response_started` and `response_complete` (with assembled `text` " +
+			"and `cost_micros`) around each reply, and `tool_call` " +
 			"and `tool_cancel` when it wants a function run. Each audio frame opens with a " +
 			"sixteen-byte little-endian header of a uint32 sample rate, a uint16 channel count, a " +
 			"uint16 header version, a uint32 generation and a uint32 chunk index, so a client can " +
@@ -331,11 +410,16 @@ func documentHandWritten(api huma.API) {
 			"`tool_result` with `tool_call_id` and `output` or `error`, and `interrupt` with an " +
 			"optional `played_ms` saying how much of the reply the listener heard. What the routed " +
 			"model cannot do is refused with an `error` frame rather than dropped. All four report " +
-			"failures as `error` frames and end with `closed`. A refusal about money also carries " +
-			"`code` and `error_type`, as an HTTP request is refused: `account_suspended` " +
-			"(`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or " +
-			"`spend_limit_reached` (`payment_required`) for a model that costs money, while one that " +
-			"costs nothing is still served; the socket then closes with 1008.\n" +
+			"failures as `error` frames and end with `closed`. Every `error` frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A " +
+			"failed model is `model_failed` (`unavailable`). A failed database or network is " +
+			"`unavailable` (`unavailable`). Any other failure of the router is " +
+			"`internal_error` (`internal`). A refusal about money is `account_suspended` " +
+			"(`permission`) for any model. It is `insufficient_credits`, `system_limit_reached` or " +
+			"`spend_limit_reached` (`payment_required`) for a model that costs money. The router " +
+			"still serves a model that costs nothing. After a refusal about money, the socket " +
+			"closes with 1008. A socket that closes on a failure sends the code of the failure as " +
+			"the close reason.\n" +
 			"A server-side caller is told what each unit cost and when its organization's credit " +
 			"runs low; an end user's device is told neither. A settled `transcript`, a " +
 			"`synthesis_complete` and a `complete` carry `cost_micros`, what that turn, utterance " +
@@ -354,9 +438,9 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
+			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -398,7 +482,6 @@ func documentHandWritten(api huma.API) {
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	// The consent flow's browser routes (authorizations.go). Unauthenticated: a browser
@@ -656,7 +739,7 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The challenge, echoed", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
-			"403": {Description: "That is not this line's verify token"},
+			"403": {Description: "The query is not this line's check: another mode or verify token, a challenge that is not digits, or a line that is not WhatsApp's"},
 			"410": {Description: "No line is connected at this address"},
 		},
 	})
@@ -705,17 +788,84 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxCallHookPath,
 		Summary:     "Receive a Telnyx call",
-		Description: "Where Telnyx asks what to do with a call to a number on this router's TeXML " +
-			"application. Unauthenticated because Telnyx is not a customer: each call is checked " +
-			"against the account's Ed25519 signature, and the answer dials that number's own trunk " +
-			"and no other. A deployment with no Telnyx key answers 404, so the path never hands out " +
-			"trunk credentials unsigned.",
+		Description: "Telnyx sends each call to a number on the TeXML application of this router to " +
+			"this path. The response contains the instructions for the call. The operation has no " +
+			"authentication because Telnyx is not a customer.\n\n" +
+			"The router checks the Ed25519 signature of the account on each call. The router tells " +
+			"Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a " +
+			"Telnyx key, the router answers 400. The router never sends trunk credentials to an " +
+			"unsigned request.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "TeXML dialling the number's trunk, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"400": {Description: "Telnyx calls are not configured"},
 			"401": {Description: "The call is not signed by Telnyx"},
-			"404": {Description: "Telnyx calls are not configured"},
 			"413": {Description: "The call is over 64 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
+		OperationID: "receiveTelnyxEvent",
+		Method:      http.MethodPost,
+		Path:        telnyxEventsHookPath,
+		Summary:     "Receive a Telnyx account event",
+		Description: "The notification channel of the Telnyx account sends account events to this " +
+			"path, for example a port-out or a number order. The operation has no authentication " +
+			"because Telnyx is not a customer. The router checks the Ed25519 signature of the account " +
+			"on each event.\n\n" +
+			"The router logs the event. It counts the event in vendor_account_events_total by its type " +
+			"and level. On a deployment without a Telnyx key, the router answers 400. A request " +
+			"without a valid signature cannot increase the count.",
+		Security: []map[string][]string{},
+		Responses: map[string]*huma.Response{
+			"204": {Description: "The event is counted"},
+			"400": {Description: "Telnyx events are not configured, or the signed body is not a Telnyx event"},
+			"401": {Description: "The event is not signed by Telnyx"},
+			"413": {Description: "The event is over 64 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
+		OperationID: "receiveTwilioCall",
+		Method:      http.MethodPost,
+		Path:        twilioCallHookPath,
+		Summary:     "Receive a Twilio call",
+		Description: "Twilio sends each call to a Twilio number of this router to this path. The " +
+			"operation has no authentication because Twilio is not a customer. The router checks " +
+			"X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the " +
+			"account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.\n\n" +
+			"Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The " +
+			"TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment " +
+			"without a Twilio webhook token or a public URL, the router answers 400. The router never " +
+			"sends trunk credentials to an unsigned request.",
+		Security: []map[string][]string{},
+		Responses: map[string]*huma.Response{
+			"200": {Description: "TwiML dialling the number's trunk, rejecting the call, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"400": {Description: "Twilio calls are not configured, or the body is not a form"},
+			"401": {Description: "The call is not signed by Twilio"},
+			"413": {Description: "The call is over 64 KiB"},
+		},
+	})
+	document.AddOperation(&huma.Operation{
+		OperationID: "receiveTwilioEvent",
+		Method:      http.MethodPost,
+		Path:        twilioEventsHookPath,
+		Summary:     "Receive a Twilio account event",
+		Description: "The Twilio account sends its Monitor alerts (the Debugger webhook) to this path " +
+			"as form posts. It also sends the callbacks of its usage triggers to this path. The " +
+			"operation has no authentication because Twilio is not a customer. The router checks " +
+			"X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the " +
+			"account, over ROUTER_PUBLIC_URL and this path.\n\n" +
+			"The router logs the event. It counts the event in vendor_account_events_total by its " +
+			"error code or usage category and level. The router can get an alert with a Sid that it " +
+			"counted in the last hour. It answers 204 to that alert. It does not count the alert " +
+			"again.\n\n" +
+			"On a deployment without a Twilio webhook token or a public URL, the router answers 400. " +
+			"A request without a valid signature cannot increase the count.",
+		Security: []map[string][]string{},
+		Responses: map[string]*huma.Response{
+			"204": {Description: "The event is counted, or is an alert already counted in the last hour"},
+			"400": {Description: "Twilio events are not configured, or the signed form is not a Monitor alert or a usage trigger"},
+			"401": {Description: "The event is not signed by Twilio"},
+			"413": {Description: "The event is over 1 MiB"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -723,23 +873,28 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        chatInboundPath,
 		Summary:     "Receive a message Stream Chat delivers",
-		Description: "Where Stream Chat delivers each message written in an agent channel. The router " +
-			"queues the message and answers 200 once the queue holds it; a worker answers it after " +
-			"that, as the message webhook would, and a message the webhook or an earlier delivery " +
-			"already brought is not queued again. The body is the message.new event with " +
-			"the app_id it was written in. Unauthenticated because Stream is not a customer: each " +
-			"delivery is signed as Standard Webhooks signs with a public key (webhook-id, " +
-			"webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over " +
-			"id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key " +
-			"is enough. A deployment with no delivery key answers 404.",
+		Description: "Stream Chat delivers each message that a person writes in an agent channel to " +
+			"this path. The body is the message.new event with the app_id of the app where the person " +
+			"wrote the message. The router puts the message in a queue. It answers 200 when the " +
+			"message is in the queue. Then a worker answers the message, as for the message webhook. " +
+			"The router does not queue a message again if the webhook or an earlier delivery brought it.\n\n" +
+			"The router does not queue a message.deleted event. It deletes its copies of the message " +
+			"and the copies in hidden branches. Then it answers 200. If it cannot delete them, it " +
+			"answers 503. Then Stream delivers the event again.\n\n" +
+			"The operation has no authentication because Stream is not a customer. Stream signs each " +
+			"delivery with a private key, as the Standard Webhooks specification says. The router " +
+			"checks the signature with the public key. The headers are webhook-id, webhook-timestamp " +
+			"(within 5 minutes) and webhook-signature v1a. The signature is ed25519 over " +
+			"id.timestamp.body. Only Stream has the private key.\n\n" +
+			"The API secret, a token or the key of an app is not sufficient. On a deployment without " +
+			"a delivery key, the router answers 400.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "The message is queued, or was already delivered, or is not one to act on"},
-			"400": {Description: "The signed body is not a message event naming its app, or is a new message without an id"},
+			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
+			"400": {Description: "The router refuses the delivery. Deliveries are not configured, this router does not serve the app, or the body is not correct. A correct body is a message event with its app, and a new message has an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
-			"404": {Description: "Deliveries are not configured, or the app is not served here"},
 			"413": {Description: "The delivery is too large"},
-			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message; Stream retries"},
+			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -756,8 +911,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The status is recorded"},
-			"400": {Description: "The status could not be read"},
-			"404": {Description: "No placed call is waiting for its status at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the status"},
+			"409": {Description: "No placed call waits for its status at this token"},
 			"413": {Description: "The status is over 64 KiB"},
 		},
 	})
@@ -775,8 +930,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The report is taken"},
-			"400": {Description: "The report could not be read"},
-			"404": {Description: "No placed call is waiting at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the report"},
+			"409": {Description: "No placed call waits at this token"},
 			"413": {Description: "The report is over 64 KiB"},
 		},
 	})
@@ -794,15 +949,16 @@ func documentHandWritten(api huma.API) {
 			{Name: "q", In: "query", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: itemLimit(256)}},
 			{Name: "from", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
 			{Name: "to", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "cursor", In: "query", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(250), Default: 250}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "Newest first; resume cursor marks the history/live handoff.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLogPage](), true, "")}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "Newest first; resume cursor marks the history/live handoff.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLogPage](), true, "")}}},
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for, or the session's, could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -812,12 +968,14 @@ func documentHandWritten(api huma.API) {
 		Summary:     "Redacted structured log details scoped to the customer",
 		Parameters: []*huma.Param{
 			{Name: "id", In: "path", Required: true, Schema: &huma.Schema{Type: huma.TypeString}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering.", Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "One log with full safe metadata.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLog](), true, "")}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "One log with full safe metadata.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[AgentLog](), true, "")}}},
+			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
@@ -838,15 +996,16 @@ func documentHandWritten(api huma.API) {
 			{Name: "q", In: "query", Schema: &huma.Schema{Type: huma.TypeString, MaxLength: itemLimit(256)}},
 			{Name: "from", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
 			{Name: "to", In: "query", Schema: &huma.Schema{Type: huma.TypeString, Format: "date-time"}},
+			{Name: "region", In: "query", Description: "The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "cursor", In: "query", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "Last-Event-ID", In: "header", Schema: &huma.Schema{Type: huma.TypeString}},
 		},
 		Responses: map[string]*huma.Response{
-			"200": {Description: "SSE events logs, checkpoint and reset.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"200": {Headers: map[string]*huma.Param{shardHeader: {Description: "The region that answered. Absent on a deployment of one region.", Schema: &huma.Schema{Type: huma.TypeString}}}, Description: "SSE events logs, checkpoint and reset.", Content: map[string]*huma.MediaType{"text/event-stream": {Schema: &huma.Schema{Type: huma.TypeString}}}},
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "Log storage is unavailable.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "Log storage is unavailable, or the region asked for, or the session's, could not be reached (shard_unavailable).", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -866,6 +1025,8 @@ func documentHandWritten(api huma.API) {
 			"sample and a call recording lives in an object bucket rather than in this database; the " +
 			"rows naming those objects are here, and copying the bucket is yours to do.\n" +
 			"A router with shards cannot be the source of a move and answers 400 `not_configured`.\n" +
+			"An app runs one export at a time on a router, and an export ends after an hour, or when one line " +
+			"has taken a minute to write: an export with no cursor line is one to run again.\n" +
 			"Server-side only, and refused entirely when the router runs with " +
 			"ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.",
 		Responses: map[string]*huma.Response{
@@ -873,7 +1034,8 @@ func documentHandWritten(api huma.API) {
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "This deployment has no database to export from, or cannot record changes; or a write that was open when the export started is still open after 30 seconds: try again.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"409": {Description: "An export of this app is already running on this router: one runs at a time.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "This deployment has no database to export from, or cannot record changes; or this router is running as many exports as it takes at once; or the export ran out of time before its first row; or a write that was open when the export started is still open after 30 seconds: try again.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -881,14 +1043,26 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        "/v1/data/import",
 		Summary:     "Write an export, or a batch of changes, into this deployment",
-		Description: "Takes what `exportData` produced, and the same lines with a `change` in place of a " +
-			"`row` for what `listDataChanges` returned. Every row is written under the calling app " +
+		Description: "Takes what `exportData` produced, one JSON object per line of at most 64 MiB, and the " +
+			"same lines with a `change` in place of a `row` for what `listDataChanges` returned. Every row is written under the calling app " +
 			"whatever the file says, so an export from one app cannot be imported into another's " +
 			"rows, and rows belonging to a customer through a parent are only written where that " +
-			"parent is the caller's.\n" +
-			"Importing is idempotent: the same export applied twice leaves what applying it once " +
-			"would.\n" +
+			"parent is the caller's. A row that refers to a session, simulation, contact, task or trunk the caller does " +
+			"not hold here is refused with 400.\n" +
+			"An export's rows are written as the source had them, so an export is refused with 409 " +
+			"`conflict`, before any of its rows is written, for an app that already has a row here in a " +
+			"table of the shared database: it would undo what was done here since. `full=true` writes it " +
+			"over them anyway, and importing the same export twice that way leaves what importing it once " +
+			"would. Changes are applied whatever the app holds. An import that stopped partway is run again " +
+			"with `full=true`, since the app then holds its first rows.\n" +
+			"A number on the app's own SIP trunk that another app holds here is not written, nor counted in " +
+			"`rows`, and the import carries on: add it to a trunk with `addTrunkNumber` once the move is over.\n" +
+			"An app runs one import at a time on a router, and a router runs at most four imports at once. " +
+			"An import ends with a 504 `timeout` when a line has taken a minute to arrive.\n" +
 			"Server-side only, and refused when the router runs with ROUTER_AUTH_MODE=noauth.",
+		Parameters: []*huma.Param{
+			{Name: "full", In: "query", Description: "Write an export's rows over what an app that already has data here holds.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
+		},
 		RequestBody: &huma.RequestBody{
 			Required: true,
 			Content: map[string]*huma.MediaType{
@@ -900,7 +1074,10 @@ func documentHandWritten(api huma.API) {
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"503": {Description: "This deployment has no database to import into.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"409": {Description: "`import_running`: an import of this app is already running on this router, which runs one at a time. Or `conflict`: the file carries an export's rows, the app already has data here and `full` is not true.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"413": {Description: "A line of the file is over 64 MiB.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"503": {Description: "This deployment has no database to import into, or this router is running as many imports as it takes at once: try again.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
+			"504": {Description: "A line of the file took more than a minute to arrive. What came before it may be written.", Content: map[string]*huma.MediaType{"application/json": {Schema: registry.Schema(reflect.TypeFor[ErrorResponse](), true, "")}}},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -998,7 +1175,9 @@ type DataChangePage struct {
 
 // DataImport is the DataImport schema.
 type DataImport struct {
-	Cursor *int64            `json:"cursor,omitempty" doc:"The cursor the export named, to ask the other deployment for changes from."`
-	Rows   int64             `json:"rows" doc:"How many rows were written."`
-	Tables *map[string]int64 `json:"tables,omitempty" doc:"How many of them went into each table."`
+	Cursor      *int64            `json:"cursor,omitempty" doc:"The cursor the export named, to ask the other deployment for changes from."`
+	Rows        int64             `json:"rows" doc:"How many rows were written."`
+	Skipped     []string          `json:"skipped,omitempty" nullable:"false" doc:"The rows left out rather than written, by table and primary key, as connector_definitions:{\"id\":\"custom_crm\",\"revision\":1}. Such a row is a custom connector definition with oauth2_client_credentials, which no connection can use: the scheme needs a token endpoint a custom connector cannot set."`
+	SkippedMore int64             `json:"skipped_more,omitempty" doc:"How many more rows were left out than skipped names, which holds the first 100."`
+	Tables      *map[string]int64 `json:"tables,omitempty" doc:"How many of them went into each table."`
 }

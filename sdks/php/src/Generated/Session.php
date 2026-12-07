@@ -36,8 +36,12 @@ final readonly class Session
         /** @var array<string, mixed>|null */
         public ?array $custom = null,
         public ?string $description = null,
-        // Why the session ended. Absent while it is running, and for a session that ended before this was kept or by...
+        // Whose doing end_reason was. Absent while the session is running.
+        public SessionEndFault|string|null $endFault = null,
+        // Why the session ended. Absent while it is running, and for a session that ended before this was kept.
         public SessionEndReason|string|null $endReason = null,
+        // How far the session had got when it ended. Absent while it is running.
+        public SessionEndStage|string|null $endStage = null,
         // The session this one continued from, empty for one opened fresh.
         public ?string $forkedFrom = null,
         // Nothing about this session was recorded. It is reported so a caller can see that what they asked for is wha...
@@ -73,6 +77,12 @@ final readonly class Session
         public ?SessionVideo $video = null,
         // The voice speaking, in the provider's own terms. It is the provider's default when the session asked for none.
         public ?string $voice = null,
+        // The team the session's usage is counted under: the team the caller's token was signed for, else the one the...
+        public ?string $team = null,
+        // When the session was pinned. Absent for one that is not pinned.
+        public ?\DateTimeImmutable $pinnedAt = null,
+        // The shard the session is kept in, which answers for its logs. Set on a listed session of a deployment with...
+        public ?string $region = null,
     ) {
     }
 
@@ -98,7 +108,9 @@ final readonly class Session
             conversationId: array_key_exists('conversation_id', $data) && $data['conversation_id'] !== null ? Json::string($data, 'conversation_id') : null,
             custom: array_key_exists('custom', $data) && $data['custom'] !== null ? Json::object($data, 'custom') : null,
             description: array_key_exists('description', $data) && $data['description'] !== null ? Json::string($data, 'description') : null,
+            endFault: array_key_exists('end_fault', $data) && $data['end_fault'] !== null ? Json::enum($data, 'end_fault', SessionEndFault::class) : null,
             endReason: array_key_exists('end_reason', $data) && $data['end_reason'] !== null ? Json::enum($data, 'end_reason', SessionEndReason::class) : null,
+            endStage: array_key_exists('end_stage', $data) && $data['end_stage'] !== null ? Json::enum($data, 'end_stage', SessionEndStage::class) : null,
             forkedFrom: array_key_exists('forked_from', $data) && $data['forked_from'] !== null ? Json::string($data, 'forked_from') : null,
             incognito: array_key_exists('incognito', $data) && $data['incognito'] !== null ? Json::bool($data, 'incognito') : null,
             instructions: array_key_exists('instructions', $data) && $data['instructions'] !== null ? Json::string($data, 'instructions') : null,
@@ -119,6 +131,9 @@ final readonly class Session
             usage: array_key_exists('usage', $data) && $data['usage'] !== null ? CallUsage::fromArray(Json::object($data, 'usage')) : null,
             video: array_key_exists('video', $data) && $data['video'] !== null ? SessionVideo::fromArray(Json::object($data, 'video')) : null,
             voice: array_key_exists('voice', $data) && $data['voice'] !== null ? Json::string($data, 'voice') : null,
+            team: array_key_exists('team', $data) && $data['team'] !== null ? Json::string($data, 'team') : null,
+            pinnedAt: array_key_exists('pinned_at', $data) && $data['pinned_at'] !== null ? Json::date($data, 'pinned_at') : null,
+            region: array_key_exists('region', $data) && $data['region'] !== null ? Json::string($data, 'region') : null,
         );
     }
 
@@ -162,8 +177,14 @@ final readonly class Session
         if ($this->description !== null) {
             $out['description'] = $this->description;
         }
+        if ($this->endFault !== null) {
+            $out['end_fault'] = Json::enumValue($this->endFault);
+        }
         if ($this->endReason !== null) {
             $out['end_reason'] = Json::enumValue($this->endReason);
+        }
+        if ($this->endStage !== null) {
+            $out['end_stage'] = Json::enumValue($this->endStage);
         }
         if ($this->forkedFrom !== null) {
             $out['forked_from'] = $this->forkedFrom;
@@ -224,6 +245,15 @@ final readonly class Session
         }
         if ($this->voice !== null) {
             $out['voice'] = $this->voice;
+        }
+        if ($this->team !== null) {
+            $out['team'] = $this->team;
+        }
+        if ($this->pinnedAt !== null) {
+            $out['pinned_at'] = Json::dateValue($this->pinnedAt);
+        }
+        if ($this->region !== null) {
+            $out['region'] = $this->region;
         }
         return $out;
     }

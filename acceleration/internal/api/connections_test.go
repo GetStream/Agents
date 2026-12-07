@@ -35,7 +35,7 @@ func (s *ConnectionsSuite) SetupSuite() {
 		bearer.Name:   bearer.New(),
 	}}
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
 
 // SetupTest gives every test an app of its own, so a list holds only what the test made.
@@ -521,6 +521,7 @@ func (s *ConnectionsSuite) TestACursorThisListDidNotHandOutIsRefused() {
 // which is what cmd/router builds when connectors.enabled is false.
 type ConnectionsWithoutConnectorsSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestConnectionsWithoutConnectorsSuite(t *testing.T) {
@@ -528,8 +529,10 @@ func TestConnectionsWithoutConnectorsSuite(t *testing.T) {
 }
 
 func (s *ConnectionsWithoutConnectorsSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
 
 func (s *ConnectionsWithoutConnectorsSuite) SetupTest() {
@@ -541,6 +544,16 @@ func (s *ConnectionsWithoutConnectorsSuite) TestACreateSaysConnectorsAreNotEnabl
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(errConnectorsOff.Message, failure, "not a scheme or an input the caller never chose")
+}
+
+// Defect: a create refused because connectors are off logged as a bare not_configured.
+func (s *ConnectionsWithoutConnectorsSuite) TestARefusedCreateLogsWhy() {
+	id := s.utils.uuid()
+
+	status, _ := s.serverClient.with(RequestIDHeader, id).call(http.MethodPost, "/v1/agents/connections", appOwned("linear"))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(s.logged.accessLine(s.T(), id), ` error="connectors are not enabled on this deployment" `)
 }
 
 func (s *ConnectionsWithoutConnectorsSuite) TestTheListStillAnswers() {
@@ -582,23 +595,23 @@ inputs:
 schemes: [oauth2_code, test_key, test_absent]
 client:
   registration: [dcr]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	return id
 }
 
 // bindFixed makes an agent config of the suite's app bind the connection as its fixed one,
-// in the shape store.ConnectorConnectionReferenced matches, and returns the config. The
+// in the shape store.ConnectorConnections.DeleteUnbound matches, and returns the config. The
 // column is written directly, so these tests do not depend on what the config endpoints
 // accept.
 func (s *ConnectionsSuite) bindFixed(connectionID string) AgentConfig {
 	config := s.data.createAgentConfig()
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE agent_configs SET connectors = ?::jsonb WHERE id = ?",
 		`[{"name": "tracker", "connector_id": "linear", "connection": {"type": "fixed", "connection_id": "`+connectionID+`"}}]`,
 		config.Id)

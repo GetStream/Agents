@@ -12,23 +12,29 @@ from ..models.agent_mode import AgentMode
 from ..models.agent_role import AgentRole
 from ..models.episode_cards_mode import EpisodeCardsMode
 from ..models.harness import Harness
+from ..models.prompt_cache_ttl import PromptCacheTtl
+from ..models.routing_policy import RoutingPolicy
 from ..models.sandbox import Sandbox
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.agent_calls import AgentCalls
     from ..models.agent_channels import AgentChannels
+    from ..models.agent_chat_channel import AgentChatChannel
     from ..models.agent_config_tags import AgentConfigTags
     from ..models.agent_connector_binding import AgentConnectorBinding
     from ..models.agent_dispatch import AgentDispatch
+    from ..models.agent_identity import AgentIdentity
     from ..models.agent_review import AgentReview
     from ..models.agent_scheduling import AgentScheduling
-    from ..models.agent_tools import AgentTools
+    from ..models.child_agent import ChildAgent
+    from ..models.floor_control import FloorControl
     from ..models.greeting import Greeting
     from ..models.left_out_connector import LeftOutConnector
     from ..models.resume_history import ResumeHistory
     from ..models.sandbox_options import SandboxOptions
     from ..models.session_video import SessionVideo
+    from ..models.tool_group import ToolGroup
 
 
 T = TypeVar("T", bound="AgentConfig")
@@ -61,6 +67,11 @@ class AgentConfig:
             writes none and reads none. record writes each conversation's card and its summary into the person's omni-
             channel, and no session reads them. on writes them as record does, and a session starts with the person's other
             cards. Turning record into on reads what record wrote.
+        floor_control (FloorControl | Unset): The model that controls an agent's floor, and how long a caller may wait
+            once they stop. Left out or null, the stored choice stays; an empty object is no choice again, which the
+            router's default rules: the flow controller, or stream/chorus-asr at the server's default point where the router
+            defaults every agent to it; {model: flow-controller} keeps the flow controller whatever the router's default;
+            anything else replaces the stored choice whole.
         greeting (Greeting | Unset): What the agent says as it joins, before anyone speaks.
         guardrail (str | Unset):
         harness (Harness | Unset): Which harness the agent's sessions run: what hands work to the subagent, loads
@@ -91,20 +102,42 @@ class AgentConfig:
         search (str | Unset):
         skills (list[str] | Unset):
         sts (str | Unset): A speech-to-speech target: one native audio model that hears the caller and speaks back.
-            Naming one makes the agent native, and stt, tts and llm are then not used. Empty means the cascade.
+            Naming one makes the agent native, and stt, tts and llm are then not used. New voice configs default to sts-fast
+            unless created with sts set to an empty string or with cascade settings; absent means the cascade.
         stt (str | Unset):
         subagent (str | Unset):
         sync_hash (str | Unset): Fingerprint of the last directory synced onto this config. Empty if it was never synced
             from a directory.
         tags (AgentConfigTags | Unset):
-        tools (AgentTools | Unset): How an agent is offered its tools, and how long what they were given and gave back
-            is kept.
+        tools (list[ToolGroup] | Unset): The functions an SDK provides that the agent may offer, in named groups. Empty
+            when there are none, and then the agent offers no function.
         tts (str | Unset):
         video (SessionVideo | Unset):
         visible_tools (list[str] | Unset):
         voice (str | Unset): The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or
             one of your voices, with the custom: prefix to mean only yours. A native agent (sts) takes the vendor's own
             voice name instead.
+        llm_fallbacks (list[str] | Unset): Where a response goes, in order, when llm fails it. Absent when there are
+            none.
+        chat_channels (list[AgentChatChannel] | Unset): The Stream Chat channel types of the app's own Stream app this
+            agent answers in besides agent channels. Absent when there are none.
+        agents (list[ChildAgent] | Unset): The app's other text agents this one may hand work to, each as a tool. Absent
+            when there are none.
+        image (str | Unset):
+        ui_instructions (str | Unset): Absent when the agent is taught no UI.
+        routing_policy (RoutingPolicy | Unset): Which regions work may be placed in. closest is the region nearest the
+            person: where a request landed, the called number's country, or the region that last served the user. us_east is
+            the region holding the configs, for everything. us_only, eu_only and canada_only place the work (sessions,
+            calls, runs, reminders, dials and dispatch workers) in that geography, and fail it (503 shard_unavailable)
+            rather than place it anywhere else when none of its regions is up. Some data is still stored in the region
+            holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task
+            instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+        identity (AgentIdentity | Unset): Who an agent config's agent is in Stream Chat, set by the app's backend. An
+            unknown field is refused rather than ignored.
+        prompt_cache_ttl (PromptCacheTtl | Unset): How long the model keeps the agent's tools and instructions cached
+            between requests, on providers that let a request choose. 1h suits an agent with a long shared prefix whose
+            sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, twice the input rate
+            rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
     """
 
     created_at: datetime.datetime
@@ -118,6 +151,7 @@ class AgentConfig:
     connectors: list[AgentConnectorBinding] | Unset = UNSET
     dispatch: AgentDispatch | Unset = UNSET
     episode_cards: EpisodeCardsMode | Unset = UNSET
+    floor_control: FloorControl | Unset = UNSET
     greeting: Greeting | Unset = UNSET
     guardrail: str | Unset = UNSET
     harness: Harness | Unset = UNSET
@@ -139,11 +173,19 @@ class AgentConfig:
     subagent: str | Unset = UNSET
     sync_hash: str | Unset = UNSET
     tags: AgentConfigTags | Unset = UNSET
-    tools: AgentTools | Unset = UNSET
+    tools: list[ToolGroup] | Unset = UNSET
     tts: str | Unset = UNSET
     video: SessionVideo | Unset = UNSET
     visible_tools: list[str] | Unset = UNSET
     voice: str | Unset = UNSET
+    llm_fallbacks: list[str] | Unset = UNSET
+    chat_channels: list[AgentChatChannel] | Unset = UNSET
+    agents: list[ChildAgent] | Unset = UNSET
+    image: str | Unset = UNSET
+    ui_instructions: str | Unset = UNSET
+    routing_policy: RoutingPolicy | Unset = UNSET
+    identity: AgentIdentity | Unset = UNSET
+    prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -181,6 +223,10 @@ class AgentConfig:
         episode_cards: str | Unset = UNSET
         if not isinstance(self.episode_cards, Unset):
             episode_cards = self.episode_cards.value
+
+        floor_control: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.floor_control, Unset):
+            floor_control = self.floor_control.to_dict()
 
         greeting: dict[str, Any] | Unset = UNSET
         if not isinstance(self.greeting, Unset):
@@ -251,9 +297,12 @@ class AgentConfig:
         if not isinstance(self.tags, Unset):
             tags = self.tags.to_dict()
 
-        tools: dict[str, Any] | Unset = UNSET
+        tools: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.tools, Unset):
-            tools = self.tools.to_dict()
+            tools = []
+            for tools_item_data in self.tools:
+                tools_item = tools_item_data.to_dict()
+                tools.append(tools_item)
 
         tts = self.tts
 
@@ -266,6 +315,40 @@ class AgentConfig:
             visible_tools = self.visible_tools
 
         voice = self.voice
+
+        llm_fallbacks: list[str] | Unset = UNSET
+        if not isinstance(self.llm_fallbacks, Unset):
+            llm_fallbacks = self.llm_fallbacks
+
+        chat_channels: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.chat_channels, Unset):
+            chat_channels = []
+            for chat_channels_item_data in self.chat_channels:
+                chat_channels_item = chat_channels_item_data.to_dict()
+                chat_channels.append(chat_channels_item)
+
+        agents: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.agents, Unset):
+            agents = []
+            for agents_item_data in self.agents:
+                agents_item = agents_item_data.to_dict()
+                agents.append(agents_item)
+
+        image = self.image
+
+        ui_instructions = self.ui_instructions
+
+        routing_policy: str | Unset = UNSET
+        if not isinstance(self.routing_policy, Unset):
+            routing_policy = self.routing_policy.value
+
+        identity: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.identity, Unset):
+            identity = self.identity.to_dict()
+
+        prompt_cache_ttl: str | Unset = UNSET
+        if not isinstance(self.prompt_cache_ttl, Unset):
+            prompt_cache_ttl = self.prompt_cache_ttl.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -289,6 +372,8 @@ class AgentConfig:
             field_dict["dispatch"] = dispatch
         if episode_cards is not UNSET:
             field_dict["episode_cards"] = episode_cards
+        if floor_control is not UNSET:
+            field_dict["floor_control"] = floor_control
         if greeting is not UNSET:
             field_dict["greeting"] = greeting
         if guardrail is not UNSET:
@@ -341,6 +426,22 @@ class AgentConfig:
             field_dict["visible_tools"] = visible_tools
         if voice is not UNSET:
             field_dict["voice"] = voice
+        if llm_fallbacks is not UNSET:
+            field_dict["llm_fallbacks"] = llm_fallbacks
+        if chat_channels is not UNSET:
+            field_dict["chat_channels"] = chat_channels
+        if agents is not UNSET:
+            field_dict["agents"] = agents
+        if image is not UNSET:
+            field_dict["image"] = image
+        if ui_instructions is not UNSET:
+            field_dict["ui_instructions"] = ui_instructions
+        if routing_policy is not UNSET:
+            field_dict["routing_policy"] = routing_policy
+        if identity is not UNSET:
+            field_dict["identity"] = identity
+        if prompt_cache_ttl is not UNSET:
+            field_dict["prompt_cache_ttl"] = prompt_cache_ttl
 
         return field_dict
 
@@ -348,24 +449,28 @@ class AgentConfig:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.agent_calls import AgentCalls
         from ..models.agent_channels import AgentChannels
+        from ..models.agent_chat_channel import AgentChatChannel
         from ..models.agent_config_tags import AgentConfigTags
         from ..models.agent_connector_binding import AgentConnectorBinding
         from ..models.agent_dispatch import AgentDispatch
+        from ..models.agent_identity import AgentIdentity
         from ..models.agent_review import AgentReview
         from ..models.agent_scheduling import AgentScheduling
-        from ..models.agent_tools import AgentTools
+        from ..models.child_agent import ChildAgent
+        from ..models.floor_control import FloorControl
         from ..models.greeting import Greeting
         from ..models.left_out_connector import LeftOutConnector
         from ..models.resume_history import ResumeHistory
         from ..models.sandbox_options import SandboxOptions
         from ..models.session_video import SessionVideo
+        from ..models.tool_group import ToolGroup
 
         d = dict(src_dict)
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
 
         id = d.pop("id")
 
-        mode = AgentMode(d.pop("mode"))
+        mode = AgentMode._decode(d.pop("mode"))
 
         name = d.pop("name")
 
@@ -408,7 +513,14 @@ class AgentConfig:
         if isinstance(_episode_cards, Unset):
             episode_cards = UNSET
         else:
-            episode_cards = EpisodeCardsMode(_episode_cards)
+            episode_cards = EpisodeCardsMode._decode(_episode_cards)
+
+        _floor_control = d.pop("floor_control", UNSET)
+        floor_control: FloorControl | Unset
+        if isinstance(_floor_control, Unset):
+            floor_control = UNSET
+        else:
+            floor_control = FloorControl.from_dict(_floor_control)
 
         _greeting = d.pop("greeting", UNSET)
         greeting: Greeting | Unset
@@ -424,7 +536,7 @@ class AgentConfig:
         if isinstance(_harness, Unset):
             harness = UNSET
         else:
-            harness = Harness(_harness)
+            harness = Harness._decode(_harness)
 
         instructions = d.pop("instructions", UNSET)
 
@@ -464,14 +576,14 @@ class AgentConfig:
         if isinstance(_role, Unset):
             role = UNSET
         else:
-            role = AgentRole(_role)
+            role = AgentRole._decode(_role)
 
         _sandbox = d.pop("sandbox", UNSET)
         sandbox: Sandbox | Unset
         if isinstance(_sandbox, Unset):
             sandbox = UNSET
         else:
-            sandbox = Sandbox(_sandbox)
+            sandbox = Sandbox._decode(_sandbox)
 
         _sandbox_options = d.pop("sandbox_options", UNSET)
         sandbox_options: SandboxOptions | Unset
@@ -507,11 +619,13 @@ class AgentConfig:
             tags = AgentConfigTags.from_dict(_tags)
 
         _tools = d.pop("tools", UNSET)
-        tools: AgentTools | Unset
-        if isinstance(_tools, Unset):
-            tools = UNSET
-        else:
-            tools = AgentTools.from_dict(_tools)
+        tools: list[ToolGroup] | Unset = UNSET
+        if _tools is not UNSET:
+            tools = []
+            for tools_item_data in _tools:
+                tools_item = ToolGroup.from_dict(tools_item_data)
+
+                tools.append(tools_item)
 
         tts = d.pop("tts", UNSET)
 
@@ -526,6 +640,51 @@ class AgentConfig:
 
         voice = d.pop("voice", UNSET)
 
+        llm_fallbacks = cast(list[str], d.pop("llm_fallbacks", UNSET))
+
+        _chat_channels = d.pop("chat_channels", UNSET)
+        chat_channels: list[AgentChatChannel] | Unset = UNSET
+        if _chat_channels is not UNSET:
+            chat_channels = []
+            for chat_channels_item_data in _chat_channels:
+                chat_channels_item = AgentChatChannel.from_dict(chat_channels_item_data)
+
+                chat_channels.append(chat_channels_item)
+
+        _agents = d.pop("agents", UNSET)
+        agents: list[ChildAgent] | Unset = UNSET
+        if _agents is not UNSET:
+            agents = []
+            for agents_item_data in _agents:
+                agents_item = ChildAgent.from_dict(agents_item_data)
+
+                agents.append(agents_item)
+
+        image = d.pop("image", UNSET)
+
+        ui_instructions = d.pop("ui_instructions", UNSET)
+
+        _routing_policy = d.pop("routing_policy", UNSET)
+        routing_policy: RoutingPolicy | Unset
+        if isinstance(_routing_policy, Unset):
+            routing_policy = UNSET
+        else:
+            routing_policy = RoutingPolicy._decode(_routing_policy)
+
+        _identity = d.pop("identity", UNSET)
+        identity: AgentIdentity | Unset
+        if isinstance(_identity, Unset):
+            identity = UNSET
+        else:
+            identity = AgentIdentity.from_dict(_identity)
+
+        _prompt_cache_ttl = d.pop("prompt_cache_ttl", UNSET)
+        prompt_cache_ttl: PromptCacheTtl | Unset
+        if isinstance(_prompt_cache_ttl, Unset):
+            prompt_cache_ttl = UNSET
+        else:
+            prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
+
         agent_config = cls(
             created_at=created_at,
             id=id,
@@ -538,6 +697,7 @@ class AgentConfig:
             connectors=connectors,
             dispatch=dispatch,
             episode_cards=episode_cards,
+            floor_control=floor_control,
             greeting=greeting,
             guardrail=guardrail,
             harness=harness,
@@ -564,6 +724,14 @@ class AgentConfig:
             video=video,
             visible_tools=visible_tools,
             voice=voice,
+            llm_fallbacks=llm_fallbacks,
+            chat_channels=chat_channels,
+            agents=agents,
+            image=image,
+            ui_instructions=ui_instructions,
+            routing_policy=routing_policy,
+            identity=identity,
+            prompt_cache_ttl=prompt_cache_ttl,
         )
 
         agent_config.additional_properties = d

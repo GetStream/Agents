@@ -1,0 +1,885 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter_assistant/agent_chat.dart';
+import 'package:flutter_assistant/device_tools.dart';
+import 'package:flutter_assistant/trip_components.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_chat/stream_chat.dart' as stream;
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_agents/stream_agents.dart';
+
+import 'support/fake_router.dart';
+import 'support/fake_sessions.dart';
+
+void main() {
+  group('AgentChat.reasoningEffortOf', () {
+    test('is high for Think harder', () {
+      final option = ChatOption(id: AgentChat.thinkHarder, text: 'Think harder');
+
+      expect(AgentChat.reasoningEffortOf(option), 'high');
+    });
+
+    test('is none for another option or for none', () {
+      final option = ChatOption(id: 'other', text: 'Other');
+
+      expect(AgentChat.reasoningEffortOf(option), isNull);
+      expect(AgentChat.reasoningEffortOf(null), isNull);
+    });
+  });
+
+  group('AgentChat', () {
+    late FakeSessions sessions;
+
+    setUp(() async => sessions = await FakeSessions.onRouter());
+    tearDown(() => sessions.dispose());
+
+    /// Closes [chat] once the test is over, before the router goes.
+    AgentChat closing(AgentChat chat) {
+      addTearDown(() async {
+        await chat.close();
+        chat.dispose();
+      });
+      return chat;
+    }
+
+    AIConversation<AgentMessage> conversationOf(
+      AgentChat chat, {
+      ChatComposerController? composer,
+    }) {
+      final conversation = AIConversation(transport: chat, composer: composer);
+      addTearDown(conversation.dispose);
+      return conversation;
+    }
+
+    test(
+      'tells the conversation its messages, older ones, what the agent does and its failure',
+      () async {
+        sessions.history = [
+          for (var i = 0; i < 15; i++) ...[
+            _question('q$i'),
+            _agentReply(id: 'r$i', text: 'Reply $i'),
+          ],
+        ];
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final conversation = conversationOf(chat);
+
+        await chat.open();
+        expect(
+          conversation.messages.map((message) => message.id),
+          containsAllInOrder(['q0', 'r14']),
+        );
+        expect(conversation.messages, hasLength(30));
+        expect(conversation.hasOlderMessages, isTrue);
+
+        sessions.receive(_question('q15'));
+        await until(() => conversation.messages.length == 31);
+        expect(conversation.messages.last.id, 'q15');
+
+        final socket = await sessions.socket();
+        socket.add('{"type":"responding","turn_id":"t1"}');
+        await until(() => conversation.activity != null);
+        expect(conversation.activity, const AIAgentActivity(state: AIAgentActivityState.thinking));
+        expect(conversation.status, AIConversationStatus.submitted);
+
+        socket.add('{"type":"delegated","skill":"web_search"}');
+        await until(() => conversation.activity?.text != null);
+        expect(conversation.activity?.text, 'Working on web search');
+
+        socket.add('{"type":"error","context":"llm","error":"402: see https://provider/billing"}');
+        await until(() => conversation.error != null);
+        expect(conversation.error, isA<AIAgentError>());
+        expect(conversation.status, AIConversationStatus.error);
+      },
+    );
+
+    test(
+      'a reply that failed stays failed, and can be asked again, as the router goes on',
+      () async {
+        sessions.history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')];
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final conversation = conversationOf(chat);
+        await chat.open();
+        final socket = await sessions.socket();
+
+        // The router records the question; a reply that fails before writing anything leaves
+        // no message of its own in the channel.
+        conversation.send('And now?');
+        await until(() => sessions.asked == 1);
+        sessions.receive(_question('q1'));
+        socket.add('{"type":"responding","turn_id":"t1"}');
+        await until(() => conversation.activity != null);
+
+        socket.add('{"type":"error","context":"llm","error":"402 from provider"}');
+        await until(() => conversation.error != null);
+        // The session still says it responds.
+        socket.add('{"type":"error","context":"tts","error":"no voice"}');
+        await until(
+          () =>
+              chat.session!.conversation.value.failure ==
+              ReportedException(context: 'tts', message: 'no voice'),
+        );
+        await pumpEventQueue();
+
+        expect(conversation.error, isA<AIAgentError>());
+        expect(conversation.status, AIConversationStatus.error);
+        expect(conversation.messages.map((message) => message.id), ['q0', 'r0', 'q1']);
+
+        conversation.retry();
+        await until(() => sessions.asked == 2);
+        expect(conversation.error, isNull);
+        expect(conversation.status, AIConversationStatus.submitted);
+
+        // The next reply shows what the agent is doing again, and fails as the first did.
+        socket.add('{"type":"responding","turn_id":"t2"}');
+        await until(() => conversation.activity?.state == AIAgentActivityState.thinking);
+        socket.add('{"type":"error","context":"llm","error":"402 from provider"}');
+        await until(() => conversation.error != null);
+        expect(conversation.status, AIConversationStatus.error);
+      },
+    );
+
+    test('a conversation from the list takes questions once what was said in it is in', () async {
+      sessions
+        ..history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')]
+        ..hold = Completer();
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      final conversation = conversationOf(chat);
+      final opening = chat.open();
+
+      expect(chat.takesQuestions, isFalse);
+
+      sessions.hold!.complete();
+      await opening;
+      expect(chat.takesQuestions, isTrue);
+      expect(conversation.messages, hasLength(2));
+
+      // Asked now, the question waits for its own reply rather than taking the earlier one.
+      conversation.send('And now?');
+      await until(() => sessions.asked == 1);
+      expect(conversation.pendingMessage?.text, 'And now?');
+      expect(conversation.status, AIConversationStatus.submitted);
+    });
+
+    test('a conversation from the list shows what was said in it while its socket opens', () async {
+      final socketOpens = Completer<void>();
+      sessions
+        ..history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')]
+        ..holdSockets(socketOpens.future);
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      final conversation = conversationOf(chat);
+      expect(chat.isReading.value, isTrue);
+
+      final opening = chat.open();
+      await until(() => conversation.messages.length == 2);
+
+      expect(chat.isReading.value, isFalse);
+      expect(chat.takesQuestions, isFalse);
+      // What arrives meanwhile, such as from another device, shows too.
+      sessions.receive(_question('q1'));
+      await until(() => conversation.messages.length == 3);
+      socketOpens.complete();
+      await opening;
+      expect(chat.session!.isConnected.value, isTrue);
+      expect(chat.takesQuestions, isTrue);
+    });
+
+    test(
+      'a conversation from the list whose socket is refused keeps what was said in it shown',
+      () async {
+        sessions
+          ..history = [_question('q0'), _agentReply(id: 'r0', text: 'Earlier')]
+          ..refuseSockets = true;
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final conversation = conversationOf(chat);
+
+        await expectLater(chat.open(), throwsA(isA<AgentsException>()));
+
+        expect(conversation.messages.map((message) => message.id), ['q0', 'r0']);
+        expect(chat.isReading.value, isFalse);
+        expect(chat.takesQuestions, isFalse);
+
+        sessions.refuseSockets = false;
+        final session = await chat.open();
+        expect(session.isConnected.value, isTrue);
+        expect(chat.takesQuestions, isTrue);
+        // Left running for whoever else follows it, as one that could not be attached is: after
+        // the round trips of opening again, a stop would have arrived.
+        expect(sessions.routes, isNot(contains('POST /v1/agents/sessions/s1/stop')));
+      },
+    );
+
+    test('a socket refused while what was said is read fails the open, and nothing else', () async {
+      final channelRead = Completer<void>();
+      sessions
+        ..refuseSockets = true
+        ..channelHeld = channelRead.future;
+      final chat = closing(AgentChat('s1', sessions: sessions));
+
+      final opening = chat.open();
+      await until(() => sessions.refused == 1);
+      await pumpEventQueue();
+      channelRead.complete();
+
+      await expectLater(opening, throwsA(isA<AgentsException>()));
+    });
+
+    test('a new conversation is not read: it greets at once', () {
+      final chat = closing(AgentChat(null, sessions: sessions));
+
+      expect(chat.isReading.value, isFalse);
+    });
+
+    test('a new conversation takes questions at once', () {
+      final chat = closing(AgentChat(null, sessions: sessions));
+
+      expect(chat.takesQuestions, isTrue);
+    });
+
+    test(
+      'a question with a photo that does not read goes back to the composer without it',
+      () async {
+        final thinkHarder = ChatOption(id: AgentChat.thinkHarder, text: 'Think harder');
+        final composer = ChatComposerController(chatOptions: [thinkHarder]);
+        addTearDown(composer.dispose);
+        final chat = closing(AgentChat(null, sessions: sessions, composer: composer));
+        final conversation = conversationOf(chat, composer: composer);
+
+        conversation.send(
+          'What is this?',
+          attachments: [XFile('/no/such/photo.jpg')],
+          chatOption: thinkHarder,
+        );
+        await until(() => chat.failure.value != null);
+
+        expect(chat.failure.value, 'Could not read photo.jpg as a photo. Send again without it.');
+        expect(composer.text, 'What is this?');
+        expect(composer.attachments, isEmpty);
+        expect(composer.selectedChatOption, thinkHarder);
+        // The conversation forgets the question: nothing waits, and nothing is offered again.
+        expect(conversation.pendingMessage, isNull);
+        expect(conversation.status, AIConversationStatus.ready);
+        expect(conversation.error, isNull);
+        expect(sessions.asked, 0);
+        expect(chat.usedSessionId.value, isNull);
+      },
+    );
+
+    test('a question not asked stays out of a composer written in since', () async {
+      final composer = ChatComposerController();
+      addTearDown(composer.dispose);
+      final chat = closing(AgentChat(null, sessions: sessions, composer: composer));
+      final conversation = conversationOf(chat, composer: composer);
+
+      conversation.send('What is this?', attachments: [XFile('/no/such/photo.jpg')]);
+      composer.textEditingController.text = 'Something new';
+      await until(() => chat.failure.value != null);
+
+      expect(composer.text, 'Something new');
+    });
+
+    test('the next question clears why the last one could not be asked', () async {
+      final chat = closing(AgentChat(null, sessions: sessions));
+      final conversation = conversationOf(chat);
+      conversation.send('What is this?', attachments: [XFile('/no/such/photo.jpg')]);
+      await until(() => chat.failure.value != null);
+
+      conversation.send('Never mind');
+
+      await until(() => sessions.asked == 1);
+      expect(chat.failure.value, isNull);
+    });
+
+    test('a question stopped while its session opens is not asked, and goes back', () async {
+      sessions.hold = Completer();
+      final composer = ChatComposerController();
+      addTearDown(composer.dispose);
+      final chat = closing(AgentChat(null, sessions: sessions, composer: composer));
+      final conversation = conversationOf(chat, composer: composer);
+      conversation.send('Plan a weekend');
+
+      conversation.stop();
+      sessions.hold!.complete();
+      await until(() => conversation.pendingMessage == null);
+
+      expect(composer.text, 'Plan a weekend');
+      expect(conversation.status, AIConversationStatus.ready);
+      expect(conversation.error, isNull);
+      expect(sessions.asked, 0);
+      expect(chat.usedSessionId.value, isNull);
+    });
+
+    test('a question stopped while the router takes it has its reply stopped', () async {
+      final taken = Completer<void>();
+      sessions.holdQuestion('s1', taken.future);
+      final chat = closing(AgentChat(null, sessions: sessions));
+      final conversation = conversationOf(chat);
+      await chat.open();
+      await until(() => chat.session!.isConnected.value);
+      conversation.send('Plan a weekend');
+      await until(() => sessions.asked == 1);
+
+      conversation.stop();
+      await until(() => sessions.interrupts == 1);
+      taken.complete();
+
+      // Stopping before the router had the question stopped nothing: it is told again.
+      await until(() => sessions.interrupts == 2);
+    });
+
+    test('a reply the agent could not write is not the session failing', () async {
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      await chat.open();
+
+      (await sessions.socket()).add('{"type":"error","context":"llm","error":"402 from provider"}');
+      await until(() => chat.session!.conversation.value.failure != null);
+
+      expect(chat.sessionFailure.value, isNull);
+    });
+
+    test('sessionFailure says why the socket stopped for good', () async {
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      await chat.open();
+
+      // A frame larger than any the router sends, which is not read and not opened again for.
+      (await sessions.socket()).add('x' * (17 * 1024 * 1024));
+      await until(() => chat.session!.failure.value != null);
+
+      expect(chat.sessionFailure.value, contains('16 MiB'));
+    });
+
+    test('stop does nothing once the socket has stopped for good', () async {
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      await chat.open();
+      (await sessions.socket()).add('x' * (17 * 1024 * 1024));
+      await until(() => chat.session!.failure.value != null);
+
+      await expectLater(chat.stop(), completes);
+    });
+
+    test('nothing opens, is used or is asked once closed', () async {
+      final chat = AgentChat(null, sessions: sessions);
+      await chat.close();
+      final request = AIConversationRequest<AgentMessage>(
+        kind: AIConversationRequestKind.message,
+        text: 'Hi',
+      );
+
+      await expectLater(chat.open(), throwsA(isA<AIConversationCancelledException>()));
+      await expectLater(chat.use(), throwsA(isA<AIConversationCancelledException>()));
+      await expectLater(chat.send(request), throwsA(isA<AIConversationCancelledException>()));
+
+      expect(sessions.started, 0);
+      expect(chat.usedSessionId.value, isNull);
+      chat.dispose();
+    });
+
+    test('a new conversation closed while it opens to be used is deleted, not used', () async {
+      final chat = AgentChat(null, sessions: sessions);
+      final used = expectLater(chat.use(), throwsA(isA<AIConversationCancelledException>()));
+
+      await chat.close();
+
+      await used;
+      expect(chat.usedSessionId.value, isNull);
+      expect(sessions.deleted, ['s1']);
+      chat.dispose();
+    });
+
+    test('a new session whose channel does not open is deleted', () async {
+      sessions.channelFailure = StateError('no channel');
+      final chat = closing(AgentChat(null, sessions: sessions));
+
+      await expectLater(chat.open(), throwsStateError);
+
+      await until(() => sessions.deleted.isNotEmpty);
+      expect(sessions.deleted, ['s1']);
+      expect(chat.session, isNull);
+    });
+
+    test('an open whose channel is not read lets go of the channel its transport opened', () async {
+      sessions.channelReadFailure = StateError('no channel');
+      final chat = closing(AgentChat('s1', sessions: sessions));
+
+      await expectLater(chat.open(), throwsStateError);
+
+      expect(sessions.opened!.state, isNull);
+    });
+
+    test('opens again after an open that failed', () async {
+      sessions.startFailure = StateError('offline');
+      final chat = closing(AgentChat('s1', sessions: sessions));
+      await expectLater(chat.open(), throwsStateError);
+      sessions.startFailure = null;
+
+      final session = await chat.open();
+
+      expect(session.id, 's1');
+      expect(sessions.started, 2);
+      expect(chat.takesQuestions, isTrue);
+    });
+
+    test('close deletes a new conversation that was opened and never used', () async {
+      final chat = AgentChat(null, sessions: sessions);
+      await chat.open();
+
+      await chat.close();
+
+      expect(sessions.deleted, ['s1']);
+      chat.dispose();
+    });
+
+    test('close keeps a new conversation that was used', () async {
+      final chat = AgentChat(null, sessions: sessions);
+      await chat.use();
+
+      await chat.close();
+
+      expect(sessions.deleted, isEmpty);
+      expect(chat.usedSessionId.value, 's1');
+      chat.dispose();
+    });
+
+    test('close lets go of the channel, before the session has closed', () async {
+      final chat = AgentChat('s1', sessions: sessions);
+      await chat.open();
+      final channel = sessions.opened!;
+
+      final closed = chat.close();
+
+      expect(channel.state, isNull);
+      await closed;
+      chat.dispose();
+    });
+
+    test('close keeps a conversation from the list, used or not', () async {
+      final chat = AgentChat('s1', sessions: sessions);
+      await chat.open();
+
+      await chat.close();
+
+      expect(sessions.deleted, isEmpty);
+      chat.dispose();
+    });
+
+    test('close waits for a session on its way, and deletes it if new and unused', () async {
+      final chat = AgentChat(null, sessions: sessions);
+      final opening = chat.open();
+
+      await chat.close();
+
+      await opening;
+      expect(sessions.deleted, ['s1']);
+      chat.dispose();
+    });
+
+    group('answering a tool call', () {
+      const scheduling = AIToolCallPart(
+        id: 'call-schedule',
+        name: 'schedule_task',
+        status: AIToolCallStatus.awaitingApproval,
+      );
+
+      /// A reply showing `schedule_task` as the router stores it while it holds the call for
+      /// the person: its step in [status], on a reply written for request `cmd-1`, turn `t1`.
+      stream.Message scheduled({String status = 'awaiting_approval'}) => _agentReply(
+        id: 'r0',
+        extraData: {
+          'support_runtime': {'command_id': 'cmd-1', 'turn_id': 't1'},
+        },
+        attachments: [
+          stream.Attachment.fromJson({
+            'type': 'ai_tool_call',
+            'id': 'call-schedule',
+            'name': 'schedule_task',
+            'status': status,
+            'executor': 'server',
+            'arguments': {'title': 'Call mum', 'run_at': '2026-11-26T18:00:00Z'},
+            'approval': {'title': 'Schedule "Call mum"?'},
+          }),
+        ],
+      );
+
+      Future<Map<String, Object?>> answered() async {
+        bool approval(String frame) => frame.contains('"tool_approval"');
+        await until(() => sessions.said.any(approval));
+        return jsonDecode(sessions.said.singleWhere(approval)) as Map<String, Object?>;
+      }
+
+      test('one the router holds is answered on the request and turn its reply shows', () async {
+        sessions.history = [_question('q0'), scheduled()];
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+
+        await chat.decide(scheduling, allowed: true);
+
+        expect(await answered(), {
+          'type': 'tool_approval',
+          'tool_call_id': 'call-schedule',
+          'allowed': true,
+          'request_id': 'cmd-1',
+          'turn_id': 't1',
+        });
+      });
+
+      test(
+        'one no reply shows waiting any more is refused, so the card can be answered again',
+        () async {
+          sessions.history = [_question('q0'), scheduled(status: 'completed')];
+          final chat = closing(AgentChat('s1', sessions: sessions));
+          await chat.open();
+
+          await expectLater(
+            chat.decide(scheduling, allowed: true),
+            throwsA(isA<ConfigurationException>()),
+          );
+          expect(sessions.said.where((frame) => frame.contains('"tool_approval"')), isEmpty);
+        },
+      );
+    });
+
+    group('a seat selector', () {
+      const tables = <DiningTableItem>[
+        (id: 'T1', zone: 'Cliff Terrace', seats: 2, available: false),
+        (id: 'T4', zone: 'Harbor Window', seats: 4, available: true),
+      ];
+      const terrace = <DiningTableItem>[(id: 'T1', zone: 'Terrace', seats: 2, available: true)];
+      const garden = <DiningTableItem>[(id: 'T1', zone: 'Garden', seats: 2, available: true)];
+
+      const tools = 'POST /v1/agents/sessions/s1/tools';
+      const removal = 'DELETE /v1/agents/sessions/s1/tools/reserve_table';
+
+      /// Offers [tables] from reply m1, as its card does once it is written, and waits for the
+      /// tool to be added.
+      Future<void> offer(AgentChat chat) async {
+        chat.offer('m1', tables);
+        await until(() => sessions.routes.contains(tools));
+      }
+
+      /// Has the router call `reserve_table` for [tableId] in [zone], allows it as the person
+      /// would, and returns the result sent back.
+      Future<Map<String, Object?>> call(
+        AgentChat chat,
+        String tableId,
+        String zone, {
+        String id = 'c1',
+      }) async {
+        bool answered(String m) => m.contains('"tool_result"') && m.contains('"$id"');
+        (await sessions.socket()).add(
+          jsonEncode({
+            'type': 'tool_call',
+            'id': id,
+            'name': SeatSelectorComponent.reserveTableTool,
+            'arguments': jsonEncode({
+              'table_id': tableId,
+              'zone': zone,
+              'when': 'tonight at 8pm',
+              'summary': '$tableId in $zone, for 4, tonight at 8pm',
+            }),
+          }),
+        );
+        final session = chat.session!;
+        await until(() => session.approvals.value.any((request) => request.call.id == id));
+        session.decide(id, allowed: true);
+        await until(() => sessions.said.any(answered));
+        return jsonDecode(sessions.said.lastWhere(answered)) as Map<String, Object?>;
+      }
+
+      test('brings its tool to the session once, however often it shows', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+
+        await offer(chat);
+        chat.offer('m1', tables);
+        // A booking's round trip comes after any change of the tool the second offer asked for.
+        await call(chat, 'T4', 'Harbor Window');
+
+        expect(sessions.routes.where((r) => r == tools), hasLength(1));
+      });
+
+      test('a card shown while its conversation opens brings its tool once it is open', () async {
+        final socketOpens = Completer<void>();
+        sessions.holdSockets(socketOpens.future);
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        final opening = chat.open();
+        await until(() => sessions.opened != null);
+
+        chat.offer('m1', tables);
+        socketOpens.complete();
+        await opening;
+
+        await until(() => sessions.routes.contains(tools));
+      });
+
+      test('brings no tool for a card with no free table', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat
+          ..offer('m1', [(id: 'T1', zone: 'Terrace', seats: 2, available: false)])
+          ..offer('m2', garden);
+        await until(() => sessions.routes.contains(tools));
+
+        // The tool was added for m2's free table only.
+        expect(sessions.routes.where((r) => r == tools), hasLength(1));
+        await call(chat, 'T1', 'Garden');
+        // Nothing is left to book: m1 has no free table.
+        await until(() => sessions.routes.contains(removal));
+      });
+
+      test(
+        'a question stopped while a card\'s tool is being added is not asked, and goes back',
+        () async {
+          final added = Completer<void>();
+          sessions.holdRoute(tools, added.future);
+          final composer = ChatComposerController();
+          addTearDown(composer.dispose);
+          final chat = closing(AgentChat('s1', sessions: sessions, composer: composer));
+          await chat.open();
+          final conversation = conversationOf(chat, composer: composer);
+          chat.offer('m1', tables);
+          await until(() => sessions.routes.contains(tools));
+
+          conversation.send('Book T4');
+          await pumpEventQueue();
+          conversation.stop();
+          added.complete();
+          await until(() => conversation.pendingMessage == null);
+
+          expect(sessions.asked, 0);
+          expect(composer.text, 'Book T4');
+        },
+      );
+
+      test('a card\'s action waiting for its tool is not sent once the chat has closed', () async {
+        final added = Completer<void>();
+        sessions.holdRoute(tools, added.future);
+        final chat = AgentChat('s1', sessions: sessions);
+        await chat.open();
+        chat.offer('m1', tables);
+        await until(() => sessions.routes.contains(tools));
+
+        final sent = chat.ui.send(
+          AIUIAction(
+            messageId: 'm1',
+            format: AIUIFormat.openUI,
+            name: 'select_table',
+            label: 'Reserve table T4',
+            payload: const {'id': 'T4'},
+          ),
+        );
+        await pumpEventQueue();
+        final closed = chat.close();
+        added.complete();
+        await sent;
+        await closed;
+        chat.dispose();
+
+        expect(sessions.asked, 0);
+      });
+
+      test('a card shown while the tool is being taken back gets it again', () async {
+        final taken = Completer<void>();
+        sessions.holdRoute(removal, taken.future);
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        await offer(chat);
+        await call(chat, 'T4', 'Harbor Window');
+        await until(() => sessions.routes.contains(removal));
+
+        chat.offer('m2', [(id: 'K3', zone: 'Garden', seats: 4, available: true)]);
+        taken.complete();
+        await until(() => sessions.routes.where((r) => r == tools).length == 2);
+
+        expect(
+          (await call(chat, 'K3', 'Garden', id: 'c2'))['output'],
+          contains('Reserved table K3'),
+        );
+      });
+
+      test(
+        'a card\'s action waiting while the tool is taken back ends once the chat closes',
+        () async {
+          final taken = Completer<void>();
+          sessions.holdRoute(removal, taken.future);
+          final chat = AgentChat('s1', sessions: sessions);
+          await chat.open();
+          await offer(chat);
+          await call(chat, 'T4', 'Harbor Window');
+          await until(() => sessions.routes.contains(removal));
+          chat.offer('m2', [(id: 'K3', zone: 'Garden', seats: 4, available: true)]);
+          final sent = chat.ui.send(
+            AIUIAction(
+              messageId: 'm2',
+              format: AIUIFormat.openUI,
+              name: 'select_table',
+              label: 'Reserve table K3',
+              payload: const {'id': 'K3'},
+            ),
+          );
+          await pumpEventQueue();
+
+          final closed = chat.close();
+          taken.complete();
+
+          await sent.timeout(const Duration(seconds: 5));
+          await closed;
+          chat.dispose();
+          // Closed, the action is not asked and the tool is not added again.
+          expect(sessions.asked, 0);
+          expect(sessions.routes.where((r) => r == tools), hasLength(1));
+        },
+      );
+
+      test('books the venue whose zone is named when two cards offer the same id', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat
+          ..offer('m2', garden)
+          // Cards are offered as they are built, which need not be the order they were written.
+          ..offer('m1', terrace);
+        await until(() => sessions.routes.contains(tools));
+
+        await call(chat, 'T1', 'Garden');
+
+        expect(chat.reservations.value['m2']?.table.zone, 'Garden');
+        expect(chat.reservations.value['m1'], isNull);
+      });
+
+      test('books the newest reply\'s card when two offer the same table', () async {
+        sessions.history = [
+          _question('q1'),
+          _agentReply(id: 'm1', text: 'Terrace tonight'),
+          _question('q2'),
+          _agentReply(id: 'm2', text: 'Terrace again'),
+        ];
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat
+          // An opened conversation builds its newest replies first.
+          ..offer('m2', terrace)
+          ..offer('m1', terrace);
+        await until(() => sessions.routes.contains(tools));
+
+        await call(chat, 'T1', 'Terrace');
+
+        expect(chat.reservations.value.keys, ['m2']);
+      });
+
+      test('books a table whose zone the card wrote with spaces around it', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat.offer('m1', [(id: 'T1', zone: ' Terrace ', seats: 2, available: true)]);
+        await until(() => sessions.routes.contains(tools));
+
+        final result = await call(chat, 'T1', ' Terrace ');
+
+        expect(result['output'], contains('Reserved table T1'));
+      });
+
+      test('books another venue\'s table of the same id once one is booked', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat
+          ..offer('m1', terrace)
+          ..offer('m2', garden);
+        await until(() => sessions.routes.contains(tools));
+        await call(chat, 'T1', 'Terrace');
+
+        final second = await call(chat, 'T1', 'Garden', id: 'c2');
+
+        expect(second['output'], contains('Reserved table T1'));
+        expect(chat.reservations.value['m1']?.table.zone, 'Terrace');
+        expect(chat.reservations.value['m2']?.table.zone, 'Garden');
+      });
+
+      test('refuses a second booking of a booked card', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        chat
+          ..offer('m1', terrace)
+          ..offer('m2', garden);
+        await until(() => sessions.routes.contains(tools));
+        await call(chat, 'T1', 'Terrace');
+
+        final second = await call(chat, 'T1', 'Terrace', id: 'c2');
+
+        expect(second['error'], contains('T1 in Terrace is not a free table'));
+        expect(second['error'], contains('T1 (Garden)'));
+        expect(chat.reservations.value['m2'], isNull);
+      });
+
+      test('reserves a free table, keeps the booking and takes its tool back', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        await offer(chat);
+
+        final result = await call(chat, 'T4', 'Harbor Window');
+
+        expect(result['output'], contains('Reserved table T4'));
+        expect(result['error'], isEmpty);
+        expect(chat.reservations.value['m1']?.table.id, 'T4');
+        expect(chat.reservations.value['m1']?.when, 'tonight at 8pm');
+        await until(() => sessions.routes.contains(removal));
+      });
+
+      test('refuses a taken table, naming the free ones, and keeps its tool', () async {
+        final chat = closing(AgentChat('s1', sessions: sessions));
+        await chat.open();
+        await offer(chat);
+
+        final result = await call(chat, 'T1', 'Cliff Terrace');
+
+        expect(
+          result['error'],
+          allOf(
+            contains('T1 in Cliff Terrace is not a free table'),
+            contains('T4 (Harbor Window)'),
+          ),
+        );
+        expect(chat.reservations.value, isEmpty);
+        // The tool is still there to reserve a free table.
+        expect(
+          (await call(chat, 'T4', 'Harbor Window', id: 'c2'))['output'],
+          contains('Reserved table T4'),
+        );
+      });
+
+      // Booking on the chat let go of would throw from its disposed notifier instead.
+      test('refuses a booking that arrives after the chat was let go of', () async {
+        final chat = AgentChat('s1', sessions: sessions);
+        chat.offer('m1', tables);
+        await chat.close();
+        chat.dispose();
+
+        expect(
+          () => chat.reserve('T4', 'Harbor Window', 'tonight at 8pm'),
+          throwsA(isA<ToolFailure>()),
+        );
+      });
+    });
+
+    test('opening twice at once starts one session', () async {
+      final chat = closing(AgentChat(null, sessions: sessions));
+
+      await Future.wait([chat.open(), chat.open()]);
+
+      expect(sessions.started, 1);
+    });
+  });
+}
+
+stream.Message _agentReply({
+  String id = 'r',
+  String? text,
+  Map<String, Object?> extraData = const {},
+  List<stream.Attachment> attachments = const [],
+}) => stream.Message(
+  id: id,
+  text: text,
+  // The session's agent, `agent_id` in `sessionJson`, writes its replies.
+  user: stream.User(id: 'a1'),
+  attachments: attachments,
+  extraData: {'ai_generated': true, ...extraData},
+);
+
+stream.Message _question(String id) => stream.Message(id: id, text: 'Question $id');

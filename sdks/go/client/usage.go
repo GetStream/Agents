@@ -72,8 +72,9 @@ func WithBalanceWarning(warned func(BalanceWarning)) Option {
 	return func(w *watcher) { w.warned = warned }
 }
 
-// WithLogger is where the client logs a balance warning nobody asked to be called for. Nil, as
-// without it, is slog.Default().
+// WithLogger is where the client logs: a balance warning nobody asked to be called for, and
+// what RunDispatch does with the app's tools. Nil, as without it, is slog.Default();
+// WithLogger(slog.New(slog.DiscardHandler)) logs nothing.
 func WithLogger(logger *slog.Logger) Option {
 	return func(w *watcher) { w.logger = logger }
 }
@@ -102,6 +103,17 @@ func (w *watcher) transport(base *http.Client) *http.Client {
 	}
 	wrapped.Transport = watched{next: next, watcher: w}
 	return wrapped
+}
+
+// heardBy is the watcher already reading what client answers, or nil.
+func heardBy(client *http.Client) *watcher {
+	if client == nil {
+		return nil
+	}
+	if reading, ok := client.Transport.(watched); ok {
+		return reading.watcher
+	}
+	return nil
 }
 
 type watched struct {

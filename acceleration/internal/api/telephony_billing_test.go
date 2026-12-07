@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -132,6 +133,67 @@ func (s *TelephonyBillingSuite) TestATextDeliveredTwiceIsBilledOnce() {
 	s.phoneRows("sms", 2)
 	time.Sleep(time.Second)
 	s.Len(s.rows("sms"), 2, "one received, one reply")
+}
+
+// spendLimitReached is the event Telnyx sends down the messaging profile's webhook, the
+// line's hook, once the profile reached its spend limit, as in
+// https://developers.telnyx.com/docs/messaging/messages/configurable-spend-limits.md with the
+// amounts left out.
+func (s *TelephonyBillingSuite) spendLimitReached() []byte {
+	return []byte(`{"data":{"event_type":"messaging-profile.spend-limit-reached","id":"` + s.utils.uuid() +
+		`","record_type":"event","payload":{"profile_id":"` + s.utils.uuid() + `"}}}`)
+}
+
+// deliveries is how many messages a line claimed.
+func (s *TelephonyBillingSuite) deliveries(line string) int {
+	account, err := s.store.ChannelAccounts.GetByNumber(context.Background(), s.customerID(), "sms", line)
+	s.Require().NoError(err)
+	var count int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM channel_deliveries WHERE account_id = ?", account.ID).Scan(&count))
+	return count
+}
+
+// The spend limit stops every text of the line, so the hook counts it for a monitor, and it
+// is no text: nothing is claimed, billed or answered. Only this suite sends the event, and its
+// tests run one at a time, so the series moves only here. Catches the hook dropping the event
+// uncounted, or taking it for a message.
+func (s *TelephonyBillingSuite) TestASpendLimitOnALinesHookIsCountedAndStartsNoTurn() {
+	line := s.smsLine()
+	s.agentOnSMS(line)
+	before := accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")
+
+	s.Equal(http.StatusAccepted, s.telnyxIn(line, s.spendLimitReached(), time.Now()))
+
+	s.Equal(1.0, accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")-before)
+	s.Zero(s.deliveries(line))
+	s.Never(func() bool { return len(s.rows("sms")) > 0 }, time.Second, 50*time.Millisecond,
+		"a spend limit is no text to bill or answer")
+}
+
+// Only a delivery the line's key signed counts: an old one is refused before it is read.
+// Catches the count moved ahead of the signature check.
+func (s *TelephonyBillingSuite) TestASpendLimitSignedTooLongAgoIsRefusedUncounted() {
+	line := s.smsLine()
+	before := accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")
+
+	s.Equal(http.StatusUnauthorized, s.telnyxIn(line, s.spendLimitReached(), time.Now().Add(-6*time.Minute)))
+
+	s.Equal(0.0, accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")-before)
+}
+
+// Control: a text on the same hook is still claimed and answered, and counts as no account
+// event.
+func (s *TelephonyBillingSuite) TestATextOnALinesHookIsAnsweredAndNotCountedAsAnAccountEvent() {
+	line, person := s.smsLine(), "+1555"+digits(s.utils.uuid())
+	s.agentOnSMS(line)
+	before := accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")
+
+	s.Equal(http.StatusAccepted, s.textIn(line, person, "sms-"+s.utils.uuid(), "Is my order ready?"))
+
+	s.Require().Eventually(func() bool { return len(s.carriers.to(person)) > 0 }, settleFor, 50*time.Millisecond)
+	s.Equal(1, s.deliveries(line))
+	s.Equal(0.0, accountEvents("telnyx", "messaging-profile.spend-limit-reached", "page")-before)
 }
 
 func (s *TelephonyBillingSuite) TestAWhatsAppReplyIsRecordedAsAServiceMessage() {
@@ -392,8 +454,29 @@ func (s *TelephonyBillingSuite) TestALegOfACountryWithNoRateIsBillableWorkWithNo
 	s.Zero(row.CostMicros, "unpriced, which raises the alarm rather than giving it away quietly")
 }
 
-// TelephonySandboxBillingSuite is an app the 10DLC sandbox holds: its texts and minutes are
-// priced as usual and given away, until a use case of its is approved.
+func (s *TelephonyBillingSuite) TestAPlacedTwilioCallToTheUSIsPriced() {
+	s.placedCallIsPriced("twilio", "+14155550123", "US")
+}
+
+func (s *TelephonyBillingSuite) TestAPlacedTwilioCallToCanadaIsPriced() {
+	s.placedCallIsPriced("twilio", "+12365550123", "CA")
+}
+
+func (s *TelephonyBillingSuite) TestAPlacedTelnyxCallToCanadaIsPriced() {
+	s.placedCallIsPriced("telnyx", "+12365550123", "CA")
+}
+
+func (s *TelephonyBillingSuite) TestAnInboundTwilioCallToAUSNumberIsPriced() {
+	s.inboundCallIsPriced("twilio", "US", "+1415555"+digits(s.utils.uuid())[:4])
+}
+
+func (s *TelephonyBillingSuite) TestAnInboundTwilioCallToACanadianNumberIsPriced() {
+	s.inboundCallIsPriced("twilio", "CA", "+1604555"+digits(s.utils.uuid())[:4])
+}
+
+// TelephonySandboxBillingSuite is an app the 10DLC sandbox holds: the texts it sends and the
+// minutes of the calls it places are priced as usual and given away, until a use case of its is
+// approved. The sandbox limits nothing that arrives, so what arrives is billed as for any app.
 type TelephonySandboxBillingSuite struct {
 	telephonyBilling
 }
@@ -407,16 +490,57 @@ func (s *TelephonySandboxBillingSuite) SetupSuite() {
 	s.telephonyBilling.SetupSuite()
 }
 
-func (s *TelephonySandboxBillingSuite) TestASandboxedAppsTextsAndMinutesAreNotBillable() {
+// A STOP whose provider hung up while it was being recorded is billed as any text received: the
+// hang-up cuts neither the opt-out nor the bill.
+func (s *TelephonySandboxBillingSuite) TestAStopTheProviderHungUpOnIsBilledAsATextReceived() {
+	line, person := s.smsLine(), "+13125550004"
+	s.agentOnSMS(line)
+	hold, holder := s.holdOptOuts("telephony_suite_held_opt_out", false)
+	ctx, hangUp := context.WithCancel(context.Background())
+	defer hangUp()
+	request := s.telnyxRequest(line, s.telnyxText(line, person, "sms-"+s.utils.uuid(), "STOP"), time.Now()).WithContext(ctx)
+	answered := make(chan error, 1)
+	go func() {
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			response.Body.Close()
+		}
+		answered <- err
+	}()
+	s.waitingOn(holder)
+	hangUp()
+	s.Require().Error(<-answered, "the provider hung up before the opt-out was stored")
+	s.Require().NoError(hold.Rollback())
+
+	stop := s.phoneRows("sms", 2)[store.Inbound]
+	s.True(stop.Billable, "the sandbox gives away nothing that arrives")
+	s.Equal(map[string]string{"direction": "inbound", "country": "US"}, stop.Attributes)
+	s.Equal(s.textReceived(), stop.CostMicros)
+}
+
+// Anybody may text an app's line, as often as they like, whether or not the agent may answer
+// them, so the sandbox gives none of it away. Catches a text a sandboxed app receives given
+// away.
+func (s *TelephonySandboxBillingSuite) TestATextASandboxedAppReceivesIsBilled() {
+	line, stranger := s.smsLine(), "+13125550005"
+	s.agentOnSMS(line)
+
+	s.Require().Equal(http.StatusAccepted, s.textIn(line, stranger, "sms-"+s.utils.uuid(), "hi"))
+
+	received := s.phoneRows("sms", 1)[store.Inbound]
+	s.True(received.Billable)
+	s.Equal(map[string]string{"direction": "inbound", "country": "US"}, received.Attributes, "no sandbox mark")
+	s.Equal(s.textReceived(), received.CostMicros)
+}
+
+// Catches a fix that bills every text of a sandboxed app: a reply to one of its recipients is
+// what the sandbox limits, and gives away.
+func (s *TelephonySandboxBillingSuite) TestAReplyASandboxedAppSendsIsGivenAway() {
 	line, person := s.smsLine(), "+13125550003"
 	s.agentOnSMS(line)
 	s.Require().NoError(s.gate.SetRecipients(context.Background(), s.customerID(), []string{person}))
-	_, callID := s.attached()
 
 	s.Require().Equal(http.StatusAccepted, s.textIn(line, person, "sms-"+s.utils.uuid(), "hi"))
-	s.Require().Equal(http.StatusOK, s.arriveAt(callID))
-	s.clock.advance(time.Minute)
-	s.Require().Equal(http.StatusOK, s.endAt(callID))
 
 	reply := s.phoneRows("sms", 2)[store.Outbound]
 	s.False(reply.Billable)
@@ -424,29 +548,90 @@ func (s *TelephonySandboxBillingSuite) TestASandboxedAppsTextsAndMinutesAreNotBi
 	s.Equal(strconv.FormatInt(s.vendorPriced("telnyx", "sms", map[string]string{"direction": "outbound", "country": "US"},
 		pricing.Quantities{pricing.Messages: 1, pricing.MessageSegments: 1}), 10), reply.Attributes[routing.AttributeFreeCostMicros],
 		"priced, so the app sees what it would cost")
+}
+
+// Anybody may ring an app's number, for as long as they like, so the sandbox gives none of it
+// away. Catches a call to a sandboxed app's number given away.
+func (s *TelephonySandboxBillingSuite) TestACallToASandboxedAppsNumberIsBilled() {
+	_, callID := s.attached()
+
+	s.Require().Equal(http.StatusOK, s.arriveAt(callID))
+	s.clock.advance(time.Minute)
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
 	leg := s.phoneRows(phone.ModelCallMinutes, 1)[store.Inbound]
+	s.True(leg.Billable)
+	s.Equal(map[string]string{"direction": "inbound", "country": "US", "measured_by": "router"}, leg.Attributes,
+		"no sandbox mark")
+	s.NotZero(s.minuteReceived())
+	s.Equal(s.minuteReceived(), leg.CostMicros)
+}
+
+// A call to the app's number is billed, so it uses none of the minutes the sandbox gives away.
+// Catches its seconds counted against the sandbox, which would let anybody who rings the number
+// use up the app's calls of the day.
+func (s *TelephonySandboxBillingSuite) TestACallToASandboxedAppsNumberUsesNoneOfItsMinutes() {
+	_, callID := s.attached()
+
+	s.Require().Equal(http.StatusOK, s.arriveAt(callID))
+	s.clock.advance(time.Minute)
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
+	s.phoneRows(phone.ModelCallMinutes, 1)
+	held, err := s.gate.Usage(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Require().True(held.Sandboxed)
+	s.Zero(held.AudioSeconds)
+}
+
+// The sandbox limits whom an app calls and for how long, so the minutes of a call it places are
+// given away and count toward its day. Catches a fix that bills every leg of a sandboxed app.
+func (s *TelephonySandboxBillingSuite) TestACallASandboxedAppPlacesIsGivenAwayAndCountsTowardItsMinutes() {
+	callID := s.placedLeg("+15125550123", routing.Attribution{APIKey: s.app.key})
+	s.Require().Equal(http.StatusOK, s.participant("joined", callID, "sip-+15125550123", "phone-1"))
+	s.clock.advance(time.Minute)
+
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
+	leg := s.phoneRows(phone.ModelCallMinutes, 1)[store.Outbound]
 	s.False(leg.Billable)
 	s.Equal("true", leg.Attributes[phone.AttributeDLCSandbox])
-	minute := s.vendorPriced("telnyx", phone.ModelCallMinutes, map[string]string{"direction": "inbound", "country": "US"},
-		pricing.Quantities{pricing.CallSeconds: 60})
-	s.Equal(strconv.FormatInt(minute, 10), leg.Attributes[routing.AttributeFreeCostMicros])
+	s.Equal(strconv.FormatInt(s.vendorPriced("telnyx", phone.ModelCallMinutes, map[string]string{"direction": "outbound", "country": "US"},
+		pricing.Quantities{pricing.CallSeconds: 60}), 10), leg.Attributes[routing.AttributeFreeCostMicros])
+	held, err := s.gate.Usage(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Equal(int64(60), held.AudioSeconds)
+}
 
-	s.Require().NoError(s.store.CreateUseCase(context.Background(), &store.UseCase{
+// Once a use case is approved the sandbox no longer holds the app, so the calls it places are
+// billed. Catches a sandbox that ignores approval.
+func (s *TelephonySandboxBillingSuite) TestACallAnAppWithAnApprovedUseCasePlacesIsBilled() {
+	s.Require().NoError(s.store.UseCases.Insert(context.Background(), &store.UseCase{
 		CustomerID: s.customerID(), Name: "approved", Status: dlc.Approved, UseCaseType: "CUSTOMER_CARE",
 	}))
-	_, again := s.attached()
-	s.Require().Equal(http.StatusOK, s.arriveAt(again))
+	callID := s.placedLeg("+15125550123", routing.Attribution{APIKey: s.app.key})
+	s.Require().Equal(http.StatusOK, s.participant("joined", callID, "sip-+15125550123", "phone-1"))
 	s.clock.advance(time.Minute)
-	s.Require().Equal(http.StatusOK, s.endAt(again))
 
-	s.Require().Eventually(func() bool {
-		for _, row := range s.rows(phone.ModelCallMinutes) {
-			if row.CallID == again {
-				return row.Billable && row.CostMicros == minute
-			}
-		}
-		return false
-	}, settleFor, 50*time.Millisecond, "an approved app's minutes are billed")
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
+	leg := s.phoneRows(phone.ModelCallMinutes, 1)[store.Outbound]
+	s.True(leg.Billable)
+	s.NotContains(leg.Attributes, phone.AttributeDLCSandbox)
+	s.Equal(s.vendorPriced("telnyx", phone.ModelCallMinutes, map[string]string{"direction": "outbound", "country": "US"},
+		pricing.Quantities{pricing.CallSeconds: 60}), leg.CostMicros)
+}
+
+// textReceived is what a one-part SMS from the US costs the app, at Telnyx's rate.
+func (s *TelephonySandboxBillingSuite) textReceived() int64 {
+	return s.vendorPriced("telnyx", "sms", map[string]string{"direction": "inbound", "country": "US"},
+		pricing.Quantities{pricing.Messages: 1, pricing.MessageSegments: 1})
+}
+
+// minuteReceived is what a minute of a call to a US number costs the app, at Telnyx's rate.
+func (s *TelephonySandboxBillingSuite) minuteReceived() int64 {
+	return s.vendorPriced("telnyx", phone.ModelCallMinutes, map[string]string{"direction": "inbound", "country": "US"},
+		pricing.Quantities{pricing.CallSeconds: 60})
 }
 
 // smsLine gives the app a text line the way buying the number and connecting it would, signed
@@ -454,12 +639,12 @@ func (s *TelephonySandboxBillingSuite) TestASandboxedAppsTextsAndMinutesAreNotBi
 func (s *telephonyBilling) smsLine() string {
 	ctx := context.Background()
 	number := "+1555" + digits(s.utils.uuid())
-	s.Require().NoError(s.store.RecordNumber(ctx, &store.PhoneNumber{
+	s.Require().NoError(s.store.PhoneNumbers.Insert(ctx, &store.PhoneNumber{
 		CustomerID: s.customerID(), E164: number, Vendor: "telnyx", Country: "US", Capabilities: []string{"sms"},
 	}))
-	sealed, err := s.router.sealChannelSecrets(s.customerID(), channels.Secrets{Token: "telnyx-key", Signing: s.public})
+	sealed, err := s.sealChannelSecrets(s.customerID(), channels.Secrets{Token: "telnyx-key", Signing: s.public})
 	s.Require().NoError(err)
-	s.Require().NoError(s.store.SaveChannelAccount(ctx, &store.ChannelAccount{
+	s.Require().NoError(s.store.ChannelAccounts.Upsert(ctx, &store.ChannelAccount{
 		CustomerID: s.customerID(), Kind: "sms", E164: number, Token: "line-" + s.utils.uuid(),
 		SecretsSealed: sealed, SecretsKEKVersion: s.sealer.CurrentVersion(),
 	}))
@@ -476,20 +661,40 @@ func (s *telephonyBilling) agentOnSMS(number string) {
 
 // textIn delivers one text to a line, signed as Telnyx signs it.
 func (s *telephonyBilling) textIn(line, from, id, text string) int {
-	account, err := s.store.ChannelAccount(context.Background(), s.customerID(), "sms", line)
-	s.Require().NoError(err)
+	return s.telnyxIn(line, s.telnyxText(line, from, id, text), time.Now())
+}
+
+// telnyxText is the body Telnyx delivers one text to a line in.
+func (s *telephonyBilling) telnyxText(line, from, id, text string) []byte {
 	body, err := json.Marshal(map[string]any{"data": map[string]any{
 		"event_type": "message.received",
 		"payload": map[string]any{"id": id, "text": text, "from": map[string]any{"phone_number": from},
 			"to": []any{map[string]any{"phone_number": line}}},
 	}})
 	s.Require().NoError(err)
-	seconds := strconv.FormatInt(time.Now().Unix(), 10)
-	header := http.Header{}
-	header.Set("Telnyx-Timestamp", seconds)
-	header.Set("Telnyx-Signature-Ed25519", base64.StdEncoding.EncodeToString(
+	return body
+}
+
+// telnyxIn delivers body to a line as Telnyx signs it at at.
+func (s *telephonyBilling) telnyxIn(line string, body []byte, at time.Time) int {
+	response, err := http.DefaultClient.Do(s.telnyxRequest(line, body, at))
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	return response.StatusCode
+}
+
+// telnyxRequest is the delivery of body to a line, as Telnyx signs it at at.
+func (s *telephonyBilling) telnyxRequest(line string, body []byte, at time.Time) *http.Request {
+	account, err := s.store.ChannelAccounts.GetByNumber(context.Background(), s.customerID(), "sms", line)
+	s.Require().NoError(err)
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+channels.HookPath+account.Token, bytes.NewReader(body))
+	s.Require().NoError(err)
+	seconds := strconv.FormatInt(at.Unix(), 10)
+	request.Header.Set("Telnyx-Timestamp", seconds)
+	request.Header.Set("Telnyx-Signature-Ed25519", base64.StdEncoding.EncodeToString(
 		ed25519.Sign(s.signing, append([]byte(seconds+"|"), body...))))
-	return s.hook(channels.HookPath+account.Token, header, body)
+	request.Header.Set("Content-Type", "application/json")
+	return request
 }
 
 // whatsApp connects a WhatsApp line and puts a text agent on it.
@@ -535,25 +740,69 @@ func (s *telephonyBilling) hook(path string, header http.Header, body []byte) in
 
 // attached is a Telnyx number of the app's in the US, attached to a call of its own.
 func (s *telephonyBilling) attached() (store.PhoneNumber, string) {
+	return s.attachedOn("telnyx", "US", "+1555"+digits(s.utils.uuid()))
+}
+
+// attachedOn is a number of the app's with the vendor and country given, attached to a call of
+// its own.
+func (s *telephonyBilling) attachedOn(vendor, country, e164 string) (store.PhoneNumber, string) {
 	ctx := context.Background()
 	callID := "phone-" + s.utils.uuid()
 	number := store.PhoneNumber{
-		E164: "+1555" + digits(s.utils.uuid()), Vendor: "telnyx", Country: "US", CustomerID: s.customerID(),
+		E164: e164, Vendor: vendor, Country: country, CustomerID: s.customerID(),
 		Tags: map[string]string{"line": "support"}, PurchasedAt: time.Now().UTC(),
 	}
-	s.Require().NoError(s.store.RecordNumber(ctx, &number))
-	s.Require().NoError(s.store.AttachNumber(ctx, s.customerID(), number.E164, store.NumberAttachment{
+	s.Require().NoError(s.store.PhoneNumbers.Insert(ctx, &number))
+	s.Require().NoError(s.store.PhoneNumbers.Attach(ctx, s.customerID(), number.E164, store.NumberAttachment{
 		TrunkID: "trunk-" + s.utils.uuid(), CallType: "default", CallID: callID,
 	}))
 	return number, callID
 }
 
+// inboundCallIsPriced checks that a call arriving on the vendor's number of the country is
+// billed at the vendor list's inbound rate for the country.
+func (s *telephonyBilling) inboundCallIsPriced(vendor, country, e164 string) {
+	_, callID := s.attachedOn(vendor, country, e164)
+
+	s.Require().Equal(http.StatusOK, s.arriveAt(callID))
+	s.clock.advance(61 * time.Second)
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
+	row := s.phoneRows(phone.ModelCallMinutes, 1)[store.Inbound]
+	s.Equal(vendor, row.Provider)
+	s.Equal(country, row.Attributes["country"])
+	s.NotZero(row.CostMicros)
+	s.Equal(s.vendorPriced(vendor, phone.ModelCallMinutes, map[string]string{"direction": "inbound", "country": country},
+		pricing.Quantities{pricing.CallSeconds: 120}), row.CostMicros, "61 seconds bill as two whole minutes")
+}
+
+// placedCallIsPriced checks that a call placed to remote on the vendor, answered for 61 seconds,
+// is billed at the vendor list's outbound rate for the country.
+func (s *telephonyBilling) placedCallIsPriced(vendor, remote, country string) {
+	callID := s.placedLegOn(vendor, remote, routing.Attribution{APIKey: s.app.key})
+	s.Require().Equal(http.StatusOK, s.participant("joined", callID, "sip-"+remote, "phone-1"))
+	s.clock.advance(61 * time.Second)
+	s.Require().Equal(http.StatusOK, s.endAt(callID))
+
+	row := s.phoneRows(phone.ModelCallMinutes, 1)[store.Outbound]
+	s.Equal(vendor, row.Provider)
+	s.Equal(country, row.Attributes["country"])
+	s.NotZero(row.CostMicros)
+	s.Equal(s.vendorPriced(vendor, phone.ModelCallMinutes, map[string]string{"direction": "outbound", "country": country},
+		pricing.Quantities{pricing.CallSeconds: 120}), row.CostMicros, "61 seconds bill as two whole minutes")
+}
+
 // placedLeg is a call placed to remote, ringing, as the phone service records one the vendor
 // took, and the call it rings into.
 func (s *telephonyBilling) placedLeg(remote string, attribution routing.Attribution) string {
+	return s.placedLegOn("telnyx", remote, attribution)
+}
+
+// placedLegOn is placedLeg on the vendor given.
+func (s *telephonyBilling) placedLegOn(vendor, remote string, attribution routing.Attribution) string {
 	callID := s.utils.uuid()
 	s.router.phone.OpenLeg(context.Background(), routing.Owner{CustomerID: s.customerID(), Attribution: attribution},
-		store.CallLeg{CallType: "default", CallID: callID, Vendor: "telnyx", Direction: store.Outbound,
+		store.CallLeg{CallType: "default", CallID: callID, Vendor: vendor, Direction: store.Outbound,
 			LocalNumber: "+15125550100", RemoteNumber: remote}, false)
 	return callID
 }

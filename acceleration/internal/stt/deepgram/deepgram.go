@@ -19,7 +19,9 @@ import (
 	interfacesv2 "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/interfaces/v2"
 	listenv2 "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/listen/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -78,10 +80,13 @@ type STT struct {
 	// lastAudioAt is when audio was last handed to Deepgram, so latency can be
 	// reported as the delay between sending audio and hearing about it.
 	lastAudioAt time.Time
-	// utterance counts the runs of speech seen so far, and ended marks that the current
-	// one is over so the next transcript starts a new one.
+	// utterance counts the runs of speech seen so far, ended marks that the current one is
+	// over so the next transcript starts a new one, and turnIndex/hasTurn track Flux's own
+	// turn_index so an Update followed by StartOfTurn for the same turn stays one utterance.
 	utterance int64
 	ended     bool
+	turnIndex int
+	hasTurn   bool
 	started   bool
 	closed    bool
 }
@@ -154,7 +159,7 @@ func (s *STT) Start(ctx context.Context) error {
 	s.client = client
 	s.mu.Unlock()
 	s.pinging.Add(1)
-	go s.keepAlive(client)
+	goroutine.Go(ctx, func() { s.keepAlive(client) })
 	return nil
 }
 
@@ -290,7 +295,8 @@ func (s *STT) handleTurnInfo(turn *msginterfaces.TurnInfoResponse) {
 		s.sendTranscript(participant, turn, text, stt.ModeFinal, latencyMs)
 		s.endUtterance()
 	case msginterfaces.TurnEventStartOfTurn:
-		s.endUtterance()
+		// Flux can emit Update before StartOfTurn with the same turn_index; utteranceID
+		// advances only when EndOfTurn closed the previous turn or turn_index moved on.
 		s.sendTranscript(participant, turn, text, stt.ModeReplacement, latencyMs)
 	case msginterfaces.TurnEventTurnResumed:
 		// A resumed turn is the same run of speech carrying on after Flux thought it had
@@ -315,7 +321,7 @@ func (s *STT) sendTranscript(
 	s.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             mode,
-		Utterance:        s.utteranceID(),
+		Utterance:        s.utteranceID(turn.TurnIndex),
 		Text:             text,
 		Confidence:       turn.EndOfTurnConfidence,
 		Language:         firstLanguage(turn.Languages),
@@ -338,14 +344,16 @@ func (s *STT) endUtterance() {
 }
 
 // utteranceID numbers the run of speech the next transcript belongs to.
-func (s *STT) utteranceID() int64 {
+func (s *STT) utteranceID(turnIndex int) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.utterance == 0 || s.ended {
+	if s.utterance == 0 || s.ended || (s.hasTurn && turnIndex != s.turnIndex) {
 		s.utterance++
 		s.ended = false
 	}
+	s.turnIndex = turnIndex
+	s.hasTurn = true
 	return s.utterance
 }
 
@@ -394,7 +402,7 @@ func (c *callbacks) ConfigureFailure(*msginterfaces.ConfigureFailureResponse) er
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      errors.New("configure rejected"),
+		Err:      providerfailure.Wrap(errors.New("configure rejected")),
 		Context:  "configure",
 	})
 	return nil
@@ -404,7 +412,7 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.Code, response.Description),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.Code, response.Description)),
 		Context:  "fatal",
 		Fatal:    true,
 	})
@@ -412,10 +420,15 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 }
 
 func (c *callbacks) Close(*msginterfaces.CloseResponse) error {
+	clean := c.stt.isClosing()
+	c.stt.mu.Lock()
+	c.stt.ended = true
+	c.stt.hasTurn = false
+	c.stt.mu.Unlock()
 	c.stt.emitter.Send(stt.Disconnected{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Clean:    true,
+		Clean:    clean,
 		At:       time.Now(),
 	})
 	return nil
@@ -432,7 +445,7 @@ func (c *callbacks) Error(response *msginterfaces.ErrorResponse) error {
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg)),
 		Context:  "transport",
 	})
 	return nil

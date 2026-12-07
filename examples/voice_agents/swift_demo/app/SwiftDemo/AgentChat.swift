@@ -2,7 +2,7 @@ import Combine
 import Observation
 import StreamChat
 import StreamChatAI
-import VisionAgentsCore
+import StreamAgents
 
 /// A written conversation as Stream's AI components want it: the channel it is kept in, the
 /// whole of each reply's thinking, and what the agent is doing before it writes.
@@ -45,7 +45,7 @@ final class AgentChat {
     @ObservationIgnored private let events: EventsController
     @ObservationIgnored private var following: Set<AnyCancellable> = []
 
-    /// Opens the session's channel and starts following the session.
+    /// Opens the channel of a session `sessions.create` opened, which is watched already.
     static func open(_ session: AgentSession) async throws -> AgentChat {
         let channel = try await session.chat()
         let chat = AgentChat(session: session, channel: channel)
@@ -54,7 +54,6 @@ final class AgentChat {
                 if let error { done.resume(throwing: error) } else { done.resume() }
             }
         }
-        await session.start()
         chat.hasOlderMessages = !channel.hasLoadedAllPreviousMessages
         return chat
     }
@@ -156,6 +155,37 @@ final class AgentChat {
                 askedAfter = nil
             }
         }
+    }
+
+    /// Answers a tool call's question from the card that shows it. A call the router holds
+    /// itself, such as a connector's that asks first or the agent's scheduling of a repeating
+    /// task, and a card restored from the channel, name a call this session's socket was never
+    /// asked, so the answer carries what the reply shows of it, and the request and turn the
+    /// reply was written for. Only a call whose step still waits for the person is answered
+    /// that way, read as the agent's own reply shows it: anybody else in the channel can post a
+    /// step under a real call's id, with arguments they chose. Any other is answered by its id,
+    /// which answers one the session holds and nothing else.
+    func decide(_ call: AIToolCallPart, allowed: Bool) async throws {
+        let agentID = session.session.agentID
+        let shown = messages.reversed().lazy.compactMap { message -> (reply: ChatMessage, step: AIToolCallPart)? in
+            guard message.author.id == agentID,
+                let step = message.parts.lazy.compactMap(\.toolCall)
+                    .first(where: { $0.id == call.id && $0.status == .awaitingApproval })
+            else { return nil }
+            return (message, step)
+        }.first
+        guard let (reply, step) = shown else {
+            return try await session.decide(call.id, allowed: allowed)
+        }
+        let runtime = reply.extraData["support_runtime"]?.dictionaryValue
+        try await session.decide(
+            ShownToolCall(
+                id: step.id, name: step.name,
+                arguments: step.arguments.map { String(decoding: $0, as: UTF8.self) },
+                writtenBy: reply.author.id, targetUserID: step.targetUserID ?? "",
+                requestID: runtime?["command_id"]?.stringValue ?? "",
+                turnID: runtime?["turn_id"]?.stringValue ?? ""),
+            allowed: allowed)
     }
 
     /// Stops the reply in flight. What was written so far is kept.

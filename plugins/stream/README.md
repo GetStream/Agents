@@ -22,7 +22,7 @@ STREAM_ACCELERATION_URL=http://localhost:8080
 STREAM_ACCELERATION_CUSTOMER_ID=acme
 ```
 
-Unset, the hosted router in us-east4 is used. For another region, set
+Unset, the hosted router in the nearest healthy region is used. To pin one region, set
 `STREAM_ACCELERATION_REGION=europe-west4` (or pass `region="europe-west4"`) instead of a URL.
 
 ## The whole pipeline, remotely
@@ -89,10 +89,11 @@ a `ToolArgumentsError` naming each one and why, which the model is told so it ca
 `parameters_schema=` still takes a JSON Schema as it is, for a function that reads its own
 arguments.
 
-A function can say how the backend treats its calls, and read the call it is running for:
+A function can say how the backend treats its calls, and take the call it is running for as
+its first argument, annotated `ToolCallContext`. The model is not told about that argument:
 
 ```python
-from vision_agents.core.llm import get_tool_call_context
+from vision_agents.core.llm import ToolCallContext
 
 
 @agent.llm.register_function(
@@ -100,9 +101,7 @@ from vision_agents.core.llm import get_tool_call_context
     timeout=20,
     needs_approval="Book flight {flight_id}?",
 )
-async def book_flight(flight_id: str) -> str:
-    tool_call_context = get_tool_call_context()
-    await tool_call_context.update("checking seats")
+async def book_flight(tool_call_context: ToolCallContext, flight_id: str) -> str:
     await tool_call_context.disallow_interruptions()
     return await bookings.book(flight_id, user=tool_call_context.user.id, key=tool_call_context.id)
 ```
@@ -113,18 +112,18 @@ async def book_flight(flight_id: str) -> str:
   `tool_timeout`. A call that takes longer fails with a `TimeoutError`.
 - `needs_approval` is a question the caller answers before each call runs, where each
   `{name}` is one of the function's arguments. On a voice call the agent asks it out loud
-  and waits 15 seconds for a yes; `get_tool_call_context().approved` is then true. In writing the
+  and waits 15 seconds for a yes; `tool_call_context.approved` is then true. In writing the
   question goes to the app, which asks. A `{name}` the function does not take is refused
   when it is registered.
 
-`get_tool_call_context()` is the call being answered: its `id`, which a call sent again keeps, so it
+`tool_call_context` is the call being answered: its `id`, which a call sent again keeps, so it
 is the key to make a side effect happen once; `session_id`, `turn_id`, the `user` whose turn
 asked, and the `conversation`. `update(text)` says how the call is going: a voice agent
 tells the caller in its own words once nobody is talking. `say(text)` has it say `text` as
 written, which a speech-to-speech model may paraphrase. `disallow_interruptions()` keeps the
 call going from then on, for a write that must not stop halfway, and raises `CallNotHeld`
-when the call had already been stopped. Outside a call, as in a unit test of the function,
-it is an empty call whose methods do nothing; `using_tool_call_context(ToolCall(...))` sets one.
+when the call had already been stopped. Under a model that does not say, it is an empty
+call whose methods do nothing; a unit test of the function passes it a `ToolCallContext(...)`.
 
 A call the router addresses to another watcher of the session (`run: false`), or for a
 function this process does not hold, is left for whoever runs it.
@@ -149,13 +148,14 @@ run code it writes, and needs `DAYTONA_API_KEY` on the backend. Only a voice age
 ## An agent as a directory
 
 `agents/customer_support/agent.yaml` is what makes a directory an agent, and
-`instructions.md`, `skills/*.md` and `knowledge/` are what it holds. Joining a call
-stores them on the backend, so naming the config is the whole of it:
+`instructions.md`, `skills/*.md` and `knowledge/` are what it holds. `agent.sync()` stores
+them on the backend; joining a call never does, so sync before the agent takes calls:
 
 ```python
 from vision_agents.core import Agent
 
 agent = Agent(config="customer_support")
+await agent.sync()
 ```
 
 `agent.yaml` also says what the agent runs on, so the models are decided on disk with
@@ -181,6 +181,9 @@ connectors:
   - github
 keyterms:
   - Vision Agents
+floor_control:                    # leave it out to keep the stored choice; {} is no choice, the router's default; {model: flow-controller} keeps the flow controller
+  model: stream/chorus-asr
+  max_wait_ms: 800                # optional: how long a caller may wait once they stop
 tags:
   project: support
 ```
@@ -206,9 +209,9 @@ again on a schedule. `simulations/*.yaml` each list simulations (`name`, `scenar
 config's simulations exactly, so an empty `simulations/` deletes them; without the
 directory the stored ones are left alone. Run them with `stream.Client().simulations.run(id)`.
 
-`.agent_sync` next to `agent.yaml` records the md5 of what was last stored, so a run that
-changed nothing costs a file read rather than a request. `sync_agent("customer_support")`
-is still there for storing a directory ahead of time, without joining anything.
+`agent.sync()` stores the directory, and `sync_agent("customer_support")` does the same
+without building an agent. Joining never syncs, so sync before the agent takes calls. A sync
+of the same files changes nothing on the router.
 
 `Agent(config=)` fills in the edge, the remote pipeline and a phone, so the Go
 backend handles routing. See `examples/voice_agents/` for customer support, an outbound
@@ -288,11 +291,28 @@ await session.close()  # stops it; what it recorded and remembered is kept
 
 session = await docs.sessions.resume(session.id)  # carry on where it left off
 
-page = await docs.sessions.query(stream.Query(user_id="u1", state="live"))
+# A filter is the router's own, written as a dict: the keys of one dict are ANDed, and
+# $and and $or nest. A query from an agent is always narrowed to that agent.
+either = {"$or": [{"project_id": "support"}, {"project_id": "sales"}]}
+page = await docs.sessions.query(either, limit=50)
 while page.has_more:
-    page = await docs.sessions.query(
-        stream.Query(user_id="u1", state="live", cursor=page.next_cursor)
-    )
+    page = await docs.sessions.query(either, limit=50, cursor=page.next_cursor)
+
+pinned_first = await docs.sessions.query(
+    filter={"project_id": {"$in": ["support", "sales"]}, "user_id": "u1"},
+    sort=[
+        {"field": "pinned", "direction": -1},
+        {"field": "last_message_at", "direction": -1},
+    ],
+)
+poorly_reviewed = await docs.sessions.query(
+    filter={"review_score": {"$lte": 2}},
+    sort=[{"field": "review_score", "direction": 1}],
+)
+found = await docs.sessions.search("refund policy", {"project_id": "support"})
+
+await session.pin()  # session.unpin() undoes it; a row's pinned_at says when
+await docs.sessions.pin(session.id)  # by id, an ended one too
 
 await docs.sessions.update(session.id, title="Pricing, again")  # an ended one too
 await docs.sessions.delete_memories(session.id)
@@ -304,6 +324,28 @@ await docs.update_config(stream.AgentConfigPatch(guardrail="Never discuss pricin
 run = await api.simulations.run(simulation_id)
 run = await api.simulations.runs.get(run.id)
 ```
+
+A running session can be given more tools and have them taken back, for that session alone:
+
+```python
+from vision_agents.core.llm import FunctionRegistry
+
+more = FunctionRegistry()
+
+
+@more.register(description="Reserve a table")
+async def reserve_table(table: str) -> str:
+    return await bookings.reserve(table)
+
+
+await session.add_tools(more)  # offered from the next turn, run here
+await session.remove_tool("reserve_table")  # declared at open or added since
+```
+
+The router first waits for the turn in progress and every call in flight, so never await
+either from inside one of the session's functions. A name the session already has is a 409:
+remove it, then add it again. `stream.Accelerated` has the same two while it is on a call,
+and forgets what was added when it leaves.
 
 Lists page by cursor: each returns `items`, `has_more` and `next_cursor`.
 
@@ -321,62 +363,45 @@ Work for a subject with nothing left is refused with `RouterError` `402
 spend_limit_reached`, or `429 user_limit_reached` for one end user's limit. Server side only.
 
 ```python
-from datetime import datetime, timedelta, timezone
-
 from vision_agents.plugins import stream
 
 api = stream.Client()  # STREAM_API_KEY and STREAM_API_SECRET from the environment
+limits = api.spend_limits
 
-await api.spend_limits.create("organization", interval="monthly", usd=2000)
-await api.spend_limits.create("user", app_id="1234", interval="daily", usd=5)
-await api.spend_limits.create("team", team="finance", interval="weekly", usd="250")
+await limits.create("organization", interval="monthly", usd=20_000)
 
-# The same for a team, in one call that creates or updates
-await api.teams.set_limit("finance", interval="weekly", usd=250)
-await api.teams.set_limit("finance", app_id="1234", interval="daily", usd=40)
-
-# A one-time $5,000 extra for finance until 15 November, across its daily, weekly and
-# monthly limits; the organization's own limit still applies
-grant = await api.teams.grant(
-    "finance",
-    usd=5_000,
-    reason="Q4 close",
-    expires_at=datetime(2026, 11, 15, tzinfo=timezone.utc),
+# Every key of app 1234 gets $50 a day; one key gets $10, noted
+await limits.create("api_key", app_id="1234", interval="daily", usd=50)
+await limits.create(
+    "api_key", app_id="1234", api_key="mz7kq2xa9b", interval="daily", usd=10,
+    note="CI key",
 )
-await api.spend_limits.revoke_grant(grant.id, reason="close finished early")
+[ci] = await limits.list(subject="api_key", api_key="mz7kq2xa9b")
+await limits.update(ci.id, usd=25)
+await limits.delete(ci.id)
 
-# "$10 more today" for one user is a grant that ends at midnight UTC
-midnight = (datetime.now(timezone.utc) + timedelta(days=1)).replace(
-    hour=0, minute=0, second=0, microsecond=0
+# Every user of app 1234 gets $20 a day; user-42 gets $50
+await limits.create("user", app_id="1234", interval="daily", usd=20)
+await limits.create("user", app_id="1234", user_id="user-42", interval="daily", usd=50)
+
+await api.teams.set_limit("finance", interval="monthly", usd=8_000)
+
+# A session counted under the team, from a backend
+await api.agent("support").sessions.create(stream.SessionOptions(team="finance"))
+
+# Everything this client and its router do counts under the team
+finance = stream.Client(team="finance")
+router = finance.router("dentist_ai")
+
+# user-42's weekly window counts from now; what it spent stays spent
+await limits.reset(
+    "user", app_id="1234", user_id="user-42", intervals=["weekly"],
+    reason="refunded a broken session",
 )
-await api.spend_limits.grant(
-    "user",
-    app_id="1234",
-    user_id="user-42",
-    usd=10,
-    reason="support ticket 8812",
-    expires_at=midnight,
-)
-
-# A reset: user-42's limits count from now until each window ends
-await api.spend_limits.reset(
-    "user", app_id="1234", user_id="user-42", reason="refunded a broken session"
-)
-
-# A user joins a team through its token; categories are for any other grouping
-token = api.create_user_token(
-    "user-42", team="finance", usage_categories=["project:onboarding"]
-)
-alice = api.for_user("user-42", team="finance")  # a backend running work for user-42
-
-for team in await api.teams.list():
-    print(team.name, team.apps, [stream.usd(w.spent_micros) for w in team.spent])
-
-# Stream's spend limit for the organization, when Stream set one
-account = await api.account.get()
-if account.spend_hard_limit and account.spend_hard_limit.daily:
-    print("room today:", stream.usd(account.spend_hard_limit.daily.room_micros))
 ```
+
+An agent's `agent.yaml` with `tags: team: finance` counts that agent's sessions under the
+team. A token's team always wins, then the session's, then the agent's tag.
 
 - **Money** is dollars as a `Decimal`, an `int` or a `str`, converted to the router's
   millionths of a dollar exactly. A `float` raises `TypeError`. Answers keep the router's
@@ -386,43 +411,81 @@ if account.spend_hard_limit and account.spend_hard_limit.daily:
   user of the organization. Keys go the same way, and `level=` overrides it. A team or a
   category with `app_id` is the one within that app.
 - **A team has no members list.** A user is in the team its token names, from
-  `create_user_token` or `for_user`, fixed when the token is signed. A client's own work is
-  counted the same way: `stream.Client(team="finance", usage_categories=["project:x"])`.
+  `create_user_token`, fixed when the token is signed. A client's own work is counted the
+  same way: `stream.Client(team="finance", usage_categories=["project:x"])`, and so is the
+  work it runs for a user, `user_id=` on `agent` or `router` (`for_user` is deprecated).
   A team is 1 to 59 characters of `A-Z a-z 0-9 _ . -`; a category 1 to 64 of
   `A-Z a-z 0-9 _ . : -`, never starting `team:`; at most 10 together. Anything else raises
   `ValueError` before a token is signed.
-- **Grants** are the one way past a spent limit. A grant never lifts a parent's limit, or
+- **Grants** are the one way past a spent limit: `api.teams.grant("finance", usd=5_000,
+  reason=..., expires_at=...)`, or `api.spend_limits.grant(...)` for any other subject,
+  revoked with `revoke_grant`. A grant never lifts a parent's limit, or
   Stream's spend limit for the organization, `402 system_limit_reached`, which only
   Stream's staff change and `spend_hard_limit` on the account shows.
 - **Spend over time:** `await api.usage.spend(start=..., end=..., group_by="who:team")`.
 - **Refusals** carry `code`: `limit_above_parent`, `limit_exists`, `no_limit`, `use_team`,
   `invalid_expiry`, `too_many_grants` and `server_side_only`.
 
-## Tools hosted for an agent
+## A user's own accounts
 
-A session's own functions run in the process that opened it. `dispatch.host` is the other
-direction: the router offers an agent's functions to every session under that agent,
-wherever it was opened, and sends each call to this worker.
+`api.connections` holds the accounts the app and its users have at connectors, such as a
+user's Linear, through which an agent's tools reach that account. Server side only. Each
+call names the user as `user_id`, sent as the owner and as `X-Stream-User-Id`; without one
+it is the app's own connection, and the call is sent as the client is otherwise.
 
 ```python
-agent = stream.Client().agent("stream-support")
+api = stream.Client()
+
+connection = await api.connections.create("linear", user_id="alice")
+consent = await api.connections.authorize(
+    connection.id, return_url="https://app.example.com/connected", user_id="alice"
+)
+# Open consent.launch_url in a popup from that origin, post it consent.handoff_token,
+# and finish before consent.expires_at.
+
+connection = await api.connections.get(connection.id, user_id="alice")
+mine = await api.connections.list(connector_id="linear", user_id="alice")  # every page
+await api.connections.delete(connection.id, user_id="alice")
+```
+
+A call naming a user still reaches the app's connections; a list naming a user holds only
+that user's. Another user's connection is not found. A refusal raises `RouterError`.
+
+The same `user_id` runs other work for a user on the app's credential: `api.agent("docs",
+user_id="alice")` opens sessions that are theirs, and `api.router("clinic", user_id="alice")`
+counts what it routes against their spend limits. `api.for_user` still works, and warns.
+
+## Tools
+
+Tools are registered once for the app, on the client. Each agent is offered the ones a tool
+group of its `agent.yaml` names, in every session, wherever it was opened, and each call is
+sent to a worker running `run_dispatch`.
+
+```python
+client = stream.Client()
 
 
-@agent.register(description="Read the SDK's source")
+@client.tools.register(description="Read the SDK's source", timeout=60)
 async def investigate_sdk(sdk: str) -> str:
     return await read_source(sdk)
 
 
-dispatch = stream.Dispatch()
-dispatch.host(agent, tool_timeout=60)
-await dispatch.run()
+await client.run_dispatch()
 ```
 
-`tool_timeout` is how long the router gives one call, in seconds; zero takes its default
-of 30. A hosted function takes the same `interruptible`, `timeout` and `needs_approval` as
-`register_function`, reads its call with `get_tool_call_context()`, and is cancelled when the router
-gives up on it. The worker declares its tools again whenever it reconnects, and `run` raises `RouterError` if the
-router refuses them.
+A tool's `timeout` is how long the router gives one call, in seconds; zero takes its default
+of 30. A tool takes the same `interruptible`, `timeout` and `needs_approval` as
+`register_function`, can take its call as its first argument, and is cancelled when the router
+gives up on it. The worker declares its tools again whenever it reconnects, and `run_dispatch`
+raises `RouterError` if the router refuses them. A worker that also answers calls or messages
+hosts them with `dispatch.host(client)` before `dispatch.run()`.
+
+The worker logs the tools it runs as it starts, a tool that raises, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go
+to the `vision_agents.plugins.stream.tools` logger, which prints to stderr at INFO when the app
+has not configured logging and otherwise follows the app's configuration.
+`stream.Client(log=False)` keeps it quiet, and `log` also takes a `logging.Logger` of the app's
+own to send the lines elsewhere.
 
 ## Calling somebody
 
@@ -601,3 +664,13 @@ uv run plugins/stream/generate.py
 ```
 
 The WebSockets are hand-written in `_socket.py`, since OpenAPI stops at the upgrade.
+
+`templates/` replaces two of openapi-python-client's templates. Every string enum gets
+`_decode`, and every model's `from_dict` reads its enums with it. A value the client lists is
+its member, as before. Any other string is a member of its own that carries the value, so
+`str(session.end_reason)` is `"closed"` and `to_dict` writes `"closed"` back. A router adds
+values before every client is released (AI-2951), and a rollback leaves them in stored rows.
+`SessionEndReason("closed")` written by a caller still raises `ValueError`, and a value that is
+not a string still fails to decode. An option block a caller writes (`define_router`, a
+`router.yaml`) goes through `from_dict` too, so `_routerconfig.block` checks its enums against
+the values the client lists.

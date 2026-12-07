@@ -42,7 +42,7 @@ var (
 	bookingsRefused = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "router",
 		Name:      "bookings_refused_total",
-		Help:      "Purchases refused before their vendor was asked, by why: no_credit, spend_hard_limit, suspended, unchecked",
+		Help:      "Purchases refused before their vendor was asked, by why: no_credit, unfunded, spend_hard_limit, suspended, unchecked",
 	}, []string{"reason"})
 	bookingsExpired = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "router",
@@ -55,10 +55,16 @@ var (
 var errBookingUnchecked = uncheckedWith(ErrSpendCheckUnavailable,
 	"the organization's credit could not be checked, so the purchase was not made; try again shortly")
 
+// errUnfunded is a booking refused because the organization's only credit is trial credit.
+var errUnfunded = refusedWith(ErrTopUpRequired,
+	"buying numbers and registering for 10DLC take a top-up first: trial credit does not cover them")
+
 // Book sets micros of the owner's organization's credit aside for a purchase, before its vendor
 // is asked, for at most BookingTTL. It reads the organization's standing from the usage service
 // in the call, in every limits mode, and refuses a suspended organization (ErrSuspended), one
-// whose credit less its holds and other bookings does not cover the amount (ErrNoCredits), or
+// whose only credit is trial credit (ErrTopUpRequired), since every purchase is paid to a
+// vendor on its behalf, one whose credit less its holds and other bookings does not cover the
+// amount (ErrNoCredits), or
 // at least a micro of it for a purchase with no known price, and one the amount would take past
 // Stream's spend hard limit (ErrSystemLimit). A standing or a Redis that cannot be read refuses
 // it as unchecked (ErrSpendCheckUnavailable): a purchase can wait. With limits on, the booking
@@ -90,6 +96,10 @@ func (e *Enforcer) Book(ctx context.Context, owner routing.Owner, micros int64) 
 	if standing.Status == usage.AccountSuspended {
 		return e.bookingRefused(organization, "suspended", ErrSuspended, nil)
 	}
+	// One with no credit at all is refused below, as having none.
+	if !standing.Funded && standing.TrialMicros > 0 {
+		return e.bookingRefused(organization, "unfunded", errUnfunded, nil)
+	}
 
 	held := e.money.heldFor(organization)
 	credit := standing.BalanceMicros - held
@@ -117,7 +127,7 @@ func (e *Enforcer) Book(ctx context.Context, owner routing.Owner, micros int64) 
 		return e.bookingRefused(organization, reason, refusal, nil)
 	}
 
-	b := &booking{enforcer: e, organization: organization, id: id}
+	b := &booking{ctx: context.WithoutCancel(ctx), enforcer: e, organization: organization, id: id}
 	if !e.money.off() && micros > 0 {
 		if err := e.Reserve(owner, id, micros, BookingTTL); err != nil {
 			b.Release()
@@ -179,6 +189,9 @@ func hardLimitRoom(standing usage.Standing, now time.Time) int64 {
 
 // booking is credit Book set aside.
 type booking struct {
+	// ctx is the context of the request that booked it, without its cancellation: the
+	// purchase settles after that request is gone.
+	ctx          context.Context
 	enforcer     *Enforcer
 	organization string
 	id           uuid.UUID
@@ -202,7 +215,7 @@ func (b *booking) finish(verb string) {
 	if b.reserved {
 		e.Release(b.id)
 	}
-	if err := e.bookings(b.organization).finish(context.Background(), b.id, verb); err != nil {
+	if err := e.bookings(b.organization).finish(b.ctx, b.id, verb); err != nil {
 		e.logger.Warn("could not settle a booking, which expires on its own",
 			append(who(b.organization), "verb", verb, "expires_in", BookingTTL, "error", err)...)
 	}

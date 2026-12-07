@@ -16,6 +16,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
@@ -42,26 +43,29 @@ type File struct {
 	Entries []pricing.Entry `json:"entries"`
 }
 
+var (
+	vendorOnce sync.Once
+	vendorFile File
+)
+
 // Vendor is the vendor list embedded in the binary. Its tests parse it, so a build whose
-// file does not parse never ships.
+// file does not parse never ships. Every caller shares the maps inside the entries, so none
+// writes into them: copy an entry with pricing.Clone first.
 func Vendor() File {
-	file, err := Parse(VendorFile, vendorJSON)
-	if err != nil {
-		panic(err)
+	vendorOnce.Do(func() {
+		file, err := Parse(VendorFile, vendorJSON)
+		if err != nil {
+			panic(err)
+		}
+		vendorFile = file
+	})
+	return File{
+		MarkupBps: vendorFile.MarkupBps,
+		Entries:   slices.Clone(vendorFile.Entries),
 	}
-	return file
 }
 
-// Load reads and checks the price file at path.
-func Load(path string) (File, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return File{}, fmt.Errorf("prices: %w", err)
-	}
-	return Parse(path, data)
-}
-
-// LoadDeployment is Load for a deployment's own file, ROUTER_PRICES_FILE: an entry that names
+// LoadDeployment reads and checks a deployment's own price file, ROUTER_PRICES_FILE: an entry that names
 // no region is read as pricing.DefaultRegion, which is logged. A router built before regions
 // refuses a region field, and every router of a deployment reads the same file at its start,
 // so the file can name regions only once none of them is that old.

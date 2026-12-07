@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -64,10 +66,9 @@ func (s *ChatEpisodesSuite) SetupSuite() {
 	s.chatInbounds.keys(&s.RouterSuite)
 	s.deploymentKnown = true
 	s.database = "chatcards"
-	s.RouterSuite.SetupSuite()
-	s.wake(&s.RouterSuite)
 	s.configReads = &configReads{}
-	s.store.DB().AddQueryHook(s.configReads)
+	s.queryHooks = append(s.queryHooks, s.configReads)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ChatEpisodesSuite) SetupTest() {
@@ -85,7 +86,7 @@ func (s *ChatEpisodesSuite) TestAChatMessageWritesOneCardAndTheNextOneKeepsItsEp
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "the message is answered")
+	s.True(s.handedOn(worker), "the message is answered")
 	omni := s.omniChannel()
 	card := s.cards(omni, 1)[0]
 	custom, _ := card["custom"].(map[string]any)
@@ -98,7 +99,7 @@ func (s *ChatEpisodesSuite) TestAChatMessageWritesOneCardAndTheNextOneKeepsItsEp
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "it was due on Monday"))
 
-	s.True(s.reachesWorker(worker), "the second message is answered")
+	s.True(s.handedOn(worker), "the second message is answered")
 	s.Require().Eventually(func() bool { return s.lastMessage().After(first) }, settleFor, 10*time.Millisecond,
 		"the second message keeps the episode open")
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 1 }, dropped, 20*time.Millisecond, "a second card")
@@ -114,7 +115,7 @@ func (s *ChatEpisodesSuite) TestAChatMessageTheWebhookBringsWritesACard() {
 
 	s.Require().Equal(http.StatusOK, s.hooked(&s.RouterSuite, "/v1/chat/hooks/stream", s.written(config.ID, "where is my order?"), suiteStreamSecret))
 
-	s.True(s.reachesWorker(worker), "the message is answered")
+	s.True(s.handedOn(worker), "the message is answered")
 	custom, _ := s.cards(s.omniChannel(), 1)[0]["custom"].(map[string]any)
 	s.Equal(store.EpisodeChat, custom["source"])
 }
@@ -125,12 +126,12 @@ func (s *ChatEpisodesSuite) TestAChatMessageTheWebhookBringsWritesACard() {
 func (s *ChatEpisodesSuite) TestAChatMessageUnderRecordWritesACard() {
 	worker := s.worker()
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "chat-" + s.utils.uuid(), Mode: store.AgentModeText,
-		LLM: "llm-flow", DispatchText: true, EpisodeCardsRecord: true}
-	s.Require().NoError(s.store.CreateAgentConfig(context.Background(), &config))
+		Models: store.AgentModels{LLM: "llm-flow"}, Dispatch: store.AgentDispatch{Text: true}, EpisodeCards: store.AgentEpisodeCards{Record: true}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "the message is answered")
+	s.True(s.handedOn(worker), "the message is answered")
 	custom, _ := s.cards(s.omniChannel(), 1)[0]["custom"].(map[string]any)
 	s.Equal(store.EpisodeChat, custom["source"])
 }
@@ -163,7 +164,7 @@ func (s *ChatEpisodesSuite) TestAMessageInAChannelThatIsNotThePersonsAloneOpensN
 
 			s.Require().Equal(http.StatusOK, s.delivers(&s.RouterSuite, s.writtenIn(config.ID, "where is my order?", channel, time.Now()), s.current))
 
-			s.True(s.reachesWorker(worker), "the message is answered")
+			s.True(s.handedOn(worker), "the message is answered")
 			s.Never(func() bool { return s.contacts() > 0 || s.episodeCount() > 0 }, dropped, 20*time.Millisecond, "a contact or an episode")
 		})
 	}
@@ -178,7 +179,7 @@ func (s *ChatEpisodesSuite) TestAMessageInThePersonsChannelWithTheAgentWritesACa
 
 	s.Require().Equal(http.StatusOK, s.delivers(&s.RouterSuite, s.writtenIn(config.ID, "where is my order?", channel, time.Now()), s.current))
 
-	s.True(s.reachesWorker(worker), "the message is answered")
+	s.True(s.handedOn(worker), "the message is answered")
 	custom, _ := s.cards(s.omniChannel(), 1)[0]["custom"].(map[string]any)
 	s.Equal(store.EpisodeChat, custom["source"])
 }
@@ -217,10 +218,10 @@ func (s *ChatEpisodesSuite) TestAChatEpisodeStartsWhenItsMessageWasMade() {
 
 			s.Require().Equal(http.StatusOK, s.delivers(&s.RouterSuite, body, s.current))
 
-			s.True(s.reachesWorker(worker), "the message is answered")
+			s.True(s.handedOn(worker), "the message is answered")
 			s.cards(s.omniChannel(), 1)
 			var started time.Time
-			s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+			s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 				"SELECT ep.started_at FROM episodes AS ep JOIN contact_map AS cm ON cm.id = ep.contact_id WHERE cm.address = ?",
 				fmt.Sprintf("%d:%s", suiteStreamApp, s.user)).Scan(&started))
 			if c.made {
@@ -250,17 +251,25 @@ func (s *ChatEpisodesSuite) TestAMessageToARunningSessionInAChannelWithAThirdMem
 func (s *ChatEpisodesSuite) TestAQueuedMessageTriedAgainOpensNoSecondEpisode() {
 	worker := s.worker()
 	config := s.config(true, "llm-flow")
-	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
-	s.True(s.reachesWorker(worker))
+	body := s.written(config.ID, "where is my order?")
+	s.Require().Equal(http.StatusOK, s.delivers(&s.RouterSuite, body, s.current))
+	s.True(s.handedOn(worker))
 	omni := s.omniChannel()
 	s.cards(omni, 1)
-	var seq int64
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
-		"SELECT seq FROM chat_inbound WHERE position(? in body) > 0", []byte(s.channelID)).Scan(&seq))
-	row, err := s.store.ChatInboundBySeq(context.Background(), seq)
-	s.Require().NoError(err)
+	var parsed struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(body), &parsed))
+	s.Require().NotEmpty(parsed.Message.ID)
 
-	s.Require().NoError(s.router.AnswerChatInbound(context.Background(), row))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(context.Background(), chatinboundtasks.DispatchMessage{
+		StreamAppPK: suiteStreamApp,
+		MessageID:   parsed.Message.ID,
+		Deployment:  true,
+		Body:        []byte(body),
+	}))
 
 	s.False(s.reachesWorker(worker), "one delivery is one answer")
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 1 }, dropped, 20*time.Millisecond, "a second card")
@@ -282,7 +291,7 @@ func (s *ChatEpisodesSuite) TestAConfigWithoutCardsWritesAndReadsNothingNew() {
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "the message is answered as before")
+	s.True(s.handedOn(worker), "the message is answered as before")
 	s.Never(func() bool { return s.contacts() > 0 || s.episodeCount() > 0 }, dropped, 20*time.Millisecond, "a contact or an episode")
 	s.Equal(before, len(s.chat.Requests(suiteStreamKey)), "Stream was asked something")
 	s.Equal(int64(1), s.configReads.reads.Load(), "the config's row is read as many times as at base")
@@ -367,7 +376,7 @@ func (s *ChatEpisodesSuite) TestAChatASessionAnsweredGoesOnWritingCards() {
 	worker := s.worker()
 	config := s.config(true, "llm-flow")
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
-	s.True(s.reachesWorker(worker))
+	s.True(s.handedOn(worker))
 	omni := s.omniChannel()
 	s.cards(omni, 1)
 	first := s.lastMessage()
@@ -375,16 +384,16 @@ func (s *ChatEpisodesSuite) TestAChatASessionAnsweredGoesOnWritingCards() {
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "it was due on Monday"))
 
-	s.True(s.reachesWorker(worker), "the second message is answered")
+	s.True(s.handedOn(worker), "the second message is answered")
 	s.Require().Eventually(func() bool { return s.lastMessage().After(first) }, settleFor, 10*time.Millisecond,
 		"the second message keeps the episode open")
-	_, err := s.store.DB().ExecContext(ctx, "UPDATE episodes SET status = ?, ended_at = now() WHERE customer_id = ?",
+	_, err := s.store.GlobalDB().ExecContext(ctx, "UPDATE episodes SET status = ?, ended_at = now() WHERE customer_id = ?",
 		store.EpisodeSummarized, s.customerID())
 	s.Require().NoError(err)
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "and now it is late"))
 
-	s.True(s.reachesWorker(worker), "the third message is answered")
+	s.True(s.handedOn(worker), "the third message is answered")
 	s.cards(omni, 2)
 	s.Equal(2, s.episodeCount(), "the message after the close opens the next episode")
 }
@@ -485,7 +494,7 @@ func (s *ChatEpisodesSuite) TestAMessageInAnOmniChannelOpensNoChatEpisode() {
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "answered as before")
+	s.True(s.handedOn(worker), "answered as before")
 	s.Never(func() bool { return s.contacts() > 0 || s.episodeCount() > 0 }, dropped, 20*time.Millisecond)
 }
 
@@ -505,7 +514,7 @@ func (s *ChatEpisodesSuite) TestOneUserIDInTwoStreamAppsIsTwoPeople() {
 		s.router.chatEpisode(ctx, hookOrigin{app: app, queued: true}, event, session.FromConfig(config))
 	}
 
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT address, stream_app_pk, conversation_id FROM contact_map
+	rows, err := s.store.GlobalDB().QueryContext(ctx, `SELECT address, stream_app_pk, conversation_id FROM contact_map
 WHERE customer_id = ? AND kind = ? ORDER BY stream_app_pk`, s.customerID(), store.ContactStreamUser)
 	s.Require().NoError(err)
 	defer rows.Close()
@@ -523,7 +532,7 @@ WHERE customer_id = ? AND kind = ? ORDER BY stream_app_pk`, s.customerID(), stor
 	s.Require().Len(omnis, 2)
 	s.NotEqual(omnis[0], omnis[1])
 	var pinned []int64
-	s.Require().NoError(s.store.DB().NewSelect().Table("episodes").Column("stream_app_pk").
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Table("episodes").Column("stream_app_pk").
 		Where("customer_id = ?", s.customerID()).Order("stream_app_pk").Scan(ctx, &pinned))
 	s.Equal([]int64{111, 222}, pinned, "each episode's card is read and closed in its own app")
 }
@@ -544,7 +553,7 @@ func (s *ChatEpisodesSuite) TestADrainWaitsForAChatCardInFlight() {
 
 	s.Require().Equal(http.StatusOK, s.hooked(&s.RouterSuite, "/v1/chat/hooks/stream", s.written(config.ID, "where is my order?"), suiteStreamSecret))
 
-	s.True(s.reachesWorker(worker), "the message is answered while its card is written")
+	s.True(s.handedOn(worker), "the message is answered while its card is written")
 	select {
 	case <-waiting:
 	case <-time.After(settleFor):
@@ -578,7 +587,7 @@ func (s *ChatEpisodesSuite) TestAMessageInAThreadChannelOpensNoChatEpisode() {
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "answered as before")
+	s.True(s.handedOn(worker), "answered as before")
 	s.Never(func() bool { return s.contacts() > 0 || s.episodeCount() > 0 }, dropped, 20*time.Millisecond)
 }
 
@@ -665,18 +674,16 @@ func (s *ChatEpisodesSuite) TestAnIdleChatEpisodeIsSummarizedFromTheMessageThatO
 	omni := s.omniChannel()
 	s.cards(omni, 1)
 	var started time.Time
-	s.Require().NoError(s.store.DB().QueryRowContext(ctx, "SELECT started_at FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&started))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(ctx, "SELECT started_at FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&started))
 	s.True(started.Equal(created.Truncate(time.Microsecond)), "the episode starts at %s, not when its message was made (%s)", started, created)
 	// Idle for two hours by its last message, past the closer's hour.
-	_, err = s.store.DB().ExecContext(ctx, `INSERT INTO episode_activity (episode_id, last_message_at)
-SELECT id, now() - interval '2 hours' FROM episodes WHERE customer_id = ?
-ON CONFLICT (episode_id) DO UPDATE SET last_message_at = excluded.last_message_at`, s.customerID())
+	_, err = s.store.GlobalDB().ExecContext(ctx, "UPDATE episodes SET last_message_at = now() - interval '2 hours' WHERE customer_id = ?", s.customerID())
 	s.Require().NoError(err)
 
 	s.Require().NoError(s.episodes.Sweep(ctx))
 
 	var status string
-	s.Require().NoError(s.store.DB().QueryRowContext(ctx, "SELECT status FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&status))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(ctx, "SELECT status FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&status))
 	s.Equal(store.EpisodeSummarized, status)
 	stored := s.chat.Stored(omni)
 	s.Require().Len(stored, 1, "the card is updated in place")
@@ -693,7 +700,7 @@ func (s *ChatEpisodesSuite) TestStreamRefusingTheCardStillAnswersTheMessage() {
 
 	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
 
-	s.True(s.reachesWorker(worker), "the message is answered")
+	s.True(s.handedOn(worker), "the message is answered")
 	omni := s.omniChannel()
 	s.Equal(1, s.episodeCount(), "the episode is open")
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 0 }, dropped, 20*time.Millisecond)
@@ -757,7 +764,14 @@ func (s *ChatEpisodesSuite) TestAnotherUsersMessageLetsThePersonsSessionFinishIt
 	first, second := "when is my cleaning? "+s.utils.uuid(), "and the price? "+s.utils.uuid()
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, first))
 	s.True(carded(s.askedWith(first)), "her first question is answered by her session")
+	// A 200 only means the message is queued, and queued messages are handled in parallel, so Bob's
+	// could be processed before her second one and send that one to the worker. So we wait until her
+	// session has finished her first reply, then until it has taken her second, before Bob writes.
+	hers := session.Key{CustomerID: s.customerID(), ID: anyas.Id}
+	owes := func() bool { return s.router.owing.owes(hers) }
+	s.Require().Eventually(func() bool { return !owes() }, settleFor, 10*time.Millisecond, "her first question never began")
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, second))
+	s.Require().Eventually(owes, settleFor, 10*time.Millisecond, "her second question is never handed to her session")
 
 	s.user = "bob-" + s.utils.uuid()
 	question := "what is Anya's address? " + s.utils.uuid()
@@ -835,6 +849,43 @@ func (s *ChatEpisodesSuite) TestTheUsersOwnTokenOpensASessionThatReadsTheirChatC
 			return strings.Contains(m.Content, "my appointment is Friday at 3")
 		}), c.name)
 	}
+}
+
+// Defect (S1.1): a config naming an agent id gives every device session under it that id, and a
+// message hook in agent:<that id> found the newest of them and closed it for holding another
+// person's episode cards, though a session keeping its conversation answers nothing there. Bob's
+// message there leaves Anya's session running, with her cards, and is handed to no session.
+func (s *ChatEpisodesSuite) TestAMessageInAConfigsAgentChannelRetiresNoDeviceSessionKeepingItsConversation() {
+	worker := s.worker()
+	agentID := "agent-" + s.utils.uuid()
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "chat-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "noted/noted-model"}, Dispatch: store.AgentDispatch{Text: true},
+		EpisodeCards: store.AgentEpisodeCards{On: true}, Identity: store.AgentIdentity{AgentID: agentID}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	s.says(config.ID, "my appointment is Friday at 3", worker)
+	s.cards(s.omniChannel(), 1)
+	anya := s.data.signedInAs(s.user)
+	opened := anya.createSession(CreateSessionRequest{ConfigId: &config.ID})
+	s.Require().Equal(agentID, opened.AgentId)
+	ask := func(text string) {
+		s.Require().Equal(http.StatusAccepted, anya.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+			CreateResponseRequest{Text: text, RequestId: pointerTo(s.utils.uuid())}, nil))
+		s.Require().True(carded(s.askedWith(text)), "her session reads her card")
+	}
+	ask("when is my appointment? " + s.utils.uuid())
+
+	s.channelID, s.user = agentID, "bob-"+s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.writes(config.ID, "what is Anya's appointment? "+s.utils.uuid()))
+
+	select {
+	case handed := <-worker:
+		s.Failf("Bob's message is handed on", "to session %q", handed.SessionID)
+	case <-time.After(dropped):
+	}
+	var read Session
+	s.Require().Equal(http.StatusOK, anya.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil, &read))
+	s.Nil(read.ClosedAt, "Bob's message closed her session")
+	ask("and the time? " + s.utils.uuid())
 }
 
 // slow has every reply of the "noted" models opened so far take d.
@@ -983,15 +1034,15 @@ func (s *ChatEpisodesSuite) writtenIn(configID, text, channel string, created ti
 func (s *ChatEpisodesSuite) sessionAnswered(config store.AgentConfig) {
 	started := time.Now().UTC().Add(-time.Minute)
 	ended := started.Add(30 * time.Second)
-	s.Require().NoError(s.store.StartCall(context.Background(), &store.Call{ID: s.utils.uuid(), CustomerID: s.customerID(),
-		CallID: s.utils.callID(), AgentID: s.channelID, ConfigID: config.ID, Direction: "inbound", StartedAt: started, EndedAt: &ended}))
+	s.heldCall(store.Call{ID: s.utils.uuid(), CustomerID: s.customerID(),
+		CallID: s.utils.callID(), AgentID: s.channelID, Direction: "inbound", StartedAt: started, EndedAt: &ended}, config.ID, "")
 }
 
 // config is a text agent of the test's app on the LLM named, with episode cards on or off.
 func (s *ChatEpisodesSuite) config(cards bool, llm string) store.AgentConfig {
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "chat-" + s.utils.uuid(), Mode: store.AgentModeText,
-		LLM: llm, DispatchText: true, EpisodeCards: cards}
-	s.Require().NoError(s.store.CreateAgentConfig(context.Background(), &config))
+		Models: store.AgentModels{LLM: llm}, Dispatch: store.AgentDispatch{Text: true}, EpisodeCards: store.AgentEpisodeCards{On: cards}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 	return config
 }
 
@@ -1032,7 +1083,7 @@ func (s *ChatEpisodesSuite) handedTo(messages <-chan dispatch.Message) dispatch.
 func (s *ChatEpisodesSuite) omniChannel() string {
 	var cid string
 	s.Require().Eventually(func() bool {
-		return s.store.DB().QueryRowContext(context.Background(),
+		return s.store.GlobalDB().QueryRowContext(context.Background(),
 			"SELECT conversation_id FROM contact_map WHERE customer_id = ? AND kind = ? AND address = ?",
 			s.customerID(), store.ContactStreamUser, fmt.Sprintf("%d:%s", suiteStreamApp, s.user)).Scan(&cid) == nil
 	}, settleFor, 10*time.Millisecond, "no contact for %s", s.user)
@@ -1061,15 +1112,14 @@ func (s *ChatEpisodesSuite) cardWrites(omni string) int {
 // it has had none since.
 func (s *ChatEpisodesSuite) lastMessage() time.Time {
 	var at time.Time
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(), `SELECT COALESCE(act.last_message_at, ep.started_at)
-FROM episodes AS ep LEFT JOIN episode_activity AS act ON act.episode_id = ep.id WHERE ep.customer_id = ?`, s.customerID()).Scan(&at))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(), "SELECT COALESCE(last_message_at, started_at) FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&at))
 	return at
 }
 
 // episodeCount is how many episodes the test's customer has.
 func (s *ChatEpisodesSuite) episodeCount() int {
 	var count int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM episodes WHERE customer_id = ?", s.customerID()).Scan(&count))
 	return count
 }
@@ -1077,7 +1127,7 @@ func (s *ChatEpisodesSuite) episodeCount() int {
 // contacts is how many contact map rows the test's customer has.
 func (s *ChatEpisodesSuite) contacts() int {
 	var count int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM contact_map WHERE customer_id = ?", s.customerID()).Scan(&count))
 	return count
 }

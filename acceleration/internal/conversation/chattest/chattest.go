@@ -29,8 +29,8 @@ type store struct {
 	messages map[string]map[string]any
 	users    map[string]map[string]any
 	trunks   map[string]map[string]any
-	// calls are the participant ids in each call's session, by "<type>:<id>".
-	calls map[string][]string
+	// calls are the participants in each call's session, by "<type>:<id>".
+	calls map[string][]Participant
 	// callMembers are the member ids of each call, by "<type>:<id>".
 	callMembers map[string][]string
 	// made are the bodies calls were created with, by "<type>:<id>", with the custom an
@@ -47,6 +47,8 @@ type store struct {
 	// oneTrunkPerNumber refuses a trunk naming a number another trunk already has; see
 	// OneTrunkPerNumber.
 	oneTrunkPerNumber bool
+	// failRuleDelete answers the next delete of a routing rule with a 500; see FailNextRuleDelete.
+	failRuleDelete bool
 	// trunkCap is the most trunks the app holds, 0 for no limit; see CapTrunks.
 	trunkCap int
 	// keyed are apps answered for one api key, standing in for several apps at one URL.
@@ -69,18 +71,22 @@ type store struct {
 	// failing are the path suffixes Fail and FailWith answer, by method, with the status each
 	// is answered with.
 	failing map[string]map[string]int
+	// refusals are what RefuseWith answers instead of Fail's 500 body, by method and suffix.
+	refusals map[string]map[string]Refusal
 	// uploads are the files stored on channels, in the order they came.
 	uploads []Upload
 	// events are the events sent to each channel, by channel id, in the order they came.
 	events map[string][]map[string]any
+	// rewind is what the channel rewind endpoint holds and is steered by; see rewind.go.
+	rewind rewindState
 }
 
-// Upload is one file stored on a channel: the channel's id, which endpoint took it ("image"
-// or "file"), its name, who it was uploaded as, as the JSON the client sent, and what was in
-// it.
+// Upload is one file stored on a channel: the channel's type and id, which endpoint took it
+// ("image" or "file"), its name, who it was uploaded as, as the JSON the client sent, and what
+// was in it.
 type Upload struct {
-	Channel, Endpoint, Name, User string
-	Data                          []byte
+	Type, Channel, Endpoint, Name, User string
+	Data                                []byte
 }
 
 // held is one request Hold keeps waiting: the path it ends in, a channel closed once it
@@ -91,9 +97,13 @@ type held struct {
 	once           sync.Once
 }
 
-// Request is one request the server was sent, and the api key it was made with.
+// Request is one request the server was sent, and the api key it was made with. Text is the
+// text a message write carries, and SkipEnrich whether it asked Chat not to build a URL preview
+// (skip_enrich_url).
 type Request struct {
 	Method, Path, APIKey string
+	Text                 string
+	SkipEnrich           bool
 }
 
 // Writes reports whether a request changes anything in Stream, rather than reading it: a
@@ -142,7 +152,7 @@ func NewServer(t *testing.T) *Server {
 	db := &store{
 		channels: map[string]map[string]any{}, messages: map[string]map[string]any{},
 		users: map[string]map[string]any{}, trunks: map[string]map[string]any{},
-		rules: map[string]map[string]any{}, calls: map[string][]string{}, callMembers: map[string][]string{}, made: map[string]map[string]any{}, hooks: map[string][]json.RawMessage{},
+		rules: map[string]map[string]any{}, calls: map[string][]Participant{}, callMembers: map[string][]string{}, made: map[string]map[string]any{}, hooks: map[string][]json.RawMessage{},
 		updates: map[string][]json.RawMessage{}, events: map[string][]map[string]any{}, now: time.Now,
 		app: App{ID: 1, ChannelTypes: map[string]map[string][]string{"agent": safeGrants}, CallTypes: []string{"agent"}},
 	}
@@ -153,6 +163,8 @@ func NewServer(t *testing.T) *Server {
 	if err != nil {
 		t.Fatalf("chattest: %v", err)
 	}
+	// Made now, as streamapp does: the SDK makes its video client on first use without a lock.
+	client.Video()
 	return &Server{Client: client, URL: server.URL, Key: key, db: db, t: t}
 }
 
@@ -170,12 +182,33 @@ func (s *Server) At(at time.Time) {
 	s.db.now = func() time.Time { return at }
 }
 
-// Channel returns what an agent channel was created with, and whether it exists at all.
+// Channel returns what a channel was created with, and whether it exists at all. Like every
+// accessor here it takes a cid, or an agent channel's id alone (cidOf).
 func (s *Server) Channel(id string) (map[string]any, bool) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
-	data, ok := s.db.channels[id]
+	data, ok := s.db.channels[cidOf(id)]
 	return data, ok
+}
+
+// ForgetCustom drops fields from a channel's custom data, as a channel made before they were
+// written has none of them.
+func (s *Server) ForgetCustom(id string, fields ...string) {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	custom, _ := s.db.channels[cidOf(id)]["custom"].(map[string]any)
+	for _, field := range fields {
+		delete(custom, field)
+	}
+}
+
+// cidOf is the cid a test names a channel by: a cid as it is, or an agent channel's id alone.
+// Channels are held by cid, as Chat holds them: one id under two types is two channels.
+func cidOf(id string) string {
+	if strings.Contains(id, ":") {
+		return id
+	}
+	return "agent:" + id
 }
 
 // SetApp says what the app is from now on. Every server starts as app 1 holding the agent
@@ -294,7 +327,7 @@ func (s *Server) Members(id string) []string {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var ids []string
-	members, _ := s.db.channels[id]["members"].([]any)
+	members, _ := s.db.channels[cidOf(id)]["members"].([]any)
 	for _, member := range members {
 		if named, ok := member.(map[string]any); ok {
 			if userID, ok := named["user_id"].(string); ok {
@@ -308,6 +341,21 @@ func (s *Server) Members(id string) []string {
 // PutCall puts a call in session with the participants named, for a reader of the call's
 // session to find: a SIP caller is sip-<number>.
 func (s *Server) PutCall(callType, id string, participants ...string) {
+	sessions := make([]Participant, 0, len(participants))
+	for _, participant := range participants {
+		sessions = append(sessions, Participant{UserID: participant})
+	}
+	s.PutCallParticipants(callType, id, sessions...)
+}
+
+// Participant is a user in a call's session, and the user session they joined it with.
+type Participant struct {
+	UserID, UserSessionID string
+}
+
+// PutCallParticipants puts a call in session with the participants given. No participants is
+// a call in session with nobody in it.
+func (s *Server) PutCallParticipants(callType, id string, participants ...Participant) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.calls[callType+":"+id] = participants
@@ -359,6 +407,31 @@ func (s *Server) CapTrunks(n int) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	s.db.trunkCap = n
+}
+
+// PutOnTrunk has the trunk list the numbers, in that order, whatever its other trunks list, as an
+// app changed past the rule of one trunk per number would.
+func (s *Server) PutOnTrunk(id string, numbers ...string) error {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	trunk, ok := s.db.trunks[id]
+	if !ok {
+		return fmt.Errorf("chattest: no trunk %s", id)
+	}
+	listed := make([]any, 0, len(numbers))
+	for _, number := range numbers {
+		listed = append(listed, number)
+	}
+	trunk["numbers"] = listed
+	return nil
+}
+
+// TrunkName is the name the trunk was last written with.
+func (s *Server) TrunkName(id string) string {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	name, _ := s.db.trunks[id]["name"].(string)
+	return name
 }
 
 // TrunkNumbers are the numbers the trunk has now.
@@ -453,6 +526,14 @@ func (s *Server) FailWith(method, suffix string, status int) {
 	s.db.failing[method][suffix] = status
 }
 
+// FailNextRuleDelete answers the next delete of a SIP routing rule, whichever it is, with a 500,
+// and serves those after it.
+func (s *Server) FailNextRuleDelete() {
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	s.db.failRuleDelete = true
+}
+
 // KnownAuthors refuses a partial update of a message by a user the server does not hold, as
 // Stream does: «the user <id> does not exist» (staging logs, AI-2771). A user is held once it
 // is created or updated (POST /users). Off unless asked: other tests update as users they
@@ -463,11 +544,34 @@ func (s *Server) KnownAuthors() {
 	s.db.knownAuthors = true
 }
 
+// Refusal is an error Stream answers with: its HTTP status, its own error code and message.
+type Refusal struct {
+	Status  int
+	Code    int
+	Message string
+}
+
+// RefuseWith is FailWith answering refusal's code and message, such as Stream's code 2 for an
+// api key it does not know.
+func (s *Server) RefuseWith(method, suffix string, refusal Refusal) {
+	s.FailWith(method, suffix, refusal.Status)
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	if s.db.refusals == nil {
+		s.db.refusals = map[string]map[string]Refusal{}
+	}
+	if s.db.refusals[method] == nil {
+		s.db.refusals[method] = map[string]Refusal{}
+	}
+	s.db.refusals[method][suffix] = refusal
+}
+
 // Heal serves requests of method ending in suffix again.
 func (s *Server) Heal(method, suffix string) {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	delete(s.db.failing[method], suffix)
+	delete(s.db.refusals[method], suffix)
 }
 
 // wait keeps the request Hold asked for waiting until it is let go.
@@ -496,7 +600,7 @@ func (s *Server) Messages(id string) []string {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var texts []string
-	for _, message := range s.db.messagesIn(id) {
+	for _, message := range s.db.messagesIn(cidOf(id)) {
 		text, _ := message["text"].(string)
 		texts = append(texts, text)
 	}
@@ -509,7 +613,7 @@ func (s *Server) Stored(id string) []map[string]any {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var stored []map[string]any
-	for _, message := range s.db.messagesIn(id) {
+	for _, message := range s.db.messagesIn(cidOf(id)) {
 		stored = append(stored, maps.Clone(message))
 	}
 	return stored
@@ -538,7 +642,7 @@ func (s *Server) Events(id string) []map[string]any {
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
 	var sent []map[string]any
-	for _, event := range s.db.events[id] {
+	for _, event := range s.db.events[cidOf(id)] {
 		sent = append(sent, maps.Clone(event))
 	}
 	return sent
@@ -637,11 +741,11 @@ func numberTimes(hook json.RawMessage) json.RawMessage {
 	return append(out, '}')
 }
 
-// messagesIn returns a channel's messages in the order they were written.
-func (db *store) messagesIn(id string) []map[string]any {
+// messagesIn returns the messages of the channel cid in the order they were written.
+func (db *store) messagesIn(cid string) []map[string]any {
 	messages := []map[string]any{}
 	for _, mid := range db.order {
-		if db.messages[mid]["cid"] == "agent:"+id {
+		if written, _ := db.messages[mid]["cid"].(string); written == cid {
 			messages = append(messages, db.messages[mid])
 		}
 	}
@@ -663,7 +767,8 @@ func (db *store) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	data, _ := io.ReadAll(file)
-	stored := Upload{Channel: path.Base(path.Dir(r.URL.Path)), Endpoint: path.Base(r.URL.Path), Name: path.Base(header.Filename),
+	// The path is .../channels/<type>/<id>/<endpoint>.
+	stored := Upload{Type: path.Base(path.Dir(path.Dir(r.URL.Path))), Channel: path.Base(path.Dir(r.URL.Path)), Endpoint: path.Base(r.URL.Path), Name: path.Base(header.Filename),
 		User: r.FormValue("user"), Data: data}
 	db.uploads = append(db.uploads, stored)
 	_ = json.NewEncoder(w).Encode(map[string]any{"file": "https://cdn.fake/" + stored.Endpoint + "/" + stored.Name})
@@ -704,8 +809,12 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	for suffix, status := range db.failing[r.Method] {
 		if strings.HasSuffix(r.URL.Path, suffix) {
+			code, message := 4, "boom"
+			if refusal, ok := db.refusals[r.Method][suffix]; ok {
+				code, message = refusal.Code, refusal.Message
+			}
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 4, "message": "boom", "StatusCode": status})
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": code, "message": message, "StatusCode": status})
 			return
 		}
 	}
@@ -719,13 +828,25 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
+	asked := &db.asked[len(db.asked)-1]
+	asked.SkipEnrich, _ = body["skip_enrich_url"].(bool)
+	asked.Text = writtenText(body)
 	parts := strings.Split(r.URL.Path, "/")
 	result := map[string]any{}
 	switch {
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/rewind"):
+		// The path is .../channels/<type>/<id>/rewind.
+		status, answer := db.rewindChannel(parts[len(parts)-3], parts[len(parts)-2], body)
+		if status != http.StatusCreated {
+			w.WriteHeader(status)
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+		return
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/event"):
-		id := parts[len(parts)-2]
+		// The path is .../channels/<type>/<id>/event.
+		cid := parts[len(parts)-3] + ":" + parts[len(parts)-2]
 		event, _ := body["event"].(map[string]any)
-		db.events[id] = append(db.events[id], event)
+		db.events[cid] = append(db.events[cid], event)
 		result["event"] = event
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/api/v2/app"):
 		db.appReads++
@@ -799,10 +920,11 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		// whose session has not started reads as.
 		cid := parts[len(parts)-2] + ":" + parts[len(parts)-1]
 		call := map[string]any{"cid": cid, "type": parts[len(parts)-2], "id": parts[len(parts)-1]}
-		if ids, ok := db.calls[cid]; ok {
+		if inSession, ok := db.calls[cid]; ok {
 			participants := []map[string]any{}
-			for _, id := range ids {
-				participants = append(participants, map[string]any{"user": map[string]any{"id": id}, "role": "user"})
+			for _, participant := range inSession {
+				participants = append(participants, map[string]any{"user": map[string]any{"id": participant.UserID}, "role": "user",
+					"user_session_id": participant.UserSessionID})
 			}
 			call["session"] = map[string]any{"id": "session-" + cid, "participants": participants}
 		}
@@ -912,8 +1034,19 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			gone(w, "sip trunk")
 			return
 		}
+		for _, rule := range db.rules {
+			if on, _ := rule["trunk_ids"].([]any); slices.Contains(on, any(parts[len(parts)-1])) {
+				refuse(w, "the trunk is named by a routing rule")
+				return
+			}
+		}
 		delete(db.trunks, parts[len(parts)-1])
 	case strings.Contains(r.URL.Path, "/sip/inbound_routing_rules/") && r.Method == http.MethodDelete:
+		if db.failRuleDelete {
+			db.failRuleDelete = false
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		if _, ok := db.rules[parts[len(parts)-1]]; !ok {
 			gone(w, "sip inbound routing rule")
 			return
@@ -935,6 +1068,24 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result["users"] = users
+	case strings.HasSuffix(r.URL.Path, "/chat/members") && r.Method == http.MethodGet:
+		// A query of a channel's members, by the user id its filter names ($eq), as
+		// conversation.Service.Member asks.
+		var payload struct {
+			Type             string         `json:"type"`
+			ID               string         `json:"id"`
+			FilterConditions map[string]any `json:"filter_conditions"`
+		}
+		_ = json.Unmarshal([]byte(r.URL.Query().Get("payload")), &payload)
+		wanted, _ := payload.FilterConditions["id"].(map[string]any)
+		listed, _ := db.channels[payload.Type+":"+payload.ID]["members"].([]any)
+		members := []any{}
+		for _, member := range listed {
+			if named, _ := member.(map[string]any); wanted["$eq"] != nil && named["user_id"] == wanted["$eq"] {
+				members = append(members, member)
+			}
+		}
+		result["members"] = members
 	case strings.HasSuffix(r.URL.Path, "/users") && r.Method == http.MethodPost:
 		// An upsert replaces the user whole, which is what Chat does.
 		written, _ := body["users"].(map[string]any)
@@ -944,24 +1095,34 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		result["users"] = written
-	case r.Method == http.MethodPatch && len(parts) >= 2 && parts[len(parts)-2] == "agent":
-		// A partial update sets the fields it names on the channel.
-		id := parts[len(parts)-1]
-		data, exists := db.channels[id]
+	case r.Method == http.MethodPatch && len(parts) >= 3 && parts[len(parts)-3] == "channels":
+		// A partial update sets the fields it names on the channel. The path is
+		// .../channels/<type>/<id>.
+		cid := parts[len(parts)-2] + ":" + parts[len(parts)-1]
+		data, exists := db.channels[cid]
 		if !exists {
-			refuse(w, "channel "+id+" does not exist")
+			refuse(w, "channel "+cid+" does not exist")
 			return
 		}
 		set, _ := body["set"].(map[string]any)
 		maps.Copy(data, set)
+		// Chat reads a field set this way back among the channel's custom data. A set of custom
+		// itself, as a test may send, is the custom data.
+		if custom, ok := data["custom"].(map[string]any); ok {
+			for key, value := range set {
+				if key != "custom" {
+					custom[key] = value
+				}
+			}
+		}
 		result["channel"] = data
-	case r.Method == http.MethodPost && len(parts) >= 2 && parts[len(parts)-2] == "agent":
+	case r.Method == http.MethodPost && len(parts) >= 3 && parts[len(parts)-3] == "channels":
 		// An update adds the members it names to the channel, which is how a reader comes
 		// to be able to watch it, and removes the user ids it names.
-		id := parts[len(parts)-1]
-		data, exists := db.channels[id]
+		cid := parts[len(parts)-2] + ":" + parts[len(parts)-1]
+		data, exists := db.channels[cid]
 		if !exists {
-			refuse(w, "channel "+id+" does not exist")
+			refuse(w, "channel "+cid+" does not exist")
 			return
 		}
 		added, _ := body["add_members"].([]any)
@@ -978,16 +1139,16 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		channels := []map[string]any{}
 		filter, _ := body["filter_conditions"].(map[string]any)
 		if cid, ok := filter["cid"].(string); ok {
-			id := strings.TrimPrefix(cid, "agent:")
-			if data, exists := db.channels[id]; exists && strings.HasPrefix(cid, "agent:") {
+			if data, exists := db.channels[cid]; exists {
 				channels = append(channels, map[string]any{
-					"channel": data, "members": data["members"], "messages": db.messagesIn(id),
+					"channel": data, "members": data["members"], "messages": db.visibleIn(cid),
 				})
 			}
 		}
 		result["channels"] = channels
 	case strings.HasSuffix(r.URL.Path, "/query"):
-		id := parts[len(parts)-2]
+		// The path is .../channels/<type>/<id>/query.
+		id := parts[len(parts)-3] + ":" + parts[len(parts)-2]
 		_, exists := db.channels[id]
 		data, carries := body["data"].(map[string]any)
 		// The agent channel type refuses a server-side create without a creator, so a
@@ -1011,7 +1172,13 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			result["channel"] = channel
 		}
 		result["members"] = db.channels[id]["members"]
-		result["messages"] = db.messagesIn(id)
+		messages, refused := db.pageAfter(id, body)
+		if refused != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(refused)
+			return
+		}
+		result["messages"] = messages
 	case strings.HasSuffix(r.URL.Path, "/message"):
 		message := body["message"].(map[string]any)
 		id, _ := message["id"].(string)
@@ -1027,17 +1194,41 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		db.order = append(db.order, id)
-		message["cid"] = "agent:" + parts[len(parts)-2]
-		message["created_at"] = db.now().UnixNano()
+		// The path is .../channels/<type>/<id>/message.
+		message["cid"] = parts[len(parts)-3] + ":" + parts[len(parts)-2]
+		message["created_at"] = db.afterHiddenRanges(message["cid"].(string), db.now()).UnixNano()
 		// Chat answers with the author it resolved the id to, which is how a reader
 		// learns who spoke: a stored message carries a user, not a user id. A user
 		// nobody named comes back named after their own id.
-		message["user"] = map[string]any{"id": message["user_id"], "name": message["user_id"]}
+		name := message["user_id"]
+		if user, ok := db.users[fmt.Sprint(message["user_id"])]; ok && user["name"] != nil {
+			name = user["name"]
+		}
+		message["user"] = map[string]any{"id": message["user_id"], "name": name}
+		// Chat answers with the users a message mentions as it does its author: a message
+		// is sent with their ids.
+		if ids, ok := message["mentioned_users"].([]any); ok {
+			users := make([]any, 0, len(ids))
+			for _, id := range ids {
+				users = append(users, map[string]any{"id": id, "name": id})
+			}
+			message["mentioned_users"] = users
+		}
 		if _, ok := message["custom"].(map[string]any); !ok {
 			message["custom"] = map[string]any{}
 		}
+		// skip_push is a field of the send, not of the message; it is kept on the message so a
+		// test can read what it was sent with.
+		if skip, _ := body["skip_push"].(bool); skip {
+			message["skip_push"] = true
+		}
 		db.messages[id] = message
 		result["message"] = db.messages[id]
+	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodGet && db.hidden(db.messages[parts[len(parts)-1]]):
+		// Chat answers a read by id of a rewound message as one of a message it does not have.
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "message " + parts[len(parts)-1] + " does not exist", "StatusCode": http.StatusNotFound})
+		return
 	case strings.Contains(r.URL.Path, "/messages/") && r.Method == http.MethodDelete:
 		id := parts[len(parts)-1]
 		result["message"] = db.messages[id]
@@ -1058,7 +1249,15 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		// is deliberately not stored: only the durable update is history.
 		if id == "ephemeral" {
 			id = parts[len(parts)-2]
-		} else if r.Method == http.MethodPut {
+		}
+		// Chat answers an update of a rewound message as one of a message it does not have.
+		// The status and wording are unverified.
+		if db.hidden(db.messages[id]) {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "message " + id + " does not exist", "StatusCode": http.StatusNotFound})
+			return
+		}
+		if r.Method == http.MethodPut && parts[len(parts)-1] != "ephemeral" {
 			if author, _ := body["user_id"].(string); db.knownAuthors && db.users[author] == nil {
 				refuse(w, "UpdateMessagePartial failed with error: \"the user "+author+" does not exist\"")
 				return
@@ -1083,4 +1282,16 @@ func (db *store) serve(w http.ResponseWriter, r *http.Request) {
 		result["message"] = db.messages[id]
 	}
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// writtenText is the text a message write carries: that of a new message, or the one a partial
+// update sets.
+func writtenText(body map[string]any) string {
+	if message, ok := body["message"].(map[string]any); ok {
+		text, _ := message["text"].(string)
+		return text
+	}
+	set, _ := body["set"].(map[string]any)
+	text, _ := set["text"].(string)
+	return text
 }

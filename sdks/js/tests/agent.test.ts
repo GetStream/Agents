@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { inspect } from "node:util";
 
 import {
   Agent,
   Client,
   ConfigurationError,
   Edge,
-  USER_KEY,
   daytona,
   userIdOf,
   type ConnectorDeclaration,
@@ -20,6 +20,7 @@ import {
 import { loadFolder } from "../src/node.js";
 import { inPage } from "./device.js";
 import { TestRouter } from "./router.js";
+import { USER_KEY } from "../src/agent.js";
 
 // The sync body of a connector entry with neither sandbox nor require_approval, probed on
 // 8e132bd37, before agent.yaml read either.
@@ -133,7 +134,19 @@ describe("Agent", () => {
       }),
     );
 
-    assert.deepEqual(requested().memory, { user_id: "ana", filter: { region: "eu" } });
+    assert.deepEqual(requested().memory, { enabled: true, user_id: "ana", filter: { region: "eu" } });
+  });
+
+  it("leaves memory off for a filter that names no user", async () => {
+    await chatting(new Agent({ name: "John", client: api, memoryFilter: { region: "eu" } }));
+
+    assert.deepEqual(requested().memory, { enabled: false, filter: { region: "eu" } });
+  });
+
+  it("leaves memory off for a filter whose user is empty", async () => {
+    await chatting(new Agent({ name: "John", client: api, memoryFilter: { user_id: "" } }));
+
+    assert.deepEqual(requested().memory, { enabled: false });
   });
 
   it("carries the cost labels onto the session", async () => {
@@ -652,6 +665,54 @@ describe("Agent", () => {
         return router.requestsTo("POST", "/v1/agents/sync").at(-1)?.body as Record<string, unknown>;
       }
 
+      it("sends agent.yaml's image as written, an empty one that turns drawing off included", async () => {
+        const drawing = await syncedFrom("name: jean\nmode: text\nimage: image-fast\n");
+        const off = await syncedFrom('name: jean\nmode: text\nimage: ""\n');
+        const unsaid = await syncedFrom("name: jean\nmode: text\n");
+        const bare = await syncedFrom("name: jean\nmode: text\nimage:\n");
+
+        assert.equal(drawing["image"], "image-fast");
+        assert.equal(off["image"], "", "an empty image is how a file turns drawing off");
+        assert.equal("image" in unsaid, false, "a file that names none leaves the stored one");
+        assert.equal("image" in bare, false, "a bare image: says nothing, as in Go and Python");
+      });
+
+      it("sends agent.yaml's prompt_cache_ttl, and leaves the stored one when it names none", async () => {
+        const hour = await syncedFrom("name: jean\nmode: text\nprompt_cache_ttl: 1h\n");
+        const unsaid = await syncedFrom("name: jean\nmode: text\n");
+
+        assert.equal(hour["prompt_cache_ttl"], "1h");
+        assert.equal("prompt_cache_ttl" in unsaid, false, "a file that names none leaves the stored one");
+      });
+
+      it("sends agent.yaml's tool groups as written, an empty list that removes them included", async () => {
+        const grouped = await syncedFrom(
+          [
+            "name: jean",
+            "tools:",
+            "  - name: crew",
+            "    loading: full",
+            "    tools: [get_my_schedule, find_coverage]",
+            "  - name: orders",
+            "    tools: [lookup_order]",
+            "    output_retention: 12h",
+            "",
+          ].join("\n"),
+        );
+        const regrouped = await syncedFrom("name: jean\ntools:\n  - name: crew\n    tools: [get_my_schedule]\n");
+        const emptied = await syncedFrom("name: jean\ntools: []\n");
+        const unsaid = await syncedFrom("name: jean\n");
+
+        assert.deepEqual(grouped["tools"], [
+          { name: "crew", loading: "full", tools: ["get_my_schedule", "find_coverage"] },
+          { name: "orders", tools: ["lookup_order"], output_retention: "12h" },
+        ]);
+        assert.deepEqual(emptied["tools"], [], "an empty list is how a file removes the stored groups");
+        assert.equal("tools" in unsaid, false, "a file that names none leaves the stored groups");
+        assert.notEqual(grouped["hash"], regrouped["hash"], "a changed group would not sync again");
+        assert.notEqual(emptied["hash"], unsaid["hash"], "removing the groups would not sync");
+      });
+
       it("sends sandbox and require_approval from agent.yaml on each binding that sets them", async () => {
         router.serve("GET", "/v1/agents/connections", { body: { items: [connection("conn-1", "company")], has_more: false } });
 
@@ -818,6 +879,32 @@ describe("Agent", () => {
         assert.notEqual(one["hash"], other["hash"]);
       });
 
+      it("sends floor_control as written, and none when agent.yaml names none, so the stored choice stays", async () => {
+        for (const [declared, chosen] of [
+          [
+            "floor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 800\n",
+            { model: "stream/chorus-asr", max_wait_ms: 800 },
+          ],
+          ["floor_control: {model: stream/chorus-asr}\n", { model: "stream/chorus-asr" }],
+          // Sent rather than dropped: the router refuses what it does not know, naming why.
+          ["floor_control: {model: other, max_wait_ms: 0}\n", { model: "other", max_wait_ms: 0 }],
+          // An empty one is no choice again, which the router's default rules.
+          ["floor_control: {}\n", {}],
+          ["llm: llm-fast\n", undefined],
+          ["floor_control:\n", undefined],
+          ["floor_control: null\n", undefined],
+        ] as const) {
+          const body = await synced(`name: jean\n${declared}`);
+
+          assert.deepEqual(body["floor_control"], chosen, declared);
+          assert.equal("floor_control" in body, chosen !== undefined, declared);
+        }
+
+        const one = await synced("name: jean\nfloor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 900\n");
+        const other = await synced("name: jean\nfloor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 1200\n");
+        assert.notEqual(one["hash"], other["hash"], "a changed max_wait_ms would not sync");
+      });
+
       it("sends how the sandbox is built and what it may reach", async () => {
         const body = await synced(
           [
@@ -870,8 +957,11 @@ describe("Agent", () => {
     });
 
     it("only reads back a directory nothing has touched since .agent_sync was written", async () => {
-      const stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z" };
-      router.serve("POST", "/v1/agents/sync", { body: { unchanged: false, config: stored } });
+      const stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z", sync_hash: "" };
+      router.serve("POST", "/v1/agents/sync", (request) => {
+        stored.sync_hash = (request.body as Schemas["SyncAgentRequest"]).hash;
+        return { body: { unchanged: false, config: stored } };
+      });
       router.serve("GET", "/v1/agents/configs", { body: [stored] });
       const root = join(await mkdtemp(join(tmpdir(), "vision-agents-")), "jean");
       await mkdir(root);
@@ -894,6 +984,130 @@ describe("Agent", () => {
       const last = router.requestsTo("POST", "/v1/agents/sync").at(-1);
       assert.equal(recorded.hash, (last?.body as Schemas["SyncAgentRequest"]).hash);
       assert.match(recorded.synced_at, /^\d{4}-\d\d-\d\dT/);
+    });
+
+    it("never writes the sync stamp through a link, so a sync cannot overwrite a file outside the directory", async () => {
+      const stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z", sync_hash: "" };
+      router.serve("POST", "/v1/agents/sync", { body: { unchanged: false, config: stored } });
+      const base = await mkdtemp(join(tmpdir(), "vision-agents-"));
+      const root = join(base, "jean");
+      await mkdir(root);
+      await writeFile(join(root, "agent.yaml"), "name: jean\n");
+      const outside = join(base, "outside.txt");
+      await writeFile(outside, "keep me\n");
+      await symlink(outside, join(root, ".agent_sync"));
+      const loaded = await loadFolder(root);
+
+      await new Agent({ folder: loaded, client: api }).sync();
+      await new Agent({ folder: loaded, client: api }).sync();
+
+      assert.equal(await readFile(outside, "utf8"), "keep me\n");
+      assert.equal(router.requestsTo("POST", "/v1/agents/sync").length, 2, "with no stamp of its own, each sync is sent");
+    });
+
+    describe("ui_instructions", () => {
+      let stored: Record<string, unknown>;
+      /** Off, the fake is a router older than ui_instructions: it takes a sync and drops them. */
+      let knowsUI: boolean;
+
+      beforeEach(() => {
+        knowsUI = true;
+        stored = { id: "cfg_1", name: "jean", created_at: "2026-01-01T00:00:00Z", sync_hash: "" };
+        router.serve("POST", "/v1/agents/sync", (request) => {
+          const { ui_instructions: ui, hash, instructions } = request.body as Schemas["SyncAgentRequest"];
+          const { ui_instructions: _before, ...kept } = stored;
+          stored = { ...kept, sync_hash: hash, instructions, ...(knowsUI && ui ? { ui_instructions: ui } : {}) };
+          return { body: { unchanged: false, config: stored } };
+        });
+        router.serve("GET", "/v1/agents/configs", () => ({ body: [stored] }));
+      });
+
+      async function folder(yaml: string): Promise<string> {
+        const root = join(await mkdtemp(join(tmpdir(), "vision-agents-")), "jean");
+        await mkdir(root);
+        await writeFile(join(root, "agent.yaml"), yaml);
+        await writeFile(join(root, "instructions.md"), "Be brief.\n");
+        return root;
+      }
+
+      function syncs(): Schemas["SyncAgentRequest"][] {
+        return router.requestsTo("POST", "/v1/agents/sync").map((one) => one.body as Schemas["SyncAgentRequest"]);
+      }
+
+      it("sends agent.yaml's ui apart from the instructions, so a session opened with ui false is not told it", async () => {
+        const root = await folder("name: jean\nui: {}\n");
+
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+
+        const [body] = syncs();
+        assert.equal(body?.instructions, "Be brief.");
+        assert.match(body?.ui_instructions ?? "", /^## Interactive UI Generation\n/);
+      });
+
+      it("sends the folder's ui beside instructions the code gives in place of instructions.md", async () => {
+        const root = await folder("name: jean\nui: {}\n");
+
+        await new Agent({ folder: await loadFolder(root), instructions: "Be warm.", client: api }).sync();
+
+        const [body] = syncs();
+        assert.equal(body?.instructions, "Be warm.");
+        assert.match(body?.ui_instructions ?? "", /^## Interactive UI Generation\n/);
+      });
+
+      it("sends none without a ui:, so such a directory keeps the fingerprint it was stamped with", async () => {
+        const root = await folder("name: jean\n");
+
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+
+        const [body] = syncs();
+        assert.equal(body && "ui_instructions" in body, false);
+        // What the SDK sent for this directory before the UI was synced apart from the
+        // instructions, so a .agent_sync written then still matches.
+        assert.equal(body?.hash, "b25c07032945a5bbcb9ae171a85d69d9fc4350ea0e24cbc9422df8d16ec5b5d7");
+      });
+
+      it("keeps the ui in the instructions on a router older than ui_instructions, and asks again next time", async () => {
+        knowsUI = false;
+        const root = await folder("name: jean\nui: {}\n");
+
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+
+        const [first, fallback] = syncs();
+        assert.match(String(stored["instructions"]), /^Be brief\.\n\n## Interactive UI Generation\n/);
+        assert.equal(fallback && "ui_instructions" in fallback, false);
+        assert.notEqual(fallback?.hash, first?.hash);
+        // Never stamped while the router drops the UI, so every sync asks it again.
+        assert.equal(syncs().length, 4);
+        await assert.rejects(() => readFile(join(root, ".agent_sync"), "utf8"));
+      });
+
+      it("moves the ui apart once the router knows ui_instructions", async () => {
+        knowsUI = false;
+        const root = await folder("name: jean\nui: {}\n");
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+        knowsUI = true;
+
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+        const settled = await new Agent({ folder: await loadFolder(root), client: api }).sync();
+
+        assert.equal(stored["instructions"], "Be brief.");
+        assert.match(String(stored["ui_instructions"]), /^## Interactive UI Generation\n/);
+        assert.equal(settled.unchanged, true);
+        assert.equal(syncs().length, 3);
+      });
+
+      it("syncs again a stamped config that lost its ui", async () => {
+        const root = await folder("name: jean\nui: {}\n");
+        await new Agent({ folder: await loadFolder(root), client: api }).sync();
+        const { ui_instructions: _lost, ...withoutUI } = stored;
+        stored = withoutUI;
+
+        const again = await new Agent({ folder: await loadFolder(root), client: api }).sync();
+
+        assert.equal(again.unchanged, false);
+        assert.match(String(stored["ui_instructions"]), /^## Interactive UI Generation\n/);
+      });
     });
   });
 });
@@ -941,6 +1155,14 @@ describe("Edge", () => {
     assert.equal(made.headers.get("stream-auth-type"), "jwt");
     assert.ok(made.headers.get("authorization"));
     assert.deepEqual(made.body, { data: { created_by_id: "john" } });
+  });
+
+  it("never prints the secret it signs with", () => {
+    const edge = new Edge({ apiKey: "key", apiSecret: "shh-edge-secret" });
+
+    for (const shown of [inspect(edge), JSON.stringify(edge)]) {
+      assert.ok(!shown.includes("shh-edge-secret"), shown);
+    }
   });
 
   it("builds a link a person can open to hear the agent", async () => {

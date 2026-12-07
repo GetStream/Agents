@@ -4,6 +4,7 @@ package session
 
 import (
 	"os"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -33,11 +34,12 @@ func (s *EpisodeReadingSuite) threadStory(number string, linked bool, history *s
 }
 
 // reply writes the agent's answer into a thread at seconds after the test's start, as the
-// conversation writes it: the people's messages before a reply are history, the ones after the
-// last reply are what the session is about to be told.
+// conversation writes it: as the channel's own id, the agent the bridge stamps on a thread
+// channel (support_agent_id). The people's messages before a reply are history, the ones after
+// the last reply are what the session is about to be told.
 func (s *EpisodeReadingSuite) reply(thread string, seconds int) {
 	at := s.at(seconds).Format(time.RFC3339Nano)
-	s.write(thread, "agent-user", "Noted. "+uuid.NewString(), map[string]any{
+	s.write(thread, strings.TrimPrefix(thread, "agent:"), "Noted. "+uuid.NewString(), map[string]any{
 		"support_runtime": map[string]any{"role": "assistant", "state": "completed", "answer_start": 0,
 			"response_started_at": at, "state_started_at": at, "duration_ms": 0},
 		"support_message": map[string]any{"schema_version": 1, "sequence": 0, "state": "completed"},
@@ -57,10 +59,10 @@ func (s *EpisodeReadingSuite) TestAThreadSessionOfALinkedNumberIsHandedItsHistor
 		handed  []string
 		hidden  []string
 	}{
-		{"neither field", "+15550100111", nil, nil, []string{"penicillin", "15:00"}},
-		{"false", "+15550100112", &store.PhoneHistory{}, nil, []string{"penicillin", "15:00"}},
-		{"since", "+15550100113", &store.PhoneHistory{Since: since}, []string{"15:00"}, []string{"penicillin"}},
-		{"true", "+15550100114", &store.PhoneHistory{All: true}, []string{"penicillin", "15:00"}, nil},
+		{"neither field", "+15550100111", nil, nil, []string{"penicillin", "appointment at 15:00"}},
+		{"false", "+15550100112", &store.PhoneHistory{}, nil, []string{"penicillin", "appointment at 15:00"}},
+		{"since", "+15550100113", &store.PhoneHistory{Since: since}, []string{"appointment at 15:00"}, []string{"penicillin"}},
+		{"true", "+15550100114", &store.PhoneHistory{All: true}, []string{"penicillin", "appointment at 15:00"}, nil},
 	} {
 		told := s.threadStory(c.number, true, c.history)
 
@@ -81,7 +83,7 @@ func (s *EpisodeReadingSuite) TestAThreadSessionOfAnUnlinkedNumberIsHandedItsWho
 
 	told := s.threadStory("+15550100115", false, nil)
 
-	for _, said := range []string{"penicillin", "15:00", "it is Bob"} {
+	for _, said := range []string{"penicillin", "appointment at 15:00", "it is Bob"} {
 		s.Contains(told, said)
 	}
 }
@@ -97,7 +99,7 @@ func (s *EpisodeReadingSuite) TestAThreadSessionWhoseBoundaryCannotBeReadIsRefus
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(broken.Close()) })
 	s.Require().NoError(broken.Migrate(s.ctx))
-	_, err = broken.DB().ExecContext(s.ctx, "DROP TABLE IF EXISTS user_phone_history")
+	_, err = broken.GlobalDB().ExecContext(s.ctx, "DROP TABLE IF EXISTS user_phone_history")
 	s.Require().NoError(err)
 	reachable := s.store
 	s.store = broken

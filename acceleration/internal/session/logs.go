@@ -2,7 +2,13 @@ package session
 
 import (
 	"context"
+	"errors"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"log/slog"
 	"sync"
@@ -10,36 +16,46 @@ import (
 )
 
 type logRecorder struct {
-	queue  chan store.AgentLog
-	done   chan struct{}
-	once   sync.Once
-	mu     sync.RWMutex
-	closed bool
-	cancel context.CancelFunc
-	store  *store.Store
-	logger *slog.Logger
+	queue     chan store.AgentLog
+	done      chan struct{}
+	started   sync.Once
+	once      sync.Once
+	mu        sync.RWMutex
+	closed    bool
+	writerCtx context.Context
+	cancel    context.CancelFunc
+	store     *store.Store
+	logger    *slog.Logger
 }
 
 func newLogRecorder(db *store.Store, logger *slog.Logger) *logRecorder {
 	writerCtx, cancelWriter := context.WithCancel(context.Background())
-	r := &logRecorder{cancel: cancelWriter, queue: make(chan store.AgentLog, 1024), done: make(chan struct{}), store: db, logger: logger}
+	return &logRecorder{writerCtx: writerCtx, cancel: cancelWriter, queue: make(chan store.AgentLog, 1024), done: make(chan struct{}), store: db, logger: logger}
+}
+
+// start runs the writer that drains the queue into Postgres until close. It runs once however
+// often it is called, so a second Start does not close done twice.
+func (r *logRecorder) start() {
+	r.started.Do(r.write)
+}
+
+func (r *logRecorder) write() {
 	go func() {
 		defer close(r.done)
 		for entry := range r.queue {
-			if writerCtx.Err() != nil {
-				db.LogDrops.Add(1)
+			if r.writerCtx.Err() != nil {
+				r.store.LogDrops.Add(1)
 				continue
 			}
-			ctx, cancel := context.WithTimeout(writerCtx, 3*time.Second)
-			err := db.RecordAgentLog(ctx, &entry)
+			ctx, cancel := context.WithTimeout(r.writerCtx, 3*time.Second)
+			err := r.store.AgentLogs.Insert(ctx, &entry)
 			cancel()
 			if err != nil {
-				db.LogDrops.Add(1)
-				logger.Error("agent log persistence failed")
+				r.store.LogDrops.Add(1)
+				r.logger.Error("agent log persistence failed")
 			}
 		}
 	}()
-	return r
 }
 func (r *logRecorder) close() {
 	r.once.Do(func() {
@@ -47,16 +63,50 @@ func (r *logRecorder) close() {
 		r.closed = true
 		close(r.queue)
 		r.mu.Unlock()
+		// Without a writer nothing closes done, and Close would wait for it forever.
+		r.start()
 		deadline := time.AfterFunc(10*time.Second, r.cancel)
 		defer deadline.Stop()
 		defer r.cancel()
 		<-r.done
 	})
 }
-func (s *Session) recordLog(event Event) {
-	if s.logs == nil {
-		return
-	}
+
+// AgentLog writes what sessions did as agent-log rows. It keeps one bounded queue per process,
+// and its own goroutine writes the queue to Postgres. The SSE logs stream reads the rows back.
+type AgentLog struct{ recorder *logRecorder }
+
+// NewAgentLog makes the queue. Start runs its writer; Close it after the sessions that publish
+// to it end. Rows published before Start wait in the queue.
+func NewAgentLog(db *store.Store, logger *slog.Logger) *AgentLog {
+	return &AgentLog{recorder: newLogRecorder(db, logger)}
+}
+
+// Start runs the writer that drains the queue into Postgres. A second Start does nothing, and
+// Close without Start still writes the queue.
+func (l *AgentLog) Start() { l.recorder.start() }
+
+// For is the publisher of one session's agent-log rows (ManagerOptions.AgentLog).
+func (l *AgentLog) For(s *Session) publish.Publisher[Event] {
+	return logPublisher{s: s, logs: l.recorder}
+}
+
+// Close writes what is queued, waiting up to 10 s, and stops the writer.
+func (l *AgentLog) Close() { l.recorder.close() }
+
+// logPublisher writes the events the agent log keeps as rows on the process's recorder.
+type logPublisher struct {
+	s    *Session
+	logs *logRecorder
+}
+
+// noLog is the agent log of a session whose manager has none (ManagerOptions.AgentLog nil).
+type noLog struct{}
+
+func (noLog) Publish(Event) {}
+
+func (p logPublisher) Publish(event Event) {
+	s := p.s
 	row := store.AgentLog{CustomerID: s.spec.CustomerID, ConfigID: s.spec.ConfigID, AgentID: s.spec.AgentID, SessionID: s.id, Source: "agent", Severity: "info", Details: map[string]any{}}
 	switch e := event.(type) {
 	case agent.Joined:
@@ -136,6 +186,28 @@ func (s *Session) recordLog(event Event) {
 		row.Details["tool_call_id"] = e.ID
 		row.Details["turn_id"] = e.TurnID
 		row.Details["tool"] = e.Tool
+	case ToolCallChanged:
+		// Only a call's end: its start and its result have rows of their own.
+		if e.Phase != ToolCallFinished {
+			return
+		}
+		row.EventType = "tool_call_finished"
+		row.Source = "tool"
+		row.Message = e.State.Tool + " " + string(e.State.Status)
+		if e.State.Status == ToolCallFailed {
+			row.Severity = "error"
+		}
+		row.Details["tool_call_id"] = e.State.ID
+		row.Details["turn_id"] = e.State.TurnID
+		row.Details["tool"] = e.State.Tool
+		row.Details["status"] = string(e.State.Status)
+		row.Details["duration_ms"] = e.State.Duration.Milliseconds()
+		if !e.State.ApprovedAt.IsZero() {
+			row.Details["approved_at"] = e.State.ApprovedAt
+		}
+		if !e.State.RejectedAt.IsZero() {
+			row.Details["rejected_at"] = e.State.RejectedAt
+		}
 	case agent.Delegated:
 		row.EventType = "delegated"
 		row.Message = "Delegated to " + e.Skill
@@ -146,7 +218,7 @@ func (s *Session) recordLog(event Event) {
 		row.Message = e.Skill + " completed"
 		if e.Err != nil {
 			row.Severity = "error"
-			row.Details["error_message"] = e.Err.Error()
+			row.Details["error_message"] = harness.ToolFailure(e.Err)
 			row.Message = e.Skill + " failed"
 		}
 		row.Details["duration_ms"] = e.ElapsedMs
@@ -159,7 +231,7 @@ func (s *Session) recordLog(event Event) {
 		row.EventType = "runtime_error"
 		row.Severity = "error"
 		if e.Err != nil {
-			row.Details["error_message"] = e.Err.Error()
+			row.Details["error_message"] = failureText(e.Err)
 		}
 		row.Source = "system"
 		row.Message = "Agent runtime failed: " + store.SafeLogText(e.Context)
@@ -171,15 +243,48 @@ func (s *Session) recordLog(event Event) {
 	if message, ok := row.Details["error_message"].(string); ok {
 		row.Details["error_message"] = store.SafeLogText(message)
 	}
-	s.logs.mu.RLock()
-	defer s.logs.mu.RUnlock()
-	if s.logs.closed {
+	p.logs.mu.RLock()
+	defer p.logs.mu.RUnlock()
+	if p.logs.closed {
 		return
 	}
 	select {
-	case s.logs.queue <- row:
+	case p.logs.queue <- row:
 	default:
-		s.logs.store.LogDrops.Add(1)
+		p.logs.store.LogDrops.Add(1)
 		s.logger.Warn("agent log buffer full")
 	}
+}
+
+// failureText is what an agent log row says of err for the customer's backend that reads it:
+// the message of an error that carries the HTTP status a caller is answered with (the API's
+// refusals, which the socket frame shows too), the code of a refusal about money, the error's
+// own words when it is a refusal the caller can correct, the prompt injection screen's fixed
+// words for a turn it refused, and otherwise only that something went wrong.
+// The agent and the session log err itself where it happened.
+func failureText(err error) string {
+	if errors.Is(err, policy.ErrScreenUnchecked) {
+		return policy.ErrScreenUnchecked.Error()
+	}
+	if errors.Is(err, policy.ErrScreenImages) {
+		return policy.ErrScreenImages.Error()
+	}
+	if refusal, answered := errors.AsType[interface {
+		error
+		GetStatus() int
+	}](err); answered {
+		return refusal.Error()
+	}
+	if code := policy.Code(err); code != "" {
+		return code
+	}
+	switch {
+	case errors.Is(err, ErrInvalid), errors.Is(err, persistent.ErrInvalid), errors.Is(err, agent.ErrInvalid),
+		errors.Is(err, harness.ErrInvalid), errors.Is(err, harness.ErrCorrectable),
+		errors.Is(err, routing.ErrRequest), errors.Is(err, routing.ErrModelNotAllowed):
+		return err.Error()
+	case errors.Is(err, policy.ErrPromptInjection):
+		return policy.ErrPromptInjection.Error()
+	}
+	return "something went wrong"
 }

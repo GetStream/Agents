@@ -2,9 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/danielgtaylor/huma/v2"
@@ -22,16 +27,7 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		return nil, errMissingCustomer
 	}
 	if s.streams == nil || s.streams.Search == nil {
-		return nil, notFound("this deployment does not route search")
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
-	if strings.TrimSpace(request.Body.Query) == "" {
-		return nil, invalidRequest("there is nothing to look for")
+		return nil, notConfigured("this deployment does not route search")
 	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))
@@ -39,11 +35,19 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		return nil, err
 	}
 	held := config.Search.Merge(searchOptionsOf(request.Body.Options))
-
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
+
+	hold, status, err := s.quota.Reserve(ctx, customerID, CallerFrom(ctx), 0)
+	if err != nil {
+		if errors.Is(err, quota.ErrExhausted) {
+			setQuotaHeaders(ctx, status)
+			return nil, huma.ErrorWithHeaders(rateLimited(err.Error()), http.Header{
+				"Retry-After": {strconv.Itoa(max(int(time.Until(status.Reset).Seconds()), 1))},
+			})
+		}
+		return nil, err
 	}
+	defer hold.Release(context.WithoutCancel(ctx))
 
 	session, err := s.streams.Search.Start(ctx, searchrouter.Request{
 		CustomerID:    customerID,
@@ -53,7 +57,7 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		Options:       held,
 	})
 	if err != nil {
-		return nil, refusedRequest(err)
+		return nil, searchFailed(ctx, err)
 	}
 	defer session.Close()
 
@@ -69,8 +73,10 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		OutputSchema:   held.OutputSchema,
 	})
 	if err != nil {
-		return nil, refusedRequest(err)
+		return nil, searchFailed(ctx, err)
 	}
+	// A search is one answer, counted on the caller's day as a response is.
+	hold.Commit(context.WithoutCancel(ctx), 0)
 
 	results := make([]SearchResult, 0, len(found.Documents))
 	for _, document := range found.Documents {
@@ -88,26 +94,51 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		Results: results}}, nil
 }
 
+// searchFailed is the answer to a search that did not start or did not answer. A request the router
+// refused and a model the customer's policies do not allow are the caller's to change, and are
+// answered as refusedRequest does. Any other failure is a provider's, so it is returned as is: a
+// refusal about money is answered as such by answerFailure, and the rest is a 500 that says only
+// "something went wrong", which the API 5xx monitor counts and which does not repeat the provider's
+// response body to the caller. A search the caller hung up on is no provider's failure either, and is
+// answered with errSearchAbandoned: the caller's own context ending is what says so, not the error,
+// which a vendor's own timeout makes a context.DeadlineExceeded too.
+func searchFailed(ctx context.Context, err error) error {
+	if errors.Is(err, routing.ErrRequest) || errors.Is(err, routing.ErrModelNotAllowed) {
+		return refusedRequest(err)
+	}
+	if ctx.Err() != nil {
+		return errSearchAbandoned
+	}
+	return err
+}
+
+// errSearchAbandoned is a search whose caller went away before it was answered. Nobody reads the
+// answer; it is a 400 so that the API 5xx monitor does not count a caller's hang-up as an outage.
+var errSearchAbandoned = invalidRequest("the request ended before the search was answered")
+
 // registerSearch declares the operations served in search.go.
 func (s *Server) registerSearch(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "search",
 		Method:      http.MethodPost,
 		Path:        "/v1/search",
 		Summary:     "Answer a question out of what is true now",
 		Description: "The fourth routed modality, reachable on its own rather than only as a tool an agent " +
 			"reaches for. One question, one answer: routed, failed over and billed like the rest, " +
-			"and with no socket because nothing arrives in pieces.",
+			"and with no socket because nothing arrives in pieces.\n" +
+			"An end user's device may name a `config_id` but not send `options`, which is refused with " +
+			"403: how a search is run is the customer's to decide. Each search counts as one message on " +
+			"the caller's daily quota.",
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "What the provider found"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.search)
 }
 
 type searchRequest struct {
-	Body *SearchRequest `required:"true"`
+	Body SearchRequest
 }
 
 type searchResponse struct {
@@ -125,12 +156,21 @@ type SearchAnswer struct {
 // SearchRequest is the SearchRequest schema.
 type SearchRequest struct {
 	ConfigId *string            `json:"config_id,omitempty" doc:"A stored router config to take the options from. Anything named here as well overrides that one field of it."`
-	Options  *SearchOptions     `json:"options,omitempty"`
+	Options  *SearchOptions     `json:"options,omitempty" serverside:"true"`
 	Query    string             `json:"query" doc:"The question, in the caller's own words." example:"perioperative antibiotic guidance"`
 	Tags     *map[string]string `json:"tags,omitempty"`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+}
+
+// Resolve refuses what a search request may not hold, before the search is asked for.
+func (r *SearchRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var query *huma.ErrorDetail
+	if strings.TrimSpace(r.Query) == "" {
+		query = invalid(prefix, "query", "there is nothing to look for", nil)
+	}
+	return problems(topLevelModelProblem(prefix, r.Model), query, tagsProblem(prefix, r.Tags))
 }
 
 // SearchResult is the SearchResult schema.

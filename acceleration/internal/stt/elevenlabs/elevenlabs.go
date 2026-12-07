@@ -1,5 +1,6 @@
-// Package elevenlabs implements the stt.STT contract on top of ElevenLabs' Scribe v2
-// Realtime.
+// Package elevenlabs implements the stt.STT contract on top of ElevenLabs' realtime Scribe:
+// Scribe v2 Realtime and Scribe v3 Live, which share one socket and one protocol and differ
+// only in the model_id the session is opened with.
 //
 // ElevenLabs serve Scribe twice over. This is the streaming half, which is the one a call
 // needs; the batch model is more accurate and has features this one does not, diarization
@@ -33,7 +34,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -43,6 +46,9 @@ const ProviderName = "elevenlabs"
 
 // DefaultModel is Scribe v2 Realtime, the streaming model.
 const DefaultModel = "scribe_v2_realtime"
+
+// LiveModel is Scribe v3 Live, the successor to DefaultModel on the same socket.
+const LiveModel = "scribe_v3_live"
 
 // DefaultURL is the realtime transcription socket.
 const DefaultURL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
@@ -155,7 +161,7 @@ type serverMessage struct {
 	Warning string `json:"warning"`
 }
 
-// STT is one Scribe v2 Realtime session.
+// STT is one realtime Scribe session.
 type STT struct {
 	options Options
 	keys    *keypool.Pool
@@ -267,13 +273,13 @@ func (s *STT) Start(ctx context.Context) error {
 	}
 	s.conn = conn
 
-	if err := s.handshake(); err != nil {
+	if err := s.handshake(ctx); err != nil {
 		conn.Close()
 		return err
 	}
 
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	go s.readLoop()
+	goroutine.Go(ctx, s.readLoop)
 	return nil
 }
 
@@ -383,7 +389,7 @@ func (s *STT) endpoint() string {
 
 // handshake waits for the server to open the session. Audio sent before that is audio the
 // server is not yet listening to, and a rejected key arrives here rather than as silence.
-func (s *STT) handshake() error {
+func (s *STT) handshake(ctx context.Context) error {
 	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("elevenlabs: read handshake: %w", err))
 	}
@@ -401,7 +407,7 @@ func (s *STT) handshake() error {
 	}
 	if message.MessageType != eventSessionStarted {
 		if message.MessageType == eventAuthError {
-			s.keys.InvalidKey()
+			s.keys.InvalidKey(ctx)
 		}
 		if message.Error != "" {
 			return stack.Wrap(fmt.Errorf("elevenlabs: session refused: %s", message.Error))
@@ -489,7 +495,7 @@ func (s *STT) handleReadError(err error) {
 	s.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    s.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -510,7 +516,8 @@ func (s *STT) handleMessage(message serverMessage) {
 		s.logger.Debug("the server warned about this session", "warning", message.Warning)
 	case eventCommitThrottled, eventInsufficientAudioActivity:
 		// The session carries on: one commit was refused or one segment had nothing in
-		// it, which is not the same as the call being over.
+		// it, which is not the same as the call being over. The router's commits or the
+		// caller's audio cause these, not the provider, so they are not a provider failure.
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
@@ -528,7 +535,7 @@ func (s *STT) handleMessage(message serverMessage) {
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
-			Err:      errors.New(message.failure()),
+			Err:      providerfailure.Wrap(errors.New(message.failure())),
 			Context:  message.MessageType,
 			Fatal:    true,
 		})

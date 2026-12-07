@@ -1,5 +1,6 @@
 import Foundation
-import VisionAgentsCore
+import StreamAgents
+import StreamChat
 
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
@@ -17,9 +18,8 @@ enum Demo {
     /// a Stream token with, so it asks this for one.
     static let backendURL = URL(string: "http://localhost:8099")!
 
-    /// Whichever customer id you started the router with. `compose.yaml` builds the
-    /// dashboard with `examples`, and a config belongs to one customer, so anything else
-    /// here works but will not appear on the dashboard.
+    /// Whichever customer id you stored the agent under: a config belongs to one customer.
+    /// The Volt dashboard shows a numeric app id's configs, not those under `examples`.
     static let customerID = "examples"
 
     /// The `STREAM_API_KEY` the router runs with: the chat channel a written conversation is
@@ -36,9 +36,18 @@ enum Demo {
     /// Who this device is. A call waiting for approval is addressed to them.
     static let user = User(id: "demo-caller", name: "Demo caller")
 
-    static let agents: VisionAgents = {
-        let agents = VisionAgents(url: routerURL, customerID: customerID, apiKey: streamAPIKey)
-        agents.setUser(user) { try await streamToken() }
+    static let agents: StreamAgents = {
+        let agents = StreamAgents(url: routerURL, customerID: customerID, apiKey: streamAPIKey)
+        // Stream Chat's token provider: the same closure would connect a `ChatClient`.
+        agents.setUser(user) { completion in
+            Task {
+                do {
+                    completion(.success(try Token(rawValue: try await streamToken())))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
         return agents
     }()
 

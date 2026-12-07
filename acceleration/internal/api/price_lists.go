@@ -36,9 +36,8 @@ const confirmationFactor = 2
 
 var (
 	errNoPriceList         = notConfigured("this deployment keeps no price list: it has no database")
-	errPriceChangeNotFound = APIError{Type: ErrorTypeNotFound, Code: codePriceChangeNotFound,
-		Message: "there is no price change of that name"}
-	errPriceListNotSeeded = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
+	errPriceChangeNotFound = notFound("there is no price change of that name")
+	errPriceListNotSeeded  = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
 		Message: "the price list is not seeded yet: the router loads its price files into it when it starts, " +
 			"and keeps trying until it has; try again shortly"}
 	errPriceChangeInForce = APIError{Type: ErrorTypeConflict, Code: codePriceChangeInForce,
@@ -365,7 +364,7 @@ func (s *Server) getActivePriceList(ctx context.Context, request *getActivePrice
 		}
 		at = parsed
 	}
-	snapshot, err := s.store.PriceListAt(ctx, at)
+	snapshot, err := s.store.PriceEntries.At(ctx, at)
 	if err != nil {
 		return nil, err
 	}
@@ -407,7 +406,7 @@ func (s *Server) listPriceChanges(ctx context.Context, request *listPriceChanges
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	found, err := s.store.PriceChanges(ctx, store.PriceChangeFilter{Kind: string(request.Kind), Limit: request.Limit, After: after})
+	found, err := s.store.PriceChanges.Select(ctx, store.PriceChangeFilter{Kind: string(request.Kind), Limit: request.Limit, After: after})
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +426,7 @@ func (s *Server) getPriceChange(ctx context.Context, request *priceChangeNameReq
 	if s.store == nil {
 		return nil, errNoPriceList
 	}
-	change, rows, err := s.store.PriceChange(ctx, request.Name)
+	change, rows, err := s.store.PriceChanges.Get(ctx, request.Name)
 	if errors.Is(err, store.ErrNoPriceChange) {
 		return nil, errPriceChangeNotFound
 	}
@@ -449,7 +448,7 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 	if err != nil {
 		return nil, err
 	}
-	before, err := s.store.PriceListBefore(ctx, input.EffectiveAt)
+	before, err := s.store.PriceEntries.Before(ctx, input.EffectiveAt)
 	if errors.Is(err, store.ErrPriceChangeInPast) {
 		return nil, errPriceChangeInPast
 	}
@@ -486,7 +485,7 @@ func (s *Server) createPriceChange(ctx context.Context, request *createPriceChan
 		return nil, err
 	}
 	actor := managedBy(ctx)
-	change, rows, replayed, err := s.store.CreatePriceChange(ctx, store.PriceChangeWrite{
+	change, rows, replayed, err := s.store.PriceChanges.Insert(ctx, store.PriceChangeWrite{
 		Name: input.Name, Reason: input.Reason, Source: input.Source, EffectiveAt: input.EffectiveAt,
 		Entries: writes, Expand: withTwins, IdempotencyKey: request.IdempotencyKey, ActorID: actor.ID, ActorName: actor.Name,
 	}, func(before store.PriceListAt, assigned []store.PriceEntryWrite) error {
@@ -537,7 +536,7 @@ func (s *Server) cancelPriceChange(ctx context.Context, request *cancelPriceChan
 		return nil, invalidRequest("a cancel says why: reason is 1 to 2000 characters")
 	}
 	actor := managedBy(ctx)
-	change, rows, cancelled, err := s.store.CancelPriceChange(ctx, request.Name, reason, actor.ID, actor.Name)
+	change, rows, cancelled, err := s.store.PriceChanges.Cancel(ctx, request.Name, reason, actor.ID, actor.Name)
 	switch {
 	case errors.Is(err, store.ErrNoPriceChange):
 		return nil, errPriceChangeNotFound
@@ -1025,7 +1024,7 @@ const priceListNote = "\n\nStream staff only: it needs the manage key, and names
 func (s *Server) registerPriceLists(api huma.API) {
 	reads := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	writes := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getActivePriceList",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/active",
@@ -1041,7 +1040,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The price list in force"}},
 		Errors:    reads,
 	}, s.getActivePriceList)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listPriceChanges",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes",
@@ -1053,18 +1052,18 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of price changes"}},
 		Errors:    reads,
 	}, s.listPriceChanges)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getPriceChange",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/price-lists/changes/{name}",
 		Summary:     "Read a price change",
-		Description: "The change with the entries it wrote. A name nobody made is a 404 `price_change_not_found`." + priceListNote,
+		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},
 		Errors:      reads,
 	}, s.getPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "previewPriceChange",
 		Method:      http.MethodPost,
 		Path:        "/v1/manage/price-lists/changes/preview",
@@ -1083,7 +1082,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "What the change would do"}},
 		Errors:    reads,
 	}, s.previewPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createPriceChange",
 		Method:        http.MethodPost,
 		Path:          "/v1/manage/price-lists/changes",
@@ -1134,7 +1133,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 		},
 		Errors: writes,
 	}, s.createPriceChange)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "cancelPriceChange",
 		Method:      http.MethodPost,
 		Path:        "/v1/manage/price-lists/changes/{name}/cancel",

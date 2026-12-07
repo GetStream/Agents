@@ -78,13 +78,18 @@ func (a *twoApps) ForAppReading(ctx context.Context, customer string, app int64)
 	return a.ForApp(ctx, customer, app)
 }
 
+func (a *twoApps) Placed(ctx context.Context, customer string) (int64, error) {
+	_, app, err := a.For(ctx, customer)
+	return app, err
+}
+
 func (a *twoApps) DeploymentApp() int64 { return a.pk }
 
 // replied opens a conversation in an app, writes one exchange into it and waits for it to
 // be stored.
 func replied(t *testing.T, service *Service, app int64, customer, text string) *Conversation {
 	t.Helper()
-	c, _, _, err := service.OpenInApp(t.Context(), app, customer, "agent", "", "employee", "", nil)
+	c, _, _, err := service.OpenInApp(t.Context(), app, customer, "agent", "", "employee", "", nil, "")
 	require.NoError(t, err)
 	require.NoError(t, c.Begin(text))
 	c.Observe(agent.ResponseDelta{Text: "Noted."})
@@ -191,7 +196,7 @@ func TestAReleasedConversationIsLetGoAndReadBackWhenReopened(t *testing.T) {
 		return len(service.all) == 0
 	}, 5*time.Second, 10*time.Millisecond)
 
-	reopened, history, _, err := service.OpenInApp(t.Context(), 0, "acme", "agent", c.CID(), "employee", "", nil)
+	reopened, history, _, err := service.OpenInApp(t.Context(), 0, "acme", "agent", c.CID(), "employee", "", nil, "")
 	require.NoError(t, err)
 	t.Cleanup(reopened.Release)
 	var said []string
@@ -214,6 +219,21 @@ func (p *pinnedTo) ForApp(ctx context.Context, customer string, app int64) (*get
 		return p.client, nil
 	}
 	return p.Chats.ForApp(ctx, customer, app)
+}
+
+// placing is a source that says where a customer acts, and acts for nobody.
+type placing struct{ streamapp.Source }
+
+func (placing) Placed(context.Context, string) (int64, error) { return 77, nil }
+
+func (placing) For(context.Context, string) (streamapp.Identity, error) {
+	return streamapp.Identity{}, streamapp.ErrNoIdentity
+}
+
+func TestWhereACustomerActsIsReadWithoutActingForIt(t *testing.T) {
+	app, err := StreamApps(streamapp.NewClients(placing{}, streamapp.ClientsOptions{})).Placed(t.Context(), "acme")
+	require.NoError(t, err)
+	require.Equal(t, int64(77), app)
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -239,7 +259,7 @@ func TestAConversationInTheSharedAppIsOnlyReadOnceItCannotBeWrittenThere(t *test
 	}
 	require.Contains(t, texts, "said in the shared app")
 
-	_, _, _, err = service.OpenInApp(t.Context(), 77, "acme", "agent", c.CID(), "employee", "", nil)
+	_, _, _, err = service.OpenInApp(t.Context(), 77, "acme", "agent", c.CID(), "employee", "", nil, "")
 	require.ErrorIs(t, err, streamapp.ErrReadOnly, "resuming it would write there")
 	require.Error(t, service.Describe(t.Context(), "acme", c.CID(), "renamed", ""))
 }
@@ -295,7 +315,7 @@ func (s *AppsSuite) SetupTest() {
 // parkedReply opens a conversation in globex's app, takes the app out of reach and begins a
 // reply, waiting until its writes have been refused once.
 func (s *AppsSuite) parkedReply() *Conversation {
-	c, _, _, err := s.service.OpenInApp(s.T().Context(), 99, "globex", "agent", "", "employee", "", nil)
+	c, _, _, err := s.service.OpenInApp(s.T().Context(), 99, "globex", "agent", "", "employee", "", nil, "")
 	s.Require().NoError(err)
 	s.apps.mu.Lock()
 	s.apps.down[99] = true
@@ -307,6 +327,22 @@ func (s *AppsSuite) parkedReply() *Conversation {
 
 func (s *AppsSuite) TearDownTest() {
 	s.service.Close()
+}
+
+func (s *AppsSuite) TestANewConversationIsMadeInTheTeamItIsOpenedInAndNoneOtherwise() {
+	red, _, _, err := s.service.OpenInApp(s.T().Context(), 77, "acme", "agent", "", "employee", "", nil, "red")
+	s.Require().NoError(err)
+	none, _, _, err := s.service.OpenInApp(s.T().Context(), 77, "acme", "agent", "", "employee", "", nil, "")
+	s.Require().NoError(err)
+	opened, _, _, err := s.service.OpenForCaller(s.T().Context(), "acme", "agent", "", "employee")
+	s.Require().NoError(err)
+
+	inRed, _ := s.acme.Channel(strings.TrimPrefix(red.CID(), "agent:"))
+	s.Equal("red", inRed["team"])
+	inNone, _ := s.acme.Channel(strings.TrimPrefix(none.CID(), "agent:"))
+	s.NotContains(inNone, "team", "Chat is sent no team field at all")
+	byCaller, _ := s.acme.Channel(strings.TrimPrefix(opened.CID(), "agent:"))
+	s.NotContains(byCaller, "team", "a conversation a caller opens names no team")
 }
 
 func (s *AppsSuite) TestTwoCustomersEachKeepTheirOwnConversationUnderTheSameChannelId() {
@@ -321,14 +357,14 @@ func (s *AppsSuite) TestTwoCustomersEachKeepTheirOwnConversationUnderTheSameChan
 				TriggerField: SessionCommandTrigger}}})
 	s.Require().NoError(err)
 
-	globex, _, _, err := s.service.OpenInApp(s.T().Context(), 99, "globex", "agent", acme.CID(), "employee", "", nil)
+	globex, _, _, err := s.service.OpenInApp(s.T().Context(), 99, "globex", "agent", acme.CID(), "employee", "", nil, "")
 	s.Require().NoError(err, "acme holding the id first does not shut globex out of its own")
 	s.Require().NoError(globex.Begin("globex's question"))
 	globex.Observe(agent.ResponseDelta{Text: "Noted."})
 	globex.Observe(agent.Responded{})
 	saved(s.T(), globex)
 	acme.Release()
-	reopened, _, _, err := s.service.OpenInApp(s.T().Context(), 77, "acme", "agent", acme.CID(), "employee", "", nil)
+	reopened, _, _, err := s.service.OpenInApp(s.T().Context(), 77, "acme", "agent", acme.CID(), "employee", "", nil, "")
 	s.Require().NoError(err)
 
 	s.Same(acme, reopened, "acme reopens its own conversation")
@@ -344,7 +380,7 @@ func (s *AppsSuite) TestAConversationWhoseAppCannotBeWrittenIsLoggedAsParkedOnce
 
 	s.Equal(1, s.logs.count(`msg="parked a conversation`), s.logs.String())
 	s.Contains(s.logs.String(), "level=WARN")
-	s.Contains(s.logs.String(), "customer=globex cid="+c.CID()+" stream_app=99")
+	s.Contains(s.logs.String(), "app_id=globex cid="+c.CID()+" stream_app=99")
 	s.Contains(s.logs.String(), streamapp.ErrStreamAppDisconnected.Error())
 }
 
@@ -358,7 +394,7 @@ func (s *AppsSuite) TestAParkedConversationIsLoggedOnceItsWritesGoThrough() {
 
 	s.Contains(s.globex.Messages(strings.TrimPrefix(c.CID(), "agent:")), "waiting for globex's app")
 	s.Equal(1, s.logs.count(`msg="unparked a conversation`), s.logs.String())
-	s.Contains(s.logs.String(), "customer=globex cid="+c.CID()+" stream_app=99")
+	s.Contains(s.logs.String(), "app_id=globex cid="+c.CID()+" stream_app=99")
 }
 
 // texts is what a page of history says, in order.

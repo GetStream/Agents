@@ -22,9 +22,11 @@ final readonly class AgentConfigPatch
         public ?array $connectors = null,
         public ?AgentDispatch $dispatch = null,
         public EpisodeCardsMode|string|null $episodeCards = null,
+        // Replaces the choice whole. Left out or null, the stored choice stays; an empty object is no choice again, w...
+        public ?FloorControl $floorControl = null,
         // Replaces the greeting whole. An empty text removes it.
         public ?Greeting $greeting = null,
-        // A guardrail.md: frontmatter saying how a turn is screened, then the policy in prose. An empty string remove...
+        // A guardrail.md: frontmatter saying how a turn is screened, then the policy in prose. A decision_model guard...
         public ?string $guardrail = null,
         public Harness|string|null $harness = null,
         public ?string $instructions = null,
@@ -61,7 +63,9 @@ final readonly class AgentConfigPatch
         public ?string $subagent = null,
         /** @var array<string, string>|null */
         public ?array $tags = null,
-        public ?AgentTools $tools = null,
+        // Replaces the tool groups whole; an empty list removes them all.
+        /** @var list<ToolGroup>|null */
+        public ?array $tools = null,
         public ?string $tts = null,
         public ?SessionVideo $video = null,
         // Tools whose steps end users see on a persistent conversation's replies, as tool names or path.Match pattern...
@@ -69,6 +73,26 @@ final readonly class AgentConfigPatch
         public ?array $visibleTools = null,
         // The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or one of your voic...
         public ?string $voice = null,
+        // Replaces the list whole. An empty list removes it.
+        /** @var list<string>|null */
+        public ?array $llmFallbacks = null,
+        // Replaces the list whole. An empty list removes it.
+        /** @var list<AgentChatChannel>|null */
+        public ?array $chatChannels = null,
+        // Replaces the list whole. An empty list removes it.
+        /** @var list<ChildAgent>|null */
+        public ?array $agents = null,
+        // An empty string removes it, and the agent stops being offered generate_image.
+        public ?string $image = null,
+        // What teaches the agent's model to answer with UI. An empty string removes them.
+        public ?string $uiInstructions = null,
+        // The updated_at of the config this change was made from. Sent, the change is refused with a 409 conflict whe...
+        public ?\DateTimeImmutable $updatedAt = null,
+        // Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's.
+        public RoutingPolicy|string|null $routingPolicy = null,
+        // Replaces the identity whole. An empty object removes it.
+        public ?AgentIdentity $identity = null,
+        public PromptCacheTtl|string|null $promptCacheTtl = null,
     ) {
     }
 
@@ -83,6 +107,7 @@ final readonly class AgentConfigPatch
             connectors: array_key_exists('connectors', $data) && $data['connectors'] !== null ? array_map(AgentConnectorBinding::fromArray(...), Json::objects($data, 'connectors')) : null,
             dispatch: array_key_exists('dispatch', $data) && $data['dispatch'] !== null ? AgentDispatch::fromArray(Json::object($data, 'dispatch')) : null,
             episodeCards: array_key_exists('episode_cards', $data) && $data['episode_cards'] !== null ? Json::enum($data, 'episode_cards', EpisodeCardsMode::class) : null,
+            floorControl: array_key_exists('floor_control', $data) && $data['floor_control'] !== null ? FloorControl::fromArray(Json::object($data, 'floor_control')) : null,
             greeting: array_key_exists('greeting', $data) && $data['greeting'] !== null ? Greeting::fromArray(Json::object($data, 'greeting')) : null,
             guardrail: array_key_exists('guardrail', $data) && $data['guardrail'] !== null ? Json::string($data, 'guardrail') : null,
             harness: array_key_exists('harness', $data) && $data['harness'] !== null ? Json::enum($data, 'harness', Harness::class) : null,
@@ -108,11 +133,20 @@ final readonly class AgentConfigPatch
             stt: array_key_exists('stt', $data) && $data['stt'] !== null ? Json::string($data, 'stt') : null,
             subagent: array_key_exists('subagent', $data) && $data['subagent'] !== null ? Json::string($data, 'subagent') : null,
             tags: array_key_exists('tags', $data) && $data['tags'] !== null ? Json::stringMap($data, 'tags') : null,
-            tools: array_key_exists('tools', $data) && $data['tools'] !== null ? AgentTools::fromArray(Json::object($data, 'tools')) : null,
+            tools: array_key_exists('tools', $data) && $data['tools'] !== null ? array_map(ToolGroup::fromArray(...), Json::objects($data, 'tools')) : null,
             tts: array_key_exists('tts', $data) && $data['tts'] !== null ? Json::string($data, 'tts') : null,
             video: array_key_exists('video', $data) && $data['video'] !== null ? SessionVideo::fromArray(Json::object($data, 'video')) : null,
             visibleTools: array_key_exists('visible_tools', $data) && $data['visible_tools'] !== null ? Json::strings($data, 'visible_tools') : null,
             voice: array_key_exists('voice', $data) && $data['voice'] !== null ? Json::string($data, 'voice') : null,
+            llmFallbacks: array_key_exists('llm_fallbacks', $data) && $data['llm_fallbacks'] !== null ? Json::strings($data, 'llm_fallbacks') : null,
+            chatChannels: array_key_exists('chat_channels', $data) && $data['chat_channels'] !== null ? array_map(AgentChatChannel::fromArray(...), Json::objects($data, 'chat_channels')) : null,
+            agents: array_key_exists('agents', $data) && $data['agents'] !== null ? array_map(ChildAgent::fromArray(...), Json::objects($data, 'agents')) : null,
+            image: array_key_exists('image', $data) && $data['image'] !== null ? Json::string($data, 'image') : null,
+            uiInstructions: array_key_exists('ui_instructions', $data) && $data['ui_instructions'] !== null ? Json::string($data, 'ui_instructions') : null,
+            updatedAt: array_key_exists('updated_at', $data) && $data['updated_at'] !== null ? Json::date($data, 'updated_at') : null,
+            routingPolicy: array_key_exists('routing_policy', $data) && $data['routing_policy'] !== null ? Json::enum($data, 'routing_policy', RoutingPolicy::class) : null,
+            identity: array_key_exists('identity', $data) && $data['identity'] !== null ? AgentIdentity::fromArray(Json::object($data, 'identity')) : null,
+            promptCacheTtl: array_key_exists('prompt_cache_ttl', $data) && $data['prompt_cache_ttl'] !== null ? Json::enum($data, 'prompt_cache_ttl', PromptCacheTtl::class) : null,
         );
     }
 
@@ -138,6 +172,9 @@ final readonly class AgentConfigPatch
         }
         if ($this->episodeCards !== null) {
             $out['episode_cards'] = Json::enumValue($this->episodeCards);
+        }
+        if ($this->floorControl !== null) {
+            $out['floor_control'] = $this->floorControl->toArray();
         }
         if ($this->greeting !== null) {
             $out['greeting'] = $this->greeting->toArray();
@@ -215,7 +252,7 @@ final readonly class AgentConfigPatch
             $out['tags'] = $this->tags;
         }
         if ($this->tools !== null) {
-            $out['tools'] = $this->tools->toArray();
+            $out['tools'] = array_map(static fn (ToolGroup $each): array => $each->toArray(), $this->tools);
         }
         if ($this->tts !== null) {
             $out['tts'] = $this->tts;
@@ -228,6 +265,33 @@ final readonly class AgentConfigPatch
         }
         if ($this->voice !== null) {
             $out['voice'] = $this->voice;
+        }
+        if ($this->llmFallbacks !== null) {
+            $out['llm_fallbacks'] = $this->llmFallbacks;
+        }
+        if ($this->chatChannels !== null) {
+            $out['chat_channels'] = array_map(static fn (AgentChatChannel $each): array => $each->toArray(), $this->chatChannels);
+        }
+        if ($this->agents !== null) {
+            $out['agents'] = array_map(static fn (ChildAgent $each): array => $each->toArray(), $this->agents);
+        }
+        if ($this->image !== null) {
+            $out['image'] = $this->image;
+        }
+        if ($this->uiInstructions !== null) {
+            $out['ui_instructions'] = $this->uiInstructions;
+        }
+        if ($this->updatedAt !== null) {
+            $out['updated_at'] = Json::dateValue($this->updatedAt);
+        }
+        if ($this->routingPolicy !== null) {
+            $out['routing_policy'] = Json::enumValue($this->routingPolicy);
+        }
+        if ($this->identity !== null) {
+            $out['identity'] = $this->identity->toArray();
+        }
+        if ($this->promptCacheTtl !== null) {
+            $out['prompt_cache_ttl'] = Json::enumValue($this->promptCacheTtl);
         }
         return $out;
     }

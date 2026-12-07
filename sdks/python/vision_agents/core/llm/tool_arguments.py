@@ -4,11 +4,12 @@ each call's arguments are held to before the function runs."""
 from __future__ import annotations
 
 import inspect
-from typing import Annotated, Any, Callable, Optional
+from typing import Annotated, Any, Callable, Optional, get_origin
 
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     PydanticSchemaGenerationError,
     TypeAdapter,
     ValidationError,
@@ -34,16 +35,28 @@ class ToolArgumentsError(TypeError):
 class Arguments:
     """A function's arguments as one Pydantic model.
 
-    A function whose only parameter is a model takes that model's fields as its arguments
-    and is handed the model; any other function takes its parameters as the fields.
+    A function whose only parameter, besides the call it may take first, is a model takes
+    that model's fields as its arguments and is handed the model; any other function takes
+    its parameters as the fields.
     """
 
-    def __init__(self, name: str, func: Callable, type_hints: dict[str, Any]):
+    def __init__(
+        self,
+        name: str,
+        func: Callable,
+        type_hints: dict[str, Any],
+        context: Optional[str] = None,
+        descriptions: Optional[dict[str, str]] = None,
+    ):
+        """`context` names the parameter handed the `ToolCallContext`, which the model does not fill in.
+
+        `descriptions` says what each argument means, for one whose type does not already say.
+        """
         self.name = name
         parameters = [
             parameter
             for parameter in inspect.signature(func).parameters.values()
-            if parameter.name != "self"
+            if parameter.name not in ("self", context)
             and parameter.kind
             not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
         ]
@@ -63,6 +76,9 @@ class Arguments:
                 if parameter.default is inspect.Parameter.empty
                 else parameter.default
             )
+            description = (descriptions or {}).get(parameter.name)
+            if description and not _described(annotation):
+                default = Field(default, description=description)
             fields[parameter.name] = (annotation, default)
         self.model = create_model(f"{name}_arguments", __config__=_CONFIG, **fields)
 
@@ -115,6 +131,14 @@ def _describable(annotation: Any) -> Any:
     if isinstance(annotation, FieldInfo):
         return _UNDESCRIBED
     return annotation
+
+
+def _described(annotation: Any) -> bool:
+    """Whether the annotation carries a `Field` description of its own."""
+    return get_origin(annotation) is Annotated and any(
+        isinstance(metadata, FieldInfo) and metadata.description
+        for metadata in annotation.__metadata__
+    )
 
 
 def _plain(schema: Any, definitions: dict[str, Any]) -> Any:

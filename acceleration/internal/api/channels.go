@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -23,10 +24,7 @@ import (
 // WhatsApp token, so the line is refused rather than stored in the clear.
 var errNoChannels = notConfigured("channels are not available: no key encryption key configured")
 
-var errUnknownAccount = APIError{
-	Type: ErrorTypeNotFound, Code: codeChannelAccountNotFound,
-	Message: "no such channel account",
-}
+var errUnknownAccount = notFound("no such channel account")
 
 // connectChannel stores an app's credentials for a line and says where its provider should
 // deliver.
@@ -41,11 +39,7 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 	if s.secrets == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
-	body := *request.Body
+	body := request.Body
 	kind := channels.Kind(body.Kind)
 	number := strings.TrimSpace(body.Number)
 	if !kind.Valid() {
@@ -73,18 +67,17 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 		AccountID:  strings.TrimSpace(value(body.AccountId)),
 		Token:      token,
 	}
-	sealed, err := s.sealChannelSecrets(customerID, channels.Secrets{
+	secrets := channels.Secrets{
 		Token:     strings.TrimSpace(value(body.Token)),
 		Signing:   strings.TrimSpace(value(body.Signing)),
 		Challenge: strings.TrimSpace(value(body.Challenge)),
-	})
+	}
+	err = channels.Seal(ctx, s.secrets, s.dataKeys, &account, secrets)
 	if err != nil {
 		return nil, err
 	}
-	account.SecretsSealed = sealed
-	account.SecretsKEKVersion = s.secrets.CurrentVersion()
-	if err := s.store.SaveChannelAccount(ctx, &account); err != nil {
-		return nil, invalidRequest(err.Error())
+	if err := s.store.ChannelAccounts.Upsert(ctx, &account); err != nil {
+		return nil, err
 	}
 
 	rendered := s.channelAccountOf(account)
@@ -92,11 +85,16 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 	// dashboard, so it is, and the reply says the line is ready. WhatsApp and iMessage have
 	// no such call: their webhook is set where the app lives, which is why the URL is shown.
 	if telnyx, ok := channels.Telnyx(nil); ok && kind == channels.SMS {
-		line, err := channels.Open(s.secrets, account)
-		if err != nil {
-			return nil, err
+		// The credentials are already in hand, so nothing is opened again.
+		line := channels.Account{
+			Kind: kind, E164: number, AccountID: account.AccountID,
+			Token: secrets.Token, Signing: secrets.Signing, Challenge: secrets.Challenge,
 		}
 		if err := telnyx.ConfigureMessaging(ctx, line, rendered.WebhookUrl); err != nil {
+			// A request that never reached Telnyx names this router's network, not the app's account.
+			if _, unreached := errors.AsType[*url.Error](err); unreached {
+				return nil, err
+			}
 			return nil, invalidRequest("stored the credentials, but Telnyx refused to " +
 				"deliver to " + rendered.WebhookUrl + ": " + err.Error())
 		}
@@ -122,7 +120,7 @@ func (s *Server) receiveChannelMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, channels.MaxDeliveryBytes+1))
 	if err != nil {
-		writeError(w, invalidRequest(err.Error()))
+		writeError(w, invalidRequest("could not read that delivery"))
 		return
 	}
 	if len(body) > channels.MaxDeliveryBytes {
@@ -135,10 +133,9 @@ func (s *Server) receiveChannelMessage(w http.ResponseWriter, r *http.Request) {
 // writeChannelAnswer answers a delivery. A challenge is echoed as itself rather than as JSON,
 // because that is what the provider compares against what it sent.
 func writeChannelAnswer(w http.ResponseWriter, answer channels.Answer) {
+	noteAnswered(w, answer.Status)
 	if answer.Text != "" {
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(answer.Status)
-		_, _ = w.Write([]byte(answer.Text))
+		writeChallenge(w, answer.Text)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -156,22 +153,21 @@ func (s *Server) linkChannelNumber(ctx context.Context, request *linkChannelRequ
 	if s.channels == nil {
 		return nil, errNoChannels
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
-	config, err := s.configs.AgentConfig(ctx, customerID, request.Body.ConfigId)
+	config, err := s.store.AgentConfigs.Get(ctx, customerID, request.Body.ConfigId)
 	if err != nil {
-		return nil, errUnknownConfig
+		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if config.Channels.Identity != store.ChannelIdentityLink {
+	if config.Channels.Lines.Identity != store.ChannelIdentityLink {
 		return nil, invalidRequest(config.Name + " identifies a sender by their number, " +
 			"so there is nothing to link: set channels.identity to link to need a code")
 	}
 
+	if failure, refused := refuseReservedUserID("user_id", request.Body.UserId); refused {
+		return nil, failure
+	}
 	link, err := s.channels.Link(ctx, customerID, config.ID, request.Body.UserId)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	return &channelLinkResponse{Body: ChannelLink{Code: link.Code, ExpiresAt: link.ExpiresAt}}, nil
 }
@@ -187,7 +183,7 @@ func (s *Server) listChannelAccounts(ctx context.Context, _ *struct{}) (*listCha
 		return nil, errNoConfigs
 	}
 
-	found, err := s.store.ChannelAccounts(ctx, customerID)
+	found, err := s.store.ChannelAccounts.Select(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +204,7 @@ func (s *Server) disconnectChannel(ctx context.Context, request *disconnectChann
 		return nil, errNoConfigs
 	}
 
-	found, err := s.store.ChannelAccounts(ctx, customerID)
+	found, err := s.store.ChannelAccounts.Select(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -216,8 +212,8 @@ func (s *Server) disconnectChannel(ctx context.Context, request *disconnectChann
 		if account.ID != request.Id {
 			continue
 		}
-		if err := s.store.DeleteChannelAccount(ctx, customerID, account.Kind, account.E164); err != nil {
-			return nil, errUnknownAccount
+		if err := s.store.ChannelAccounts.Delete(ctx, customerID, account.Kind, account.E164); err != nil {
+			return nil, unknownOr(err, store.ErrUnknownChannelAccount, errUnknownAccount)
 		}
 		return nil, nil
 	}
@@ -226,7 +222,7 @@ func (s *Server) disconnectChannel(ctx context.Context, request *disconnectChann
 
 // ownsNumber reports whether a number is one this app bought here.
 func (s *Server) ownsNumber(ctx context.Context, customerID, number string) (string, bool) {
-	held, err := s.store.Number(ctx, customerID, number)
+	held, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, number)
 	if err != nil {
 		return "this app holds no number " + number + ": buy one with POST /v1/phone/numbers", false
 	}
@@ -276,16 +272,6 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 	return "", true
 }
 
-// sealChannelSecrets wraps a line's credentials under this deployment's key, bound to the
-// customer so ciphertext moved to another app's row does not open.
-func (s *Server) sealChannelSecrets(customerID string, secrets channels.Secrets) ([]byte, error) {
-	raw, err := json.Marshal(secrets)
-	if err != nil {
-		return nil, stack.Wrap(err)
-	}
-	return s.secrets.SealWithAAD(string(raw), []byte(customerID))
-}
-
 // channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
 // URL is the point of connecting: it is what is pasted into Meta's or Linq's setup.
 func (s *Server) channelAccountOf(account store.ChannelAccount) ChannelAccount {
@@ -306,28 +292,29 @@ func (s *Server) channelAccountOf(account store.ChannelAccount) ChannelAccount {
 // A line has to be one the app connected, because the credentials are what makes it
 // answerable, and it has to be a line no other agent has claimed: two agents on one number
 // would both answer every message to it.
-func (s *Server) channelsComplaint(ctx context.Context, config store.AgentConfig) (string, bool) {
-	unconnected, message, ok := s.channelsWarnings(ctx, config)
-	if !ok {
-		return message, false
+func (s *Server) channelsComplaint(ctx context.Context, config store.AgentConfig) (string, bool, error) {
+	unconnected, message, ok, err := s.channelsWarnings(ctx, config)
+	if err != nil || !ok {
+		return message, false, err
 	}
 	if len(unconnected) > 0 {
-		return unconnected[0], false
+		return unconnected[0], false, nil
 	}
-	return "", true
+	return "", true, nil
 }
 
 // channelsWarnings is channelsComplaint for a sync, which stores a line the app has not
 // connected yet and says so: a provider can take days to approve a number, and the repo
 // declaring it should not stop syncing meanwhile. Nothing answers on such a line until
-// it is connected, since a message arrives through the connected account.
-func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig) ([]string, string, bool) {
-	named := config.Channels.Lines()
+// it is connected, since a message arrives through the connected account. err is a store
+// failure, which is the router's and not the caller's to correct.
+func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig) ([]string, string, bool, error) {
+	named := config.Channels.Lines.Lines()
 	if len(named) == 0 {
-		return nil, "", true
+		return nil, "", true, nil
 	}
-	if identity := config.Channels.Identity; identity != store.ChannelIdentityPhone && identity != store.ChannelIdentityLink {
-		return nil, "channels.identity is phone or link, not " + identity, false
+	if identity := config.Channels.Lines.Identity; identity != store.ChannelIdentityPhone && identity != store.ChannelIdentityLink {
+		return nil, "channels.identity is phone or link, not " + identity, false, nil
 	}
 	var unconnected []string
 	for _, kind := range channels.Kinds {
@@ -335,21 +322,21 @@ func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig)
 		if !ok {
 			continue
 		}
-		if _, err := s.store.ChannelAccount(ctx, config.CustomerID, string(kind), number); errors.Is(err, store.ErrUnknownChannelAccount) {
+		if _, err := s.store.ChannelAccounts.GetByNumber(ctx, config.CustomerID, string(kind), number); errors.Is(err, store.ErrUnknownChannelAccount) {
 			unconnected = append(unconnected, "channels."+string(kind)+": this app has not connected "+number+
 				": connect it with POST /v1/agents/channels")
 		} else if err != nil {
-			return nil, err.Error(), false
+			return nil, "", false, err
 		}
 		claimed, found, err := s.store.ConfigOnChannel(ctx, config.CustomerID, string(kind), number)
 		if err != nil {
-			return nil, err.Error(), false
+			return nil, "", false, err
 		}
 		if found && claimed.ID != config.ID {
-			return nil, "channels." + string(kind) + ": " + number + " already answers as " + claimed.Name, false
+			return nil, "channels." + string(kind) + ": " + number + " already answers as " + claimed.Name, false, nil
 		}
 	}
-	return unconnected, "", true
+	return unconnected, "", true, nil
 }
 
 // channelsOf reads the lines a caller named, defaulting how a sender is identified.
@@ -485,7 +472,7 @@ func (*ConnectChannelRequest) TransformSchema(_ huma.Registry, schema *huma.Sche
 }
 
 type connectChannelRequest struct {
-	Body *ConnectChannelRequest
+	Body ConnectChannelRequest
 }
 
 type channelAccountResponse struct {
@@ -503,7 +490,7 @@ type disconnectChannelRequest struct {
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
 func (s *Server) registerChannels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "connectChannel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels",
@@ -517,7 +504,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.connectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listChannelAccounts",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/channels",
@@ -527,7 +514,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listChannelAccounts)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "disconnectChannel",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/channels/{id}",
@@ -537,7 +524,7 @@ func (s *Server) registerChannels(api huma.API) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.disconnectChannel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "linkChannelNumber",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/channels/links",
@@ -563,7 +550,7 @@ func (*ChannelLink) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 type linkChannelRequest struct {
-	Body *LinkChannelRequest
+	Body LinkChannelRequest
 }
 
 // LinkChannelRequest asks for a code on behalf of somebody signed in.

@@ -3,7 +3,9 @@
 // It is the transport half of internal/agent: everything about credentials, tracks,
 // subscriptions and codecs lives here, so the agent itself only ever sees 16 kHz mono PCM
 // in and out. Inbound Opus is decoded straight to 16 kHz; outbound PCM is encoded back to
-// 48 kHz Opus for the track the agent publishes.
+// 48 kHz Opus for the track the agent publishes. Where the call asks for it, the agent's
+// voice, as the track takes it, is cancelled out of a caller's decoded audio
+// (internal/echocancel) before the agent hears it.
 package streamedge
 
 import (
@@ -13,12 +15,14 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
 	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
+	"github.com/GetStream/getstream-go-webrtc/coordinator"
 	"github.com/GetStream/getstream-go-webrtc/pc"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -26,11 +30,14 @@ import (
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
 	"github.com/GetStream/protocol/protobuf/video/sfu/signal_rpc"
 	"github.com/google/uuid"
+	"github.com/pion/rtcp"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -71,6 +78,21 @@ type Options struct {
 	HTTPClient *http.Client
 
 	Logger *slog.Logger
+
+	// EchoCancellation, when set, takes the agent's voice out of what the participants it
+	// names send back, before the agent hears them. Nil cancels nobody's.
+	EchoCancellation *EchoCancellation
+
+	// clientOptions are the SDK's, for a test to point the client at a coordinator of its own.
+	clientOptions []rtc.Option
+}
+
+// EchoCancellation is whose audio has the agent's voice taken out of it, and how.
+type EchoCancellation struct {
+	Config echocancel.Config
+	// From says, by user id, whose audio comes over a line that may send the agent's voice
+	// back. A browser or an app cancels its own echo, and cancelling it again only costs.
+	From func(userID string) bool
 }
 
 // User is who the agent is in the call.
@@ -91,9 +113,16 @@ type Edge struct {
 	// call knows somebody is there to talk to.
 	attending *emit.Emitter[agent.Attendance]
 	speaker   *speaker
+	// echo cancels the agent's voice out of the lines EchoCancellation names; nil when off.
+	echo *echocancel.Call
+	// quality counts the session's media on the agent's leg, observed once when it leaves.
+	quality *mediaQuality
 
 	client *rtc.Client
 	call   *rtc.Call
+	// ctx is the context of the call that Join got. The goroutines that decode the audio
+	// of a participant start under it.
+	ctx context.Context
 
 	mu sync.Mutex
 	// listening holds what stops the decoding of each subscribed track, so a track that
@@ -133,12 +162,25 @@ func New(options Options) (*Edge, error) {
 		options.Logger = slog.Default()
 	}
 
+	var echo *echocancel.Call
+	if options.EchoCancellation != nil {
+		if options.EchoCancellation.From == nil {
+			return nil, stack.Wrap(errors.New("streamedge: echo cancellation needs to say whose audio it is from"))
+		}
+		var err error
+		if echo, err = echocancel.NewCall(options.EchoCancellation.Config); err != nil {
+			return nil, err
+		}
+	}
+
 	return &Edge{
 		options:   options,
 		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
 		inbound:   emit.New[agent.InboundAudio](audioBuffer),
 		attending: emit.New[agent.Attendance](attendanceBuffer),
-		speaker:   newSpeaker(options.Logger),
+		speaker:   newSpeaker(options.Logger, echo),
+		echo:      echo,
+		quality:   newMediaQuality(),
 		listening: map[string]chan struct{}{},
 		present:   map[string]string{},
 		leftDone:  make(chan struct{}),
@@ -155,6 +197,7 @@ var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []web
 // agent's own audio track.
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
+	e.ctx = ctx
 	client, err := e.connect()
 	if err != nil {
 		return err
@@ -165,11 +208,9 @@ func (e *Edge) Join(ctx context.Context) error {
 	// in the SDK, which has no signaling client yet to report its stats through.
 	call := client.Call(e.options.CallType, e.options.CallID)
 	signalingStarted := time.Now()
-	joined, err := call.Join(ctx, rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
-		e.listen(remote)
-	})), rtc.WithPublisherPeerConfiguration(publisherPeer))
+	joined, err := e.joinCall(ctx, call)
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("streamedge: join %s:%s: %w", e.options.CallType, e.options.CallID, err))
+		return err
 	}
 	e.call = call
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
@@ -200,18 +241,64 @@ func (e *Edge) Join(ctx context.Context) error {
 		"subscribe_ms", subscribeMs,
 		"publish_ms", float64(time.Since(publishStarted).Microseconds())/1000,
 		"join_ms", float64(time.Since(started).Microseconds())/1000)
-	go e.reportICE(ctx, started)
+	goroutine.Go(ctx, func() { e.reportICE(ctx, started) })
 
 	e.logger.Info("joined the call",
 		"user", e.options.User.ID, "session", e.call.SessionID.Load(), "tracks", len(subscriptions))
 	sfu := e.SFU()
 	e.logger.Info("joined an sfu", "sfu_edge", sfu.Edge, "sfu_host", sfu.Host)
-	go watchSFU(e.SFU, sfuCheckEvery, e.leftDone, func(was, now agent.SFU) {
-		e.logger.Info("moved to another sfu",
-			"was_sfu_edge", was.Edge, "sfu_edge", now.Edge, "sfu_host", now.Host)
+	goroutine.Go(ctx, func() {
+		watchSFU(e.SFU, sfuCheckEvery, e.leftDone, func(was, now agent.SFU) {
+			e.logger.Info("moved to another sfu",
+				"was_sfu_edge", was.Edge, "sfu_edge", now.Edge, "sfu_host", now.Host)
+		})
 	})
 	return nil
 }
+
+// joinCall signals the join of call. A refusal for an account or a server that runs no video
+// is also agent.ErrNoVideo.
+func (e *Edge) joinCall(ctx context.Context, call *rtc.Call) (*sfu_events.JoinResponse, error) {
+	joined, err := call.Join(ctx, rtc.WithOnTrack(rtc.SubscriberFunc(func(remote rtc.OnTrackReceived) {
+		e.listen(remote)
+	})), rtc.WithPublisherPeerConfiguration(publisherPeer))
+	if err != nil {
+		if videoOff(err) {
+			err = noVideo{err}
+		}
+		return nil, stack.Wrap(fmt.Errorf("streamedge: join %s:%s: %w", e.options.CallType, e.options.CallID, err))
+	}
+	return joined, nil
+}
+
+// codeNotAllowed is the code Stream refuses a video request with when the customer's account
+// has Video off or the server its app is on runs none: 17, Not Allowed
+// (https://getstream.io/docs/platform/api-error-codes/). The code alone is not enough: Stream
+// answers 17 to a join a call type's permissions refuse, or to a single-use call that has
+// ended, as well.
+const codeNotAllowed = 17
+
+// noVideoMessages are Stream's words for the two refusals, inside a message that names the
+// request first: JoinCall failed with error: "video is not enabled on this server".
+var noVideoMessages = []string{"video is not enabled for your account", "video is not enabled on this server"}
+
+// videoOff reports whether err is Stream refusing a join because the customer's account or
+// its app's server runs no video.
+func videoOff(err error) bool {
+	refused, ok := errors.AsType[*coordinator.Error](err)
+	return ok && refused.Code == codeNotAllowed && slices.ContainsFunc(noVideoMessages, func(words string) bool {
+		return strings.Contains(refused.Message, words)
+	})
+}
+
+// noVideo is the error when Stream does not let the agent join the call, because Stream Video is
+// not enabled for the account or for the server. Its text is the text of the Stream error, for
+// the log. errors.Is finds agent.ErrNoVideo in it.
+type noVideo struct{ error }
+
+func (noVideo) Is(target error) bool { return target == agent.ErrNoVideo }
+
+func (n noVideo) Unwrap() error { return n.error }
 
 // SFU is the SFU the call is on now, satisfying agent.SFUReporter. It is zero before the join.
 func (e *Edge) SFU() agent.SFU {
@@ -237,6 +324,13 @@ func (e *Edge) PublishAudioMarked(pcm audio.PcmData, marks agent.PlayoutMarks) e
 	return e.speaker.WriteMarked(pcm, marks)
 }
 
+// PublishAudioGated sends a chunk like PublishAudioMarked, dropping it under the speaker
+// queue lock if abandoned reports true so a chunk mid-flight across DropSpeech cannot leak
+// onto the WebRTC track after an interruption.
+func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
+	return e.speaker.WriteGated(pcm, marks, abandoned)
+}
+
 // SpeechPending reports whether published speech is still waiting to go out, satisfying
 // agent.Playout.
 func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
@@ -244,6 +338,14 @@ func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
 // DropSpeech throws away published speech that has not been heard yet, satisfying
 // agent.Playout.
 func (e *Edge) DropSpeech() { e.speaker.drop() }
+
+// PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
+// agent.PausablePlayout.
+func (e *Edge) PauseSpeech() { e.speaker.pause() }
+
+// ResumeSpeech resumes sending queued frames after PauseSpeech, satisfying
+// agent.PausablePlayout.
+func (e *Edge) ResumeSpeech() { e.speaker.resume() }
 
 // PlayoutStats counts what the outgoing queue has done with the agent's speech, satisfying
 // agent.PlayoutCounter.
@@ -277,6 +379,13 @@ func (e *Edge) leave() error {
 	e.inbound.Close()
 	e.attending.Close()
 
+	// Read before the call is left, while the outgoing connection still holds its ICE totals.
+	var publisher *webrtc.PeerConnection
+	if e.call != nil {
+		publisher = e.call.PublisherPC()
+	}
+	e.quality.summary(iceRoundTrip(publisher)).observe(e.logger)
+
 	var failures []error
 	if err := e.speaker.Close(); err != nil {
 		failures = append(failures, err)
@@ -292,18 +401,25 @@ func (e *Edge) leave() error {
 	return errors.Join(failures...)
 }
 
+// iceTimeout is how long the agent's outgoing (publisher) connection is given to come up.
+var iceTimeout = 30 * time.Second
+
 // reportICE observes the two peer connections without replacing the SDK's own ICE
-// callbacks. Sampling adds at most 20 ms to the reported connection time.
+// callbacks. Sampling adds at most 20 ms to the reported connection time. The publisher's is
+// the end of the session's start-up (agent.Startup), the connection the agent is heard on.
 func (e *Edge) reportICE(ctx context.Context, started time.Time) {
+	startup := agent.StartupOf(ctx)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
-	timeout := time.NewTimer(30 * time.Second)
+	timeout := time.NewTimer(iceTimeout)
 	defer timeout.Stop()
 	timeoutCh := timeout.C
 	var publisherMs, subscriberMs float64
 	for {
 		if pc := e.call.PublisherPC(); pc != nil && publisherMs == 0 && iceConnected(pc.ICEConnectionState()) {
-			publisherMs = float64(time.Since(started).Microseconds()) / 1000
+			connected := time.Now()
+			startup.Connected(connected)
+			publisherMs = float64(connected.Sub(started).Microseconds()) / 1000
 			e.logger.Info("ice connection timing", "peer", "publisher", "connected_ms", publisherMs)
 			timeout.Stop()
 			timeoutCh = nil
@@ -318,6 +434,7 @@ func (e *Edge) reportICE(ctx context.Context, started time.Time) {
 		select {
 		case <-ticker.C:
 		case <-timeoutCh:
+			startup.TimedOut()
 			e.logger.Warn("publisher ice connection did not complete")
 			return
 		case <-ctx.Done():
@@ -344,7 +461,8 @@ func (e *Edge) connect() (*rtc.Client, error) {
 	}
 
 	if e.options.UserToken != "" {
-		client, err := rtc.NewClient(e.options.APIKey, user, rtc.StaticToken(e.options.UserToken))
+		client, err := rtc.NewClient(e.options.APIKey, user, rtc.StaticToken(e.options.UserToken),
+			e.options.clientOptions...)
 		if err != nil {
 			return nil, stack.Wrap(fmt.Errorf("streamedge: connect: %w", err))
 		}
@@ -372,18 +490,34 @@ func (e *Edge) publish() error {
 		TrackId:   uuid.NewString(),
 		TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO,
 	}
-	voice, err := track.NewAudioTrack(info, e.speaker, webrtc.RTPCodecCapability{
-		MimeType:  webrtc.MimeTypeOpus,
-		ClockRate: opusSampleRate,
-		Channels:  opusNegotiatedChannels,
-	})
+	voice, err := e.voiceTrack(info)
 	if err != nil {
-		return stack.Wrap(fmt.Errorf("streamedge: build audio track: %w", err))
+		return err
 	}
 	if _, err := e.call.AddTrack(info, voice); err != nil {
 		return stack.Wrap(fmt.Errorf("streamedge: publish audio track: %w", err))
 	}
 	return nil
+}
+
+// voiceTrack is the agent's Opus track, with the SFU's reports on it counted.
+func (e *Edge) voiceTrack(info *sfu_models.TrackInfo) (*track.Local, error) {
+	var voice *track.Local
+	// Replaces the SDK's default handler, which asks a video provider for key frames: the
+	// speaker publishes audio, which has none.
+	reports := track.WithRTCPHandler(func(_ track.SampleProvider, packet rtcp.Packet) error {
+		e.quality.reported(packet, uint32(voice.SSRC()))
+		return nil
+	})
+	voice, err := track.NewAudioTrack(info, e.speaker, webrtc.RTPCodecCapability{
+		MimeType:  webrtc.MimeTypeOpus,
+		ClockRate: opusSampleRate,
+		Channels:  opusNegotiatedChannels,
+	}, reports)
+	if err != nil {
+		return nil, stack.Wrap(fmt.Errorf("streamedge: build audio track: %w", err))
+	}
+	return voice, nil
 }
 
 // listen decodes one participant's track into the audio the agent listens to. Reading the
@@ -410,7 +544,9 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 		participant.Name = remote.Participant.Name
 	}
 
-	reader, err := audiortc.NewTrackReader(remote.Track,
+	codec := remote.Track.Codec().RTPCodecCapability
+	stream := e.quality.inbound(remote.Track, codec.ClockRate)
+	reader, err := audiortc.NewRTPReader(stream, codec,
 		audiortc.ReaderConfig{Opus: opus.Config{SampleRate: stt.SampleRate}})
 	if err != nil {
 		e.logger.Error("could not decode a participant's audio",
@@ -429,34 +565,110 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 	}
 	e.listening[remote.Track.ID()] = stop
 	e.mu.Unlock()
+	e.quality.listening(stream)
 
 	e.logger.Debug("listening to a participant", "participant", participant.UserID)
-	go e.hear(reader, participant, stop)
+	goroutine.Go(e.ctx, func() { e.hear(reader, stream, participant, stop) })
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is
 // closed.
-func (e *Edge) hear(reader *audiortc.TrackReader, participant stt.Participant, stop <-chan struct{}) {
+func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, participant stt.Participant,
+	stop <-chan struct{}) {
 	defer reader.Close()
+	defer e.quality.stopped(stream)
+	line := e.echoLine(participant)
+	if line != nil {
+		done := make(chan struct{})
+		defer func() {
+			close(done)
+			metrics := line.Close()
+			e.logger.Info("stopped cancelling echo", "participant", participant.UserID,
+				"erl_db", metrics.ERL, "erle_db", metrics.ERLE, "echo_delay", metrics.Delay)
+		}()
+		// The reader is only let go of once its next frame arrives, which a track replaced
+		// by another may never send: the line stops taking the agent's voice at once.
+		goroutine.Go(e.ctx, func() {
+			select {
+			case <-stop:
+				line.Detach()
+			case <-done:
+			}
+		})
+	}
+	// next is where in the track the next frame starts, by the audio handed over so far:
+	// the reader times the first frame at zero.
+	var next time.Duration
 	for pcm, err := range reader.Frames() {
 		if err != nil {
 			e.logger.Debug("stopped hearing a participant", "participant", participant.UserID, "error", err)
 			return
 		}
+		stream.decoded()
 		select {
 		case <-stop:
 			return
 		default:
 		}
+		samples := pcm.ToInt16().Int16()
+		if line != nil {
+			// The reader fills in lost packets only up to a point, and none at all where the
+			// phone sent nothing for a while (Opus DTX), whose timestamps move on regardless.
+			// The agent's voice went on going out, so the line steps over what is missing.
+			// The timeline runs on what was handed over, not on each frame's own stamp:
+			// packets stamped a little late, or a concealed frame stamped a frame early, even
+			// out against the frames after them rather than each adding silence. Only a whole
+			// frame or more of missing time is stepped over, and only a jump of a second or
+			// more, past anything a line holds, starts the timeline again.
+			switch gap := pcm.PTS - next; {
+			case gap >= time.Second || gap <= -time.Second:
+				if gap > 0 {
+					line.Missed(gap)
+				}
+				next = pcm.PTS
+			case gap >= echocancel.FrameDuration:
+				missed := (gap + echocancel.FrameDuration/2).Truncate(echocancel.FrameDuration)
+				line.Missed(missed)
+				next += missed
+			}
+			next += pcm.Duration()
+			// A call's 20 ms packets are whole frames and come back at once; anything else
+			// waits for the rest of its last frame.
+			if samples = line.Clean(samples); len(samples) == 0 {
+				continue
+			}
+		}
 		e.inbound.Send(agent.InboundAudio{
 			Participant: participant,
 			Audio: audio.PcmData{
-				Samples:    pcm.ToInt16().Int16(),
+				Samples:    samples,
 				SampleRate: stt.SampleRate,
 				Channels:   1,
 			},
 		})
 	}
+}
+
+// EchoCancelled reports whether the agent's voice is taken out of the audio of the participant
+// with userID.
+func (e *Edge) EchoCancelled(userID string) bool {
+	return e.echo != nil && e.options.EchoCancellation.From(userID)
+}
+
+// echoLine starts cancelling the agent's voice out of participant's audio, when it comes
+// over a line EchoCancellation names, and is nil otherwise. A line that cannot be cancelled is
+// heard as it is: the agent still hears the caller, and withoutEcho still drops its own words.
+func (e *Edge) echoLine(participant stt.Participant) *echocancel.Line {
+	if e.echo == nil || !e.options.EchoCancellation.From(participant.UserID) {
+		return nil
+	}
+	line, err := e.echo.Listen()
+	if err != nil {
+		e.logger.Warn("could not cancel echo on a participant's audio", "participant", participant.UserID, "error", err)
+		return nil
+	}
+	e.logger.Debug("cancelling echo", "participant", participant.UserID)
+	return line
 }
 
 // watchForNewTracks subscribes to whatever is published after the agent joined, which is
@@ -555,6 +767,15 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 		e.present[participant.GetSessionId()] = participant.GetName()
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
+	}
+	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
+	// before their audio does: what the agent says to them meanwhile comes back as echo too.
+	if joined != present && e.EchoCancelled(participant.GetUserId()) {
+		if joined {
+			e.echo.Expect(1)
+		} else {
+			e.echo.Expect(-1)
+		}
 	}
 	e.mu.Unlock()
 	if left || (joined && known) {

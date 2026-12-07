@@ -12,7 +12,7 @@ type deleteSessionRequest struct {
 }
 
 func (s *Server) registerSessionDelete(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteSession",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/sessions/{id}",
@@ -41,15 +41,6 @@ func (s *Server) deleteSession(ctx context.Context, request *deleteSessionReques
 	}
 	if err := s.sessions.Delete(ctx, request.ID, OwnerFrom(ctx)); err != nil {
 		return nil, memoryFailure(ctx, err, errSessionKept)
-	}
-	// A deleted conversation takes its tasks with it: there is nowhere left
-	// for a follow-up to land. Their runs go with them (the store cascades).
-	if s.store != nil {
-		customerID, _ := CustomerFrom(ctx)
-		if err := s.store.DeleteScheduledTasksForSession(ctx, customerID, request.ID); err != nil {
-			s.logger.Error("could not delete a deleted session's scheduled tasks",
-				"session", request.ID, "error", err)
-		}
 	}
 	return nil, nil
 }

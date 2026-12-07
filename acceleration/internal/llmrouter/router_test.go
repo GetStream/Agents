@@ -33,6 +33,8 @@ type stubLLM struct {
 	capabilities llm.Capabilities
 	// createDelay is how long Create takes, as a provider takes to answer with its headers.
 	createDelay time.Duration
+	// createErr, if set, is what Create fails with, as a vendor that is down answers.
+	createErr error
 }
 
 func newStubLLM() *stubLLM { return &stubLLM{} }
@@ -44,6 +46,9 @@ func (s *stubLLM) Create(_ context.Context, params llm.ResponseParams) (*llm.Str
 		time.Sleep(s.createDelay)
 	}
 	s.asked = append(s.asked, params)
+	if s.createErr != nil {
+		return nil, s.createErr
+	}
 
 	script := llmtest.New(llm.StreamOptions{
 		ResponseID: params.ID,
@@ -181,7 +186,7 @@ func (s *LLMRouterSuite) TestLLMThinkingGoesToTheModelItPins() {
 	candidates, err := router.Resolve(s.ctx, "llm-thinking", nil)
 	s.Require().NoError(err)
 
-	s.Equal("openai/gpt-6.1-sol", candidates[0].Config.Name())
+	s.Equal("openai/gpt-6.2-sol", candidates[0].Config.Name())
 	s.Greater(len(candidates), 1, "the rest of the tier has to stay behind it as failover")
 }
 
@@ -198,9 +203,9 @@ func (s *LLMRouterSuite) TestLLMThinkingResolvesToAQualityModel() {
 	}
 }
 
-func (s *LLMRouterSuite) TestLLMModeratorPrefersGemmaAndFallsBackToSol() {
-	// The agent moderator reviews on our own Gemma deployment, and GPT-6.1 Sol catches it
-	// being down or unconfigured.
+func (s *LLMRouterSuite) TestLLMModeratorPrefersLunaThenGemmaThenSol() {
+	// The agent moderator reviews on GPT-5.6 Luna for now. Our own Gemma deployment stands
+	// behind it, and GPT-6.2 Sol catches both being down or Gemma being unconfigured.
 	router := s.newRouter()
 
 	candidates, err := router.Resolve(s.ctx, "llm-moderator", nil)
@@ -210,7 +215,7 @@ func (s *LLMRouterSuite) TestLLMModeratorPrefersGemmaAndFallsBackToSol() {
 	for _, candidate := range candidates {
 		names = append(names, candidate.Config.Name())
 	}
-	s.Equal([]string{"gemma/gemma-4-26B-A4B-it", "openai/gpt-6.1-sol"}, names)
+	s.Equal([]string{"openai/gpt-5.6-luna", "gemma/gemma-4-26B-A4B-it", "openai/gpt-6.2-sol"}, names)
 }
 
 func (s *LLMRouterSuite) TestAnUnknownTargetIsRejected() {
@@ -506,7 +511,7 @@ func (s *LLMRouterSuite) TestTheBuiltInOpusEntrySeesWhatItDeclares() {
 	s.T().Cleanup(func() { session.Close() })
 	stream, err := session.Create(s.ctx, llm.ResponseParams{ID: "c1", Input: []llm.Message{{
 		Role:  llm.User,
-		Parts: []llm.ContentPart{{Text: "what flower"}, {Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8}}}},
+		Parts: []llm.ContentPart{{Text: "what flower"}, {Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}},
 	}}})
 	s.Require().NoError(err)
 	response, err := llm.Collect(stream)

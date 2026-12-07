@@ -115,8 +115,7 @@ func (s *ConnectionRecordsSuite) TestAFailedCallIsListedWithTheProvidersStatusAn
 	s.Require().NotNil(calls[0].ErrorType)
 	s.Equal(InvocationErrorType(store.InvocationCustomerAuth), *calls[0].ErrorType)
 	s.Equal(pointerTo(http.StatusUnauthorized), calls[0].ProviderStatus)
-	s.Equal(`mcp: crm__echo: calling "tools/call": sending "tools/call": rejected by transport: `+
-		"mcp: the server refused the request with 401 Unauthorized", calls[0].ErrorMessage)
+	s.Equal("the call failed: customer_auth", calls[0].ErrorMessage)
 	var raw json.RawMessage
 	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(s.client).do(http.MethodGet, "/v1/agents/connections/"+mine+"/invocations", nil, &raw))
 	s.NotContains(string(raw), token)
@@ -155,7 +154,7 @@ func (s *ConnectionRecordsSuite) TestACursorTheLogDidNotHandOutIsRefused() {
 		"/v1/agents/connections/"+id+"/invocations?cursor=not-a-cursor", nil, nil))
 }
 
-// TestStoringACredentialLeavesOneGrantCreatedRowNamingTheRequest: the credentials write, then
+// TestStoringACredentialAndDeletingTheConnectionEachLeaveOneRow: the credentials write, then
 // the delete, each once, and the deleted connection's rows still listed.
 func (s *ConnectionRecordsSuite) TestStoringACredentialAndDeletingTheConnectionEachLeaveOneRow() {
 	connector := s.connector()
@@ -269,11 +268,11 @@ func (s *ConnectionRecordsSuite) TestDeletingAUsersConnectionsLeavesTheNextSessi
 		s.Equal(http.StatusNotFound, s.serverClient.actingFor(alice).do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil))
 	}
 	var left int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_connections WHERE customer_id = ? AND owner_id = ?", s.customerID(), alice.userID).Scan(&left))
 	s.Zero(left)
 	var logged int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM connector_invocations WHERE connection_id = ?", hers).Scan(&logged))
 	s.Zero(logged)
 	s.Equal(http.StatusOK, s.serverClient.actingFor(bob).do(http.MethodGet, "/v1/agents/connections/"+bobs, nil, nil))
@@ -287,7 +286,7 @@ func (s *ConnectionRecordsSuite) TestDeletingAUsersConnectionsLeavesTheNextSessi
 		s.Empty(row.AttemptID)
 	}
 	s.Empty(s.audit(pending.ID, 0), "a connection with no grant had none to revoke")
-	status, failure := alice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, hers))
+	status, failure := s.serverClient.actingFor(alice).failure(http.MethodPost, "/v1/agents/sessions", s.session(config, hers))
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 }
@@ -308,7 +307,7 @@ func (s *ConnectionRecordsSuite) TestASessionWithNoConnectorsWritesNoRecord() {
 
 	for _, table := range []string{"connector_invocations", "connector_audit"} {
 		var rows int
-		s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 			"SELECT count(*) FROM "+table+" WHERE customer_id = ?", s.customerID()).Scan(&rows))
 		s.Zero(rows, table)
 	}
@@ -347,12 +346,12 @@ name: CRM
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	return id
 }

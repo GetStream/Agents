@@ -26,18 +26,17 @@ func (s *SlackChannelSuite) TestAMessageTheThreadsSessionRefusesLetsGoOfTheTurnA
 	handOver()
 
 	s.Require().Eventually(func() bool {
-		return strings.Contains(s.logged.String(), "could not answer a message in a thread channel")
+		return strings.Contains(s.logged.String(), "could not answer a message in a channel the Router answers in")
 	}, settleFor, 10*time.Millisecond, "the turn kept trying a follow-up its session refuses")
-	s.Require().Eventually(func() bool {
-		thread, err := s.store.ChannelThread(context.Background(), channel)
-		return err == nil && thread.TurnHolder == ""
-	}, settleFor, 10*time.Millisecond, "the thread's turn is let go of once the message is given up")
+	// Defect: the line named no app, so nobody could tell whose thread went unanswered.
+	s.Regexp(loggedOneLine("ERROR", "could not answer a message in a channel the Router answers in", s.customerID()), s.logged.String())
+	s.threadTurnIsFree(channel)
 	s.Empty(s.slack.Posts(), "nothing was answered")
 
 	// A scheduled task's follow-up gives such a refusal up as fast (followUpWithin).
 	delivered := make(chan error, 1)
 	go func() {
-		delivered <- followUpWithin(context.Background(), held, scheduledDelivery{CommandID: conversation.ReadBackPrefix + s.utils.uuid(), Text: "the task is due"})
+		delivered <- s.router.followUpWithin(context.Background(), held, scheduledDelivery{CommandID: conversation.ReadBackPrefix + s.utils.uuid(), Text: "the task is due"})
 	}()
 	select {
 	case err := <-delivered:
@@ -50,8 +49,8 @@ func (s *SlackChannelSuite) TestAMessageTheThreadsSessionRefusesLetsGoOfTheTurnA
 // A message that arrives while the thread's session is still writing another reply waits for
 // it and is then answered: "a response is already running" is the one refusal tried again.
 func (s *SlackChannelSuite) TestAMessageWhileTheThreadsSessionRepliesIsAnsweredAfterIt() {
-	s.config.LLM = "holding/holding-model"
-	s.Require().NoError(s.store.UpdateAgentConfig(context.Background(), &s.config))
+	s.config.Models.LLM = "holding/holding-model"
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
 	handOver := s.holdHandOffs()
 	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
 	held := s.serverClient.createSession(CreateSessionRequest{Agent: &s.config.Name, AgentId: &channel})
@@ -65,12 +64,15 @@ func (s *SlackChannelSuite) TestAMessageWhileTheThreadsSessionRepliesIsAnsweredA
 
 	handOver()
 	s.Require().Eventually(func() bool {
-		thread, err := s.store.ChannelThread(context.Background(), channel)
-		return err == nil && thread.TurnHolder != ""
+		taken, err := s.takeThreadTurn(channel, "the-test")
+		if taken {
+			s.releaseThreadTurn(channel, "the-test")
+		}
+		return err == nil && !taken
 	}, settleFor, 10*time.Millisecond, "the turn handed over never took the thread's turn")
 	// Some polls of the turn's follow-up land on the reply still running.
-	time.Sleep(5 * threadTurnPoll)
-	s.Len(s.holding.replies(), asked+1, "the message waits for the running reply")
+	s.Never(func() bool { return len(s.holding.replies()) != asked+1 }, 5*threadTurnPoll, threadTurnPoll/5,
+		"the message waits for the running reply")
 
 	s.holding.answers()
 
@@ -80,10 +82,12 @@ func (s *SlackChannelSuite) TestAMessageWhileTheThreadsSessionRepliesIsAnsweredA
 }
 
 // A scheduled task's follow-up delivered while the session is still writing another reply
-// waits for it the same way (followUpWithin), on the same refusal and no other.
+// waits for it the same way (followUpWithin), on the same refusal and no other, and starts at
+// its next look at the reply: the session is looked at only hourly here.
 func (s *SlackChannelSuite) TestAScheduledFollowUpWhileTheSessionRepliesWaitsForIt() {
-	s.config.LLM = "holding/holding-model"
-	s.Require().NoError(s.store.UpdateAgentConfig(context.Background(), &s.config))
+	s.sessionLookOutlastsTheTest()
+	s.config.Models.LLM = "holding/holding-model"
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &s.config))
 	s.holdHandOffs()
 	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
 	held := s.serverClient.createSession(CreateSessionRequest{Agent: &s.config.Name, AgentId: &channel})
@@ -99,12 +103,12 @@ func (s *SlackChannelSuite) TestAScheduledFollowUpWhileTheSessionRepliesWaitsFor
 
 	delivered := make(chan error, 1)
 	go func() {
-		delivered <- followUpWithin(context.Background(), found, scheduledDelivery{CommandID: conversation.ReadBackPrefix + s.utils.uuid(), Text: "the task is due"})
+		delivered <- s.router.followUpWithin(context.Background(), found, scheduledDelivery{CommandID: conversation.ReadBackPrefix + s.utils.uuid(), Text: "the task is due"})
 	}()
 	select {
 	case err := <-delivered:
 		s.FailNow("the follow-up did not wait for the running reply", "%v", err)
-	case <-time.After(scheduledPoll / 2):
+	case <-time.After(10 * s.router.replyPoll):
 	}
 
 	s.holding.answers()
@@ -112,8 +116,8 @@ func (s *SlackChannelSuite) TestAScheduledFollowUpWhileTheSessionRepliesWaitsFor
 	select {
 	case err := <-delivered:
 		s.NoError(err)
-	case <-time.After(scheduledPoll / 4):
-		s.FailNow("the follow-up did not start within replyPoll of the reply finishing")
+	case <-time.After(deliveryWait):
+		s.FailNow("the follow-up waited for the delivery's next look at the session")
 	}
 	s.Require().Eventually(func() bool { return len(s.holding.replies()) == asked+2 }, settleFor, 10*time.Millisecond)
 }

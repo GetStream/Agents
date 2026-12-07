@@ -37,6 +37,12 @@ final readonly class Connector
         // The scopes a consent asks for.
         /** @var list<string> */
         public array $scopes,
+        // Deprecated: use tool_sources, which has the same value. This old name will be removed.
+        /** @var list<ConnectorSource> */
+        public array $sources,
+        // How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credent...
+        /** @var list<ConnectorSource>|null */
+        public ?array $toolSources = null,
         public ?string $category = null,
         public ?string $description = null,
         // The customer's own provider app the channel's events are verified with: its id and signing secret go on the...
@@ -47,6 +53,8 @@ final readonly class Connector
         public ?ConnectorSandbox $sandbox = null,
         // What a person does at the provider before the first consent, such as registering an OAuth client. Absent wh...
         public ?ConnectorSetup $setup = null,
+        // The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connect...
+        public ?string $syncHash = null,
     ) {
     }
 
@@ -66,12 +74,15 @@ final readonly class Connector
             revision: Json::int($data, 'revision'),
             schemes: Json::strings($data, 'schemes'),
             scopes: Json::strings($data, 'scopes'),
+            sources: array_map(ConnectorSource::fromArray(...), Json::objects($data, 'sources')),
+            toolSources: array_key_exists('tool_sources', $data) && $data['tool_sources'] !== null ? array_map(ConnectorSource::fromArray(...), Json::objects($data, 'tool_sources')) : null,
             category: array_key_exists('category', $data) && $data['category'] !== null ? Json::string($data, 'category') : null,
             description: array_key_exists('description', $data) && $data['description'] !== null ? Json::string($data, 'description') : null,
             providerApp: array_key_exists('provider_app', $data) && $data['provider_app'] !== null ? ConnectorProviderAppFields::fromArray(Json::object($data, 'provider_app')) : null,
             redirectUri: array_key_exists('redirect_uri', $data) && $data['redirect_uri'] !== null ? Json::string($data, 'redirect_uri') : null,
             sandbox: array_key_exists('sandbox', $data) && $data['sandbox'] !== null ? ConnectorSandbox::fromArray(Json::object($data, 'sandbox')) : null,
             setup: array_key_exists('setup', $data) && $data['setup'] !== null ? ConnectorSetup::fromArray(Json::object($data, 'setup')) : null,
+            syncHash: array_key_exists('sync_hash', $data) && $data['sync_hash'] !== null ? Json::string($data, 'sync_hash') : null,
         );
     }
 
@@ -93,6 +104,10 @@ final readonly class Connector
         $out['revision'] = $this->revision;
         $out['schemes'] = $this->schemes;
         $out['scopes'] = $this->scopes;
+        $out['sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->sources);
+        if ($this->toolSources !== null) {
+            $out['tool_sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->toolSources);
+        }
         if ($this->category !== null) {
             $out['category'] = $this->category;
         }
@@ -110,6 +125,9 @@ final readonly class Connector
         }
         if ($this->setup !== null) {
             $out['setup'] = $this->setup->toArray();
+        }
+        if ($this->syncHash !== null) {
+            $out['sync_hash'] = $this->syncHash;
         }
         return $out;
     }

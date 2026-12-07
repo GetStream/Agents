@@ -27,8 +27,7 @@ const (
 const defaultCredits = 50
 
 var (
-	errBillingNotEnabled = APIError{Type: ErrorTypeNotFound, Code: codeBillingNotEnabled,
-		Message: "billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills"}
+	errBillingNotEnabled    = notConfigured("billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills")
 	errUsageUnavailable     = unavailable("the usage service did not answer; try again shortly")
 	errPageCursor           = invalidRequest("cursor is not one this list answered")
 	errOtherApp             = invalidRequest("app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization")
@@ -44,7 +43,9 @@ type Account struct {
 	Status               string               `json:"status" enum:"active,suspended" doc:"suspended: Stream refuses every request of the organization, free work included, until it restores it."`
 	Tier                 string               `json:"tier" doc:"The tier the organization is billed on."`
 	BalanceMicros        int64                `json:"balance_micros" doc:"What the organization has to spend now, in millionths of a dollar: its credit less what it spent and what work in flight holds, the figure every answer's X-Stream-Balance-Micros says."`
-	GrantedMicros        int64                `json:"granted_micros" doc:"Every credit entry summed: top-ups, grants, refunds and adjustments."`
+	GrantedMicros        int64                `json:"granted_micros" doc:"Every credit entry summed: top-ups, grants, trial credit, refunds and adjustments."`
+	TrialMicros          int64                `json:"trial_micros" doc:"What of granted_micros is the trial credit Stream gave the organization to try it with."`
+	Funded               bool                 `json:"funded" doc:"The organization has credit that is not trial credit: a top-up, net of its refunds and disputes, or credit from Stream's staff. Until it has, buying numbers and registering for 10DLC are refused with top_up_required."`
 	SpentMicros          int64                `json:"spent_micros" doc:"Every billable unit of work recorded, summed."`
 	BalanceWarningMicros int64                `json:"balance_warning_micros" doc:"The balance at or below which the organization is warned: X-Stream-Balance-Warning says low, and its stream event destinations get account.balance_low. 0 when nothing sets one."`
 	BalanceWarningSource string               `json:"balance_warning_source" enum:"tier,account,organization_policy" doc:"Whose threshold it is: the tier's, the one Stream set for this organization, or the organization policy's balance_warning_micros, which wins over both."`
@@ -64,7 +65,7 @@ func (*Account) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sche
 // CreditEntry is one change to the organization's credit.
 type CreditEntry struct {
 	Id           int64     `json:"id"`
-	Kind         string    `json:"kind" enum:"top_up,grant,refund,dispute,dispute_reversal,adjustment"`
+	Kind         string    `json:"kind" enum:"top_up,grant,trial,refund,dispute,dispute_reversal,adjustment"`
 	AmountMicros int64     `json:"amount_micros" doc:"Signed: what the entry added to the credit, in millionths of a dollar."`
 	Reference    string    `json:"reference,omitempty" doc:"The payment's own reference, such as a top-up's payment id. Absent on entries Stream's staff wrote."`
 	CreatedAt    time.Time `json:"created_at"`
@@ -189,33 +190,36 @@ type teamsResponse struct {
 
 func (s *Server) registerAccount(api huma.API) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
-	notEnabled := " With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. " +
-		"A suspended organization reads it all the same."
-	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable}
-	huma.Register(api, huma.Operation{
+	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
+		"It gives the same answer for an app in no organization. A suspended organization can also use " +
+		"this operation."
+	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
+	register(api, huma.Operation{
 		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
 		Summary: "Read the organization's account",
-		Description: "The caller's organization's balance, credit, spend, status, tier, the threshold it is warned " +
-			"at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this " +
-			"window's spend. The balance is what admission counts, less the work in flight, so it agrees with " +
-			"X-Stream-Balance-Micros." + notEnabled + serverSide,
+		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
+			"the warning threshold and the source of that threshold. It gives the limits that Stream sets for the " +
+			"organization. It gives the spend hard limit of Stream on the organization, with the spend of this " +
+			"window. The balance is the value that admission counts, less the work in progress. The balance " +
+			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCredits", Method: http.MethodGet, Path: "/v1/account/credits",
 		Summary:     "List the organization's credit entries",
-		Description: "Newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
+		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
 	}, s.listCredits)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
 		Summary: "List the usage events",
-		Description: "Every unit of work recorded for the calling app, or with scope=organization for every app of " +
-			"its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each " +
-			"names who it was for, what it was, how much of it there was and what the organization is charged. " +
-			"Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with " +
-			"cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so " +
-			"the newest may take a moment to appear." + notEnabled + serverSide,
+		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
+			"scope=organization, the list has the work of each app of the organization. Use app_id to narrow " +
+			"the list to one app. The order is by the time of the work, then by usage_id. Each event gives the " +
+			"user, the work, the quantity and the charge to the organization.\n\n" +
+			"Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, " +
+			"send the filters again with cursor. Work gets to the list after the router sends it to the usage " +
+			"service. The newest work can appear after a short delay." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.listUsageEvents)
 	list := huma.Operation{
@@ -228,7 +232,7 @@ func (s *Server) registerAccount(api huma.API) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	huma.Register(api, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	register(api, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -239,7 +243,7 @@ func (s *Server) registerAccount(api huma.API) {
 	list.Description = strings.TrimSuffix(list.Description, serverSide) + " The organization is the one named." +
 		"\n\nStream staff only, for support: it needs the manage key."
 	list.Tags, list.Security = []string{staffTag}, manageSecurity
-	huma.Register(api, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
+	register(api, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -274,8 +278,8 @@ func (s *Server) getAccount(ctx context.Context, _ *struct{}) (*accountResponse,
 	if source == "" {
 		source = warningFromTier
 	}
-	if s.configs != nil {
-		own, err := s.configs.Policy(ctx, store.ScopeOrganization, organization)
+	if s.store != nil {
+		own, err := s.store.Policies.Get(ctx, store.ScopeOrganization, organization)
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +290,8 @@ func (s *Server) getAccount(ctx context.Context, _ *struct{}) (*accountResponse,
 	balance := read.BalanceMicros - held.BalanceMicros
 	account := Account{
 		OrganizationId: organization, Status: string(read.Status), Tier: cmp.Or(read.OrganizationTier, read.Tier.Name),
-		BalanceMicros: balance, GrantedMicros: read.GrantedMicros, SpentMicros: read.SpentMicros,
+		BalanceMicros: balance, GrantedMicros: read.GrantedMicros, TrialMicros: read.TrialMicros, Funded: read.Funded,
+		SpentMicros:          read.SpentMicros,
 		BalanceWarningSource: source, BalanceState: string(policy.StateOf(balance, threshold)),
 		Limits: read.Limits, OwnLimits: read.OwnLimits,
 		SpendHardLimit: hardLimitUsage(read.Limits, read.SpendWindows, held, time.Now()),
@@ -411,8 +416,8 @@ func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
 	return listed
 }
 
-// usageFailure is the answer to a read of the usage service that did not answer, logged with
-// what was read: 404 billing_not_enabled with no usage service, else 503.
+// usageFailure returns the error for a failed request to the usage service. With no usage
+// service, it returns 400 not_configured. Otherwise it logs the request and returns 503.
 func (s *Server) usageFailure(err error, read, organization string) error {
 	if err == nil {
 		return errBillingNotEnabled
@@ -437,7 +442,7 @@ func (s *Server) listTeams(ctx context.Context, organization string, billed bool
 		return nil, errNoLimits
 	}
 	now := time.Now()
-	limits, err := s.store.LimitsFor(ctx, []string{organization})
+	limits, err := s.store.Limits.SelectOf(ctx, []string{organization})
 	if err != nil {
 		return nil, err
 	}
@@ -544,7 +549,7 @@ func (s *Server) teamSpend(ctx context.Context, organization string, billed bool
 		since[i], _ = usage.Window(interval, now)
 	}
 	month, _ := usage.Window(usage.Monthly, now)
-	rows, err := s.store.TeamSpendSince(ctx, organization, since, month)
+	rows, err := s.store.Spend.Teams(ctx, organization, since, month, billed)
 	if err != nil {
 		return nil, err
 	}

@@ -7,8 +7,7 @@ from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 from vision_agents.core.llm.tool_call import (
     CallNotHeld,
-    ToolCall,
-    get_tool_call_context,
+    ToolCallContext,
 )
 from vision_agents.plugins import stream
 
@@ -74,11 +73,11 @@ class TestSTSTools:
     async def test_a_function_reads_the_call_it_is_running_for(
         self, conversation: Conversation, model: stream.STS
     ):
-        seen: list[ToolCall] = []
+        seen: list[ToolCallContext] = []
 
         @model.register_function(description="Look the caller up")
-        async def whoami() -> str:
-            seen.append(get_tool_call_context())
+        async def whoami(tool_call_context: ToolCallContext) -> str:
+            seen.append(tool_call_context)
             return "ok"
 
         await model.connect()
@@ -89,44 +88,12 @@ class TestSTSTools:
         assert (await conversation.told())["output"] == "ok"
         assert seen[0].id == "call-1"
 
-    async def test_a_function_tells_the_caller_how_it_is_going(
-        self, conversation: Conversation, model: stream.STS
-    ):
-        @model.register_function(description="Check the book")
-        async def check() -> str:
-            await get_tool_call_context().update("checking the patio")
-            await get_tool_call_context().say("One moment.")
-            return "a table at 7:30"
-
-        await model.connect()
-        await conversation.send(
-            {"type": "tool_call", "id": "call-2", "name": "check", "arguments": "{}"}
-        )
-
-        assert await conversation.told() == {
-            "type": "tool_update",
-            "tool_call_id": "call-2",
-            "text": "checking the patio",
-            "verbatim": False,
-        }
-        assert await conversation.told() == {
-            "type": "tool_update",
-            "tool_call_id": "call-2",
-            "text": "One moment.",
-            "verbatim": True,
-        }
-        assert await conversation.told() == {
-            "type": "tool_result",
-            "tool_call_id": "call-2",
-            "output": "a table at 7:30",
-        }
-
     async def test_a_held_call_goes_on_once_the_router_holds_it(
         self, conversation: Conversation, model: stream.STS
     ):
         @model.register_function(description="Charge the card")
-        async def charge() -> str:
-            await get_tool_call_context().disallow_interruptions()
+        async def charge(tool_call_context: ToolCallContext) -> str:
+            await tool_call_context.disallow_interruptions()
             return "charged"
 
         await model.connect()
@@ -147,9 +114,9 @@ class TestSTSTools:
         refused: list[BaseException] = []
 
         @model.register_function(description="Charge the card")
-        async def charge() -> str:
+        async def charge(tool_call_context: ToolCallContext) -> str:
             try:
-                await get_tool_call_context().disallow_interruptions()
+                await tool_call_context.disallow_interruptions()
             except CallNotHeld as error:
                 refused.append(error)
                 raise

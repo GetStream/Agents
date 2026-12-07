@@ -4,6 +4,7 @@ Function registry for managing available functions that can be called by LLMs.
 
 from __future__ import annotations
 
+import functools
 import inspect
 import re
 from typing import Any, Callable, Dict, List, Optional, Type, get_type_hints
@@ -11,6 +12,7 @@ from dataclasses import dataclass, field
 
 from .llm_types import ToolSchema
 from .tool_arguments import Arguments
+from .tool_call import ToolCallContext, context_parameter
 
 
 @dataclass
@@ -26,6 +28,15 @@ class FunctionParameter:
 
 # A {name} in an approval question, filled in from the call's arguments.
 _PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+# A Google-style docstring section the model is not told as part of the description.
+_SECTION = re.compile(
+    r"^(Args|Arguments|Parameters|Keyword Args|Keyword Arguments|Returns|Return|"
+    r"Yields|Yield|Raises):\s*$"
+)
+_ARGUMENT_SECTIONS = {"Args", "Arguments", "Parameters"}
+# An argument in an Args section: `name: description` or `name (type): description`.
+_ARGUMENT = re.compile(r"^\*{0,2}(\w+)\s*(?:\([^)]*\))?\s*:\s*(.*)$")
 
 
 @dataclass(frozen=True)
@@ -43,6 +54,9 @@ class ToolPolicy:
     # approval is the question a person answers before each call runs, with {name} for an
     # argument. Empty runs calls as they come.
     approval: str = ""
+    # display_title is what a call is doing, in words for the people in the conversation,
+    # such as "Checking the weather". Empty shows the function's name.
+    display_title: str = ""
 
 
 @dataclass
@@ -58,6 +72,8 @@ class FunctionDefinition:
     # What the model is told the function takes, and what each call's arguments are parsed
     # by before it runs.
     arguments: Arguments = field(kw_only=True)
+    # takes_context hands the function its ToolCallContext as the first argument.
+    takes_context: bool = field(default=False, kw_only=True)
 
 
 @dataclass
@@ -69,6 +85,7 @@ class _ExplicitSchemaFunction:
     parameters_schema: Dict[str, Any]
     function: Callable
     policy: ToolPolicy = ToolPolicy()
+    takes_context: bool = field(default=False, kw_only=True)
 
 
 class FunctionRegistry:
@@ -85,9 +102,13 @@ class FunctionRegistry:
         interruptible: bool = False,
         timeout: float = 0.0,
         needs_approval: str = "",
+        display_title: str = "",
     ) -> Callable:
         """
         Decorator to register a function with the registry.
+
+        A function whose first parameter is annotated `ToolCallContext` is handed the call it
+        runs for there, and the model is not told about that parameter.
 
         Args:
             name: Optional custom name for the function. If not provided, uses the function name.
@@ -103,6 +124,9 @@ class FunctionRegistry:
                 call. On a voice call the agent asks it out loud and waits 15 seconds for a
                 yes; in writing the question goes to the app. Applies where Stream runs the
                 agent.
+            display_title: What a call is doing, such as "Checking the weather", at most
+                80 characters, shown on the reply's tool call. Applies where Stream runs
+                the agent.
 
         Returns:
             Decorator function.
@@ -117,7 +141,10 @@ class FunctionRegistry:
         if needs_approval and not approval:
             raise ValueError("an approval question cannot be blank")
         policy = ToolPolicy(
-            interruptible=interruptible, timeout=timeout, approval=approval
+            interruptible=interruptible,
+            timeout=timeout,
+            approval=approval,
+            display_title=display_title,
         )
 
         def decorator(func: Callable) -> Callable:
@@ -128,7 +155,9 @@ class FunctionRegistry:
                 )
 
             func_name = name or func.__name__
-            func_description = description or func.__doc__ or ""
+            summary, argument_descriptions = _parse_docstring(func.__doc__ or "")
+            func_description = description or summary
+            context = context_parameter(func)
 
             # If explicit schema provided, use it directly
             if parameters_schema is not None:
@@ -141,27 +170,29 @@ class FunctionRegistry:
                     parameters_schema=parameters_schema,
                     function=func,
                     policy=policy,
+                    takes_context=context is not None,
                 )
                 return func
 
             # Otherwise, extract from type hints
             type_hints = get_type_hints(func, include_extras=True)
             sig = inspect.signature(func)
-            arguments = Arguments(func_name, func, type_hints)
+            arguments = Arguments(
+                func_name, func, type_hints, context, argument_descriptions
+            )
 
             parameters = []
             for param_name, param in sig.parameters.items():
-                if param_name == "self":
+                if param_name in ("self", context):
                     continue
 
                 param_type = type_hints.get(param_name, type(None))
-                param_description = None
 
                 parameters.append(
                     FunctionParameter(
                         name=param_name,
                         type=param_type,
-                        description=param_description,
+                        description=argument_descriptions.get(param_name),
                         required=param.default == inspect.Parameter.empty,
                         default=param.default
                         if param.default != inspect.Parameter.empty
@@ -181,6 +212,7 @@ class FunctionRegistry:
                 returns=return_type,
                 policy=policy,
                 arguments=arguments,
+                takes_context=context is not None,
             )
 
             self.functions[func_name] = function_def
@@ -221,13 +253,20 @@ class FunctionRegistry:
                 schemas.append(schema)
         return schemas
 
-    async def call_function(self, name: str, arguments: Dict[str, Any]) -> Any:
+    async def call_function(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        tool_call_context: Optional[ToolCallContext] = None,
+    ) -> Any:
         """
         Call a registered function with the given arguments.
 
         Args:
             name: Name of the function to call.
             arguments: Dictionary of arguments to pass to the function.
+            tool_call_context: The call it runs for, handed to a function that takes one.
+                Without it, such a function is handed an empty one.
 
         Returns:
             Result of the function call.
@@ -240,19 +279,24 @@ class FunctionRegistry:
             raise KeyError(f"Function '{name}' is not registered")
 
         func_def = self.functions[name]
+        function = self.get_callable(name, tool_call_context)
 
         # For explicit schema functions, just call directly (validation is external)
         if isinstance(func_def, _ExplicitSchemaFunction):
-            return await func_def.function(**arguments)
+            return await function(**arguments)
 
-        return await func_def.function(**func_def.arguments.parse(arguments))
+        return await function(**func_def.arguments.parse(arguments))
 
-    def get_callable(self, name: str) -> Callable:
+    def get_callable(
+        self, name: str, tool_call_context: Optional[ToolCallContext] = None
+    ) -> Callable:
         """
         Get the callable function by name.
 
         Args:
             name: Name of the function
+            tool_call_context: The call it runs for, already handed to a function that
+                takes one, so what is returned takes only the model's arguments.
 
         Returns:
             The callable function
@@ -263,7 +307,12 @@ class FunctionRegistry:
         if name not in self.functions:
             raise KeyError(f"Function '{name}' is not registered")
 
-        return self.functions[name].function
+        func_def = self.functions[name]
+        if func_def.takes_context:
+            return functools.partial(
+                func_def.function, tool_call_context or ToolCallContext()
+            )
+        return func_def.function
 
     def _function_to_tool_schema(self, func_def: FunctionDefinition) -> ToolSchema:
         """Convert a function definition to a tool schema."""
@@ -272,6 +321,51 @@ class FunctionRegistry:
             description=func_def.description,
             parameters_schema=func_def.arguments.json_schema(),
         )
+
+
+def _parse_docstring(docstring: str) -> tuple[str, dict[str, str]]:
+    """Split a Google-style docstring into what the function does and what each argument means.
+
+    Args:
+        docstring: The function's docstring.
+
+    Returns:
+        The docstring up to its first Args, Returns or Raises section (the whole docstring
+        when it has none), and each argument's description from its Args section, with
+        continuation lines joined.
+    """
+    lines = inspect.cleandoc(docstring).splitlines()
+    starts = [index for index, line in enumerate(lines) if _SECTION.match(line)]
+    if not starts:
+        return docstring, {}
+
+    descriptions: dict[str, list[str]] = {}
+    for start, end in zip(starts, starts[1:] + [len(lines)]):
+        if lines[start].rstrip(":") not in _ARGUMENT_SECTIONS:
+            continue
+        current: Optional[list[str]] = None
+        indent: Optional[int] = None
+        for line in lines[start + 1 : end]:
+            if not line.strip():
+                continue
+            depth = len(line) - len(line.lstrip())
+            if depth == 0:
+                break
+            if indent is None:
+                indent = depth
+            if depth > indent:
+                if current is not None:
+                    current.append(line.strip())
+                continue
+            entry = _ARGUMENT.match(line.strip())
+            current = None
+            if entry is not None:
+                current = descriptions[entry.group(1)] = [entry.group(2)]
+    summary = "\n".join(lines[: starts[0]]).strip()
+    return summary, {
+        name: " ".join(part for part in parts if part)
+        for name, parts in descriptions.items()
+    }
 
 
 def _check_approval(name: str, approval: str, arguments: Any) -> None:

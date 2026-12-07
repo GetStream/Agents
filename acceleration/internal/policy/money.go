@@ -15,6 +15,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -30,6 +32,11 @@ var ErrBudgetSpent = errors.New("policy: the spend limit is reached")
 // whose balance could not be read for long enough that its tier refuses work it cannot bill.
 var ErrNoCredits = errors.New("policy: no credit left")
 
+// ErrTopUpRequired is a purchase, such as a number or a 10DLC registration, asked for by an
+// organization whose only credit is trial credit: Stream pays a vendor for it on the
+// organization's behalf, which takes a top-up or credit from Stream's staff first.
+var ErrTopUpRequired = errors.New("policy: a top-up is required first")
+
 // ErrSuspended is any work asked for by an organization the operator has suspended. Why stays
 // with the operator, as for a telephony suspension (internal/phone/phone.go).
 var ErrSuspended = errors.New("policy: this organization is suspended; contact support")
@@ -43,33 +50,52 @@ var ErrSystemLimit = errors.New("policy: the organization's spend hard limit is 
 func Code(err error) string {
 	switch {
 	case errors.Is(err, ErrSuspended):
-		return "account_suspended"
+		return errcode.AccountSuspended
 	case errors.Is(err, ErrNoCredits):
-		return "insufficient_credits"
+		return errcode.InsufficientCredits
+	case errors.Is(err, ErrTopUpRequired):
+		return errcode.TopUpRequired
 	case errors.Is(err, ErrSystemLimit):
-		return "system_limit_reached"
+		return errcode.SystemLimitReached
 	case errors.Is(err, ErrBudgetSpent):
-		return "spend_limit_reached"
+		return errcode.SpendLimitReached
 	case errors.Is(err, ErrUserLimit):
-		return "user_limit_reached"
+		return errcode.UserLimitReached
 	case errors.Is(err, ErrSpendCheckUnavailable):
-		return "spend_check_unavailable"
+		return errcode.SpendCheckUnavailable
 	}
 	return ""
 }
 
+// Refusal is a refusal of the kind Code names code, which Transient reports as unchecked says:
+// one read back from where it was kept, such as a conversation's failed reply, which reads as its
+// kind alone. It is nil for a code Code never gives.
+func Refusal(code string, unchecked bool) error {
+	for _, kind := range []error{ErrSuspended, ErrNoCredits, ErrTopUpRequired, ErrSystemLimit, ErrBudgetSpent, ErrUserLimit,
+		ErrSpendCheckUnavailable} {
+		if Code(kind) == code {
+			return &refused{kind: kind, message: strings.TrimPrefix(kind.Error(), "policy: "), unchecked: unchecked}
+		}
+	}
+	return nil
+}
+
 // refused is a refusal of one of the kinds above, which reads as its message alone. resets is
 // when a spent limit's window ends, zero for the rest. unchecked says the money could not be
-// checked, rather than that it ran out.
+// checked, rather than that it ran out. limit is the sandbox limit a sandbox refusal is over.
 type refused struct {
 	kind      error
 	message   string
 	resets    time.Time
 	unchecked bool
+	limit     string
 }
 
 func (r *refused) Error() string { return r.message }
 func (r *refused) Unwrap() error { return r.kind }
+
+// Unchecked is what Transient reports, as a lease reads it (routing.Lease).
+func (r *refused) Unchecked() bool { return r.unchecked }
 
 func refusedWith(kind error, format string, args ...any) error {
 	return &refused{kind: kind, message: fmt.Sprintf(format, args...)}
@@ -188,7 +214,8 @@ type money struct {
 	kick, kickLimits, kickGrants chan struct{}
 	// due is the warnings the last pass found due that the notices loop has not taken yet, and
 	// kickNotices wakes it.
-	due         []notice
+	due         []BalanceWarning
+	notices     publish.Enqueuer[BalanceWarning]
 	kickNotices chan struct{}
 	// ctx is the loops', which the first reads an admission waits on run under too (reads);
 	// stopping says stop has begun, after which no first read starts.
@@ -230,11 +257,12 @@ type account struct {
 	// day and month.
 	standing usage.Standing
 	// limits are the customer's spend limits, indexed for lookup, and resets its resets of the
-	// current windows, read every Fresh; limitsRead is when they last landed, zero until then.
-	// limited is whether it has any.
+	// current windows, read every Fresh; limitsRead is when they last landed, zero until then,
+	// and limitsFrom when that read was asked for. limited is whether it has any.
 	limits     limitIndex
 	resets     []store.UsageReset
 	limitsRead time.Time
+	limitsFrom time.Time
 	limited    bool
 	// grants are its live grants, read every Fresh apart from the limits once it has one, each
 	// with what it had paid for; grantsFrom is when that read was asked for, which counts every
@@ -343,6 +371,7 @@ func (m *money) start(e *Enforcer) {
 	}
 	m.kick, m.kickLimits, m.kickGrants = make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	m.kickNotices = make(chan struct{}, 1)
+	m.notices = e.settings.BalanceNotices
 	ctx, cancel := context.WithCancel(context.Background())
 	m.ctx, m.cancel = ctx, cancel
 	m.firstSlots = make(chan struct{}, firstBatches)
@@ -359,7 +388,7 @@ func (m *money) start(e *Enforcer) {
 		m.loops.Add(1)
 		go m.every(ctx, m.settings.FlushEvery, nil, m.flushPass)
 	}
-	db := e.config.DB()
+	db := e.config
 	reconcile := func(ctx context.Context) { m.reconcilePass(ctx, db) }
 	go func() {
 		reconcile(ctx)
@@ -497,11 +526,11 @@ func (m *money) pass(ctx context.Context) {
 
 // landed keeps the standings a pass read, lets go of the holds they count, and returns the
 // warnings now due.
-func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []notice {
+func (m *money) landed(keys []string, standings map[string]usage.Standing, landed map[string]time.Time, unread map[string]bool, readFrom time.Time) []BalanceWarning {
 	now := time.Now()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var due []notice
+	var due []BalanceWarning
 	for _, key := range keys {
 		acct := m.accounts[key]
 		if acct == nil {
@@ -605,8 +634,9 @@ func (m *money) oldest() time.Duration {
 // The order is suspension, then the balance, then the spend hard limit, then the customer's
 // limits. Nothing a customer writes lifts the spend hard limit. grants are those the work is
 // drawn from past the limits it has spent. An account or a limited subject this process never
-// read is read first, for at most FirstRead (firstRead).
-func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided decision) (refusal, spend error, grants []int64) {
+// read is read first, for at most FirstRead (firstRead). spent counts what was spent alone, for
+// work already running (AdmitRunning).
+func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided decision, spent bool) (refusal, spend error, grants []int64) {
 	m := &e.money
 	appID := owner.CustomerID
 	organization := decided.organization
@@ -635,7 +665,7 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 		return nil, nil, nil
 	}
 	acct.used = now
-	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, &grants)
+	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, &grants)
 	seen := seenOf(acct)
 	m.mu.Unlock()
 	refusal, spend = e.answer(organization, appID, refusal, spend, reason, named, seen, now)
@@ -654,7 +684,7 @@ func seenOf(acct *account) seen {
 		balance: acct.standing.BalanceMicros, held: acct.held, read: acct.read}
 }
 
-// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHit, or ""
+// limitKind is the kind of money limit a refusal's reason is, for Settings.LimitHits, or ""
 // for a refusal that is not of one.
 func limitKind(reason string) string {
 	switch {
@@ -668,13 +698,13 @@ func limitKind(reason string) string {
 	return ""
 }
 
-// limitHit tells Settings.LimitHit of a refusal at a money limit of a billed organization.
+// limitHit tells Settings.LimitHits of a refusal at a money limit of a billed organization.
 func (e *Enforcer) limitHit(organization, appID, tier, reason string, enforced bool, refusal error) {
 	kind := limitKind(reason)
-	if e.settings.LimitHit == nil || kind == "" || refusal == nil || !billed(organization) {
+	if e.settings.LimitHits == nil || kind == "" || refusal == nil || !billed(organization) {
 		return
 	}
-	e.settings.LimitHit(LimitHit{
+	e.settings.LimitHits.Publish(LimitHit{
 		OrganizationID: organization, AppID: appID, Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
 	})
 }
@@ -717,8 +747,11 @@ func (e *Enforcer) answer(organization, appID string, refusal, spend error, reas
 // refusal works spendable's answer out of the account, under m.mu, and names the reason, and
 // for a spent limit the subject and the level it was spent at; grants is set to the grants the
 // work is drawn from past spent limits. An account that is not billed is an app's in no
-// organization, which keeps to its limits alone.
-func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, grants *[]int64) (refusal, spend error, reason string, named []any) {
+// organization, which keeps to its limits alone. spent leaves out what is set aside, for work
+// already running: the balance is the one a warning reads (settledBalance), and the spend hard
+// limit and the customer's limits are their ledgers alone, as the holds against them keep no
+// reservation apart from what was recorded.
+func (m *money) refusal(acct *account, key string, owner routing.Owner, decided decision, now time.Time, spent bool, grants *[]int64) (refusal, spend error, reason string, named []any) {
 	isBilled := billed(key)
 	billing := isBilled && m.settings.Usage != nil
 	clock := m.settings.Now()
@@ -752,11 +785,19 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		// in the window it is in now, and every one of the other routers' (they are short-lived,
 		// so near a window's start this errs towards refusing).
 		remote := acct.remoteOrganization(key)
-		if billing && standing.BalanceMicros-acct.held-remote <= 0 {
+		available := standing.BalanceMicros - acct.held - remote
+		if spent {
+			available = acct.settledBalance()
+		}
+		if billing && available <= 0 {
 			return nil, errNoBalance, reasonNoCredit, nil
 		}
 		for _, interval := range []usage.Interval{usage.Daily, usage.Monthly} {
-			if err := overHardLimit(standing, interval, acct.heldAgainstLimit(interval, clock)+remote, clock); err != nil {
+			pending := acct.heldAgainstLimit(interval, clock) + remote
+			if spent {
+				pending = 0
+			}
+			if err := overHardLimit(standing, interval, pending, clock); err != nil {
 				return nil, err, string(interval) + "_spend_hard_limit", nil
 			}
 		}
@@ -770,9 +811,10 @@ func (m *money) refusal(acct *account, key string, owner routing.Owner, decided 
 		return nil, uncheckedWith(ErrBudgetSpent, "the %s's spend limits could not be read, so work that costs money "+
 			"is refused until they can be; try again shortly", noun(key)), reasonLimitsRead, nil
 	}
-	verdict := acct.overLimits(refs, clock)
+	verdict := acct.overLimits(refs, clock, spent)
 	*grants = verdict.grants
-	if refs != nil {
+	// Work already running is recorded on the grants its own admissions chose.
+	if refs != nil && !spent {
 		acct.noteDrawn(refs, verdict.grants, now)
 	}
 	if verdict.refusal != nil {
@@ -802,7 +844,8 @@ type limitsVerdict struct {
 // refused, naming of the limits spent the one whose window ends last, which is when it may spend
 // again (Retry-After for an end user). The first refusal is the answer; the later subjects are
 // still looked at, so work let through anyway, as shadow lets it, is drawn from their grants.
-func (a *account) overLimits(refs []usage.SubjectRef, now time.Time) limitsVerdict {
+// ledger counts what the subjects' ledgers say they spent alone, not what is held against them.
+func (a *account) overLimits(refs []usage.SubjectRef, now time.Time, ledger bool) limitsVerdict {
 	var verdict limitsVerdict
 	if len(a.limits) == 0 {
 		return verdict
@@ -821,6 +864,9 @@ func (a *account) overLimits(refs []usage.SubjectRef, now time.Time) limitsVerdi
 			start, end := usage.Window(interval, now)
 			baseline := baselineOf(a.resets, ref, interval, start)
 			held := a.windows[window{subject: key, interval: string(interval), start: start.Unix()}] + a.remote[key]
+			if ledger {
+				held = 0
+			}
 			if room(limit, baseline, spend.spentIn(interval, start), held) > 0 {
 				continue
 			}
@@ -867,7 +913,7 @@ func (a *account) drawnFor(refs []usage.SubjectRef, now time.Time) []int64 {
 	if chosen, ok := a.drawn[subjectsKeyOf(refs)]; ok {
 		return slices.Clone(chosen.grants)
 	}
-	return a.overLimits(refs, now).grants
+	return a.overLimits(refs, now, false).grants
 }
 
 // subjectsKeyOf is the subjects' counter keys joined, as a hold's subjectsKey.

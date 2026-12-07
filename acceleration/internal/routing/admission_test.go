@@ -185,13 +185,14 @@ func (s *RoutingSuite) TestAProviderIsBuiltForThePolicyFloorAsWellAsTheRequestsO
 func (s *RoutingSuite) TestPolicyTagsMustFitBesideTheRequestsBeforeRouting() {
 	router := s.newRouterAdmitting(Admission{Tags: Tags{"application": "athena"}}, "")
 	tags := Tags{}
-	for i := range tagLimit {
+	for i := range TagLimit {
 		tags[fmt.Sprintf("tag-%d", i)] = "value"
 	}
 
 	_, _, err := router.Select(s.ctx, Request{CustomerID: "acme", Target: "quick/en", Tags: tags})
 
 	s.ErrorContains(err, "at most 16 tags")
+	s.ErrorIs(err, ErrRequest, "the customer's to change: their tags and their policies'")
 }
 
 func (s *RoutingSuite) TestPolicyTagsOverrideTheRequestsWithoutChangingThem() {

@@ -3,6 +3,7 @@ package sttrouter
 import (
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -290,6 +291,14 @@ func DefaultRegistry() *Registry {
 	return registry
 }
 
+// RegisterAudioFloor adds the chorus-asr server's transcriber. A deployment without one
+// never calls this, so stream/chorus-asr is a target nothing can be built for.
+func RegisterAudioFloor(registry *Registry, client *audiofloor.Client) {
+	registry.Register(audiofloor.ProviderName, func(spec routing.Spec) (stt.STT, error) {
+		return audiofloor.NewTranscriber(client, spec.Model, spec.LanguageHints, spec.Logger), nil
+	})
+}
+
 // RegisterMock adds the load-test transcriber, which reaches no vendor and recognises
 // nothing. A deployment that has not asked for mocks never calls this, so mock/mock-stt
 // is a target nothing can be built for.
@@ -384,7 +393,7 @@ type assemblyaiSettings struct {
 	MaxTurnSilenceMs int    `json:"max_turn_silence"`
 }
 
-// fishSettings are transcribe-stream-1's turn detection. vad is the mode only an overwrite
+// fishSettings are the Fish transcribers' turn detection. vad is the mode only an overwrite
 // asks for: it ends every turn on a fixed silence, and gives up the server's telling the
 // caller's turns from other sounds.
 type fishSettings struct {

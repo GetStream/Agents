@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -33,6 +35,12 @@ type backend struct {
 	syncs   []acceleration.SyncAgentRequest
 	syncRaw [][]byte
 	updates []string
+	// refuseSkills, when set, is the reason POST /v1/agents/skills answers 400.
+	refuseSkills string
+	// refuseSkillEdits, when set, is the reason PUT /v1/agents/skills/{id} answers 400.
+	refuseSkillEdits string
+	// ignoresUI stores a sync without its ui_instructions, as a router older than them does.
+	ignoresUI bool
 	// connections answers GET /v1/agents/connections. Nil answers an empty page.
 	connections       func(*http.Request) acceleration.ConnectionPage
 	connectionQueries []string
@@ -56,9 +64,9 @@ func newBackend(t *testing.T) *backend {
 		router.mu.Lock()
 		defer router.mu.Unlock()
 		stored := acceleration.AgentConfig{
-			Id: "config-1", Name: request.Name, Instructions: request.Instructions,
+			Id: "config-" + request.Name, Name: request.Name, Instructions: request.Instructions,
 			KnowledgeNamespace: request.KnowledgeNamespace, Skills: request.Skills,
-			Subagent: request.Subagent, Tags: request.Tags,
+			Subagent: request.Subagent, Tags: request.Tags, Sandbox: request.Sandbox,
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 		router.configs = append(router.configs, stored)
@@ -75,28 +83,63 @@ func newBackend(t *testing.T) *backend {
 			if config.Id != r.PathValue("id") {
 				continue
 			}
+			// As the router's storedSkillSandboxComplaint: a config left without a sandbox
+			// is refused while a skill it names, as stored, still has scripts.
+			if deref(request.Sandbox) == "" {
+				for _, skill := range router.skills {
+					if skill.ConfigId == config.Id && slices.Contains(deref(request.Skills), skill.Name) &&
+						len(scripts(deref(skill.FilePaths))) > 0 {
+						reply(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+							Message: fmt.Sprintf("skill %q runs scripts, so the agent needs a sandbox", skill.Name),
+						}})
+						return
+					}
+				}
+			}
 			router.configs[index].Instructions = request.Instructions
+			router.configs[index].Sandbox = request.Sandbox
+			router.configs[index].Skills = request.Skills
 			reply(w, http.StatusOK, router.configs[index])
 			return
 		}
 		reply(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "no such config"}})
 	})
 
-	mux.HandleFunc("GET /v1/agents/skills", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("GET /v1/agents/skills", func(w http.ResponseWriter, r *http.Request) {
 		router.mu.Lock()
 		defer router.mu.Unlock()
-		reply(w, http.StatusOK, router.skills)
+		listed := []acceleration.Skill{}
+		for _, skill := range router.skills {
+			if configID := r.URL.Query().Get("config_id"); configID == "" || skill.ConfigId == configID {
+				listed = append(listed, skill)
+			}
+		}
+		reply(w, http.StatusOK, listed)
 	})
+	// A skill belongs to a config that exists, as the router's createSkill and updateSkill
+	// insist, and its name is unique among that config's own skills.
 	mux.HandleFunc("POST /v1/agents/skills", func(w http.ResponseWriter, r *http.Request) {
 		var request acceleration.SkillRequest
 		_ = json.NewDecoder(r.Body).Decode(&request)
 
 		router.mu.Lock()
 		defer router.mu.Unlock()
+		if !router.skillAllowed(w, request) {
+			return
+		}
+		for _, skill := range router.skills {
+			if skill.ConfigId == request.ConfigId && skill.Name == request.Name {
+				reply(w, http.StatusConflict, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+					Message: "this agent already has a skill with this name",
+				}})
+				return
+			}
+		}
 		stored := acceleration.Skill{
-			Id: "skill-" + request.Name, Name: request.Name, Description: request.Description,
+			Id: "skill-" + request.ConfigId + "-" + request.Name, ConfigId: request.ConfigId,
+			Name: request.Name, Description: request.Description,
 			Instructions: request.Instructions, DeadlineMs: request.DeadlineMs,
-			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+			FilePaths: filePaths(request.Files), CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 		router.skills = append(router.skills, stored)
 		reply(w, http.StatusCreated, stored)
@@ -107,11 +150,26 @@ func newBackend(t *testing.T) *backend {
 
 		router.mu.Lock()
 		defer router.mu.Unlock()
+		if router.refuseSkillEdits != "" {
+			reply(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: router.refuseSkillEdits}})
+			return
+		}
+		if !router.skillAllowed(w, request) {
+			return
+		}
 		router.updates = append(router.updates, r.PathValue("id"))
-		reply(w, http.StatusOK, acceleration.Skill{
-			Id: r.PathValue("id"), Name: request.Name, Description: request.Description,
-			Instructions: request.Instructions, CreatedAt: time.Now(), UpdatedAt: time.Now(),
-		})
+		for index, skill := range router.skills {
+			if skill.Id != r.PathValue("id") {
+				continue
+			}
+			router.skills[index].Description = request.Description
+			router.skills[index].Instructions = request.Instructions
+			router.skills[index].FilePaths = filePaths(request.Files)
+			router.skills[index].UpdatedAt = time.Now()
+			reply(w, http.StatusOK, router.skills[index])
+			return
+		}
+		reply(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "no such skill"}})
 	})
 
 	mux.HandleFunc("GET /v1/agents/connections", func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +200,11 @@ func newBackend(t *testing.T) *backend {
 		stored := acceleration.AgentConfig{
 			Id: "config-" + request.Name, Name: request.Name, Instructions: request.Instructions,
 			Subagent: request.Subagent, Llm: request.Llm, Tags: request.Tags,
+			SyncHash:  &request.Hash,
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
+		}
+		if !router.ignoresUI {
+			stored.UiInstructions = request.UiInstructions
 		}
 		if request.Knowledge != nil || request.KnowledgeUrls != nil {
 			stored.KnowledgeNamespace = &request.Name
@@ -161,6 +223,57 @@ func newBackend(t *testing.T) *backend {
 	router.Server = httptest.NewServer(mux)
 	t.Cleanup(router.Close)
 	return router
+}
+
+// skillAllowed answers a skill the router would refuse, with the router's own words, and
+// says whether it was fine. The caller holds the lock.
+func (b *backend) skillAllowed(w http.ResponseWriter, request acceleration.SkillRequest) bool {
+	if strings.TrimSpace(request.ConfigId) == "" {
+		reply(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+			Message: "a skill belongs to an agent config, so one has to be named",
+		}})
+		return false
+	}
+	if b.refuseSkills != "" {
+		reply(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: b.refuseSkills}})
+		return false
+	}
+	for _, config := range b.configs {
+		if config.Id != request.ConfigId {
+			continue
+		}
+		// As the router's skillSandboxComplaint: scripts need the config's sandbox.
+		if paths := filePaths(request.Files); deref(config.Sandbox) == "" && len(scripts(deref(paths))) > 0 {
+			reply(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+				Message: fmt.Sprintf("skill %q runs scripts, so the agent needs a sandbox", request.Name),
+			}})
+			return false
+		}
+		return true
+	}
+	reply(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "no such agent config"}})
+	return false
+}
+
+// filePaths are the paths of a skill's files, as the router lists them.
+func filePaths(files *map[string]string) *[]string {
+	if files == nil {
+		return nil
+	}
+	paths := slices.Sorted(maps.Keys(*files))
+	return &paths
+}
+
+// scripts are the paths the router's harness.Scripts runs rather than reads: any file that
+// is not .md, .mdx or .txt.
+func scripts(paths []string) []string {
+	var run []string
+	for _, file := range paths {
+		if ext := strings.ToLower(filepath.Ext(file)); ext != ".md" && ext != ".mdx" && ext != ".txt" {
+			run = append(run, file)
+		}
+	}
+	return run
 }
 
 func (b *backend) answerConnections(answer func(*http.Request) acceleration.ConnectionPage) {
@@ -430,6 +543,216 @@ func TestSyncStoresTheAgentAndEditsItTheSecondTime(t *testing.T) {
 	}
 }
 
+func TestSyncStoresTheSkillsUnderTheConfigAndEditsThemTheSecondTime(t *testing.T) {
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Name: "jean", Harness: &Harness{Skills: []Skill{
+		{Name: "think", Description: "Work it out", Instructions: "Reason it through."},
+	}}})
+
+	stored, err := agent.Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Skills == nil || len(*stored.Skills) != 1 || (*stored.Skills)[0] != "think" {
+		t.Fatalf("the config names %+v", stored.Skills)
+	}
+
+	agent.options.Harness.Skills[0].Instructions = "Reason it through twice."
+	again, err := agent.Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Id != stored.Id {
+		t.Errorf("syncing twice stored a second config: %s then %s", stored.Id, again.Id)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.configs) != 1 {
+		t.Fatalf("syncing twice left %d configs: %+v", len(router.configs), router.configs)
+	}
+	if len(router.skills) != 1 {
+		t.Fatalf("syncing twice left %d skills: %+v", len(router.skills), router.skills)
+	}
+	if router.skills[0].ConfigId != stored.Id || router.skills[0].Instructions != "Reason it through twice." {
+		t.Errorf("the skill is %+v, where the config is %s", router.skills[0], stored.Id)
+	}
+}
+
+func TestSyncEditsOnlyItsOwnSkillWhenAnotherAgentHasOneByTheSameName(t *testing.T) {
+	router := newBackend(t)
+	think := func(instructions string) *Harness {
+		return &Harness{Skills: []Skill{{Name: "think", Description: "Work it out", Instructions: instructions}}}
+	}
+	anna := agentOn(t, router, Options{Name: "anna", Harness: think("Anna's way.")})
+	jean := agentOn(t, router, Options{Name: "jean", Harness: think("Jean's way.")})
+	for _, agent := range []*Agent{anna, jean} {
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	jean.options.Harness.Skills[0].Instructions = "Jean's other way."
+	if _, err := jean.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.skills) != 2 {
+		t.Fatalf("the skills stored are %+v", router.skills)
+	}
+	if router.skills[0].ConfigId != "config-anna" || router.skills[0].Instructions != "Anna's way." {
+		t.Errorf("another agent's skill was changed: %+v", router.skills[0])
+	}
+	if router.skills[1].ConfigId != "config-jean" || router.skills[1].Instructions != "Jean's other way." {
+		t.Errorf("the agent's own skill is %+v", router.skills[1])
+	}
+}
+
+func TestSyncSaysWhyTheRouterRefusedASkill(t *testing.T) {
+	router := newBackend(t)
+	router.refuseSkills = "a skill may bring at most 64 files"
+	agent := agentOn(t, router, Options{Name: "jean", Harness: &Harness{Skills: []Skill{
+		{Name: "think", Description: "Work it out", Instructions: "Reason it through."},
+	}}})
+
+	_, err := agent.Sync(t.Context())
+
+	if err == nil || !strings.Contains(err.Error(), "at most 64 files") {
+		t.Errorf("a skill the router refused came back as %v", err)
+	}
+}
+
+func TestSyncSaysWhyTheRouterRefusedASkillEdit(t *testing.T) {
+	// With a sandbox stored the skills are edited before the config, without one after it.
+	for name, sandbox := range map[string]*Sandbox{"without a sandbox": nil, "with a sandbox": Daytona()} {
+		t.Run(name, func(t *testing.T) {
+			router := newBackend(t)
+			agent := agentOn(t, router, Options{Name: "jean", Harness: &Harness{Sandbox: sandbox, Skills: []Skill{
+				{Name: "think", Description: "Work it out", Instructions: "Reason it through."},
+			}}})
+			if _, err := agent.Sync(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			router.mu.Lock()
+			router.refuseSkillEdits = "a skill may bring at most 64 files"
+			router.mu.Unlock()
+			_, err := agent.Sync(t.Context())
+			if err == nil || !strings.Contains(err.Error(), "at most 64 files") {
+				t.Errorf("an edit the router refused came back as %v", err)
+			}
+		})
+	}
+}
+
+func TestOneSyncDropsTheSandboxAndASkillsScriptsTogether(t *testing.T) {
+	router := newBackend(t)
+	harness := &Harness{Sandbox: Daytona(), Skills: []Skill{{
+		Name: "forms", Description: "Fill a form", Instructions: "Fill it in.",
+		Files: map[string]string{"scripts/fill.py": "print(1)", "reference.md": "# Forms"},
+	}}}
+	agent := agentOn(t, router, Options{Name: "jean", Harness: harness})
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	harness.Sandbox = nil
+	harness.Skills[0].Files = map[string]string{"reference.md": "# Forms"}
+	synced, err := agent.Sync(t.Context())
+	if err != nil {
+		t.Fatalf("the sync that drops the sandbox with the scripts was refused: %v", err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if synced.Sandbox != nil || router.configs[0].Sandbox != nil {
+		t.Errorf("the config kept its sandbox: %v", router.configs[0].Sandbox)
+	}
+	if paths := deref(router.skills[0].FilePaths); !slices.Equal(paths, []string{"reference.md"}) {
+		t.Errorf("the skill holds %v", paths)
+	}
+	// Each written once: the skill while the sandbox is still stored, then the config.
+	if want := []string{"skill-config-jean-forms", "config-jean"}; !slices.Equal(router.updates, want) {
+		t.Errorf("the edits were %v, not %v", router.updates, want)
+	}
+}
+
+func TestOneSyncAddsTheSandboxAndASkillsScriptsTogether(t *testing.T) {
+	router := newBackend(t)
+	harness := &Harness{Skills: []Skill{{
+		Name: "forms", Description: "Fill a form", Instructions: "Fill it in.",
+		Files: map[string]string{"reference.md": "# Forms"},
+	}}}
+	agent := agentOn(t, router, Options{Name: "jean", Harness: harness})
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	harness.Sandbox = Daytona()
+	harness.Skills[0].Files = map[string]string{"scripts/fill.py": "print(1)", "reference.md": "# Forms"}
+	synced, err := agent.Sync(t.Context())
+	if err != nil {
+		t.Fatalf("the sync that adds the sandbox with the scripts was refused: %v", err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if deref(synced.Sandbox) != acceleration.Daytona {
+		t.Errorf("the config's sandbox is %v", synced.Sandbox)
+	}
+	if paths := deref(router.skills[0].FilePaths); !slices.Equal(paths, []string{"reference.md", "scripts/fill.py"}) {
+		t.Errorf("the skill holds %v", paths)
+	}
+}
+
+func TestASyncThatDropsTheSandboxButKeepsScriptsIsRefusedAndKeepsTheSandbox(t *testing.T) {
+	router := newBackend(t)
+	harness := &Harness{Sandbox: Daytona(), Skills: []Skill{{
+		Name: "forms", Description: "Fill a form", Instructions: "Fill it in.",
+		Files: map[string]string{"scripts/fill.py": "print(1)"},
+	}}}
+	agent := agentOn(t, router, Options{Name: "jean", Harness: harness})
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	harness.Sandbox = nil
+	_, err := agent.Sync(t.Context())
+
+	if err == nil || !strings.Contains(err.Error(), "needs a sandbox") {
+		t.Errorf("a config left with scripts and no sandbox came back as %v", err)
+	}
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if deref(router.configs[0].Sandbox) != acceleration.Daytona {
+		t.Errorf("the refused sync left the sandbox as %v", router.configs[0].Sandbox)
+	}
+}
+
+func TestDefineSkillsStoresThemUnderTheConfigNamed(t *testing.T) {
+	router := newBackend(t)
+	backend := stream.Backend{URL: router.URL, CustomerID: "acme"}
+	config, err := DefineAgent(t.Context(), backend, acceleration.AgentConfigRequest{Name: "jean"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := []Skill{{Name: "think", Description: "Work it out", Instructions: "Reason it through."}}
+
+	if err := DefineSkills(t.Context(), backend, config.Id, skills); err != nil {
+		t.Fatal(err)
+	}
+	if err := DefineSkills(t.Context(), backend, "nobody", skills); err == nil {
+		t.Error("skills were stored for a config that does not exist")
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.skills) != 1 || router.skills[0].ConfigId != config.Id {
+		t.Errorf("the skills stored are %+v", router.skills)
+	}
+}
+
 func TestASyncTheRouterRefusesCarriesWhatItSaid(t *testing.T) {
 	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set(stream.RequestIDHeader, "request-1")
@@ -586,6 +909,48 @@ func TestSyncSendsTheChannelsTheAgentAnswersOn(t *testing.T) {
 	}
 }
 
+// chat_channels go as the file lists them: nil when it names none, which leaves the stored
+// list, and an empty list when it lists none, which removes it.
+func TestSyncSendsTheChatChannelsTheAgentAnswersIn(t *testing.T) {
+	for _, c := range []struct {
+		declared string
+		want     *[]acceleration.AgentChatChannel
+	}{
+		{"chat_channels:\n  - type: callouts\n  - type: shifts\n", &[]acceleration.AgentChatChannel{{Type: "callouts"}, {Type: "shifts"}}},
+		{"chat_channels:\n  - type: callouts\n    answer: mentioned\n  - type: shifts\n    answer: always\n",
+			&[]acceleration.AgentChatChannel{{Type: "callouts", Answer: pointer(acceleration.Mentioned)}, {Type: "shifts", Answer: pointer(acceleration.Always)}}},
+		{"chat_channels: []\n", &[]acceleration.AgentChatChannel{}},
+		{"chat_channels: ~\n", nil},
+		{"llm: llm-fast\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "rota")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		sent := router.syncs[0].ChatChannels
+		router.mu.Unlock()
+		if !reflect.DeepEqual(sent, c.want) {
+			t.Errorf("%q: chat_channels went as %+v, not %+v", c.declared, sent, c.want)
+		}
+	}
+}
+
+// A chat channel entry with a key nobody knows is refused, as any declaration key is.
+func TestAChatChannelKeyNobodyKnowsIsRefused(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "rota")
+	write(t, root, "agent.yaml", "chat_channels:\n  - type: callouts\n    mention: true\n")
+
+	if _, err := Load(root); err == nil || !strings.Contains(err.Error(), "mention") {
+		t.Errorf("loaded with an unknown chat channel key: %v", err)
+	}
+}
+
 func TestSyncSendsTheSchedulingTheAgentDeclared(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
 	write(t, root, "agent.yaml", `scheduling:
@@ -608,6 +973,140 @@ func TestSyncSendsTheSchedulingTheAgentDeclared(t *testing.T) {
 		declared.DefaultTimezone == nil || *declared.DefaultTimezone != "America/New_York" {
 		t.Errorf("the scheduling went as %+v", declared)
 	}
+}
+
+// agent.yaml's floor_control goes as written, a model the router does not know and an empty
+// mapping included, and a file that names none, or null, sends none, so the stored choice stays.
+func TestSyncSendsTheFloorControlTheAgentDeclared(t *testing.T) {
+	for _, c := range []struct {
+		declared string
+		want     *acceleration.FloorControl
+	}{
+		{"floor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 800\n",
+			&acceleration.FloorControl{Model: pointer("stream/chorus-asr"), MaxWaitMs: pointer(int64(800))}},
+		{"floor_control:\n  model: stream/chorus-asr\n", &acceleration.FloorControl{Model: pointer("stream/chorus-asr")}},
+		{"floor_control: {model: other}\n", &acceleration.FloorControl{Model: pointer("other")}},
+		{"floor_control: {}\n", &acceleration.FloorControl{}},
+		{"floor_control:\n", nil},
+		{"floor_control: ~\n", nil},
+		{"llm: openai/gpt-5.6\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "concierge")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		got := router.syncs[0].FloorControl
+		router.mu.Unlock()
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: floor_control went as %s, not %s", c.declared, describe(got), describe(c.want))
+		}
+	}
+}
+
+// agent.yaml's agents go as written, and an empty list goes as one so it removes the stored
+// list, while a file that names none, or null, sends none, so the stored list stays.
+func TestSyncSendsTheAgentsTheAgentDeclared(t *testing.T) {
+	for _, c := range []struct {
+		declared string
+		want     *[]acceleration.ChildAgent
+	}{
+		{"mode: text\nagents:\n  - config: security-lens\n    tool: security\n    description: Reviews for security bugs.\n    timeout_ms: 90000\n    max_tool_rounds: -1\n  - {config: ranker, tool: rank}\n",
+			&[]acceleration.ChildAgent{
+				{Config: "security-lens", Tool: "security", Description: pointer("Reviews for security bugs."), TimeoutMs: pointer(int64(90000)), MaxToolRounds: pointer(int64(-1))},
+				{Config: "ranker", Tool: "rank"},
+			}},
+		{"agents: []\n", &[]acceleration.ChildAgent{}},
+		{"agents:\n", nil},
+		{"llm: openai/gpt-5.6\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "lead")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		got := router.syncs[0].Agents
+		router.mu.Unlock()
+		if !reflect.DeepEqual(got, c.want) {
+			sent, _ := json.Marshal(got)
+			wanted, _ := json.Marshal(c.want)
+			t.Errorf("%q: agents went as %s, not %s", c.declared, sent, wanted)
+		}
+	}
+}
+
+// agent.yaml's image goes as written, and a file that names none sends none, so the stored one
+// stays and an agent that never asked for drawing is not offered it.
+func TestSyncSendsTheImageTargetTheAgentDeclared(t *testing.T) {
+	for _, c := range []struct {
+		declared string
+		want     *string
+	}{
+		{"mode: text\nimage: image-fast\n", pointer("image-fast")},
+		{"mode: text\nimage: \"\"\n", pointer("")},
+		{"mode: text\nimage:\n", nil},
+		{"mode: text\nllm: openai/gpt-5.6\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "illustrator")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		got := router.syncs[0].Image
+		router.mu.Unlock()
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: image went as %v, not %v", c.declared, got, c.want)
+		}
+	}
+}
+
+// agent.yaml's prompt_cache_ttl goes as written, and a file that names none sends none, so the
+// stored one stays.
+func TestSyncSendsThePromptCacheTTLTheAgentDeclared(t *testing.T) {
+	hour := acceleration.PromptCacheTtl1h
+	for _, c := range []struct {
+		declared string
+		want     *acceleration.PromptCacheTtl
+	}{
+		{"mode: text\nprompt_cache_ttl: 1h\n", &hour},
+		{"mode: text\nllm: openai/gpt-5.6\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "cached")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		got := router.syncs[0].PromptCacheTtl
+		router.mu.Unlock()
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: prompt_cache_ttl went as %v, not %v", c.declared, got, c.want)
+		}
+	}
+}
+
+func describe(floorControl *acceleration.FloorControl) string {
+	raw, _ := json.Marshal(floorControl)
+	return string(raw)
 }
 
 func TestAFolderDeclaresCalls(t *testing.T) {
@@ -750,9 +1249,11 @@ func TestSyncSendsNoChannelsWhenTheFileNamesNone(t *testing.T) {
 	}
 }
 
-func TestSyncSendsWhetherToolsAreOfferedProgressively(t *testing.T) {
+func TestSyncSendsTheToolGroups(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
-	write(t, root, "agent.yaml", "tools:\n  progressive: true\n")
+	write(t, root, "agent.yaml", "tools:\n"+
+		"  - name: booking\n    tools: [lookup_booking]\n"+
+		"  - name: refunds\n    loading: deferred\n    output_retention: 30d\n    tools: [refund_booking, void_ticket]\n")
 	router := newBackend(t)
 	agent := agentOn(t, router, Options{Dir: root})
 
@@ -762,14 +1263,24 @@ func TestSyncSendsWhetherToolsAreOfferedProgressively(t *testing.T) {
 
 	router.mu.Lock()
 	defer router.mu.Unlock()
-	if sent := router.syncs[0].Tools; sent == nil || sent.Progressive == nil || !*sent.Progressive {
-		t.Errorf("tools went as %+v", sent)
+	sent := router.syncs[0].Tools
+	if sent == nil || len(*sent) != 2 {
+		t.Fatalf("tools went as %+v", sent)
+	}
+	booking, refunds := (*sent)[0], (*sent)[1]
+	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil {
+		t.Errorf("a group that says nothing more went as %+v", booking)
+	}
+	if refunds.Loading == nil || *refunds.Loading != acceleration.ToolLoadingDeferred ||
+		refunds.OutputRetention == nil || *refunds.OutputRetention != "30d" ||
+		!slices.Equal(refunds.Tools, []string{"refund_booking", "void_ticket"}) {
+		t.Errorf("refunds went as %+v", refunds)
 	}
 }
 
-func TestSyncSendsHowLongToolOutputIsKept(t *testing.T) {
+func TestSyncSendsHowAConnectorsToolsAreOffered(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
-	write(t, root, "agent.yaml", "tools:\n  output_retention: 30d\n")
+	write(t, root, "agent.yaml", "connectors:\n  - name: linear\n    loading: summary\n    output_retention: none\n")
 	router := newBackend(t)
 	agent := agentOn(t, router, Options{Dir: root})
 
@@ -779,8 +1290,14 @@ func TestSyncSendsHowLongToolOutputIsKept(t *testing.T) {
 
 	router.mu.Lock()
 	defer router.mu.Unlock()
-	if sent := router.syncs[0].Tools; sent == nil || sent.OutputRetention == nil || *sent.OutputRetention != "30d" {
-		t.Errorf("tools went as %+v", sent)
+	bindings := router.syncs[0].Connectors
+	if bindings == nil || len(*bindings) != 1 {
+		t.Fatalf("connectors went as %+v", bindings)
+	}
+	binding := (*bindings)[0]
+	if binding.Loading == nil || *binding.Loading != acceleration.ToolLoadingSummary ||
+		binding.OutputRetention == nil || *binding.OutputRetention != "none" {
+		t.Errorf("linear went as %+v", binding)
 	}
 }
 
@@ -885,6 +1402,85 @@ func TestAnUnchangedDirectoryIsNotSyncedAgain(t *testing.T) {
 	}
 }
 
+func TestSyncSendsTheUIApartFromTheInstructions(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nui:\n  keep: [CardHeader]\n")
+	write(t, root, "instructions.md", "You are Juno.\n")
+	router := newBackend(t)
+
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.syncs) != 1 {
+		t.Fatalf("the sync sent %d requests", len(router.syncs))
+	}
+	sent := router.syncs[0]
+	if got := deref(sent.Instructions); got != "You are Juno." {
+		t.Errorf("the instructions went as %q", got)
+	}
+	if ui := deref(sent.UiInstructions); !strings.HasPrefix(ui, "## Interactive UI Generation") || !strings.Contains(ui, "CardHeader(") {
+		t.Errorf("the UI went as %q", ui)
+	}
+}
+
+func TestAChangedUIBlueprintIsSyncedAgain(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nui:\n  keep: [CardHeader]\n")
+	write(t, root, "ui/blueprints.yaml", "- name: booking\n  when: booking a table\n  order: [CardHeader]\n")
+	router := newBackend(t)
+
+	for range 2 {
+		if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, root, "ui/blueprints.yaml", "- name: booking\n  when: booking a table for tonight\n  order: [CardHeader]\n")
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.syncs) != 2 {
+		t.Fatalf("three syncs, one of them after the blueprint changed, sent %d requests", len(router.syncs))
+	}
+	if ui := deref(router.syncs[1].UiInstructions); !strings.Contains(ui, "booking a table for tonight") {
+		t.Errorf("the second sync sent the UI %q", ui)
+	}
+}
+
+// A router older than ui_instructions takes the sync and drops them, so the stamp that sync
+// left must not keep the UI from the router once it stores them.
+func TestAStampCoveringUITheStoredConfigLacksIsSyncedAgain(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nui:\n  keep: [CardHeader]\n")
+	router := newBackend(t)
+	router.ignoresUI = true
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	router.ignoresUI = false
+	router.mu.Unlock()
+	stored, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if len(router.syncs) != 2 {
+		t.Fatalf("the unchanged directory was sent %d times, not again once the router kept no UI", len(router.syncs))
+	}
+	if ui := deref(stored.UiInstructions); !strings.Contains(ui, "CardHeader(") {
+		t.Errorf("the config came back with the UI %q", ui)
+	}
+}
+
 func TestWhatTheCodeSetsIsPartOfWhatIsSynced(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "jean")
 	write(t, root, "agent.yaml", "name: jean\n")
@@ -946,14 +1542,39 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	if memory.UserId == nil || *memory.UserId != "123" {
 		t.Fatalf("the memories are about %+v", memory.UserId)
 	}
+	if !memory.Enabled {
+		t.Error("a filter naming a user does not turn memory on")
+	}
 	if memory.Filter == nil || (*memory.Filter)["tenant"] != "acme" {
 		t.Errorf("the filter is %+v", memory.Filter)
 	}
 	if _, leaked := (*memory.Filter)["user_id"]; leaked {
 		t.Error("who the memories are about is not also a label")
 	}
+	if memoryOf(map[string]string{"tenant": "acme"}).Enabled {
+		t.Error("a filter naming no user turns memory on")
+	}
 	if memoryOf(nil) != nil {
 		t.Error("without a filter nothing is recalled and nothing is sent")
+	}
+}
+
+func TestAMemoryFilterWithAnEmptyUserLeavesMemoryOff(t *testing.T) {
+	for name, filter := range map[string]map[string]string{
+		"no user":                   {"plan": "pro"},
+		"an empty user":             {"user_id": ""},
+		"an empty user and a label": {"user_id": "", "plan": "pro"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			memory := memoryOf(filter)
+
+			if memory.Enabled {
+				t.Error("memory is on with no user to remember for")
+			}
+			if memory.UserId != nil {
+				t.Errorf("the memories are about %q", *memory.UserId)
+			}
+		})
 	}
 }
 
@@ -1259,6 +1880,42 @@ func TestSyncSendsRequireApprovalOnEachBindingThatSetsIt(t *testing.T) {
 		t.Errorf("linear went with require_approval %v", *linear.RequireApproval)
 	}
 	if strings.Count(string(router.syncRaw[0]), `"require_approval"`) != 1 {
+		t.Errorf("body = %s", router.syncRaw[0])
+	}
+}
+
+// TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem catches a loader that drops the
+// templates key, or one that sends an empty templates list on a binding without any.
+func TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    connection: line\n    templates:\n"+
+		"      - {name: appointment_reminder, language: en_US}\n      - {name: appointment_reminder, language: pt_BR}\n"+
+		"  - linear\n")
+	router := newBackend(t)
+	router.answerConnections(func(*http.Request) acceleration.ConnectionPage {
+		return connectionPage("", listedConnection("line", "support"))
+	})
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent := router.syncs[0].Connectors
+	if sent == nil || len(*sent) != 2 {
+		t.Fatalf("connectors went as %+v", sent)
+	}
+	whatsapp, linear := (*sent)[0], (*sent)[1]
+	want := []acceleration.WhatsAppTemplate{{Name: "appointment_reminder", Language: "en_US"}, {Name: "appointment_reminder", Language: "pt_BR"}}
+	if whatsapp.Templates == nil || !reflect.DeepEqual(*whatsapp.Templates, want) {
+		t.Errorf("whatsapp went as %+v", whatsapp)
+	}
+	if linear.Templates != nil {
+		t.Errorf("linear went with templates %v", *linear.Templates)
+	}
+	if strings.Count(string(router.syncRaw[0]), `"templates"`) != 1 {
 		t.Errorf("body = %s", router.syncRaw[0])
 	}
 }
@@ -1666,6 +2323,43 @@ func TestSyncFailsWhenConnectionsCannotBeListed(t *testing.T) {
 
 // The router does nothing for a hash it already stored (acceleration/internal/api/sync.go:180),
 // so the sync that finds the connection has to send another one.
+func TestAnUnchangedDirectoryIsSyncedToARouterItWasNeverSyncedTo(t *testing.T) {
+	// Synced to a local router first, then pointed at the hosted one: the stamp the first
+	// sync left matches the directory, but the second router keeps nothing of it.
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nllm: openai/gpt-5.6\n")
+	local, hosted := newBackend(t), newBackend(t)
+	if _, err := agentOn(t, local, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	hosted.mu.Lock()
+	hosted.configs = []acceleration.AgentConfig{{Id: "config-concierge", Name: "concierge", CreatedAt: time.Now(), UpdatedAt: time.Now()}}
+	hosted.mu.Unlock()
+
+	stored, err := agentOn(t, hosted, Options{Dir: root}).Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hosted.mu.Lock()
+	synced := len(hosted.syncs)
+	hosted.mu.Unlock()
+	if synced != 1 {
+		t.Fatalf("the router that never had the directory got %d syncs", synced)
+	}
+	if stored.Llm == nil || *stored.Llm != "openai/gpt-5.6" {
+		t.Errorf("the sync answered the router's old config: %+v", stored)
+	}
+	if _, err := agentOn(t, hosted, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	hosted.mu.Lock()
+	defer hosted.mu.Unlock()
+	if len(hosted.syncs) != 1 {
+		t.Errorf("an unchanged directory the router has was sent again: %d syncs", len(hosted.syncs))
+	}
+}
+
 func TestASyncThatLeftAConnectorOutAddsItOnceTheConnectionExists(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
 	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: issues\n    connection: company\n")
@@ -1759,3 +2453,5 @@ func connectionPage(next string, items ...acceleration.Connection) acceleration.
 	}
 	return page
 }
+
+func pointer[T any](value T) *T { return &value }

@@ -1,7 +1,9 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,6 +20,10 @@ import (
 	"github.com/GetStream/Vision-Agents/sdks/go/tools"
 )
 
+// ErrNoCall is a session's call read when the session has none: it is unknown, incognito, or
+// its first call is not written yet.
+var ErrNoCall = errors.New("client: the session has no call")
+
 // SessionOptions is what a conversation is opened with, beyond which agent holds it.
 //
 // Everything here is the caller's own decision about this one conversation: what to call it
@@ -30,7 +36,7 @@ type SessionOptions struct {
 	// searched.
 	Title       string
 	Description string
-	// ProjectID groups conversations, and is carried as a cost label too.
+	// ProjectID groups conversations, and is a cost label too when a backend names it.
 	ProjectID string
 	// Custom is the caller's own labels.
 	Custom map[string]any
@@ -60,6 +66,11 @@ type SessionOptions struct {
 	// UserID is who the conversation belongs to, for a backend opening one on somebody's
 	// behalf. A client acting for a user leaves it empty: the token already says who.
 	UserID string
+	// Team is the team the conversation's work is counted under, its team spend limits
+	// included, for a backend opening one for a team: 1 to 59 letters, digits, _ . and -.
+	// Empty is the team the caller's token names, else the agent's tags: team. A token
+	// signed for another team is refused. Server side only.
+	Team string
 	// ConnectorBindings are the connections to use for the agent's connector bindings chosen
 	// per session, by alias. Each must be the caller's own; a binding with the agent's fixed
 	// connection cannot be given one.
@@ -74,38 +85,71 @@ type SessionOptions struct {
 	// leaves the user's stored zone, then the agent's default, to decide.
 	Timezone string
 
-	// Tools are the caller's own, for this conversation only. Nil uses the agent's, which is
-	// the usual arrangement.
+	// Tools are the caller's own, for this conversation only, run in this process. The app's
+	// tools (Client.Tools) reach a conversation through RunDispatch instead.
 	Tools *tools.Registry
 	// Logger is where the session reports what it could not do. Nil uses the default.
 	Logger *slog.Logger
 }
 
-// Query is which of an agent's conversations to list.
+// Filter is which sessions to list, in the shape the router reads: a map of field keys and
+// $and / $or, sent as it is written. The keys of one map are ANDed; $and and $or take 1 to 10
+// filters and nest at most 3 deep. The fields, and nothing else:
+//
+//   - "project_id": a string, {"$eq": s} or {"$in": [up to 50 strings]}
+//   - "text": {"$q": "words"}, once, at the top level or directly in the top-level $and, and
+//     never inside $or. Sessions.Search writes it.
+//   - "review_score": an integer 1 to 5, or {"$eq" | "$gt" | "$gte" | "$lt" | "$lte": n},
+//     several of which all have to hold. Server side only.
+//   - "agent": set by Sessions.Query to the agent asked, whatever the caller wrote there.
+//   - "user_id": a string or {"$eq": s}, at the top level or directly in the top-level $and.
+//     Server side only.
+//   - "config_id": a string or {"$eq": s}, the agent config, which a rename leaves alone.
+//   - "state": "live" or "ended", or {"$eq": s}.
+//   - "created_at": {"$gte": t, "$lt": t}, either bound or both, as RFC 3339 times.
+//   - "custom": a map of string labels the session's custom object holds, every one of them.
+//
+// Anything else is refused by the router with a 400 that names it.
+//
+//	client.Filter{"$or": []client.Filter{{"project_id": "docs"}, {"project_id": "blog"}}}
+type Filter map[string]any
+
+// The fields a Sort orders by.
+const (
+	// SortLastMessageAt is when the agent last answered, or when the session began if it has
+	// not. Either direction. It is the order when no Sort is given.
+	SortLastMessageAt = "last_message_at"
+	// SortPinned lists the pinned sessions first. It sorts descending only, comes first, and
+	// may be followed by SortLastMessageAt in either direction.
+	SortPinned = "pinned"
+	// SortReviewScore is the review's score, sessions without one last either way. Server
+	// side only.
+	SortReviewScore = "review_score"
+	// SortRelevance is the best match first: the order of a text search, and only of one.
+	SortRelevance = "relevance"
+)
+
+// Sort is one field to order by.
+type Sort struct {
+	// Field is one of SortLastMessageAt, SortPinned, SortReviewScore and SortRelevance.
+	Field string `json:"field"`
+	// Direction is -1, descending, or 1, ascending. Zero leaves it to the router, which is
+	// descending.
+	Direction int `json:"direction,omitempty"`
+}
+
+// Query is which of an agent's conversations to list, in what order, and which page of them.
 type Query struct {
-	// ProjectID narrows to one project's. A search covers every project, so Search refuses it.
-	ProjectID string
-	// UserID narrows to one user's, which only a server-side caller may ask for.
-	UserID string
-	// Modality narrows to how the user took part: "text", "voice" or "video".
-	Modality string
-	// State narrows to the sessions still running, "live", or the ones over, "ended".
-	State string
-	// AgentID narrows to the sessions created with this agent id.
-	AgentID string
-	// ConfigID narrows to the sessions one agent config ran.
-	ConfigID string
-	// Custom narrows to the sessions whose custom object holds every one of these pairs,
-	// which is how a caller finds again what it labelled.
-	Custom map[string]string
-	// CreatedAfter and CreatedBefore bound when the session started, after inclusive and
-	// before not, so two windows that meet share no session.
-	CreatedAfter  time.Time
-	CreatedBefore time.Time
+	// Filter narrows the list. Nil is every session of the agent the caller may see.
+	Filter Filter
+	// Sort is the order. Empty is the router's own: SortLastMessageAt descending. The orders
+	// it takes are one SortLastMessageAt; SortPinned alone or followed by SortLastMessageAt;
+	// and one SortReviewScore. Search takes none.
+	Sort []Sort
 	// Limit is up to 200. Zero is 25.
 	Limit int
-	// Cursor is the NextCursor of the page before, with the same filters. Empty is the
-	// first page.
+	// Cursor is the NextCursor of the page before, with the same filter and sort. Empty is
+	// the first page.
 	Cursor string
 }
 
@@ -122,9 +166,6 @@ type Sessions struct {
 // conversation somebody comes back to usually is.
 func (s *Sessions) Create(ctx context.Context, options SessionOptions) (*Session, error) {
 	functions := options.Tools
-	if functions == nil {
-		functions = s.agent.tools
-	}
 
 	// The pipeline is what holds the socket and runs the caller's functions, so this builds
 	// one rather than opening a second socket of its own. What differs between the two
@@ -142,60 +183,106 @@ func (s *Sessions) Create(ctx context.Context, options SessionOptions) (*Session
 	return newSession(s.client, s.agent, pipeline, created), nil
 }
 
+// ResumeOptions is what to carry a conversation on with, over what it ran with.
+type ResumeOptions struct {
+	// ToolTimeout is how long the model waits for one of your functions, to the millisecond,
+	// in place of what the conversation ran with. Zero, or less than a millisecond, keeps
+	// that, which a conversation that ended keeps too. A conversation still running takes it
+	// for the calls that start after it.
+	ToolTimeout time.Duration
+}
+
 // Resume carries on a conversation held in writing, by the id of the session it was held
-// in, and starts watching it. One that ended is reopened with what was said in it.
-func (s *Sessions) Resume(ctx context.Context, id string) (*Session, error) {
-	got, err := s.Get(ctx, id)
+// in, and starts watching it. One that ended is reopened with what was said in it, the tools
+// its caller declared and the tool timeout it ran with; a conversation still running keeps
+// its tools until it ends. At most one ResumeOptions is read.
+func (s *Sessions) Resume(ctx context.Context, id string, options ...ResumeOptions) (*Session, error) {
+	var chosen ResumeOptions
+	if len(options) > 0 {
+		chosen = options[0]
+	}
+	pipeline := stream.Accelerated(stream.Config{Backend: s.client.backend})
+	got, err := pipeline.Resume(ctx, id, chosen.ToolTimeout)
 	if err != nil {
 		return nil, err
 	}
-	pipeline := stream.Accelerated(stream.Config{Backend: s.client.backend, Functions: s.agent.tools})
 	if err := pipeline.Watch(ctx, got); err != nil {
 		return nil, err
 	}
 	return newSession(s.client, s.agent, pipeline, got), nil
 }
 
-// Query returns a page of the agent's conversations, most recently updated first, the ones
-// that ended included. Pass the page's NextCursor as Query.Cursor for the next one.
+// Query returns a page of the agent's conversations, the ones that ended included: the one
+// that last had an answer first, unless Query.Sort says otherwise. Pass the page's NextCursor
+// as Query.Cursor for the next one.
+//
+// The filter is sent as written, with its top-level "agent" set to this agent.
 //
 // What comes back are the rows rather than live handles: reading a conversation back is not
 // the same as holding one, and most of these are over.
 func (s *Sessions) Query(ctx context.Context, query Query) (*acceleration.SessionPage, error) {
-	api, err := s.client.api()
-	if err != nil {
-		return nil, err
-	}
-
-	listed, err := api.QuerySessionsWithResponse(ctx, s.queryOf("", query))
-	if err != nil {
-		return nil, fmt.Errorf("client: listing the sessions of %s: %w", s.agent.name, err)
-	}
-	if listed.JSON200 == nil {
-		return nil, failure("listing the sessions of "+s.agent.name, listed.HTTPResponse, listed.Body)
-	}
-	return listed.JSON200, nil
+	return s.query(ctx, "listing", s.filterOf(query.Filter), query)
 }
 
 // Search finds a conversation by what it was called, best match first.
 //
 // It reads the title, the description and the opening question, which is what a person
 // remembers a conversation by. An incognito conversation is never found: nothing about it was
-// written down to search. It pages the same way Query does.
+// written down to search. It takes the same filter and pages the same way Query does, with
+// the phrase as the filter's top-level "text": a filter that already has one is refused, and
+// so is a Sort, because a search is ordered by relevance.
 func (s *Sessions) Search(ctx context.Context, text string, query Query) (*acceleration.SessionPage, error) {
+	if _, given := query.Filter["text"]; given {
+		return nil, errors.New(`client: the filter already has "text": Search writes it from the phrase`)
+	}
+	if len(query.Sort) > 0 {
+		return nil, errors.New("client: a search is ordered by relevance and takes no Sort")
+	}
+	filter := s.filterOf(query.Filter)
+	filter["text"] = map[string]any{"$q": text}
+	return s.query(ctx, "searching", filter, query)
+}
+
+// filterOf is the filter sent for this agent: the caller's top-level keys with "agent" set
+// to the agent's name.
+//
+// The keys are copied rather than wrapped in a new $and, because the router takes "text" and
+// "user_id" at the top level or directly in the top-level $and and nowhere deeper.
+func (s *Sessions) filterOf(given Filter) Filter {
+	filter := make(Filter, len(given)+2)
+	maps.Copy(filter, given)
+	filter["agent"] = s.agent.name
+	return filter
+}
+
+// sessionQuery is the body of a session query. The filter is a map rather than the generated
+// acceleration.SessionFilter so that it goes over exactly as the caller wrote it.
+type sessionQuery struct {
+	Filter Filter `json:"filter"`
+	Sort   []Sort `json:"sort,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
+}
+
+// query posts the one request the listing and the search share.
+func (s *Sessions) query(ctx context.Context, doing string, filter Filter, query Query) (*acceleration.SessionPage, error) {
 	api, err := s.client.api()
 	if err != nil {
 		return nil, err
 	}
 
-	found, err := api.QuerySessionsWithResponse(ctx, s.queryOf(text, query))
+	body, err := json.Marshal(sessionQuery{Filter: filter, Sort: query.Sort, Limit: query.Limit, Cursor: query.Cursor})
 	if err != nil {
-		return nil, fmt.Errorf("client: searching the sessions of %s: %w", s.agent.name, err)
+		return nil, fmt.Errorf("client: %s the sessions of %s: the filter does not encode: %w", doing, s.agent.name, err)
 	}
-	if found.JSON200 == nil {
-		return nil, failure("searching the sessions of "+s.agent.name, found.HTTPResponse, found.Body)
+	listed, err := api.QuerySessionsWithBodyWithResponse(ctx, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, fmt.Errorf("client: %s the sessions of %s: %w", doing, s.agent.name, err)
 	}
-	return found.JSON200, nil
+	if listed.JSON200 == nil {
+		return nil, failure(doing+" the sessions of "+s.agent.name, listed.HTTPResponse, listed.Body)
+	}
+	return listed.JSON200, nil
 }
 
 // Get is one conversation, whether or not it is still being held.
@@ -237,6 +324,20 @@ func (s *Sessions) Update(ctx context.Context, id string, update SessionUpdate) 
 	return updated.JSON200, nil
 }
 
+// Pin pins a conversation, so a Query sorted by SortPinned lists it first. Its PinnedAt says
+// when; pinning one that is already pinned keeps the time it was first pinned, and a pin does
+// not move it in the SortLastMessageAt order.
+func (s *Sessions) Pin(ctx context.Context, id string) (*acceleration.Session, error) {
+	pinned := true
+	return s.Update(ctx, id, SessionUpdate{Pinned: &pinned})
+}
+
+// Unpin takes the pin off a conversation, and its PinnedAt with it.
+func (s *Sessions) Unpin(ctx context.Context, id string) (*acceleration.Session, error) {
+	pinned := false
+	return s.Update(ctx, id, SessionUpdate{Pinned: &pinned})
+}
+
 // Delete deletes a conversation, running or ended: it is stopped, and its turns and what it
 // remembered are deleted with it. The user's other memories are kept.
 func (s *Sessions) Delete(ctx context.Context, id string) error {
@@ -273,6 +374,93 @@ func (s *Sessions) DeleteMemories(ctx context.Context, id string) error {
 	return nil
 }
 
+// Tokens is what one conversation's models read and wrote, per model, with the prompt split
+// into instructions, messages, tool definitions, tool use, images and video. Unlike the
+// session's Usage it is answered while the conversation runs. Only a backend may ask.
+func (s *Sessions) Tokens(ctx context.Context, id string) (*acceleration.CallTokens, error) {
+	api, err := s.client.api()
+	if err != nil {
+		return nil, err
+	}
+
+	got, err := api.GetSessionTokensWithResponse(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("client: reading the tokens of %s: %w", id, err)
+	}
+	if got.JSON200 == nil {
+		return nil, failure("reading the tokens of "+id, got.HTTPResponse, got.Body)
+	}
+	return got.JSON200, nil
+}
+
+// Timeline is the exchanges of a session's newest call, with what was said in each and how
+// long the answer took to start, its transcription, model and voice timings kept apart. The
+// timings are kept for an hour. Only a backend may ask; ErrNoCall when the session has no call.
+func (s *Sessions) Timeline(ctx context.Context, id string) ([]acceleration.TimelineEntry, error) {
+	api, err := s.client.api()
+	if err != nil {
+		return nil, err
+	}
+	call, err := s.newestCall(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	got, err := api.GetCallTimelineWithResponse(ctx, call)
+	if err != nil {
+		return nil, fmt.Errorf("client: reading the timeline of %s: %w", id, err)
+	}
+	if got.JSON200 == nil {
+		return nil, failure("reading the timeline of "+id, got.HTTPResponse, got.Body)
+	}
+	return *got.JSON200, nil
+}
+
+// Decisions is what a session's newest call decided, oldest first: why the agent waited
+// rather than answering, why it read something as not meant for it, why it stopped
+// mid-sentence. They are kept for an hour. Only a backend may ask; ErrNoCall when the session
+// has no call.
+func (s *Sessions) Decisions(ctx context.Context, id string) ([]acceleration.CallEvent, error) {
+	api, err := s.client.api()
+	if err != nil {
+		return nil, err
+	}
+	call, err := s.newestCall(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	got, err := api.GetCallEventsWithResponse(ctx, call, nil)
+	if err != nil {
+		return nil, fmt.Errorf("client: reading the decisions of %s: %w", id, err)
+	}
+	if got.JSON200 == nil {
+		return nil, failure("reading the decisions of "+id, got.HTTPResponse, got.Body)
+	}
+	return *got.JSON200, nil
+}
+
+// newestCall is the id of session id's newest call. A session starts a new call each time
+// voice is started or stopped on it.
+func (s *Sessions) newestCall(ctx context.Context, id string) (string, error) {
+	api, err := s.client.api()
+	if err != nil {
+		return "", err
+	}
+
+	got, err := api.ListCallsWithResponse(ctx, &acceleration.ListCallsParams{SessionId: &id, Limit: pointer(1)})
+	if err != nil {
+		return "", fmt.Errorf("client: reading the calls of %s: %w", id, err)
+	}
+	if got.JSON200 == nil {
+		return "", failure("reading the calls of "+id, got.HTTPResponse, got.Body)
+	}
+	if len(*got.JSON200) == 0 {
+		return "", fmt.Errorf("%w: %s", ErrNoCall, id)
+	}
+	return (*got.JSON200)[0].Id, nil
+}
+
 // Responses is a session's turns, read back without holding the conversation.
 //
 // For a conversation that has ended, or one being held somewhere else: the rows are in the
@@ -295,6 +483,7 @@ func (s *Sessions) requestOf(options SessionOptions) acceleration.CreateSessionR
 		Call:            options.Call,
 		Instructions:    pointer(options.Instructions),
 		UserId:          pointer(options.UserID),
+		Team:            pointer(options.Team),
 		ReturnUrl:       pointer(options.ReturnURL),
 		Timezone:        pointer(options.Timezone),
 	}
@@ -318,65 +507,6 @@ func (s *Sessions) requestOf(options SessionOptions) acceleration.CreateSessionR
 		request.ConnectorBindings = &chosen
 	}
 	return request
-}
-
-// queryOf renders the query the listing and the search share, narrowed to this agent. Text
-// makes it a search.
-//
-// One function rather than two, so the two cannot drift apart in what they honour: a filter
-// respected by one and forgotten by the other would be a surprise at best, and at worst a
-// list somebody reads another user's conversations out of.
-func (s *Sessions) queryOf(text string, query Query) acceleration.SessionQuery {
-	filter := acceleration.SessionFilter{
-		Agent:     equals(s.agent.name),
-		ProjectId: equals(query.ProjectID),
-		UserId:    equals(query.UserID),
-		Modality:  equals(query.Modality),
-		State:     equals(query.State),
-		AgentId:   equals(query.AgentID),
-		ConfigId:  equals(query.ConfigID),
-	}
-	if len(query.Custom) > 0 {
-		custom := query.Custom
-		filter.Custom = &custom
-	}
-	if window := timeRangeOf(query.CreatedAfter, query.CreatedBefore); window != nil {
-		filter.CreatedAt = window
-	}
-	if text != "" {
-		filter.Text = &acceleration.TextMatch{Q: text}
-	}
-	return acceleration.SessionQuery{
-		Filter: &filter,
-		Limit:  pointer(int64(query.Limit)),
-		Cursor: pointer(query.Cursor),
-	}
-}
-
-// timeRangeOf is the window the two bounds name, or nil when neither was given.
-func timeRangeOf(after, before time.Time) *acceleration.TimeRange {
-	if after.IsZero() && before.IsZero() {
-		return nil
-	}
-	window := &acceleration.TimeRange{}
-	if !after.IsZero() {
-		window.Gte = &after
-	}
-	if !before.IsZero() {
-		window.Lt = &before
-	}
-	return window
-}
-
-// equals is a filter field matching value exactly, or nil to leave the field out.
-func equals(value string) *acceleration.Equals {
-	if value == "" {
-		return nil
-	}
-	var matched acceleration.Equals
-	// A string always encodes.
-	_ = matched.FromEquals0(value)
-	return &matched
 }
 
 // Session is one conversation being held in the backend.
@@ -448,8 +578,30 @@ func (s *Session) ContextTruncated() bool {
 // Tools are the ones this conversation offers the model, to add to.
 func (s *Session) Tools() *tools.Registry { return s.pipeline.Functions() }
 
+// AddTools gives this conversation the functions in more while it runs, for it alone, and
+// runs their calls here. See stream.Pipeline.AddTools.
+func (s *Session) AddTools(ctx context.Context, more *tools.Registry) error {
+	return s.pipeline.AddTools(ctx, more)
+}
+
+// RemoveTool withdraws one of this conversation's tools. See stream.Pipeline.RemoveTool.
+func (s *Session) RemoveTool(ctx context.Context, name string) error {
+	return s.pipeline.RemoveTool(ctx, name)
+}
+
 // Events yields what the backend did until the conversation ends, when the channel closes.
 func (s *Session) Events() <-chan stream.Event { return s.pipeline.Events() }
+
+// On calls handle with every event of kind until off is called. See stream.Pipeline.On.
+func (s *Session) On(kind string, handle func(stream.Event)) (off func()) {
+	return s.pipeline.On(kind, handle)
+}
+
+// ToolCall is the last state the conversation reported for a tool call. See
+// stream.Pipeline.ToolCall.
+func (s *Session) ToolCall(id string) (acceleration.ToolCallState, bool) {
+	return s.pipeline.ToolCall(id)
+}
 
 // Say speaks text without going through the model, for when the words were never in question.
 func (s *Session) Say(text string, interrupt bool) error { return s.pipeline.Say(text, interrupt) }
@@ -494,13 +646,24 @@ func (s *Session) DeleteMemories(ctx context.Context) error {
 
 // SessionUpdate is what to change about a session. A nil field is left as it is; an empty
 // Sts makes the session a cascade again, and an empty Voice returns to the provider's
-// default. The id, the call and incognito cannot change.
+// default. Pinned pins the session when true and unpins it when false. The id, the call and
+// incognito cannot change.
 type SessionUpdate = acceleration.UpdateSessionRequest
 
-// Update changes this session: its title, description, custom labels, models
-// or voice. See Sessions.Update.
+// Update changes this session: its title, description, custom labels, models,
+// voice or pin. See Sessions.Update.
 func (s *Session) Update(ctx context.Context, update SessionUpdate) (*acceleration.Session, error) {
 	return s.agent.Sessions.Update(ctx, s.ID(), update)
+}
+
+// Pin pins this session. See Sessions.Pin.
+func (s *Session) Pin(ctx context.Context) (*acceleration.Session, error) {
+	return s.agent.Sessions.Pin(ctx, s.ID())
+}
+
+// Unpin takes the pin off this session. See Sessions.Unpin.
+func (s *Session) Unpin(ctx context.Context) (*acceleration.Session, error) {
+	return s.agent.Sessions.Unpin(ctx, s.ID())
 }
 
 // ForkOptions is what to change about a conversation while continuing it.
@@ -519,9 +682,14 @@ type ForkOptions struct {
 	// ResponseID carries the history only up to the end of this response, so the fork
 	// branches from that point rather than from where the parent is now.
 	ResponseID string
+	// ToolTimeout is how long the fork's model waits for one of your functions, to the
+	// millisecond. Zero, or less than a millisecond, keeps a running parent's, and a parent
+	// that ended has the router's default of 30 seconds.
+	ToolTimeout time.Duration
 
-	// Tools are the fork's own. Nil inherits this session's, since a conversation continued
-	// without them would offer the model tools nothing can run.
+	// Tools are the fork's own. Nil inherits this session's as they are now, the ones AddTools
+	// added and not the ones RemoveTool withdrew, since the router offers the fork those and a
+	// conversation continued without them would offer the model tools nothing can run.
 	Tools  *tools.Registry
 	Logger *slog.Logger
 }
@@ -533,7 +701,10 @@ type ForkOptions struct {
 // there. The parent is untouched and keeps its own transcript; the fork writes its own, so
 // continuing a conversation twice gives two readable transcripts rather than one with both
 // halves interleaved. An incognito conversation cannot be forked, because there is nothing to
-// fork from.
+// fork from. AddTools and RemoveTool wait for a fork being asked for, so the fork is given the
+// tools the router copies into it. A fork waits in turn for one of them in flight, which the
+// router finishes only once the turn in progress and every call in flight end, so do not call
+// this from inside one of the conversation's functions. See stream.Pipeline.Fork.
 func (s *Session) Fork(ctx context.Context, options ForkOptions) (*Session, error) {
 	api, err := s.client.api()
 	if err != nil {
@@ -559,27 +730,35 @@ func (s *Session) Fork(ctx context.Context, options ForkOptions) (*Session, erro
 		no := false
 		request.Messages = &no
 	}
-
-	forked, err := api.ForkSessionWithResponse(ctx, s.ID(), request)
-	if err != nil {
-		return nil, fmt.Errorf("client: forking the session %s: %w", s.ID(), err)
-	}
-	if forked.JSON201 == nil {
-		return nil, failure("forking the session "+s.ID(), forked.HTTPResponse, forked.Body)
+	// Under a millisecond would go over as zero, which the router reads as 30 seconds rather
+	// than as the parent's.
+	if options.ToolTimeout >= time.Millisecond {
+		milliseconds := int(options.ToolTimeout / time.Millisecond)
+		request.ToolTimeoutMs = &milliseconds
 	}
 
-	functions := options.Tools
-	if functions == nil {
-		functions = s.pipeline.Functions()
-	}
 	// The fork is a conversation of its own with its own socket, so it gets its own pipeline
 	// rather than moving this one onto it: the parent is still being held.
-	pipeline := stream.Accelerated(stream.Config{
+	var forked *acceleration.Session
+	pipeline, err := s.pipeline.Fork(stream.Config{
 		Backend:   s.client.backend,
-		Functions: functions,
+		Functions: options.Tools,
 		Logger:    options.Logger,
+	}, func() error {
+		answered, err := api.ForkSessionWithResponse(ctx, s.ID(), request)
+		if err != nil {
+			return fmt.Errorf("client: forking the session %s: %w", s.ID(), err)
+		}
+		if answered.JSON201 == nil {
+			return failure("forking the session "+s.ID(), answered.HTTPResponse, answered.Body)
+		}
+		forked = answered.JSON201
+		return nil
 	})
-	if err := pipeline.Watch(ctx, forked.JSON201); err != nil {
+	if err != nil {
+		return nil, err
+	}
+	if err := pipeline.Watch(ctx, forked); err != nil {
 		return nil, err
 	}
 
@@ -587,7 +766,7 @@ func (s *Session) Fork(ctx context.Context, options ForkOptions) (*Session, erro
 	if options.Agent != "" && options.Agent != agent.name {
 		agent = s.client.Agent(options.Agent)
 	}
-	return newSession(s.client, agent, pipeline, forked.JSON201), nil
+	return newSession(s.client, agent, pipeline, forked), nil
 }
 
 // Chat is Stream Chat, opened on this conversation's transcript.

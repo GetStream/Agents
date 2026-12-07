@@ -137,6 +137,7 @@ func (s *EpisodeReadingSuite) TestOnlyThePersonsOwnVerifiedTokenReadsTheirCards(
 		"a scheduled task of hers":   {routing.Caller{UserID: "anya_123", ServerSide: true}, auth.KindAuthenticated},
 		"an anonymous caller as her": {routing.Caller{UserID: "anya_123"}, auth.KindAnonymous},
 		"a guest as her":             {routing.Caller{UserID: "anya_123", Verified: true}, auth.KindGuest},
+		"a minted guest as her":      {routing.Caller{UserID: "anya_123", Verified: true, Guest: true}, auth.KindAuthenticated},
 		"a token naming nobody":      {routing.Caller{Verified: true}, auth.KindAuthenticated},
 	} {
 		text, params := s.deviceSession(by, "", true, "when is my appointment? "+uuid.NewString())
@@ -344,7 +345,7 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffADeviceSessionIsAsBefore() {
 	s.Nil(s.handed(off))
 	s.Empty(created.CardsFor())
 	s.Require().Len(off.Input, 2)
-	s.Equal(llm.Message{Role: llm.User, Content: "when is my appointment?"}, off.Input[0])
+	s.Equal(llm.Message{Role: llm.User, Content: "when is my appointment?", Typed: true}, off.Input[0], "written, not said on a call")
 	s.Equal(llm.System, off.Input[1].Role)
 	s.True(strings.HasPrefix(off.Input[1].Content, "[Note from the system running this call]\nToday is "), off.Input[1].Content)
 	s.Empty(namingAny(s.requests()[asked:], chat, card.Contact.ConversationID, card.Episode.CardMessageID))

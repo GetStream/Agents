@@ -1,0 +1,55 @@
+name: double-talk-and-settlement-correction
+description: "Exact 150 ms double-talk collision, immediate correction during pauseEndedAwaitingWords settlement, and mid-sentence false-start self-correction."
+agent:
+  instructions: "You are a warm, natural voice assistant. Keep answers concise."
+  greeting: "Hey, I'm listening."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_pasta
+    speak: "Give me a quick recipe for garlic butter pasta."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["pasta"]
+      responded: true
+
+  - id: double_talk_gluten_free
+    after_agent_speech_ms: 150
+    speak: "and also make it gluten free."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      heard_contains: ["gluten"]
+      responded: true
+      response_contains: ["gluten"]
+
+  - id: immediate_correction_spain
+    delay_ms: 600
+    segments:
+      - speak: "What is the capital of France?"
+        pause_after_ms: 350
+      - speak: "Wait, I meant Spain."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["spain"]
+      responded: true
+      response_contains: ["madrid"]
+      floor_active: true
+
+  - id: mid_sentence_false_start
+    delay_ms: 600
+    speak: "Book a table for, no wait, actually tell me a good restaurant in Lisbon instead."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["restaurant", "lisbon"]
+      responded: true
+      floor_active: true

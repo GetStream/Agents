@@ -11,9 +11,11 @@ import (
 	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	webrtcmedia "github.com/pion/webrtc/v4/pkg/media"
+	"github.com/thesyncim/gopus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 )
 
 const (
@@ -49,6 +51,8 @@ const (
 	// first silent frame still decodes the tail of the speech before it, and a decoder fills
 	// the gap that follows from the last frame it had.
 	silenceLeadFrames = 2
+	// echoFrameSamples is one Opus frame of the agent's voice as echo cancellation takes it.
+	echoFrameSamples = echocancel.SampleRate * int(opusFrameDuration) / int(time.Second)
 )
 
 // silenceFrame is the canonical Opus silence packet. The track is published for the whole
@@ -95,8 +99,40 @@ type speaker struct {
 	// quiet counts the frames handed out since the queue last had one.
 	quiet    int
 	speaking bool
+	paused   bool
 	closed   bool
+
+	// echo is told of the agent's voice as the track takes it, the reference the call's echo
+	// cancellation takes out of what callers send back; nil when the call has none.
+	echo *echocancel.Call
+	// voice is the speech queued, as echo takes it, from voiceAt on: one frame of it goes with
+	// each frame the track takes. toEcho resamples the speech to it as it is written: a
+	// band-limited stream resampler, as a reference resampled a chunk at a time, each
+	// chunk's length rounded on its own, wanders against its echo by more than AEC3 follows.
+	voice   []int16
+	voiceAt int
+	toEcho  *webrtcaudio.StreamResampler
+	// keeping is whether the voice of the utterance going out is kept by resampling ahead of
+	// encoding. It is decided as an utterance starts, from whether the call has a line to
+	// cancel it from, or somebody who will have one: resampling costs about twice what
+	// encoding does, which a call with nobody on a phone has no use for. If a phone caller
+	// joins mid-reply, NextSample decodes each outgoing Opus frame into sent via fromOpus
+	// for the rest of that utterance.
+	keeping bool
+	// sent is the voice of the frame the track took last, or silence, and fromOpus decodes an
+	// outgoing Opus frame to 16 kHz when a phone caller joins mid-reply. Only the track's
+	// goroutine touches either.
+	sent     [echoFrameSamples]int16
+	fromOpus *gopus.Decoder
 }
+
+type echoAction uint8
+
+const (
+	echoKeep echoAction = iota
+	echoDecode
+	echoRelease
+)
 
 // armedMark is a reply waiting on the track, with the number of the frame to report it at. The
 // frame may not exist yet: the encoder holds back what does not fill a frame, so the first
@@ -106,11 +142,17 @@ type armedMark struct {
 	seq   uint64
 }
 
-func newSpeaker(logger *slog.Logger) *speaker {
+// newSpeaker returns a speaker that tells echo of the voice it sends, when echo is not nil.
+func newSpeaker(logger *slog.Logger, echo *echocancel.Call) *speaker {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	talker := &speaker{logger: logger, now: time.Now}
+	talker := &speaker{logger: logger, now: time.Now, echo: echo}
+	if echo != nil {
+		// Measure standard resampler leads here rather than under s.mu on the first utterance.
+		resamplerLeads()
+		talker.toEcho = webrtcaudio.NewStreamResampler(webrtcaudio.FormatS16, echocancel.SampleRate, 1, 0)
+	}
 	talker.drained = sync.NewCond(&talker.mu)
 	return talker
 }
@@ -129,6 +171,12 @@ func (s *speaker) Write(pcm audio.PcmData) error {
 // Speech dropped before the track reached it is forgotten along with the report owed for it,
 // so abandoned speech is never counted as the start of the reply that follows.
 func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error {
+	return s.WriteGated(pcm, marks, nil)
+}
+
+// WriteGated is WriteMarked that checks abandoned under s.mu before encoding or enqueuing,
+// dropping the chunk without blocking for room when it was abandoned mid-flight.
+func (s *speaker) WriteGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
 	if len(pcm.Samples) == 0 {
 		return nil
 	}
@@ -139,8 +187,8 @@ func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error
 		return fmt.Errorf("streamedge: audio has no sample rate")
 	}
 
-	queuedAt, err := s.queue(pcm, marks)
-	if err != nil {
+	queuedAt, skipped, err := s.queueGated(pcm, marks, abandoned)
+	if err != nil || skipped {
 		return err
 	}
 	// Told with the lock released: the marks belong to the turn, and the track must never
@@ -155,11 +203,21 @@ func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error
 // queue encodes a chunk and puts its frames in the queue. It returns when the first of them
 // went in, or the zero time when the encoder held all of it back or marks is nil.
 func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time, error) {
+	queuedAt, _, err := s.queueGated(pcm, marks, nil)
+	return queuedAt, err
+}
+
+// queueGated encodes a chunk and puts its frames in the queue unless abandoned reports true
+// under s.mu. It returns when the first frame went in and whether the chunk was skipped.
+func (s *speaker) queueGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) (time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return time.Time{}, fmt.Errorf("streamedge: %w", agent.ErrCallLeft)
+		return time.Time{}, false, fmt.Errorf("streamedge: %w", agent.ErrCallLeft)
+	}
+	if abandoned != nil && abandoned() {
+		return time.Time{}, true, nil
 	}
 	if s.encoder == nil {
 		// Low delay keeps the encoder in CELT, which a voice is coded in at these rates
@@ -169,10 +227,13 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 			Application: opus.ApplicationLowDelay, Complexity: opusComplexity, DTX: true,
 		})
 		if err != nil {
-			return time.Time{}, fmt.Errorf("streamedge: build opus encoder: %w", err)
+			return time.Time{}, false, fmt.Errorf("streamedge: build opus encoder: %w", err)
 		}
 		s.encoder = encoder
 	}
+
+	// Nothing queued and nothing held in the encoder: this chunk starts an utterance.
+	starting := len(s.frames) == 0 && !s.unflushed
 
 	// A chunk can open with silence, so the first frame to be heard is not always its first.
 	// What comes before the first piece with speech in it is encoded on its own, which makes
@@ -187,7 +248,7 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 	if lead > 0 {
 		packets, err := s.encode(speech[:lead], pcm.SampleRate)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, false, err
 		}
 		s.frames = append(s.frames, packets...)
 		s.unflushed = true
@@ -196,17 +257,116 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 	seq := s.head + uint64(len(s.frames))
 	packets, err := s.encode(speech, pcm.SampleRate)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	s.enqueue(packets)
 	s.unflushed = true
+	s.queueVoice(pcm, starting)
 	if lead >= 0 {
 		s.armed = append(s.armed, armedMark{marks: marks, seq: seq})
 	}
 	if marks == nil || len(s.frames) == queued {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
-	return s.now(), nil
+	return s.now(), false, nil
+}
+
+// queueVoice keeps the speech just queued as echo takes it, starting an utterance when nothing
+// was queued before it. The caller must hold the lock.
+func (s *speaker) queueVoice(pcm audio.PcmData, starting bool) {
+	if s.echo == nil {
+		return
+	}
+	if starting {
+		s.keeping = s.echo.Wanted()
+		if s.keeping {
+			// The resampler holds back the end of what it is given until it has seen what
+			// follows. The voice starts that much late, all through the utterance, so a frame
+			// taken right after its speech was written never runs short and shifts what follows.
+			s.voice = append(s.voice[:0], make([]int16, resamplerLead(pcm.SampleRate))...)
+			s.voiceAt = 0
+		}
+	}
+	if !s.keeping {
+		return
+	}
+	resampled, err := s.toEcho.Write(webrtcaudio.FromInt16(pcm.Samples, pcm.SampleRate, 1))
+	if err != nil {
+		// Only the echo's reference is lost: the speech itself was encoded and goes out.
+		s.logger.Debug("could not resample speech for echo cancellation", "error", err)
+		return
+	}
+	s.appendVoice(resampled)
+}
+
+// appendVoice adds resampled speech to the voice queued. Compacting only once the read
+// cursor reaches half the buffer keeps each write amortized O(1) under s.mu instead of
+// copying the whole unread backlog on every chunk. The caller must hold the lock.
+func (s *speaker) appendVoice(resampled []webrtcaudio.PCM) {
+	if s.voiceAt > 0 && s.voiceAt >= len(s.voice)/2 {
+		s.voice = s.voice[:copy(s.voice, s.voice[s.voiceAt:])]
+		s.voiceAt = 0
+	}
+	for _, pcm := range resampled {
+		s.voice = append(s.voice, pcm.ToInt16().Int16()...)
+	}
+}
+
+// resamplerLeads are how many 16 kHz samples a stream resampler holds back, for the rates a
+// voice provider sends at. Another rate is measured each time: kept for every rate a stream
+// ever came at, the map would have no bound.
+var resamplerLeads = sync.OnceValue(func() map[int]int {
+	leads := map[int]int{}
+	for _, rate := range []int{8_000, 16_000, 22_050, 24_000, 44_100, 48_000} {
+		leads[rate] = measureResamplerLead(rate)
+	}
+	return leads
+})
+
+// resamplerLead is how many 16 kHz samples a stream resampler from rate holds back, and one
+// more for its rounding.
+func resamplerLead(rate int) int {
+	if lead, ok := resamplerLeads()[rate]; ok {
+		return lead
+	}
+	return measureResamplerLead(rate)
+}
+
+// measureResamplerLead reads resamplerLead off a resampler that is given a second of silence.
+func measureResamplerLead(rate int) int {
+	probe := webrtcaudio.NewStreamResampler(webrtcaudio.FormatS16, echocancel.SampleRate, 1, 0)
+	out, err := probe.Write(webrtcaudio.FromInt16(make([]int16, rate), rate, 1))
+	if err != nil {
+		return 0
+	}
+	produced := 0
+	for _, pcm := range out {
+		produced += pcm.Len()
+	}
+	return max(0, echocancel.SampleRate-produced) + 1
+}
+
+// takeVoice moves the voice of the frame the track is taking into sent, silence for what the
+// queue holds none of. The caller must hold the lock.
+func (s *speaker) takeVoice() {
+	if !s.keeping {
+		clear(s.sent[:])
+		return
+	}
+	n := copy(s.sent[:], s.voice[s.voiceAt:])
+	clear(s.sent[n:])
+	s.voiceAt += n
+}
+
+// forgetVoice throws the voice queued away. The caller must hold the lock.
+func (s *speaker) forgetVoice() {
+	if !s.keeping {
+		return
+	}
+	s.keeping = false
+	s.voice, s.voiceAt = s.voice[:0], 0
+	// Flushing is also what resets the resampler; its tail belongs to speech never sent.
+	_, _ = s.toEcho.Flush()
 }
 
 // enqueue puts frames at the back of the queue. The caller must hold the lock.
@@ -280,16 +440,46 @@ func (s *speaker) NextSample(ctx context.Context) (webrtcmedia.Sample, error) {
 		return webrtcmedia.Sample{}, err
 	}
 
-	sample, marks, at := s.next()
+	sample, marks, at, action := s.next()
 	if marks != nil {
 		marks.FirstAudiblePulled(at)
+	}
+	if s.echo != nil {
+		switch action {
+		case echoDecode:
+			s.decodeSent(sample.Data)
+		case echoRelease:
+			s.fromOpus = nil
+		}
+		s.echo.Played(s.sent[:])
 	}
 	return sample, nil
 }
 
+// decodeSent decodes one outgoing Opus frame back to 16 kHz mono PCM into sent, for a phone
+// caller who joined after the current utterance started without keeping its resampled voice.
+// Only the track's goroutine calls it.
+func (s *speaker) decodeSent(packet []byte) {
+	if s.fromOpus == nil {
+		dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
+		if err != nil {
+			s.logger.Debug("could not build mid-reply echo decoder", "error", err)
+			return
+		}
+		s.fromOpus = dec
+	}
+	n, err := s.fromOpus.DecodeInt16(packet, s.sent[:])
+	if err != nil {
+		clear(s.sent[:])
+		s.logger.Debug("could not decode mid-reply echo frame", "error", err)
+		return
+	}
+	clear(s.sent[n:])
+}
+
 // next takes the frame to hand the track, and the reply to report if it is the first audible
 // one of a reply whose speech was not dropped since.
-func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
+func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, echoAction) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -297,17 +487,18 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.pulled = true
 		s.logger.Debug("the call started taking the agent's audio")
 	}
+	if s.paused {
+		return s.silenceSampleLocked(), nil, time.Time{}, echoKeep
+	}
 	if len(s.frames) == 0 {
 		s.flush()
 	}
 	if len(s.frames) == 0 {
-		s.speaking = false
-		sample := webrtcmedia.Sample{Duration: opusFrameDuration}
-		if s.quiet < silenceLeadFrames || s.quiet%silenceRefreshFrames == 0 {
-			sample.Data = silenceFrame
-		}
-		s.quiet++
-		return sample, nil, time.Time{}
+		// The encoder and the resampler are flushed, so what voice is left is no more than
+		// the rounding of the frames: it went out with the last of them, and the utterance
+		// is over.
+		s.voice, s.voiceAt, s.keeping = s.voice[:0], 0, false
+		return s.silenceSampleLocked(), nil, time.Time{}, echoRelease
 	}
 	s.quiet = 0
 
@@ -316,6 +507,16 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		frame = nil
 	}
 	s.frames = s.frames[1:]
+	s.takeVoice()
+	action := echoKeep
+	switch {
+	case s.keeping:
+		action = echoRelease
+	case s.echo != nil && !s.echo.Wanted():
+		action = echoRelease
+	case s.echo != nil && len(frame) > 0:
+		action = echoDecode
+	}
 	seq := s.head
 	s.head++
 	s.speaking = true
@@ -333,12 +534,12 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.armed = s.armed[1:]
 	}
 	if len(s.armed) == 0 || s.armed[0].seq != seq {
-		return sample, nil, time.Time{}
+		return sample, nil, time.Time{}, action
 	}
 	marked := s.armed[0]
 	s.armed[0] = armedMark{}
 	s.armed = s.armed[1:]
-	return sample, marked.marks, s.now()
+	return sample, marked.marks, s.now(), action
 }
 
 // flush pushes the end of an utterance out of the encoder. The caller must hold the lock.
@@ -354,11 +555,46 @@ func (s *speaker) flush() {
 	s.unflushed = false
 
 	packets, err := s.encoder.Flush()
+	if s.keeping {
+		if tail, err := s.toEcho.Flush(); err == nil {
+			s.appendVoice(tail)
+		}
+	}
 	if err != nil {
 		s.logger.Debug("could not flush the end of an utterance", "error", err)
 		return
 	}
 	s.enqueue(packets)
+}
+
+// silenceSampleLocked returns the next comfort-silence or DTX sample with no allocations.
+// The caller must hold the lock.
+func (s *speaker) silenceSampleLocked() webrtcmedia.Sample {
+	s.speaking = false
+	clear(s.sent[:])
+	sample := webrtcmedia.Sample{Duration: opusFrameDuration}
+	if s.quiet < silenceLeadFrames || s.quiet%silenceRefreshFrames == 0 {
+		sample.Data = silenceFrame
+	}
+	s.quiet++
+	return sample
+}
+
+// pause mutes outgoing speech without dropping queued frames or resetting the encoder.
+func (s *speaker) pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.paused = true
+}
+
+// resume lifts a pause so preserved queued frames resume playing.
+func (s *speaker) resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
 }
 
 // drop throws away speech that has been published but not heard yet, so barge-in stops the
@@ -375,7 +611,9 @@ func (s *speaker) drop() {
 		s.encoder.Reset()
 	}
 	s.unflushed = false
+	s.paused = false
 	s.forgetFramesLocked()
+	s.forgetVoice()
 	s.speaking = false
 	s.drained.Broadcast()
 }
@@ -444,7 +682,10 @@ func (s *speaker) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.paused = false
+	s.speaking = false
 	s.forgetFramesLocked()
+	s.forgetVoice()
 	s.drained.Broadcast()
 	s.encoder = nil
 	return nil

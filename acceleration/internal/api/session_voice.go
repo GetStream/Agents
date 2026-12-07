@@ -5,9 +5,10 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -16,13 +17,13 @@ type sessionVoiceRequest struct {
 }
 
 type startSessionVoiceRequest struct {
-	ID   string                    `path:"id" doc:"The session, as returned when it was created."`
-	Body *StartSessionVoiceRequest `required:"false"`
+	ID   string `path:"id" doc:"The session, as returned when it was created."`
+	Body *StartSessionVoiceRequest
 }
 
 // StartSessionVoiceRequest is what voice is started with.
 type StartSessionVoiceRequest struct {
-	Call *SessionCall `json:"call,omitempty" doc:"An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403."`
+	Call *SessionCall `json:"call,omitempty" serverside:"true" doc:"An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403."`
 }
 
 type sessionVoiceResponse struct {
@@ -30,7 +31,7 @@ type sessionVoiceResponse struct {
 }
 
 func (s *Server) registerSessionVoice(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "startSessionVoice",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/voice",
@@ -53,7 +54,7 @@ func (s *Server) registerSessionVoice(api huma.API) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.startSessionVoice)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "stopSessionVoice",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/sessions/{id}/voice",
@@ -73,9 +74,6 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 	if request.Body != nil {
 		named = request.Body.Call
 	}
-	if named != nil && !ServerSideFrom(ctx) {
-		return nil, errDeviceCall
-	}
 	found, sent, err := s.sessionToAnswer(ctx, request.ID)
 	if err != nil {
 		return nil, err
@@ -87,7 +85,7 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 	var call session.Call
 	if named != nil {
 		if found.Spec().Phone != nil {
-			return nil, errCallWithPhone
+			return nil, apierr.ErrCallWithPhone
 		}
 		if found.Spec().Edge != nil {
 			return nil, errSocketCall
@@ -111,6 +109,8 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 		if errors.Is(err, socketedge.ErrLeft) {
 			return nil, errSocketVoiceEnded
 		}
+		customerID, _ := CustomerFrom(ctx)
+		s.logNotConfigured(ctx, customerID, err)
 		return nil, refusedRequest(err)
 	}
 	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
@@ -122,8 +122,10 @@ func (s *Server) stopSessionVoice(ctx context.Context, request *sessionVoiceRequ
 	if failure != nil {
 		return nil, failure
 	}
+	// Nothing the caller asked for can be refused here: what fails is opening the agent in
+	// writing, whose model is read from the database and opened at its vendor.
 	if err := found.StopVoice(ctx); err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
 }
@@ -134,8 +136,4 @@ var errVoiceOnAnotherCall = conflict("voice is on another call: stop voice first
 // errVoiceUnavailable refuses voice on a session that cannot hold a call.
 var errVoiceUnavailable = notConfigured("this session cannot start voice")
 
-// errNoAgentCallType refuses a call in a Stream app of the customer's own that has no agent
-// call type, which Stream would refuse the agent's call for.
-var errNoAgentCallType = notConfigured("this app's Stream app has no " + streamapp.AgentCallType +
-	" call type, so the agent has no call to join: create it with " +
-	`getstream api CreateCallType --request '{"name":"` + streamapp.AgentCallType + `"}'`)
+var errNoAgentCallType = refusal.ErrNoAgentCallType

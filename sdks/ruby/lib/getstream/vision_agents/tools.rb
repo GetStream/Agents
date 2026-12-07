@@ -12,8 +12,20 @@ module GetStream
     #   end
     #
     # The model asks for one over the session socket and waits. What the block returns is
-    # sent back: a String as it is, anything else as JSON. A block that takes a second
-    # argument is handed the ToolCall it runs for.
+    # sent back: a String as it is, anything else as JSON. A block that takes two arguments
+    # is handed the ToolCallContext it runs for first, then the arguments:
+    #
+    #   agent.tools.register("book_flight", description: "Book a flight", ...) do |tool_call_context, args|
+    #     bookings.book(args["flight_id"], key: tool_call_context.id)
+    #   end
+    #
+    # params: names each argument a required string, with what it is for, and a block that
+    # takes keywords is handed only the arguments it names:
+    #
+    #   agent.tools.register("get_weather", description: "Weather for a city",
+    #                        params: { city: "a city or region" }) do |city:|
+    #     weather_in(city)
+    #   end
     class Tools
       Tool = Data.define(:name, :description, :parameters, :executor, :display_title, :interruptible, :timeout,
                          :approval, :run)
@@ -25,6 +37,8 @@ module GetStream
         @lock = Mutex.new
       end
 
+      # @param params [Hash] argument name => what it is for, each a required string, in place
+      #   of a JSON Schema in parameters:.
       # @param executor [String] who runs it: "server", the default, or "client" for a tool a
       #   person's device runs. This process still answers it, once the device has reported.
       # @param display_title [String] what a call is doing, in words for the people in the
@@ -37,8 +51,11 @@ module GetStream
       #   "Book flight {flight_id}?", where each {name} is an argument filled in from the call.
       #   On a voice call the agent asks it out loud and waits 15 seconds for a yes; in
       #   writing it goes to the app.
-      def register(name, description:, parameters: { type: "object", properties: {} }, executor: nil,
+      def register(name, description:, parameters: nil, params: nil, executor: nil,
                    display_title: nil, interruptible: false, timeout: nil, approval: nil, &run)
+        raise ArgumentError, "#{name} takes params: or parameters:, not both" if params && parameters
+
+        parameters ||= params ? strings(params) : { type: "object", properties: {} }
         raise ConfigurationError, "a tool needs a name" if name.to_s.empty?
         raise ConfigurationError, "#{name} needs a description, since it is all the model sees" if description.to_s.empty?
         raise ConfigurationError, "#{name} needs a block to run" unless run
@@ -60,6 +77,23 @@ module GetStream
         @lock.synchronize { @tools.key?(name.to_s) }
       end
 
+      # The tools by these names, as they are now, in a Tools of their own: a function
+      # registered here afterwards is not in it.
+      def slice(*names)
+        Tools.new.adopt(held.slice(*names.map(&:to_s)))
+      end
+
+      # The tools but the ones by these names, as they are now, in a Tools of their own.
+      def except(*names)
+        Tools.new.adopt(held.except(*names.map(&:to_s)))
+      end
+
+      # These tools and other's, as they are now, in a Tools of their own. A name both have
+      # runs other's function.
+      def merge(other)
+        Tools.new.adopt(held.merge(other.held))
+      end
+
       # The tools as a session request declares them.
       def declarations
         @lock.synchronize do
@@ -76,7 +110,7 @@ module GetStream
       #
       # @raise [ConfigurationError] for a tool nobody registered.
       # @raise [Error] for a call that took longer than the tool's timeout, which is stopped.
-      def call(name, arguments, tool_call_context = ToolCall.new)
+      def call(name, arguments, tool_call_context = ToolCallContext.new)
         tool = @lock.synchronize { @tools[name] }
         raise ConfigurationError, "no tool is called #{name}" unless tool
 
@@ -85,11 +119,48 @@ module GetStream
         output.is_a?(String) ? output : JSON.generate(output)
       end
 
+      protected
+
+      def held
+        @lock.synchronize { @tools.dup }
+      end
+
+      def adopt(tools)
+        @lock.synchronize { @tools.merge!(tools) }
+        self
+      end
+
       private
 
-      # A lambda that takes only the arguments is not handed the call it would refuse.
+      # A block that takes two arguments, or any number, is handed the call first; one that
+      # takes one is handed only the arguments. A block that takes keywords is handed the
+      # arguments as keywords, and the call first when it takes any positional argument.
       def invoke(tool, parsed, tool_call_context)
-        tool.run.lambda? && tool.run.arity == 1 ? tool.run.call(parsed) : tool.run.call(parsed, tool_call_context)
+        run = tool.run
+        kinds = run.parameters.map(&:first)
+        return keywords(run, kinds, parsed, tool_call_context) if kinds.intersect?(%i[keyreq key keyrest])
+
+        takes_call?(run) ? run.call(tool_call_context, parsed) : run.call(parsed)
+      end
+
+      # Only the keywords the block names, unless it takes **: an argument the model made up
+      # is not the block's mistake.
+      def keywords(run, kinds, parsed, tool_call_context)
+        arguments = parsed.transform_keys(&:to_sym)
+        unless kinds.include?(:keyrest)
+          arguments = arguments.slice(*run.parameters.filter_map { |kind, name| name if %i[keyreq key].include?(kind) })
+        end
+        kinds.intersect?(%i[req opt rest]) ? run.call(tool_call_context, **arguments) : run.call(**arguments)
+      end
+
+      def strings(params)
+        { type: "object", properties: params.transform_values { |about| { type: "string", description: about } },
+          required: params.keys.map(&:to_s) }
+      end
+
+      def takes_call?(run)
+        kinds = run.parameters.map(&:first)
+        kinds.include?(:rest) || kinds.count { |kind| %i[req opt].include?(kind) } >= 2
       end
 
       # Runs the tool on a thread of its own, which is left to finish when it takes too long.

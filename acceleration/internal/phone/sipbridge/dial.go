@@ -30,36 +30,15 @@ func Dial(ctx context.Context, cfg Config) (*Call, error) {
 	// Checked before Stream is called, so a trunk at a private address places no
 	// call at all. Every request to the customer is checked again where it is sent.
 	guard := cfg.guard.withDefaults()
-	if _, err := guard.addrs(ctx, cfg.CustomerTrunk.Host); err != nil {
+	trunkIPs, err := guard.addrs(ctx, cfg.CustomerTrunk.Host)
+	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("sipbridge: customer trunk: %w", err))
 	}
+	cfg.trunkAddr = preferIPv4(trunkIPs).Unmap()
 
-	ua, err := sipgo.NewUA(
-		sipgo.WithUserAgent("sipbridge"),
-		sipgo.WithUserAgenTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}),
-	)
+	ua, customerClient, client, srvs, err := newUA(guard)
 	if err != nil {
-		return nil, stack.Wrap(err)
-	}
-	// rport: our Via address is private, so responses must go back to where the request
-	// came from.
-	client, err := sipgo.NewClient(ua, sipgo.WithClientNAT())
-	if err != nil {
-		ua.Close()
-		return nil, stack.Wrap(err)
-	}
-	customerClient, err := sipgo.NewClient(ua, sipgo.WithClientNAT())
-	if err != nil {
-		ua.Close()
-		return nil, stack.Wrap(err)
-	}
-	customerClient.TxRequester = guardedRequester{guard: guard, tx: ua.TransactionLayer()}
-	// The server is never started with ListenAndServe. It only handles requests the other
-	// side sends back over the connections we opened.
-	srv, err := sipgo.NewServer(ua)
-	if err != nil {
-		ua.Close()
-		return nil, stack.Wrap(err)
+		return nil, err
 	}
 
 	reg := newRegistry()
@@ -67,8 +46,12 @@ func Dial(ctx context.Context, cfg Config) (*Call, error) {
 	customer.onDialog = func(id string) { reg.add(id, customer) }
 	stream.onDialog = func(id string) { reg.add(id, stream) }
 
-	call := newCall(customer, stream, log)
-	handle(srv, reg, call)
+	call := newCall(ctx, customer, stream, log)
+	call.onChange = cfg.OnChange
+	call.trunkAddr = cfg.trunkAddr
+	for _, srv := range srvs {
+		handle(srv, reg, call)
+	}
 
 	flow := flowB
 	if cfg.CustomerTrunk.LateOffer {
@@ -95,16 +78,79 @@ func Dial(ctx context.Context, cfg Config) (*Call, error) {
 		ua.Close()
 		return nil, err
 	}
-	call.establish()
+	run(call, ua, customer, stream, cfg.KeepaliveInterval)
+	return call, nil
+}
 
+// userAgents is a user agent for each leg. sipgo reuses a connection by address alone, so a
+// user agent both legs shared would send a customer request to the address of the Stream
+// leg's connection out on that connection, over TLS past a certificate checked for Stream's
+// name.
+type userAgents struct {
+	customer, stream *sipgo.UserAgent
+}
+
+func (u userAgents) Close() error {
+	return errors.Join(u.customer.Close(), u.stream.Close())
+}
+
+// newUA builds what the two legs send and receive on. Requests on the customer client pass
+// guard first, and its TCP and TLS connections go only where guard allows. Each server
+// handles what the other side sends back over its leg's connections.
+func newUA(guard guard) (ua userAgents, customerClient, streamClient *sipgo.Client, srvs []*sipgo.Server, err error) {
+	stream, streamClient, streamSrv, err := newLegUA()
+	if err != nil {
+		return userAgents{}, nil, nil, nil, err
+	}
+	customer, customerClient, customerSrv, err := newLegUA(
+		sipgo.WithUserAgentTransportLayerOptions(sip.WithTransportLayerTransports(sip.TransportsConfig{
+			TCP: &sip.TransportTCP{DialerCreate: guard.dialer},
+			TLS: &sip.TransportTLS{TransportTCP: &sip.TransportTCP{DialerCreate: guard.dialer}},
+		})),
+	)
+	if err != nil {
+		stream.Close()
+		return userAgents{}, nil, nil, nil, err
+	}
+	customerClient.TxRequester = guardedRequester{guard: guard, tx: customer.TransactionLayer()}
+	return userAgents{customer: customer, stream: stream}, customerClient, streamClient, []*sipgo.Server{customerSrv, streamSrv}, nil
+}
+
+// newLegUA builds the user agent one leg sends and receives on, with its client and server.
+func newLegUA(options ...sipgo.UserAgentOption) (*sipgo.UserAgent, *sipgo.Client, *sipgo.Server, error) {
+	ua, err := sipgo.NewUA(append([]sipgo.UserAgentOption{
+		sipgo.WithUserAgent("sipbridge"),
+		sipgo.WithUserAgenTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}),
+	}, options...)...)
+	if err != nil {
+		return nil, nil, nil, stack.Wrap(err)
+	}
+	// rport: our Via address is private, so responses must go back to where the request
+	// came from.
+	client, err := sipgo.NewClient(ua, sipgo.WithClientNAT())
+	if err != nil {
+		ua.Close()
+		return nil, nil, nil, stack.Wrap(err)
+	}
+	// The server is never started with ListenAndServe. It only handles requests the other
+	// side sends back over the connections we opened.
+	srv, err := sipgo.NewServer(ua)
+	if err != nil {
+		ua.Close()
+		return nil, nil, nil, stack.Wrap(err)
+	}
+	return ua, client, srv, nil
+}
+
+// run keeps both legs alive until the call ends, then closes ua.
+func run(call *Call, ua userAgents, customer, stream *sipLeg, keepaliveInterval time.Duration) {
 	for _, l := range []*sipLeg{customer, stream} {
-		go keepalive(call, l, cfg.KeepaliveInterval)
+		go keepalive(call, l, keepaliveInterval)
 	}
 	go func() {
 		<-call.Done()
 		ua.Close()
 	}()
-	return call, nil
 }
 
 // newLegs builds the customer leg and the Stream leg of a call. The call id goes on the
@@ -117,7 +163,8 @@ func newLegs(cfg Config, customerClient, streamClient *sipgo.Client, customerURI
 		to:        sip.Uri{User: cfg.Call.To, Host: cfg.CustomerTrunk.Host},
 		transport: cfg.CustomerTrunk.Transport,
 		username:  cfg.CustomerTrunk.Username, password: cfg.CustomerTrunk.Password,
-		log: cfg.Logger.With("leg", customerSide),
+		responded: cfg.Call.Responded,
+		log:       cfg.Logger.With("leg", customerSide),
 	}
 	// Stream matches the routing rule on the called number, which is the trunk's own
 	// number, and makes the caller a participant named after From.
@@ -134,10 +181,11 @@ func newLegs(cfg Config, customerClient, streamClient *sipgo.Client, customerURI
 	return customer, stream
 }
 
-// finishSetup catches a call that ended while the flow was still running: the flow can
-// succeed on the leg that was mid-INVITE, which then has to be hung up.
+// finishSetup transitions the call from setup to established. If the call already began
+// ending while the flow was still running, the leg that was mid-INVITE may have succeeded
+// since, so both legs are hung up and setup fails.
 func finishSetup(ctx context.Context, call *Call, customer, stream leg) error {
-	if !call.ended() {
+	if call.establish() {
 		return nil
 	}
 	cctx, cancel := cleanupContext(ctx)
@@ -160,7 +208,7 @@ func handle(srv *sipgo.Server, reg *registry, call *Call) {
 		if err := l.readBye(req, tx); err != nil {
 			l.log.Warn("answering BYE failed", "error", err)
 		}
-		ctx, cancel := cleanupContext(context.Background())
+		ctx, cancel := cleanupContext(call.ctx)
 		defer cancel()
 		call.onBye(ctx, l.side)
 	})
@@ -171,12 +219,17 @@ func handle(srv *sipgo.Server, reg *registry, call *Call) {
 			unknown(req, tx)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(call.ctx, 30*time.Second)
 		defer cancel()
 		forward := func(ctx context.Context, offer []byte) ([]byte, error) {
 			return call.onReinvite(ctx, l.side, offer)
 		}
-		_ = tx.Respond(answerReinvite(ctx, l, req, forward))
+		res := answerReinvite(ctx, l, req, forward)
+		_ = tx.Respond(res)
+		// onReinvite told it before this leg's own SDP was stored, so tell it again.
+		if res.StatusCode == sip.StatusOK && len(req.Body()) > 0 {
+			call.changed()
+		}
 	})
 
 	// The ACK for our 2xx to a re-INVITE needs no action.
@@ -188,7 +241,7 @@ func handle(srv *sipgo.Server, reg *registry, call *Call) {
 			unknown(req, tx)
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), keepaliveTimeout)
+		ctx, cancel := context.WithTimeout(call.ctx, keepaliveTimeout)
 		defer cancel()
 		contentType := ""
 		if h := req.GetHeader("Content-Type"); h != nil {
@@ -261,11 +314,11 @@ func keepalive(call *Call, l *sipLeg, interval time.Duration) {
 		case <-call.Done():
 			return
 		case <-ticker.C:
-			ctx, cancel := context.WithTimeout(context.Background(), keepaliveTimeout)
+			ctx, cancel := context.WithTimeout(call.ctx, keepaliveTimeout)
 			err := l.keepalive(ctx)
 			cancel()
 			if err != nil {
-				cctx, ccancel := cleanupContext(context.Background())
+				cctx, ccancel := cleanupContext(call.ctx)
 				call.lost(cctx, l.side, err)
 				ccancel()
 				return

@@ -3,9 +3,14 @@
 package api
 
 import (
+	"crypto/rand"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // ToolOutputRetentionSuite covers what a recorded session keeps of its tools once the
@@ -27,21 +32,115 @@ func (s *ToolOutputRetentionSuite) TestAnAppPolicyOfNoneRecordsNoneOfAToolsOutpu
 		map[string]any{"tool_output_retention": "none"}, nil))
 	// The config would keep it a week. The app's policy is the longest any of its agents keeps.
 	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model",
-		"tools": map[string]any{"output_retention": "7d"}})
+		"tools": []any{map[string]any{"name": "orders", "output_retention": "7d", "tools": []any{lookupOrder}}}})
 
-	result := s.ranTheTool(config.Id)
+	result := s.ranTheTool(config.Id, map[string]any{"output": "it ships tomorrow"})
 
 	s.Empty(value(result.Text))
-	s.Equal(map[string]any{"call_id": result.callID, "redacted": true}, value(result.Payload))
+	s.Equal(map[string]any{"call_id": result.callID, "redacted": true, "tokens": float64(12)}, value(result.Payload))
+}
+
+func (s *ToolOutputRetentionSuite) TestAGroupThatKeepsNoneRecordsNoneOfItsToolsOutput() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model",
+		"tools": []any{map[string]any{"name": "orders", "output_retention": "none", "tools": []any{lookupOrder}}}})
+
+	result := s.ranTheTool(config.Id, map[string]any{"output": "it ships tomorrow"})
+
+	s.Empty(value(result.Text))
+	s.Equal(map[string]any{"call_id": result.callID, "redacted": true, "tokens": float64(12)}, value(result.Payload))
+}
+
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolNoGroupNamesIsRefused() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id,
+		"tools":     []any{map[string]any{"name": "cancel_order", "description": "cancel an order"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "no tool group of the agent's config names the tool: cancel_order")
+}
+
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringAToolWithALongNameNoGroupNamesRepeatsOnlyTheStartOfIt() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+	name, kept := aLongToolName()
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id,
+		"tools":     []any{map[string]any{"name": name, "description": "cancel an order"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "no tool group of the agent's config names the tool: "+kept)
+	s.NotContains(failure, kept+"n")
+	s.Less(len(failure), 1000)
+}
+
+// Every ungrouped name is listed in the answer, so many names of any length are cut together.
+func (s *ToolOutputRetentionSuite) TestASessionDeclaringManyToolsNoGroupNamesRepeatsOnlyTheStartOfThem() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"config_id": config.Id, "tools": manyToolsNoGroupNames(),
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Less(len(failure), 1000)
+}
+
+func (s *ToolOutputRetentionSuite) TestToolsNoGroupNamesGivenToARunningSessionRepeatOnlyTheStartOfThem() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model", "tools": []any{
+		map[string]any{"name": "orders", "tools": []any{lookupOrder}},
+	}})
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.Id})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		map[string]any{"tools": manyToolsNoGroupNames()})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Less(len(failure), 1000)
+}
+
+// manyToolsNoGroupNames is more tools than an answer should list, each with a name of the
+// most a message repeats.
+func manyToolsNoGroupNames() []any {
+	tools := make([]any, 0, 500)
+	for i := range 500 {
+		name := fmt.Sprintf("t%04d_", i)
+		tools = append(tools, map[string]any{"name": name + strings.Repeat("n", quote.Limit-len(name)), "description": "d"})
+	}
+	return tools
 }
 
 func (s *ToolOutputRetentionSuite) TestWithoutARetentionAToolsOutputIsRecordedWhole() {
 	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model"})
 
-	result := s.ranTheTool(config.Id)
+	result := s.ranTheTool(config.Id, map[string]any{"output": "it ships tomorrow"})
 
 	s.Equal("it ships tomorrow", value(result.Text))
 	s.Equal(`{"order":"12"}`, value(result.Payload)["arguments"])
+}
+
+// The tool_ran frame of a failed tool says its error without the key it echoed; the item the
+// client lists later says the same, and an error with no key in it as it was sent.
+func (s *ToolOutputRetentionSuite) TestAToolsErrorIsListedWithoutTheKeyItEchoed() {
+	config := s.createConfig(map[string]any{"name": "orders", "llm": "tooling/tool-model"})
+	key := "sk-test-" + rand.Text()
+	for failure, listed := range map[string]string{
+		"orders: 401 Unauthorized\nAuthorization: Bearer " + key: "orders: 401 Unauthorized\n[redacted]",
+		"orders: the order service timed out":                    "orders: the order service timed out",
+	} {
+		result := s.ranTheTool(config.Id, map[string]any{"error": failure})
+
+		s.Equal(listed, value(result.Payload)["error"])
+	}
 }
 
 // recordedResult is a tool result item as the items endpoint lists it, with the id of the
@@ -52,8 +151,9 @@ type recordedResult struct {
 }
 
 // ranTheTool opens a recorded conversation under the config, has the model ask for the
-// caller's own tool and answers it, and returns the tool result item it recorded.
-func (s *ToolOutputRetentionSuite) ranTheTool(configID string) recordedResult {
+// caller's own tool and answers it with the fields of answer, and returns the tool result item
+// it recorded.
+func (s *ToolOutputRetentionSuite) ranTheTool(configID string, answer map[string]any) recordedResult {
 	opened := s.serverClient.createSession(CreateSessionRequest{
 		ConfigId: &configID,
 		Tools: &[]SessionTool{{
@@ -65,9 +165,8 @@ func (s *ToolOutputRetentionSuite) ranTheTool(configID string) recordedResult {
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost,
 		"/v1/agents/sessions/"+opened.Id+"/respond", SayRequest{Text: "where is my order"}, nil))
 	asked := s.await(watching, "tool_call")
-	s.Require().NoError(watching.WriteJSON(map[string]any{
-		"type": "tool_result", "tool_call_id": asked["id"], "output": "it ships tomorrow",
-	}))
+	answer["type"], answer["tool_call_id"] = "tool_result", asked["id"]
+	s.Require().NoError(watching.WriteJSON(answer))
 	s.await(watching, "tool_ran")
 
 	var found *AgentResponseItem
@@ -88,7 +187,12 @@ func (s *ToolOutputRetentionSuite) ranTheTool(configID string) recordedResult {
 	return recordedResult{AgentResponseItem: *found, callID: callID}
 }
 
+// createConfig creates the config body describes, naming the caller's own tool in a group
+// when body names none.
 func (s *ToolOutputRetentionSuite) createConfig(body map[string]any) AgentConfig {
+	if _, named := body["tools"]; !named {
+		body["tools"] = []any{map[string]any{"name": "orders", "tools": []any{lookupOrder}}}
+	}
 	var created AgentConfig
 	s.Require().Equal(http.StatusCreated,
 		s.serverClient.do(http.MethodPost, "/v1/agents/configs", body, &created))

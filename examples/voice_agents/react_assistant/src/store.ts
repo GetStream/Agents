@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 
 /**
- * A value views follow: `get` and `subscribe`, bound, for `useSyncExternalStore`, as the SDK's own
- * `session.state` and `session.conversation` are.
+ * A value views follow: `get` and `subscribe`, bound, for `useSyncExternalStore`. The app's own,
+ * for what is the page's rather than the SDK's.
  */
 export class Store<T> {
   private value: T;

@@ -13,7 +13,7 @@ final readonly class CreateSessionRequest
     public function __construct(
         // The name of an agent config to start from, as an alternative to config_id. It is what a caller actually kno...
         public ?string $agent = null,
-        // Keys transcripts and statistics. Empty means the call id.
+        // Keys transcripts and statistics. Empty means the call id. Server-side only: a device sending it is refused...
         public ?string $agentId = null,
         // Murmur while a participant is still talking, the way a person does.
         public ?bool $backchannel = null,
@@ -31,7 +31,9 @@ final readonly class CreateSessionRequest
         public ?array $custom = null,
         // A longer note about the conversation, searched alongside the title.
         public ?string $description = null,
-        // What the agent opens the call with, over what the config says.
+        // The model that controls the floor in this session, and how long a caller may wait once they stop, over the...
+        public ?FloorControl $floorControl = null,
+        // What the agent opens the call with, over what the config says. Server-side only: a device sending it is ref...
         public ?Greeting $greeting = null,
         // The conversation so far, for a backend that keeps its own: a thread in its own Slack app, say, that outlive...
         /** @var list<HistoryMessage>|null */
@@ -50,29 +52,32 @@ final readonly class CreateSessionRequest
         public ?array $languages = null,
         // A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no con...
         public ?string $llm = null,
+        // Server-side only: a device sending it is refused with a 403.
         public ?int $maxTokens = null,
         // The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to an...
         public ?int $maxToolRounds = null,
         public ?SessionMemory $memory = null,
         // How sure the transcriber must be before the agent answers rather than checks what was meant.
         public ?float $minConfidence = null,
+        // Server-side only: a device sending it is refused with a 403.
         public ?ModelOverwrites $modelOverwrites = null,
         // The agent placed this call, so let recordings finish and answer their menus.
         public ?bool $navigating = null,
+        // Server-side only: a device sending it is refused with a 403.
         public ?SessionPhone $phone = null,
-        // What the conversation belongs to. Also recorded as the "project" cost tag, so spend breaks down by project...
+        // What the conversation belongs to. Sent server-side it is also recorded as the "project" cost tag, so spend...
         public ?string $projectId = null,
         // How a conversation this session carries on is handed back to the model, over the agent config's and the app...
         public ?ResumeHistory $resumeHistory = null,
         // The app's own page a login or step-up the chat asks for goes back to, as createAuthorization's return_url:...
         public ?string $returnUrl = null,
-        // Omit it and the config decides, or search-fast when there is no config.
+        // The model that the session searches the web with, or none for no search tool. If you do not send it, the se...
         public ?string $search = null,
         // Start voice as the session opens, as startSessionVoice does: the agent joins the call named in call, else a...
         public ?bool $startVoice = null,
         // A speech-to-speech target. Naming one makes the session native once voice is started: the model hears and s...
         public ?string $sts = null,
-        // Omit it and the config decides, or en-low-latency when there is no config.
+        // Omit it and the config decides, or en-low-latency when there is no config. Server-side only: a device sendi...
         public ?string $stt = null,
         // Cost labels, carried onto every request the session makes. Merged with the agent config's tags; where both...
         /** @var array<string, string>|null */
@@ -81,18 +86,23 @@ final readonly class CreateSessionRequest
         public ?string $timezone = null,
         // What to call the conversation, for a list a person reads, until the router names a persistent one for what...
         public ?string $title = null,
-        // How long the model waits for a tool result. Zero is the default.
+        // How long the model waits for the result of a tool the caller or a worker runs, in milliseconds. Zero or omi...
         public ?int $toolTimeoutMs = null,
         /** @var list<SessionTool>|null */
         public ?array $tools = null,
-        // Omit it and the config decides, or en-low-latency when there is no config.
+        // Omit it and the config decides, or en-low-latency when there is no config. Server-side only: a device sendi...
         public ?string $tts = null,
-        // The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its...
+        // The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A bac...
         public ?string $userId = null,
+        // The name the agent joins the call with and writes Chat messages under. Server-side only: a device that send...
         public ?string $userName = null,
         public ?SessionVideo $video = null,
         // The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. P...
         public ?string $voice = null,
+        // The team the session's work is counted under, its team spend limits included, as team:<name> is among a tok...
+        public ?string $team = null,
+        // Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them a...
+        public ?bool $ui = null,
     ) {
     }
 
@@ -111,6 +121,7 @@ final readonly class CreateSessionRequest
             contextTruncated: array_key_exists('context_truncated', $data) && $data['context_truncated'] !== null ? Json::bool($data, 'context_truncated') : null,
             custom: array_key_exists('custom', $data) && $data['custom'] !== null ? Json::object($data, 'custom') : null,
             description: array_key_exists('description', $data) && $data['description'] !== null ? Json::string($data, 'description') : null,
+            floorControl: array_key_exists('floor_control', $data) && $data['floor_control'] !== null ? FloorControl::fromArray(Json::object($data, 'floor_control')) : null,
             greeting: array_key_exists('greeting', $data) && $data['greeting'] !== null ? Greeting::fromArray(Json::object($data, 'greeting')) : null,
             history: array_key_exists('history', $data) && $data['history'] !== null ? array_map(HistoryMessage::fromArray(...), Json::objects($data, 'history')) : null,
             id: array_key_exists('id', $data) && $data['id'] !== null ? Json::string($data, 'id') : null,
@@ -143,6 +154,8 @@ final readonly class CreateSessionRequest
             userName: array_key_exists('user_name', $data) && $data['user_name'] !== null ? Json::string($data, 'user_name') : null,
             video: array_key_exists('video', $data) && $data['video'] !== null ? SessionVideo::fromArray(Json::object($data, 'video')) : null,
             voice: array_key_exists('voice', $data) && $data['voice'] !== null ? Json::string($data, 'voice') : null,
+            team: array_key_exists('team', $data) && $data['team'] !== null ? Json::string($data, 'team') : null,
+            ui: array_key_exists('ui', $data) && $data['ui'] !== null ? Json::bool($data, 'ui') : null,
         );
     }
 
@@ -180,6 +193,9 @@ final readonly class CreateSessionRequest
         }
         if ($this->description !== null) {
             $out['description'] = $this->description;
+        }
+        if ($this->floorControl !== null) {
+            $out['floor_control'] = $this->floorControl->toArray();
         }
         if ($this->greeting !== null) {
             $out['greeting'] = $this->greeting->toArray();
@@ -276,6 +292,12 @@ final readonly class CreateSessionRequest
         }
         if ($this->voice !== null) {
             $out['voice'] = $this->voice;
+        }
+        if ($this->team !== null) {
+            $out['team'] = $this->team;
+        }
+        if ($this->ui !== null) {
+            $out['ui'] = $this->ui;
         }
         return $out;
     }

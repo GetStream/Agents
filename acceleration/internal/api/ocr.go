@@ -11,6 +11,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // ocrDeadline bounds one page, failover included: each candidate has
@@ -37,21 +38,9 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	if s.streams == nil || s.streams.OCR == nil {
 		return nil, errNoOCR
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if request.Body.Model != nil {
-		return nil, errTopLevelModel
-	}
 	body := request.Body
-	page := ocr.Request{Image: body.Image}
-	if err := page.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
+	page := body.resolved
 	tags := tagsSent(body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	sent := value(body.Options)
 	if value(sent.Figures) {
@@ -75,7 +64,18 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	if err != nil && !errors.As(err, &failure) {
 		return nil, invalidRequest(err.Error())
 	}
+	if err != nil {
+		recordFailure(ctx, err, stack.Trace(err))
+	}
 	return &readPageResponse{Body: ocrResultOf(reading, err)}, nil
+}
+
+// ocrFailures is what a failed reading says, by its code. What the provider said names its
+// URL and its body, so it is left for the request log.
+var ocrFailures = map[ocr.Code]string{
+	ocr.ProviderFailed: "the provider failed to read the page",
+	ocr.Timeout:        "the page was not read in time",
+	ocr.Cancelled:      "the caller stopped waiting for the page",
 }
 
 // ocrResultOf renders a reading for the wire, and why nothing was read when it failed.
@@ -92,7 +92,7 @@ func ocrResultOf(reading ocrrouter.Reading, failure error) OcrResult {
 		code := OcrErrorCode(ocr.CodeOf(failure))
 		rendered.Status = OcrStatusFailed
 		rendered.ErrorCode = &code
-		rendered.Error = optional(failure.Error())
+		rendered.Error = optional(ocrFailures[ocr.Code(code)])
 		rendered.Markdown = ""
 	}
 	return rendered
@@ -100,7 +100,7 @@ func ocrResultOf(reading ocrrouter.Reading, failure error) OcrResult {
 
 // registerOCR declares the operations served in ocr.go.
 func (s *Server) registerOCR(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "readPage",
 		Method:      http.MethodPost,
 		Path:        "/v1/ocr",
@@ -124,7 +124,7 @@ func (s *Server) registerOCR(api huma.API) {
 }
 
 type readPageRequest struct {
-	Body *OcrRequest `required:"true"`
+	Body OcrRequest
 }
 
 type readPageResponse struct {
@@ -137,8 +137,17 @@ type OcrRequest struct {
 	Options *OcrOptions        `json:"options,omitempty"`
 	Tags    *map[string]string `json:"tags,omitempty"`
 
-	// Model is never accepted: it is read only to refuse it (errTopLevelModel).
+	// Model is never accepted: it is read only to refuse it (topLevelModelProblem).
 	Model any `json:"model,omitempty" hidden:"true"`
+
+	// resolved is checked and given its MediaType by Resolve.
+	resolved ocr.Request
+}
+
+// Resolve refuses what a reading request may not hold, before the page is read.
+func (r *OcrRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	r.resolved = ocr.Request{Image: r.Image}
+	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // OcrOptions is the OcrOptions schema.

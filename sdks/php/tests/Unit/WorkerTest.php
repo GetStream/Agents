@@ -19,12 +19,15 @@ use GetStream\VisionAgents\Inbound\InboundImage;
 use GetStream\VisionAgents\Inbound\InboundMessage;
 use GetStream\VisionAgents\Json;
 use GetStream\VisionAgents\Session;
+use GetStream\VisionAgents\StderrLogger;
+use GetStream\VisionAgents\Tests\Support\Lines;
 use GetStream\VisionAgents\Tests\Support\LocalRouter;
 use GetStream\VisionAgents\Tests\Support\LocalSocketServer;
 use GetStream\VisionAgents\Tests\Support\Rows;
 use GetStream\VisionAgents\Worker\Dispatch;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
 use RuntimeException;
 
 use function Amp\delay;
@@ -116,10 +119,10 @@ final class WorkerTest extends TestCase
             }
             $socket->close();
         });
-        $agent = $server->client()->agent('my-agent');
-        $agent->tools->register('weather_lookup', 'The weather somewhere', [], static fn (array $args): string => 'sunny');
+        $client = $server->client();
+        $client->tools->register('weather_lookup', 'The weather somewhere', [], static fn (array $args): string => 'sunny');
 
-        (new Dispatch(client: $server->client()))->host($agent)->run();
+        (new Dispatch(client: $client))->host($client)->run();
 
         self::assertSame('/v1/dispatch?capacity=4&active=0&handles=', $server->handshakes[0]);
         self::assertSame([['type' => 'done', 'work_id' => 'wk1', 'error' => 'this worker answers no messages']], $server->sent('done'));
@@ -213,6 +216,18 @@ final class WorkerTest extends TestCase
         self::assertStringStartsWith('Bearer ', $sent->headers['authorization']);
     }
 
+    public function testAnswerForAWriterWithoutAnIdKeepsTheUserTheBackendWasBuiltWith(): void
+    {
+        $this->router = new LocalRouter();
+        $this->router->answer('POST', '/v1/agents/sessions/ses_1/responses', 201, Rows::response('resp_1', 'running'));
+        $dispatch = new Dispatch(client: new Client(new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', userId: 'bob')));
+
+        $dispatch->answer(new InboundMessage(channelId: '', text: 'hi', sessionId: 'ses_1'));
+
+        $sent = $this->router->to('POST', '/v1/agents/sessions/ses_1/responses')[0];
+        self::assertSame('bob', $sent->headers['x-stream-user-id']);
+    }
+
     public function testAnswerBehindTheProxySendsTheServerTokenNotTheWritersOwn(): void
     {
         $this->router = new LocalRouter();
@@ -278,7 +293,7 @@ final class WorkerTest extends TestCase
         $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
             LocalSocketServer::send($socket, ['type' => 'ready', 'worker_id' => 'w-1']);
             $server->next($socket);
-            LocalSocketServer::send($socket, ['type' => 'hosting', 'agent_id' => 'my-agent']);
+            LocalSocketServer::send($socket, ['type' => 'hosting', 'every_agent' => true]);
             LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'slow', 'arguments' => '{}']);
             LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't2', 'session_id' => 'ses_1', 'name' => 'weather_lookup', 'arguments' => '{"location":"Boulder, Colorado"}']);
             LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't3', 'session_id' => 'ses_1', 'name' => 'broken', 'arguments' => '{}']);
@@ -287,21 +302,21 @@ final class WorkerTest extends TestCase
             }
             $socket->close();
         });
-        $agent = $server->client()->agent('my-agent');
-        $agent->tools
+        $client = $server->client();
+        $client->tools
             ->register('weather_lookup', 'The weather somewhere', ['type' => 'object', 'properties' => ['location' => ['type' => 'string']]], static fn (array $args): array => ['location' => $args['location'], 'sky' => 'sunny'])
             ->register('slow', 'Takes a while', [], static function (array $args): string {
                 delay(0.2);
                 return 'done';
             })
             ->register('broken', 'Always fails', [], static fn (array $args): string => throw new RuntimeException('the weather service is down'));
-        $dispatch = (new Dispatch(client: $server->client()))->host($agent, toolTimeoutMs: 30000);
+        $dispatch = (new Dispatch(client: $client))->host($client, toolTimeoutMs: 30000);
 
         $dispatch->run();
 
         self::assertSame([[
             'type' => 'host_tools',
-            'agent_id' => 'my-agent',
+            'every_agent' => true,
             'tools' => [
                 ['description' => 'The weather somewhere', 'name' => 'weather_lookup', 'parameters' => ['type' => 'object', 'properties' => ['location' => ['type' => 'string']]]],
                 ['description' => 'Takes a while', 'name' => 'slow'],
@@ -309,7 +324,7 @@ final class WorkerTest extends TestCase
             ],
             'timeout_ms' => 30000,
         ]], $server->sent('host_tools'));
-        self::assertSame(['my-agent'], $dispatch->hosting);
+        self::assertTrue($dispatch->hosting);
         $results = [];
         foreach ($server->sent('tool_result') as $result) {
             $results[Json::string($result, 'id')] = $result;
@@ -329,9 +344,9 @@ final class WorkerTest extends TestCase
             $server->next($socket);
             $socket->close();
         });
-        $agent = $server->client()->agent('my-agent');
-        $agent->tools->register('weather_lookup', 'The weather somewhere', [], static fn (array $args): string => 'sunny');
-        $dispatch = (new Dispatch(client: $server->client()))->host($agent);
+        $client = $server->client();
+        $client->tools->register('weather_lookup', 'The weather somewhere', [], static fn (array $args): string => 'sunny');
+        $dispatch = (new Dispatch(client: $client))->host($client);
 
         $dispatch->run();
         $dispatch->run();
@@ -344,20 +359,133 @@ final class WorkerTest extends TestCase
     public function testDispatchStopsWhenHostingIsRefused(): void
     {
         $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
-            LocalSocketServer::send($socket, ['type' => 'hosting_refused', 'agent_id' => 'my-agent', 'reason' => 'hosting no tools is not hosting']);
+            LocalSocketServer::send($socket, ['type' => 'hosting_refused', 'reason' => 'hosting no tools is not hosting']);
             while ($server->next($socket) !== null) {
             }
         });
-        $dispatch = (new Dispatch(client: $server->client()))->host($server->client()->agent('my-agent'));
+        $client = $server->client();
+        $dispatch = (new Dispatch(client: $client))->host($client);
 
         try {
             $dispatch->run();
             self::fail('a worker nobody will call kept waiting');
         } catch (HostingRefusedException $refused) {
-            self::assertSame('my-agent', $refused->agentId);
             self::assertSame('hosting no tools is not hosting', $refused->reason);
-            self::assertSame('the router refused to host tools for agent my-agent: hosting no tools is not hosting', $refused->getMessage());
+            self::assertSame('the router refused to host tools: hosting no tools is not hosting', $refused->getMessage());
         }
+    }
+
+    public function testRunDispatchRunsTheClientsToolsForEveryAgent(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'ready', 'worker_id' => 'w-1']);
+            $server->next($socket);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'weather_lookup', 'arguments' => '{}']);
+            while ($server->sent('tool_result') === [] && $server->next($socket) !== null) {
+            }
+            $socket->close();
+        });
+        $client = $server->client();
+        $client->tools->register('weather_lookup', 'The weather somewhere', [], static fn (array $args): string => 'sunny');
+
+        $client->runDispatch();
+
+        self::assertSame('/v1/dispatch?capacity=4&active=0&handles=', $server->handshakes[0]);
+        $declared = $server->sent('host_tools')[0];
+        self::assertTrue($declared['every_agent']);
+        self::assertSame(['weather_lookup'], array_map(static fn (array $tool): mixed => $tool['name'], Json::objects($declared, 'tools')));
+        self::assertSame([['type' => 'tool_result', 'tool_call_id' => 't1', 'id' => 't1', 'output' => 'sunny']], $server->sent('tool_result'));
+    }
+
+    public function testDispatchLogsTheToolsItRunsAToolThatFailsAndHowItsCallsWent(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'ready', 'worker_id' => 'w-1']);
+            $server->next($socket);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'lookup', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't2', 'session_id' => 'ses_1', 'name' => 'broken', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't3', 'session_id' => 'ses_1', 'name' => 'read_source', 'arguments' => '{}']);
+            while (count($server->sent('tool_result')) < 3 && $server->next($socket) !== null) {
+            }
+            // Long enough for several summaries, of which a quiet worker writes only the first.
+            delay(0.3);
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools
+            ->register('lookup', 'Look up', [], static fn (array $args): string => 'found')
+            ->register('broken', 'Fail', [], static fn (array $args): string => throw new RuntimeException('no such order'));
+
+        (new Dispatch(client: $client, logEvery: 0.05))->host($client)->run();
+
+        self::assertCount(4, $logger->lines);
+        self::assertSame('info: running tool dispatch for tools: [lookup, broken]', $logger->lines[0]);
+        // A hosted call runs in its own fiber, so its failure may be logged after the call behind it.
+        self::assertEqualsCanonicalizing([
+            'warning: tool broken failed: no such order',
+            'warning: the router sent a call of read_source, which this worker does not run',
+        ], array_slice($logger->lines, 1, 2));
+        self::assertMatchesRegularExpression(
+            '/^info: so far handled 2 tool calls: \d+(\.\d)? m?s average, \d+(\.\d)? m?s p99, 50% success rate, 1 error$/',
+            $logger->lines[3],
+        );
+    }
+
+    public function testDispatchSumsUpItsCallsOnTheWayOut(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'lookup', 'arguments' => '{}']);
+            while ($server->sent('tool_result') === [] && $server->next($socket) !== null) {
+            }
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools->register('lookup', 'Look up', [], static fn (array $args): string => 'found');
+
+        $client->runDispatch();
+
+        self::assertSame('info: running tool dispatch for tools: [lookup]', $logger->lines[0]);
+        self::assertMatchesRegularExpression('/^info: so far handled 1 tool call: [\d.]+ ms average, [\d.]+ ms p99, 100% success rate, 0 errors$/', $logger->lines[1]);
+        self::assertCount(2, $logger->lines);
+    }
+
+    public function testAClientLogsToStandardErrorUntilToldOtherwiseAndKeepsItsLoggerWhenDerived(): void
+    {
+        self::assertInstanceOf(StderrLogger::class, (new Client(new Backend(url: 'http://127.0.0.1:1', customerId: 'examples')))->logger);
+
+        $quiet = new NullLogger();
+        $client = new Client(new Backend(url: 'http://127.0.0.1:1', apiKey: 'key', apiSecret: 'secret'), logger: $quiet);
+        self::assertSame($quiet, $client->asUser('ana', 'token')->logger);
+
+        $stream = fopen('php://memory', 'w+');
+        self::assertNotFalse($stream);
+        (new StderrLogger($stream))->info('running tool dispatch for tools: [{first}, other]', ['first' => 'weather_lookup']);
+        rewind($stream);
+        self::assertSame("[stream-agents] running tool dispatch for tools: [weather_lookup, other]\n", stream_get_contents($stream));
+    }
+
+    public function testDispatchLogsNothingWhenTheClientsLoggingIsOff(): void
+    {
+        $server = $this->serve(static function (WebsocketClient $socket, LocalSocketServer $server): void {
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't1', 'session_id' => 'ses_1', 'name' => 'broken', 'arguments' => '{}']);
+            LocalSocketServer::send($socket, ['type' => 'tool_call', 'id' => 't2', 'session_id' => 'ses_1', 'name' => 'read_source', 'arguments' => '{}']);
+            while (count($server->sent('tool_result')) < 2 && $server->next($socket) !== null) {
+            }
+            delay(0.1);
+            $socket->close();
+        });
+        $logger = new Lines();
+        $client = $server->client($logger);
+        $client->tools->register('broken', 'Fail', [], static fn (array $args): string => throw new RuntimeException('no such order'));
+        // What a worker logs is its own client's to decide, whoever's tools it hosts.
+        $quiet = new Client($client->backend, logger: new NullLogger());
+
+        (new Dispatch(client: $quiet, logEvery: 0.02))->host($client)->run();
+
+        self::assertCount(2, $server->sent('tool_result'));
+        self::assertSame([], $logger->lines);
     }
 
     public function testDispatchNeedsAHandlerOrHostedTools(): void

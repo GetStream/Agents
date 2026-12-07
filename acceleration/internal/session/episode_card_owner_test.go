@@ -50,7 +50,7 @@ func (s *EpisodeReadingSuite) placedCall(callType string) string {
 // call id the session names (placedSpec).
 func (s *EpisodeReadingSuite) placedCallIn(streamApp int64, callType string) string {
 	call := uuid.NewString()
-	keeper := outcome.NewKeeper(s.store, time.Now)
+	keeper := outcome.NewKeeper(s.store, time.Now, nil, slog.New(slog.DiscardHandler))
 	token, err := keeper.Placed(s.ctx, outcome.Call{
 		Key:    outcome.Key{CustomerID: s.customerID, StreamAppPK: streamApp, CallType: callType, CallID: call, Local: line, Remote: callee},
 		Vendor: "twilio",
@@ -68,7 +68,7 @@ func vendorCallID(call string) string {
 // placedSpec is the session a customer's backend opens on a call it placed through
 // POST /v1/phone/calls: the session id the call was placed into, the line and the vendor's
 // call id in phone, as the SDKs send them, and no PhoneSpec.To, which the API cannot set
-// (api.specOf).
+// (controller.SpecOf).
 func (s *EpisodeReadingSuite) placedSpec(call string, cards bool) Spec {
 	return Spec{
 		ID: call, CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,
@@ -253,7 +253,7 @@ func (s *EpisodeReadingSuite) TestADialingCallWithNoVendorCallIDYetNamesNobodyOn
 	s.at(-30)
 	s.smsThread(callee, "sms-author", "is the clinic open on Sunday?")
 	call := uuid.NewString()
-	_, err := outcome.NewKeeper(s.store, time.Now).Placed(s.ctx, outcome.Call{
+	_, err := outcome.NewKeeper(s.store, time.Now, nil, slog.New(slog.DiscardHandler)).Placed(s.ctx, outcome.Call{
 		Key:    outcome.Key{CustomerID: s.customerID, CallType: "agent", CallID: call, Local: line, Remote: callee},
 		Vendor: "twilio",
 	})

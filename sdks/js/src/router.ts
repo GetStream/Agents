@@ -32,7 +32,23 @@ export class Router {
     this.options = options;
   }
 
-  /** Answers one question out of what is true now. */
+  /**
+   * The capability shortcuts a modality offers as a choice, default first, each with the models
+   * it resolves to now: `image-fast` and `image-quality` for `"image"`. Server side only.
+   *
+   * ```ts
+   * const [fastest] = await api.router().routes("image");
+   * ```
+   */
+  routes(modality: Schemas["Modality"]): Promise<readonly Schemas["Route"][]> {
+    return this.client.get("/v1/{modality}/routes", { path: { modality } });
+  }
+
+  /**
+   * Answers one question out of what is true now. `options` are server side only: a device
+   * sending them is refused with a 403, and its search runs as the config names. Each search a
+   * device makes counts as one message on its daily quota.
+   */
   search(query: string, options?: Schemas["SearchOptions"]): Promise<Schemas["SearchAnswer"]> {
     const { config, tags } = this.options;
     return this.client.post("/v1/search", {

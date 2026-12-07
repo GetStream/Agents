@@ -35,7 +35,7 @@ func (s *RouterSuite) manualRun(task store.ScheduledTask) store.ScheduledTaskRun
 		TaskID: task.ID, CustomerID: task.CustomerID, ScheduledFor: now, Trigger: store.ScheduledTaskTriggerManual,
 		Prompt: task.Instructions, State: store.ScheduledTaskRunRunning, Attempts: 1, StartedAt: &now,
 	}
-	s.Require().NoError(s.store.InsertScheduledTaskRun(context.Background(), &run))
+	s.Require().NoError(s.store.ScheduledTaskRuns.Insert(context.Background(), &run))
 	return run
 }
 
@@ -103,16 +103,16 @@ func (s *RouterSuite) scheduledTurnTools() []string {
 
 // deliveredByTheWorker makes task due, has a worker deliver it, and returns its settled run.
 func (s *RouterSuite) deliveredByTheWorker(task store.ScheduledTask) store.ScheduledTaskRun {
-	worker := scheduling.NewScheduler(s.store, s.router.DeliverScheduledTask, slog.New(slog.DiscardHandler))
+	worker := s.newScheduler(s.router.DeliverScheduledTask, slog.New(slog.DiscardHandler))
 	worker.Start(context.Background())
 	defer worker.Close()
 	past := time.Now().Add(-time.Minute)
 	task.NextRunAt = &past
-	s.Require().NoError(s.store.SaveScheduledTask(context.Background(), &task))
+	s.Require().NoError(s.store.ScheduledTasks.Update(context.Background(), &task))
 	worker.Kick()
 	var settled store.ScheduledTaskRun
 	s.Require().Eventually(func() bool {
-		runs, err := s.store.ScheduledTaskRuns(context.Background(), task.CustomerID, task.ID, 25, nil)
+		runs, err := s.store.ScheduledTaskRuns.Select(context.Background(), task.CustomerID, store.ScheduledTaskRunFilter{TaskID: task.ID, Limit: 25})
 		s.Require().NoError(err)
 		if len(runs) == 0 || runs[0].State == store.ScheduledTaskRunRunning {
 			return false
@@ -180,18 +180,31 @@ func (s *TelnyxChannelSuite) TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread()
 	texted := s.took(sent + 1)[sent]
 	s.Equal(telnyxMessage{from: s.line, to: person, text: "Done."}, texted.withoutAuthorization())
 	s.Equal(1, s.scheduledTurns())
-	s.Contains(s.scheduledTurnTools(), "schedule_task", "the turn answers the person, who may schedule again")
+	s.Contains(s.scheduledTurnTools(), "schedule_task", "the turn answers the person, with their tools")
 	s.Equal(replies+1, s.repliesIn(channel), "the reply is kept in the thread")
 	s.Eventually(func() bool { return !s.threadOpen(channel) }, settleFor, 10*time.Millisecond, "the session was left open")
+}
+
+// sessionLookOutlastsTheTest has the router's deliveries look at a holding session again only
+// after an hour, far past deliveryWait, so a reply that waits for that look is never sent
+// within a test's wait, however loaded the machine is. It checks both looks' defaults first.
+func (s *RouterSuite) sessionLookOutlastsTheTest() {
+	s.Require().Equal(2*time.Second, s.router.scheduledPoll, "the session look's default")
+	s.Require().Equal(100*time.Millisecond, s.router.replyPoll, "the reply look's default")
+	look := s.router.scheduledPoll
+	s.router.scheduledPoll = time.Hour
+	s.T().Cleanup(func() { s.router.scheduledPoll = look })
 }
 
 // A task's reply is texted as soon as its turn ends: the delivery looks at the reply every
 // replyPoll, not at its next look at the session (scheduledPoll), which kept every reply up to
 // 2 s and every thread task 2 s at least. The turn is let go of once it started, about when the
-// delivery first looks, so a delivery that waits for its next look answers about scheduledPoll
-// later; the bound is a third of that (667 ms), over the 319 ms worst measured under -race and load and
-// under replyPoll set to 1 s.
+// delivery first looks, and the session is looked at only hourly here, so a delivery that waits
+// for its next look never answers within deliveryWait. The one that looks every replyPoll has
+// all of deliveryWait for the turn's writes and the send, which a loaded machine stalls: a bound
+// of scheduledPoll / 3 on them failed at load ~23.
 func (s *TelnyxChannelSuite) TestATaskReplyIsTextedAsSoonAsItsTurnEnds() {
+	s.sessionLookOutlastsTheTest()
 	person := "+13125550001"
 	task, _ := s.scheduledInThread(person)
 	sent := len(s.telnyx().sent())
@@ -210,7 +223,7 @@ func (s *TelnyxChannelSuite) TestATaskReplyIsTextedAsSoonAsItsTurnEnds() {
 	select {
 	case err := <-done:
 		s.Require().NoError(err)
-	case <-time.After(scheduledPoll / 3):
+	case <-time.After(deliveryWait):
 		s.FailNow("the reply waited for the delivery's next look at the session")
 	}
 	s.Equal(telnyxMessage{from: s.line, to: person, text: "Done."}, s.took(sent + 1)[sent].withoutAuthorization())
@@ -259,7 +272,7 @@ func reportRun() llm.ToolCall {
 // link.
 func (s *TelnyxChannelSuite) TestATaskWhoseReplyIsOnlyAFileTextsTheFile() {
 	person := "+13125550001"
-	s.config.Sandbox = string(Daytona)
+	s.config.Sandbox.Provider = string(Daytona)
 	task, _ := s.scheduledInThread(person)
 	report := s.codeHandsBackAReport()
 	s.schedulingScript.saySilently()
@@ -277,8 +290,7 @@ func (s *TelnyxChannelSuite) TestATaskWhoseReplyIsOnlyAFileTextsTheFile() {
 func (s *TelnyxChannelSuite) TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt() {
 	task, channel := s.scheduledInThread("+13125550001")
 	sent := len(s.telnyx().sent())
-	ctx := context.Background()
-	taken, err := s.store.TakeChannelThreadTurn(ctx, channel, "another-router", time.Now().Add(time.Minute))
+	taken, err := s.takeThreadTurn(channel, "another-router")
 	s.Require().NoError(err)
 	s.Require().True(taken)
 	run := s.manualRun(task)
@@ -289,7 +301,7 @@ func (s *TelnyxChannelSuite) TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt() {
 	}()
 
 	s.Never(func() bool { return s.scheduledTurns() > 0 }, dropped, 20*time.Millisecond, "the task ran in another router's turn")
-	s.Require().NoError(s.store.ReleaseChannelThreadTurn(ctx, channel, "another-router"))
+	s.releaseThreadTurn(channel, "another-router")
 
 	select {
 	case err := <-done:
@@ -298,7 +310,7 @@ func (s *TelnyxChannelSuite) TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt() {
 		s.FailNow("the task was not delivered once the turn was free")
 	}
 	s.took(sent + 1)
-	taken, err = s.store.TakeChannelThreadTurn(ctx, channel, "the-next-router", time.Now().Add(time.Minute))
+	taken, err = s.takeThreadTurn(channel, "the-next-router")
 	s.Require().NoError(err)
 	s.True(taken, "the delivery let go of the thread's turn")
 }
@@ -369,7 +381,7 @@ func reportReply(link string) string {
 // The file the task's code made is texted with the reply's words, as its link after them.
 func (s *TelnyxChannelSuite) TestATaskTextsTheFileItsCodeMadeWithItsWords() {
 	person := "+13125550001"
-	s.config.Sandbox = string(Daytona)
+	s.config.Sandbox.Provider = string(Daytona)
 	task, _ := s.scheduledInThread(person)
 	report := s.codeHandsBackAReport()
 	sent := len(s.telnyx().sent())
@@ -384,7 +396,7 @@ func (s *TelnyxChannelSuite) TestATaskTextsTheFileItsCodeMadeWithItsWords() {
 // back from the thread's conversation, without running the task again.
 func (s *TelnyxChannelSuite) TestATaskWhoseReplyTheLineRefusesTextsItsFileOnTheRetry() {
 	person := "+13125550001"
-	s.config.Sandbox = string(Daytona)
+	s.config.Sandbox.Provider = string(Daytona)
 	task, _ := s.scheduledInThread(person)
 	report := s.codeHandsBackAReport()
 	sent := len(s.telnyx().sent())
@@ -407,7 +419,7 @@ func (s *TelnyxChannelSuite) TestAPersonWhoOptsOutBeforeTheReplyGoesOutIsNotText
 	task, _ := s.scheduledInThread(person)
 	sent := len(s.telnyx().sent())
 	s.telnyx().refuse(http.StatusServiceUnavailable, func() {
-		s.Require().NoError(s.store.OptOut(context.Background(), &store.OptOut{
+		s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
 			CustomerID: task.CustomerID, Recipient: person, Channel: "sms", Source: "keyword",
 		}))
 	})
@@ -473,7 +485,7 @@ func (s *TelnyxChannelSuite) TestAFailedDeliveryNoLongerHoldsItsCommandsReply() 
 func (s *TelnyxChannelSuite) TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRetried() {
 	person := "+13125550001"
 	task, _ := s.scheduledInThread(person)
-	s.Require().NoError(s.store.OptOut(context.Background(), &store.OptOut{
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
 		CustomerID: s.customerID(), Recipient: person, Channel: "sms", Source: "keyword",
 	}))
 	sent := len(s.telnyx().sent())
@@ -488,7 +500,7 @@ func (s *TelnyxChannelSuite) TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRet
 // A line whose connection was removed fails the task for good.
 func (s *TelnyxChannelSuite) TestATaskOnARemovedLineFailsFinally() {
 	task, _ := s.scheduledInThread("+13125550001")
-	s.Require().NoError(s.store.DeleteConnectorConnection(context.Background(), s.customerID(), s.connection.ID))
+	s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), s.connection.ID))
 
 	_, _, err := s.deliverTask(task)
 
@@ -510,10 +522,10 @@ func (s *TelnyxChannelSuite) TestATaskWhoseThreadIsGoneFailsFinally() {
 // removeThread takes the thread channel's link away, as if its thread were gone.
 func (s *RouterSuite) removeThread(channel string) error {
 	ctx := context.Background()
-	if _, err := s.store.DB().ExecContext(ctx, "DELETE FROM channel_thread_messages WHERE channel_id = ?", channel); err != nil {
+	if _, err := s.store.GlobalDB().ExecContext(ctx, "DELETE FROM channel_thread_messages WHERE channel_id = ?", channel); err != nil {
 		return err
 	}
-	_, err := s.store.DB().ExecContext(ctx, "DELETE FROM channel_threads WHERE channel_id = ?", channel)
+	_, err := s.store.GlobalDB().ExecContext(ctx, "DELETE FROM channel_threads WHERE channel_id = ?", channel)
 	return err
 }
 
@@ -525,12 +537,23 @@ func (s *TelnyxChannelSuite) TestATaskWhoseThreadIsRemovedDuringItsTurnFailsFina
 	release := s.schedulingScript.holdScheduled()
 	defer release()
 	removed := make(chan error, 1)
+	// The wait runs here without the test's T: a failure raised on this goroutine could land on
+	// a finished test. The test goroutine asserts on what it sends.
 	go func() {
-		for deadline := time.Now().Add(deliveryWait); s.scheduledTurns() == 0 && time.Now().Before(deadline); {
-			time.Sleep(10 * time.Millisecond)
+		defer release()
+		tick := time.NewTicker(10 * time.Millisecond)
+		defer tick.Stop()
+		deadline := time.NewTimer(deliveryWait)
+		defer deadline.Stop()
+		for s.scheduledTurns() == 0 {
+			select {
+			case <-deadline.C:
+				removed <- errors.New("the task's turn never started")
+				return
+			case <-tick.C:
+			}
 		}
 		removed <- s.removeThread(channel)
-		release()
 	}()
 
 	run := s.deliveredByTheWorker(task)
@@ -633,20 +656,19 @@ func (s *TelnyxChannelSuite) TestAThreadTaskSaysItIsDeliveredOnTheThreadsChannel
 	s.Equal([]string{"sms"}, task.Channels)
 }
 
-// A task the agent schedules in a delivered task's turn keeps the thread and its channel too.
-func (s *TelnyxChannelSuite) TestATaskScheduledInATasksTurnIsDeliveredOnTheThreadToo() {
-	task, channel := s.scheduledInThread("+13125550001")
+// A task's turn on a thread is as much the customer's spend as one in a conversation, so it
+// cannot make a task either.
+func (s *TelnyxChannelSuite) TestATasksTurnOnAThreadCannotScheduleATask() {
+	task, _ := s.scheduledInThread("+13125550001")
 	s.planTool("schedule_task", stretchInTwoHours)
 
 	_, _, err := s.deliverTask(task)
 
 	s.Require().NoError(err)
-	tasks := s.customersTasks(2)
-	s.Require().Len(tasks, 2)
-	for _, made := range tasks {
-		s.Equal(channel, made.ChannelThread)
-		s.Equal([]string{"sms"}, made.Channels)
-	}
+	s.toldTheModel(`"error":"scheduled_turn"`)
+	tasks, err := s.store.ScheduledTasks.Select(context.Background(), s.customerID(), store.ScheduledTaskFilter{Limit: 25})
+	s.Require().NoError(err)
+	s.Len(tasks, 1, "the task's turn made no task")
 }
 
 // A thread task is delivered on its thread, so its deliver_to cannot be changed; its other
@@ -659,7 +681,7 @@ func (s *TelnyxChannelSuite) TestAThreadTasksDeliverToCannotChange() {
 
 	s.Equal(http.StatusBadRequest, status, string(raw))
 	s.Contains(string(raw), "a task made in a thread is delivered on that thread")
-	stored, err := s.store.ScheduledTask(context.Background(), task.CustomerID, task.ID)
+	stored, err := s.store.ScheduledTasks.Get(context.Background(), task.CustomerID, task.ID)
 	s.Require().NoError(err)
 	s.Equal(task.Channels, stored.Channels)
 	var renamed ScheduledTask
@@ -677,7 +699,7 @@ func (s *TelnyxChannelSuite) TestATaskWithoutAThreadIsDeliveredAsBefore() {
 	task := store.ScheduledTask{CustomerID: s.customerID(), ConfigID: s.config.ID, UserID: "alice", CallerKind: "server", APIKey: s.RouterSuite.app.key,
 		Title: "Stretch", Instructions: "Remind them to stretch.", StartLocal: next, Timezone: "Europe/Amsterdam",
 		NextRunAt: &next, Channels: []string{"conversation"}}
-	s.Require().NoError(s.store.CreateScheduledTask(context.Background(), &task, 0))
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 0))
 
 	run := s.deliveredByTheWorker(task)
 
@@ -699,7 +721,7 @@ func (s *TelnyxSandboxSuite) TestATaskPastTheSandboxsDailyLimitIsHeldBack() {
 	task := store.ScheduledTask{CustomerID: s.customerID(), ConfigID: s.config.ID, UserID: stored[0]["user_id"].(string),
 		CallerKind: "server", APIKey: s.RouterSuite.app.key, ChannelThread: channel, Title: "Stretch", Instructions: "Remind them to stretch.",
 		StartLocal: next, Timezone: "Europe/Amsterdam", NextRunAt: &next, Channels: []string{"conversation"}}
-	s.Require().NoError(s.store.CreateScheduledTask(context.Background(), &task, 0))
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 0))
 
 	_, _, err := s.deliverTask(task)
 
@@ -747,7 +769,7 @@ func (s *WhatsAppChannelSuite) TestAWhatsAppThreadTaskSaysItIsDeliveredOnWhatsAp
 // person writing opens the window again.
 func (s *WhatsAppChannelSuite) TestAWhatsAppThreadTaskPastTheWindowIsNotSent() {
 	task, channel := s.scheduledOnWhatsApp("16505551234")
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE channel_threads SET last_inbound_at = now() - interval '25 hours' WHERE channel_id = ?", channel)
 	s.Require().NoError(err)
 

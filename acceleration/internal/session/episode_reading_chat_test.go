@@ -121,7 +121,7 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsTheSMSCardOfThePersonLinkedTo
 	s.write(chat, "anya_123", "and on Saturday?", nil)
 	s.chatEpisode("anya_123", chat, 0)
 	s.Nil(s.handed(s.deploymentChat(chat, "anya_123", true, "and on Saturday?")), "before the link her chat is a person of its own")
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE contact_map SET conversation_id = ? WHERE customer_id = ? AND kind = ? AND address = ?",
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE contact_map SET conversation_id = ? WHERE customer_id = ? AND kind = ? AND address = ?",
 		sms.Contact.ConversationID, s.customerID, store.ContactStreamUser, fmt.Sprintf("%d:anya_123", suiteDeploymentApp))
 	s.Require().NoError(err)
 	s.write(chat, "anya_123", "and the dentist's name?", nil)
@@ -249,7 +249,7 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 	s.False(Spec{}.EpisodeCards, "a spec reads no cards unless its config says so")
 	s.Nil(s.handed(off))
 	s.Require().Len(off.Input, 2)
-	s.Equal(llm.Message{Role: llm.User, Content: "can I move it?"}, off.Input[0])
+	s.Equal(llm.Message{Role: llm.User, Content: "can I move it?", Typed: true}, off.Input[0], "written, not said on a call")
 	s.Equal(llm.System, off.Input[1].Role)
 	s.True(strings.HasPrefix(off.Input[1].Content, "[Note from the system running this call]\nToday is "), off.Input[1].Content)
 	var made []string

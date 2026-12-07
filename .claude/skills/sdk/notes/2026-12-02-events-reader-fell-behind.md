@@ -1,0 +1,3 @@
+A reader of a session's events that falls 256 behind reads what it holds and then fails, rather than going on with a hole in it or stalling the socket: Swift `AgentsError.fellBehind(events:)`, Kotlin `AgentsException.FellBehind` (#2872), Dart `FellBehindException` (#2859), JavaScript `EventsOverrunError` (#2737). The session goes on, and reading again starts at what comes next.
+
+Kotlin's `AgentSession.on(kind, handler)` still drops events silently: it collects `broadcast`, a `MutableSharedFlow(extraBufferCapacity = 256, onBufferOverflow = DROP_OLDEST)` (`AgentSession.kt:212`), so a handler slower than the socket misses the oldest events and is never told. Swift and Dart have no `on`. Kotlin could end a handler that fell behind the way `events()` ends, or log the drop.

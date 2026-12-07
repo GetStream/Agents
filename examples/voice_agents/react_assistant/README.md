@@ -6,12 +6,17 @@ Stream token are all swift_assistant's, as they are for the [Android app](../and
 Only the page is here.
 
 ```
-package.json     React and Vite over @stream-io/calypso (sdks/js, as it is in this checkout)
-                 and stream-chat-react's AI components
+package.json     React and Vite over @stream-io/stream-agents (this repository's sdks/js, with
+                 stream-chat 10) and stream-chat-react's AI components (15.0.1 and up)
 connected.html   where a connector's sign-in comes back to
 src/             the page
-tests/           its pure parts: captions, the glow's phases, photos, days
+tests/           its pure parts (captions, the glow's phases, photos, days) and the chat screen
+                 over a fake channel and session
 ```
+
+The conversation's state is stream-chat-react's `AIConversationController`: the question on its way, whether Juno thinks or writes, errors and Try again, Send turning into Stop. Its transport is the SDK's `AgentChat` (`agentChatTransport`), which reads the router's channel and session; the SDK's `useAgentConversation` makes both for each conversation picked, and lets them go when another is. The page keeps only what is its own, in `src/chatScreen.ts`: voice mode, and naming a new conversation to the list once it is used. Regenerating a reply or editing a question asks again beside the earlier version, which the router keeps; an incognito chat keeps nothing to branch from, so it turns both off (`actions`). Answering a tool's question goes through `chat.decide`, which reads the call from the loaded messages, so a question asked before a reload or on another device is answered too.
+It runs on `stream-chat` 10 and `stream-chat-react` 15, with React 19, Vite 8 and TypeScript 7.
+That takes Node 22.18 or newer: `stream-chat` 10's own floor, above Vite 8's.
 
 ## Run it
 
@@ -32,15 +37,21 @@ go run ./backend
 ```
 
 The backend listens on `:8098`, which the page reaches through Vite's dev server at `/backend`:
-it answers no browser of another origin. Build the SDK once, then tell the page the Stream key,
-in `.env.local` here, which git ignores:
+it answers no browser of another origin. Tell the page the Stream key in `.env.local` here, which
+git ignores:
 
 ```bash
-(cd ../../../sdks/js && npm ci && npm run build)
 echo "VITE_STREAM_API_KEY=<the router's STREAM_API_KEY>" > .env.local
-npm install
-npm run dev
+yarn install
+yarn sdk:build
+yarn dev
 ```
+
+It is a workspace of the repository's Yarn workspace, so `yarn install` (anywhere in the
+repository; Yarn runs the copy committed under `.yarn/releases`) links it to the SDK in
+`sdks/js` rather than a release, and `dist/` has to be built first: `yarn sdk:build`, or
+`yarn sdk:dev` beside `yarn dev` to rebuild on every SDK change. Copied out of the repository, replace
+`workspace:*` with a published version of `@stream-io/stream-agents`.
 
 and open <http://localhost:5173>. The page is served on `localhost` and nowhere else: a
 connector's sign-in comes back only to the origin a conversation named, and the router takes an
@@ -49,15 +60,17 @@ connector's sign-in comes back only to the origin a conversation named, and the 
 The AI components it uses (`AIConversation`, the reply's steps, the approval and sign-in cards,
 suggestions, reply actions and the composer's chat options) come from
 `stream-chat-react/ai-components`, and the generated UI it shows from `stream-chat-react/a2ui`
-and `stream-chat-react/openui`, released in 14.16.0.
+and `stream-chat-react/openui`: added in 14.16.0, and read here as 15 has them, with the reply's
+`ai_generated`, `generating` and `ai_ui` under `message.custom` as `stream-chat` 10 keeps them.
 
-The chat asks for `xai/grok-4.7`, a model that streams its reasoning, so the router needs
-`XAI_API_KEY`, and `GOOGLE_API_KEY`, `DEEPGRAM_API_KEY` and `INWORLD_API_KEY` for a call. Web
+The chat runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one. The router needs
+`GOOGLE_API_KEY`, `DEEPGRAM_API_KEY` and `INWORLD_API_KEY` for a call. Web
 search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
 
 ```bash
-npm test          # the pure parts
-npm run build     # types, then the bundle
+yarn test         # the pure parts, and the chat
+yarn build        # types, then the bundle
 ```
 
 ## What the page shows
@@ -83,6 +96,10 @@ npm run build     # types, then the bundle
   can copy, share and rate it; ratings stay in the page, as the router takes none yet. The
   composer floats over the bottom of the conversation, which fades away under it, and its
   options offer Think harder, which asks with a higher `reasoning_effort`.
+- **Incognito chat** is the dashed bubble at the top right of a new chat. Its session is created
+  with `incognito: true`, so it has no channel, isn't listed or put in the URL, and Juno learns
+  nothing from it; `AgentChat` shows it from the session's socket, reasoning and tool calls
+  included. Leaving it, or picking another conversation, ends it for good.
 - **Interactive replies**: the gear in the top bar picks how Juno answers, as the iOS app's
   settings do: in text, or with interactive UI written in [A2UI](https://a2ui.org) or
   [OpenUI](https://openui.com). It is the
@@ -98,6 +115,20 @@ npm run build     # types, then the bundle
   packages. Tapping a place or sending the form is the person's next question, in their words,
   with what they did as its `uiAction`, so the agent answers with a new plan. One done while
   Juno is still answering isn't sent, and the line over the composer says so.
+- **A card brings its own tool.** Ask "Where should we eat in Ohrid tonight?" for restaurant
+  cards and a seat selector of a venue's tables (swift_assistant's `UIComponents.json`). The agent cannot book
+  a table until a seat selector is on the screen: the card defines `reserve_table`
+  (`reserveTable.ts`) and gives it to the conversation's session the first time it shows, with
+  `Session.addTools`. Tapping a free table then has the agent call it, which asks first
+  ("Reserve this table?") and takes only a free table from the card. Once you allow it the card
+  turns into the booking: the table, the time and a confirmation code, which it keeps if the
+  agent shows the same tables again. The card has done what it was for, so it takes the tool
+  back with `Session.removeTool`. A second seat selector in the conversation takes the tool over
+  for its own tables, swapping it with `removeTool` then `addTools`, and each card keeps its own
+  booking. To see the difference, ask Juno to reserve a table before any
+  seat selector is shown: it has no tool to do it with. The router's
+  `GET /v1/agents/sessions/{id}/tools`, with the backend's credentials, lists `reserve_table` as
+  `session` while the card's tool is given.
 - **Photos** from the composer's button go with the question, shrunk to 1280 pixels across and
   inline as JPEG data URIs (`photos.ts`), turned the way the camera held them. The question shows
   them at once; the router uploads them to the conversation's channel and writes them on the
@@ -123,7 +154,8 @@ npm run build     # types, then the bundle
   notification at its time, and `list_events` reads it. Notifications are asked for when the
   person allows the first reminder. A tool that asks first asks on its step in the reply.
   `send_email` has swift_assistant's backend send it through the router's proxy for the
-  person's Gmail (`POST /gmail/send`).
+  person's Gmail (`POST /gmail/send`). A seat selector card adds `reserve_table` while it
+  is shown (see "A card brings its own tool" above).
 - **Connect Gmail and Linear in the chat.** Every new conversation names
   `http://localhost:5173/connected.html` as its session's `return_url`. A call that waits for the
   person's account shows Stream's sign-in card on its step. Connect opens the router's sign-in

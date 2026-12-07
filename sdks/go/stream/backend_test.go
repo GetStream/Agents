@@ -2,8 +2,11 @@ package stream
 
 import (
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,9 +114,27 @@ func TestARegionIsTheHostedRouterThere(t *testing.T) {
 	}
 }
 
-func TestTheHostedRouterOutOfTheBoxIsUSEast4(t *testing.T) {
-	if DefaultURL != "https://accelerate-us-east4.gcp.stream-io-api.com" {
+func TestTheHostedRouterOutOfTheBoxIsTheNearestRegion(t *testing.T) {
+	if DefaultURL != "https://accelerate.gcp.stream-io-api.com" {
 		t.Errorf("the default is %s", DefaultURL)
+	}
+}
+
+func TestTheNearestHostedRouterIsAuthenticated(t *testing.T) {
+	t.Setenv(RegionEnv, "")
+	t.Setenv(CustomerEnv, "acme")
+	t.Setenv(APIKeyEnv, "ntv9")
+	t.Setenv(APISecretEnv, "shh")
+
+	for _, url := range []string{"", "https://accelerate.gcp.stream-io-api.com/"} {
+		t.Setenv(URLEnv, url)
+		resolved, err := Backend{}.Resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resolved.URL != DefaultURL || !resolved.Authenticate {
+			t.Errorf("%q resolved to %s, authenticating %v", url, resolved.URL, resolved.Authenticate)
+		}
 	}
 }
 
@@ -494,5 +515,286 @@ func TestALocalRouterToldOnlyWhoToBillIsNotSentTheEnvironmentsCredential(t *test
 	}
 	if resolved.Authenticate {
 		t.Error("a key and secret lying around turned authentication on for a local router")
+	}
+}
+
+// claimsOf reads the claims of the token a request carries, verified with the secret.
+func claimsOf(t *testing.T, credentials http.Header, secret string) jwt.MapClaims {
+	t.Helper()
+	claims := jwt.MapClaims{}
+	if _, err := jwt.ParseWithClaims(credentials.Get(AuthorizationHeader), claims,
+		func(*jwt.Token) (any, error) { return []byte(secret), nil }); err != nil {
+		t.Fatal(err)
+	}
+	return claims
+}
+
+func TestATeamAndUsageCategoriesAreSignedIntoTheToken(t *testing.T) {
+	for _, user := range []string{"", "alice"} {
+		resolved, err := Backend{
+			URL: DefaultURL, APIKey: "ntv9", APISecret: "shh", UserID: user,
+			Team: "finance", UsageCategories: []string{"project:onboarding", "env:prod", "project:onboarding"},
+		}.Resolve()
+		if err != nil {
+			t.Fatal(err)
+		}
+		credentials, err := resolved.Credentials()
+		if err != nil {
+			t.Fatal(err)
+		}
+		claims := claimsOf(t, credentials, "shh")
+		if claims["team"] != "finance" {
+			t.Errorf("the token for %q names the team %v", user, claims["team"])
+		}
+		categories, _ := claims["usage_categories"].([]any)
+		if len(categories) != 2 || categories[0] != "env:prod" || categories[1] != "project:onboarding" {
+			t.Errorf("the token for %q names the categories %v, want them sorted and each once", user, claims["usage_categories"])
+		}
+		if got := credentials.Get(UsageCategoriesHeader); got != "" {
+			t.Errorf("the proxy is sent %s: %q, which it deletes", UsageCategoriesHeader, got)
+		}
+	}
+}
+
+func TestATokenWithNoTeamOrCategoriesNamesNeither(t *testing.T) {
+	credentials, err := Backend{Authenticate: true, APIKey: "ntv9", APISecret: "shh"}.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := claimsOf(t, credentials, "shh")
+	for _, name := range []string{"team", "usage_categories"} {
+		if _, ok := claims[name]; ok {
+			t.Errorf("the token carries %s: %v", name, claims[name])
+		}
+	}
+}
+
+func TestARouterWithNoProxyIsToldTheTeamAndCategoriesInAHeader(t *testing.T) {
+	resolved, err := Backend{
+		URL: "http://localhost:8080", CustomerID: "acme",
+		Team: "finance", UsageCategories: []string{"project:onboarding", "env:prod"},
+	}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	credentials, err := resolved.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := credentials.Get(UsageCategoriesHeader); got != "env:prod,project:onboarding,team:finance" {
+		t.Errorf("%s is %q", UsageCategoriesHeader, got)
+	}
+
+	credentials, err = Backend{URL: "http://localhost:8080", CustomerID: "acme"}.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := credentials[UsageCategoriesHeader]; ok {
+		t.Errorf("%s is sent with nothing to name", UsageCategoriesHeader)
+	}
+}
+
+func TestATeamOrCategoryTheRouterWouldRefuseIsRefusedHere(t *testing.T) {
+	tooMany := []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}
+	for _, backend := range []Backend{
+		{Team: "fin:ance"},
+		{Team: strings.Repeat("t", 60)},
+		{UsageCategories: []string{""}},
+		{UsageCategories: []string{"project onboarding"}},
+		{UsageCategories: []string{strings.Repeat("c", 65)}},
+		{UsageCategories: []string{"team:finance"}},
+		{UsageCategories: []string{"Team:finance"}},
+		{Team: "finance", UsageCategories: tooMany},
+		{UsageCategories: append(tooMany, "k")},
+	} {
+		backend.URL, backend.CustomerID = "http://localhost:8080", "acme"
+		if _, err := backend.Resolve(); err == nil {
+			t.Errorf("team %q with categories %q resolved", backend.Team, backend.UsageCategories)
+		}
+	}
+
+	_, err := Backend{URL: "http://localhost:8080", CustomerID: "acme", UsageCategories: []string{"TEAM:finance"}}.Resolve()
+	if err == nil || !strings.Contains(err.Error(), "use Team") {
+		t.Errorf("a team written as a category is refused with %v, want it to say to use Team", err)
+	}
+
+	if _, err := (Backend{URL: "http://localhost:8080", CustomerID: "acme", Team: strings.Repeat("t", 59),
+		UsageCategories: tooMany[:9]}).Resolve(); err != nil {
+		t.Errorf("ten categories, the team included, are refused: %v", err)
+	}
+}
+
+func TestATokenHandedInCannotBeGivenAnotherTeamOrCategories(t *testing.T) {
+	for _, backend := range []Backend{
+		{Team: "finance"},
+		{UsageCategories: []string{"project:onboarding"}},
+	} {
+		backend.URL, backend.APIKey, backend.Token, backend.UserID = DefaultURL, "ntv9", "minted.elsewhere", "alice"
+		if _, err := backend.Resolve(); err == nil {
+			t.Errorf("a token handed in resolved beside team %q and categories %q", backend.Team, backend.UsageCategories)
+		}
+	}
+}
+
+// sentBy is the request line and headers a client built from backend makes, with the token
+// shown as <token> because it differs on every run, and the headers the Go transport adds
+// left out.
+func sentBy(t *testing.T, backend Backend) []string {
+	t.Helper()
+	seen := make(chan *http.Request, 1)
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer router.Close()
+
+	backend.URL = router.URL
+	client, err := backend.Client()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ListSkillsWithResponse(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	request := <-seen
+	sent := []string{request.Method + " " + request.URL.RequestURI()}
+	for _, name := range slices.Sorted(maps.Keys(request.Header)) {
+		if name == "Accept-Encoding" || name == "User-Agent" {
+			continue
+		}
+		values := request.Header[name]
+		if name == "Authorization" {
+			values = []string{"<token>"}
+		}
+		sent = append(sent, name+": "+strings.Join(values, ","))
+	}
+	return sent
+}
+
+// Catches a change to what a client built with the deprecated ActingFor sends. The expected
+// requests were read off a client built the same way at the commit that deprecated the field,
+// with the X-Stream-Client that names the release since AI-3641.
+func TestABackendBuiltWithActingForSendsWhatItAlwaysDid(t *testing.T) {
+	cases := []struct {
+		name    string
+		backend Backend
+		want    []string
+	}{
+		{
+			"a local router told whom to bill",
+			Backend{CustomerID: "acme", ActingFor: "u"},
+			[]string{"GET /v1/agents/skills", "X-Customer-Id: acme", "X-Stream-Client: stream-agents-go-v" + Version, "X-Stream-User-Id: u"},
+		},
+		{
+			"a router behind the proxy",
+			Backend{Authenticate: true, APIKey: "ntv9", APISecret: "shh", ActingFor: "u"},
+			[]string{
+				"GET /v1/agents/skills", "Api_key: ntv9", "Authorization: <token>", "Stream-Auth-Type: jwt",
+				"X-Stream-Client: stream-agents-go-v" + Version, "X-Stream-User-Id: u",
+			},
+		},
+		{
+			"a team and usage categories",
+			Backend{CustomerID: "acme", ActingFor: "u", Team: "finance", UsageCategories: []string{"project:x"}},
+			[]string{
+				"GET /v1/agents/skills", "X-Customer-Id: acme", "X-Stream-Client: stream-agents-go-v" + Version,
+				"X-Stream-Usage-Categories: project:x,team:finance", "X-Stream-User-Id: u",
+			},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := sentBy(t, c.backend); !slices.Equal(got, c.want) {
+				t.Errorf("the router was sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(c.want, "\n"))
+			}
+		})
+	}
+}
+
+// Catches a user named through ActingFor that is signed into the token: the request is still the
+// server's, so the proxy must read a token naming nobody.
+func TestActingForAUserKeepsTheServersToken(t *testing.T) {
+	credentials, err := Backend{Authenticate: true, APIKey: "ntv9", APISecret: "shh", ActingFor: "anya"}.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	user, err := admit(t, credentials, "shh")
+	if err != nil {
+		t.Fatalf("the proxy would refuse this: %v", err)
+	}
+	if user != "" {
+		t.Errorf("the token names %q, want nobody", user)
+	}
+	if server := claimsOf(t, credentials, "shh")["server"]; server != true {
+		t.Errorf("the token's server claim is %v, want true", server)
+	}
+	if got := credentials.Get(UserHeader); got != "anya" {
+		t.Errorf("%s was %q, want anya", UserHeader, got)
+	}
+}
+
+func TestEveryRequestAndSocketNamesTheGoSDKAndItsRelease(t *testing.T) {
+	// The router's request log and its activity count read these two headers. Left out, a
+	// call is logged as Go's own client with no release, and counted as the API's. The router
+	// counts X-Stream-Client as the SDK's by its stream-agents- start.
+	want := "stream-agents-go/" + Version
+	seen := make(chan http.Header, 2)
+	upgrader := websocket.Upgrader{}
+	router := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- r.Header.Clone()
+		if websocket.IsWebSocketUpgrade(r) {
+			connection, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer connection.Close()
+			_, _, _ = connection.ReadMessage()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer router.Close()
+
+	for name, backend := range map[string]Backend{
+		"a local router":    {URL: router.URL, CustomerID: "acme"},
+		"through the proxy": {URL: router.URL, Authenticate: true, APIKey: "ntv9", APISecret: "shh"},
+	} {
+		client, err := backend.Client()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.ListSkillsWithResponse(t.Context(), nil); err != nil {
+			t.Fatal(err)
+		}
+		credentials, err := backend.Credentials()
+		if err != nil {
+			t.Fatal(err)
+		}
+		socket := NewSocket(backend.SocketURL("/v1/dispatch"), credentials, nil, slog.New(slog.DiscardHandler))
+		if err := socket.Open(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []string{"request", "socket handshake"} {
+			header := <-seen
+			if got := header.Get("User-Agent"); got != want {
+				t.Errorf("%s: the %s says User-Agent %q, want %q", name, call, got, want)
+			}
+			if got := header.Get(ClientHeader); got != "stream-agents-go-v"+Version {
+				t.Errorf("%s: the %s says %s %q, want stream-agents-go-v%s", name, call, ClientHeader, got, Version)
+			}
+		}
+		socket.Close()
+	}
+}
+
+func TestTheVersionIsAReleaseNumber(t *testing.T) {
+	// A version read from build info is (devel) on any build not fetched by tag, and one
+	// copied from the tag keeps its v: neither is what the release is called on the log.
+	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(Version) {
+		t.Errorf("Version %q is not X.Y.Z", Version)
 	}
 }

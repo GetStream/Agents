@@ -14,8 +14,7 @@ import (
 
 var (
 	errNoSuspensions = notConfigured("suspensions are not available: this deployment has no database")
-	errNotSuspended  = APIError{Type: ErrorTypeNotFound, Code: codeTelephonyNotSuspended,
-		Message: "this app's telephony is not suspended"}
+	errNotSuspended  = notFound("this app's telephony is not suspended")
 )
 
 // TelephonySuspension is an app Stream staff stopped from using the phone.
@@ -38,7 +37,7 @@ type telephonySuspensionRequest struct {
 
 type suspendTelephonyRequest struct {
 	CustomerID string `path:"customer_id" doc:"The app."`
-	Body       *SuspendTelephonyRequest
+	Body       SuspendTelephonyRequest
 }
 
 type telephonySuspensionResponse struct {
@@ -50,7 +49,7 @@ func (s *Server) getTelephonySuspension(ctx context.Context, request *telephonyS
 	if s.store == nil {
 		return nil, errNoSuspensions
 	}
-	suspension, err := s.store.TelephonySuspension(ctx, request.CustomerID)
+	suspension, err := s.store.TelephonySuspensions.Get(ctx, request.CustomerID)
 	if errors.Is(err, store.ErrNotSuspended) {
 		return nil, errNotSuspended
 	}
@@ -65,9 +64,6 @@ func (s *Server) suspendTelephony(ctx context.Context, request *suspendTelephony
 	if s.store == nil {
 		return nil, errNoSuspensions
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	suspension := store.TelephonySuspension{
 		CustomerID:  request.CustomerID,
 		Reason:      strings.TrimSpace(request.Body.Reason),
@@ -76,11 +72,11 @@ func (s *Server) suspendTelephony(ctx context.Context, request *suspendTelephony
 	if suspension.Reason == "" || suspension.SuspendedBy == "" {
 		return nil, invalidRequest("say why the app is suspended and who is suspending it")
 	}
-	if err := s.store.SuspendTelephony(ctx, &suspension); err != nil {
+	if err := s.store.TelephonySuspensions.Upsert(ctx, &suspension); err != nil {
 		return nil, err
 	}
 	s.logger.Info("suspended an app's telephony",
-		"customer", suspension.CustomerID, "suspended_by", suspension.SuspendedBy)
+		"app_id", suspension.CustomerID, "suspended_by", suspension.SuspendedBy)
 	return &telephonySuspensionResponse{Body: telephonySuspension(suspension)}, nil
 }
 
@@ -89,14 +85,14 @@ func (s *Server) liftTelephonySuspension(ctx context.Context, request *telephony
 	if s.store == nil {
 		return nil, errNoSuspensions
 	}
-	err := s.store.LiftTelephonySuspension(ctx, request.CustomerID)
+	err := s.store.TelephonySuspensions.Delete(ctx, request.CustomerID)
 	if errors.Is(err, store.ErrNotSuspended) {
 		return nil, errNotSuspended
 	}
 	if err != nil {
 		return nil, err
 	}
-	s.logger.Info("lifted an app's telephony suspension", "customer", request.CustomerID)
+	s.logger.Info("lifted an app's telephony suspension", "app_id", request.CustomerID)
 	return nil, nil
 }
 
@@ -114,7 +110,7 @@ func telephonySuspension(suspension store.TelephonySuspension) TelephonySuspensi
 func (s *Server) registerSuspensions(api huma.API) {
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	path := "/v1/ops/customers/{customer_id}/telephony-suspension"
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getTelephonySuspension",
 		Method:      http.MethodGet,
 		Path:        path,
@@ -125,7 +121,7 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:      staffErrors,
 	}, s.getTelephonySuspension)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "suspendTelephony",
 		Method:      http.MethodPut,
 		Path:        path,
@@ -140,7 +136,7 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:    staffErrors,
 	}, s.suspendTelephony)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "liftTelephonySuspension",
 		Method:        http.MethodDelete,
 		Path:          path,

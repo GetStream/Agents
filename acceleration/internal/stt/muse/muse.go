@@ -25,7 +25,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -290,12 +292,12 @@ func (s *STT) Start(ctx context.Context) error {
 	}
 
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	go s.readLoop()
+	goroutine.Go(ctx, s.readLoop)
 	s.writeMu.Lock()
 	s.clockStart = time.Now()
 	s.writeMu.Unlock()
 	s.filling.Add(1)
-	go s.fillSilence()
+	goroutine.Go(ctx, s.fillSilence)
 	return nil
 }
 
@@ -504,7 +506,7 @@ func (s *STT) handleReadError(err error) {
 	s.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    s.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -537,7 +539,7 @@ func (s *STT) handleMessage(message serverMessage) {
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
-			Err:      errors.New(message.Message),
+			Err:      providerfailure.Wrap(errors.New(message.Message)),
 			Context:  "server",
 			Fatal:    true,
 		})

@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +112,41 @@ func (s *GateSuite) sent(channel string) int64 {
 	return count
 }
 
+// reached is who the organization reached on channel today, as the counters say.
+func (s *GateSuite) reached(channel string) []string {
+	key := "channel:" + time.Now().UTC().Format("20060102") + ":{" + s.owner.OrganizationID + "}:" + channel + ":to"
+	members, err := s.redis.Do(s.ctx, s.redis.B().Smembers().Key(key).Build()).AsStrSlice()
+	s.Require().NoError(err)
+	slices.Sort(members)
+	return members
+}
+
+func (s *GateSuite) TestAReplyIsCountedAgainstTheNumberItWentTo() {
+	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {RecipientsPerDay: new(2)}})
+	const first, second, third = "+15125550001", "+15125550002", "+15125550003"
+
+	s.gate.Sent(s.ctx, s.app(), dlc.SMS, first)
+
+	s.Equal([]string{first}, s.reached(dlc.SMS), "the number the reply went to, and nobody else, not even the empty recipient")
+	s.Equal(int64(1), s.sent(dlc.SMS))
+	s.gate.Sent(s.ctx, s.app(), dlc.SMS, second)
+	s.Equal([]string{first, second}, s.reached(dlc.SMS))
+	s.Equal(int64(2), s.sent(dlc.SMS))
+	s.ErrorIs(s.gate.Allow(s.ctx, s.app(), dlc.SMS, third), dlc.ErrRefused, "the day's two recipients are the two replied to")
+	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.SMS, first), "a number replied to is reached already")
+}
+
+// Catches a guard dropped from countChannel: a reply to nobody would put the empty recipient in
+// the day's reached set, and spend one of the organization's recipients on it.
+func (s *GateSuite) TestAReplyToNobodyIsCountedButReachesNobody() {
+	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {RecipientsPerDay: new(2)}})
+
+	s.gate.Sent(s.ctx, s.app(), dlc.SMS, "")
+
+	s.Equal(int64(1), s.sent(dlc.SMS), "the reply is a message sent")
+	s.Empty(s.reached(dlc.SMS), "to nobody")
+}
+
 func (s *GateSuite) TestATextToACountryTheTierDoesNotAllowIsRefused() {
 	s.money.Usage.SetTier(s.T(), usage.Tier{Name: usage.DefaultTier, FailMode: usage.FailClosed, Limits: usage.Limits{
 		Channels: map[string]usage.ChannelLimits{dlc.SMS: {Countries: []string{"US", "CA"}}},
@@ -135,6 +171,7 @@ func (s *GateSuite) TestAnOverrideOfTheCountriesLetsTheOrganizationReachThem() {
 	s.T().Cleanup(func() { s.money.Usage.SetTier(s.T(), usage.BuiltInDefaultTier()) })
 
 	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {Countries: []string{"US", "CA", "GB"}}})
+	s.waitForLimits(func(limits usage.Limits) bool { return slices.Contains(limits.Channels[dlc.SMS].Countries, "GB") })
 
 	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.SMS, "+442079460000"))
 }
@@ -190,7 +227,7 @@ func (s *GateSuite) TestTheConcurrentCallLimitCountsOpenLegs() {
 	s.ErrorContains(err, "allows 1 calls at once")
 	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.SMS, "+15125550123"), "a text is no call")
 
-	ended, err := s.money.Store.EndCallLegs(s.ctx, store.AppScope{Unpinned: true}, "default", up, time.Now())
+	ended, err := s.money.Store.CallLegs.EndCall(s.ctx, store.AppScope{Unpinned: true}, "default", up, time.Now())
 	s.Require().NoError(err)
 	s.Require().Len(ended, 1)
 	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.Voice, "+15125550123"), "once it ended")
@@ -240,7 +277,7 @@ func (s *GateSuite) leg(direction string, dialed time.Time, up bool) string {
 	if up {
 		leg.StartedAt = &dialed
 	}
-	opened, err := s.money.Store.OpenCallLeg(s.ctx, &leg)
+	opened, err := s.money.Store.CallLegs.Open(s.ctx, &leg)
 	s.Require().NoError(err)
 	s.Require().True(opened)
 	return call
@@ -267,6 +304,26 @@ func (s *GateSuite) TestInboundMinutesDoNotUseUpTheDay() {
 
 	s.Zero(s.sent(dlc.Voice))
 	s.NoError(s.gate.Allow(s.ctx, s.app(), dlc.Voice, "+15125550123"), "a busy support line still dials out")
+}
+
+// A call to the app's number is billed, so it uses none of the minutes the sandbox gives away a
+// day. Catches its seconds counted against the sandbox, which would let anybody who rings the
+// number refuse the app's own calls.
+func (s *GateSuite) TestInboundSecondsDoNotUseUpTheSandboxsMinutes() {
+	gate := s.newGate(dlc.Sandbox{Enabled: true, Recipients: 2, AudioMinutesPerDay: 1}, config.LimitsEnforce)
+	const recipient = "+15125550123"
+	s.Require().NoError(gate.SetRecipients(s.ctx, s.app(), []string{recipient}))
+
+	gate.Talked(s.ctx, s.app(), s.owner.OrganizationID, false, time.Hour)
+
+	held, err := gate.Usage(s.ctx, s.app())
+	s.Require().NoError(err)
+	s.Zero(held.AudioSeconds)
+	s.NoError(gate.Allow(s.ctx, s.app(), dlc.Voice, recipient), "the app still places its sandbox's calls")
+	gate.Talked(s.ctx, s.app(), s.owner.OrganizationID, true, time.Minute)
+	err = gate.Allow(s.ctx, s.app(), dlc.Voice, recipient)
+	s.ErrorIs(err, dlc.ErrRefused, "a minute it placed uses the day up")
+	s.ErrorContains(err, "the sandbox allows 1 minutes of calls a day")
 }
 
 func (s *GateSuite) TestACallsRecipientIsCountedWhenDialed() {
@@ -302,8 +359,8 @@ func (s *GateSuite) TestAnOrganizationWithNoCreditMayNotText() {
 func (s *GateSuite) TestOffModeKeepsOptOutAndTheSandbox() {
 	s.limit(map[string]usage.ChannelLimits{dlc.SMS: {Countries: []string{"GB"}, PerDay: new(0)}})
 	gate := s.newGate(dlc.Sandbox{Enabled: true, Recipients: 2}, config.LimitsOff)
-	s.Require().NoError(s.money.Store.SetSandboxRecipients(s.ctx, s.app(), []string{"+15125550001", "+15125550002"}))
-	s.Require().NoError(s.money.Store.OptOut(s.ctx, &store.OptOut{
+	s.Require().NoError(s.money.Store.SandboxRecipients.Replace(s.ctx, s.app(), []string{"+15125550001", "+15125550002"}))
+	s.Require().NoError(s.money.Store.OptOuts.Insert(s.ctx, &store.OptOut{
 		CustomerID: s.app(), Recipient: "+15125550002", Channel: dlc.SMS, Source: "test",
 	}))
 
@@ -342,7 +399,7 @@ func (s *GateSuite) TestAGateWithNoLimitsKeepsTodaysBehaviour() {
 
 func (s *GateSuite) TestCountersCountAnAppWithAnApprovedUseCase() {
 	gate := s.newGate(dlc.Sandbox{Enabled: true, Recipients: 2, MessagesPerDay: 30}, config.LimitsEnforce)
-	s.Require().NoError(s.money.Store.CreateUseCase(s.ctx, &store.UseCase{
+	s.Require().NoError(s.money.Store.UseCases.Insert(s.ctx, &store.UseCase{
 		CustomerID: s.app(), Name: "approved", Status: dlc.Approved, UseCaseType: "CUSTOMER_CARE",
 	}))
 	sandboxed, err := gate.Sandboxed(s.ctx, s.app())
@@ -359,7 +416,8 @@ func (s *GateSuite) TestCountersCountAnAppWithAnApprovedUseCase() {
 }
 
 func (s *GateSuite) TestAnAppWhoseUseCasesCannotBeReadIsNotHeldToTheSandbox() {
-	// Being held is what gives an app's texts and minutes away, so not knowing bills them.
+	// Being held is what gives the texts an app sends and the calls it places away, so not
+	// knowing bills them.
 	closed, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "dlc_gate"))
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
@@ -418,7 +476,7 @@ func (s *GateSuite) TestShadowStillAllowsWhatItCouldNotCount() {
 }
 
 func (s *GateSuite) TestASandboxWhoseCountersCannotBeReadRefuses() {
-	s.Require().NoError(s.money.Store.SetSandboxRecipients(s.ctx, s.app(), []string{"+15125550123"}))
+	s.Require().NoError(s.money.Store.SandboxRecipients.Replace(s.ctx, s.app(), []string{"+15125550123"}))
 	gate, redis := s.unreachable(dlc.Sandbox{Enabled: true, Recipients: 1, MessagesPerDay: 30, AudioMinutesPerDay: 10}, config.LimitsOff)
 	s.Require().NoError(gate.Allow(s.ctx, s.app(), dlc.SMS, "+15125550123"))
 
@@ -430,17 +488,22 @@ func (s *GateSuite) TestASandboxWhoseCountersCannotBeReadRefuses() {
 
 func (s *GateSuite) TestACallLimitWhoseCallsUpCannotBeCountedRefuses() {
 	s.limit(map[string]usage.ChannelLimits{dlc.Voice: {Concurrent: new(100)}})
-	// Every shard holds calls, and one that does not answer leaves the calls up uncounted.
+	// Every shard counts the calls up in it into Redis, and one that cannot be read leaves the
+	// other shards' calls uncounted.
+	redis, _ := policytest.SharedHolds(s.T())
 	split, err := store.OpenShards(store.Options{
-		DSN:    testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "dlc_gate"),
-		Shards: map[string]string{"gone": "postgres://postgres:postgres@127.0.0.1:1/gone?sslmode=disable"},
+		DSN:   testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "dlc_gate"),
+		Shard: "here",
+		Redis: store.Redis{Address: redis.Address},
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = split.Close() })
 	gate := dlc.NewGate(split, s.redis, dlc.Sandbox{}, nil).Charging(s.money.Enforcer).Limiting(config.LimitsEnforce)
+	s.Require().NoError(gate.Allow(s.ctx, s.app(), dlc.Voice, "+15125550123"))
+
+	redis.Stop()
 
 	err = gate.Allow(s.shortly(), s.app(), dlc.Voice, "+15125550123")
-
 	s.Error(err)
 	s.NotErrorIs(err, dlc.ErrRefused, "the limit was not reached, it could not be read")
 	s.NoError(gate.Allow(s.ctx, s.app(), dlc.SMS, "+15125550123"), "a text counts no calls")

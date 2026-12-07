@@ -1,6 +1,6 @@
 import StreamChatAI
 import SwiftUI
-import VisionAgentsCore
+import StreamAgents
 
 /// One conversation: the messages, the composer, and the way into voice mode.
 ///
@@ -10,6 +10,8 @@ import VisionAgentsCore
 struct ChatScreen: View {
     /// The conversation to carry on, or nil for a new one.
     let sessionID: String?
+    /// Whether a new conversation keeps nothing, so it never joins the list.
+    let isIncognito: Bool
     /// Says which session a new conversation became, once it is first written or talked to.
     let onStarted: (String) -> Void
 
@@ -22,6 +24,8 @@ struct ChatScreen: View {
     /// Why the conversation could not be opened, or nil.
     @State private var failure: String?
     @State private var isVoiceShown = false
+    /// The brand Settings chose, which the agent's UI wears.
+    @AppStorage(Brand.storageKey) private var brand = Brand.stream
 
     private static let starters = [
         "What's on my calendar today?",
@@ -30,12 +34,13 @@ struct ChatScreen: View {
         "What should I cook tonight?",
     ]
 
-    init(sessionID: String?, onStarted: @escaping (String) -> Void) {
+    init(sessionID: String?, isIncognito: Bool = false, onStarted: @escaping (String) -> Void) {
         self.sessionID = sessionID
+        self.isIncognito = isIncognito
         self.onStarted = onStarted
         // SwiftUI keeps the first of each for as long as the screen shows, so the conversation
         // kept goes through the chat kept.
-        let chat = AgentChat(sessionID: sessionID)
+        let chat = AgentChat(sessionID: sessionID, isIncognito: isIncognito)
         _chat = State(initialValue: chat)
         _conversation = StateObject(
             wrappedValue: AIConversation(
@@ -49,17 +54,30 @@ struct ChatScreen: View {
         // copy takes its place. Each question goes to the top as it is asked, and its reply
         // writes itself out below it without moving what is on screen. While the agent thinks,
         // the list shows its thinking, which the reply's first step takes over once it arrives.
-        AIConversationView(
-            conversation: conversation,
-            ui: chat.ui,
-            footer: {
-                if conversation.status.isAnswering, let text = conversation.activity?.text {
-                    AITypingIndicatorView(text: text)
-                }
-            },
-            emptyContent: {
-                Welcome()
-            })
+        // A conversation from the list shows once its messages are read, so the list opens at
+        // its end rather than scrolling there from the top.
+        ZStack {
+            if chat.isReading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                AIConversationView(
+                    conversation: conversation,
+                    ui: chat.ui,
+                    footer: {
+                        if conversation.status.isAnswering, let text = conversation.activity?.text {
+                            AITypingIndicatorView(text: text)
+                        }
+                    },
+                    emptyContent: {
+                        Welcome(isIncognito: isIncognito)
+                    })
+            }
+        }
+        .environment(\.brand, brand)
+        .environment(chat)
+        .onAppear { chat.wear(brand) }
+        .onChange(of: brand) { _, brand in chat.wear(brand) }
         .scrollDismissesKeyboard(.interactively)
         .modifier(ComposerBar(bar: composerBar))
         .fullScreenCover(isPresented: $isVoiceShown) {
@@ -78,8 +96,9 @@ struct ChatScreen: View {
             Task { await open() }
         }
         .onChange(of: chat.usedSessionID) { _, used in
-            // A new conversation joins the list once it is written or talked to.
-            guard sessionID == nil, let used else { return }
+            // A new conversation joins the list once it is written or talked to, unless it is
+            // incognito.
+            guard sessionID == nil, !isIncognito, let used else { return }
             onStarted(used)
         }
         .onDisappear {
@@ -115,7 +134,7 @@ struct ChatScreen: View {
     }
 
     private var isWelcoming: Bool {
-        conversation.messages.isEmpty && conversation.pendingMessage == nil
+        conversation.messages.isEmpty && conversation.pendingMessage == nil && !chat.isReading
     }
 
     /// The composer, whose options sheet has Think harder, which asks with a higher
@@ -182,13 +201,17 @@ private final class Composer: AIComposerViewFactory {
         .modifier(Floating(shape: .rect(cornerRadius: AIAppearance.shared.tokens.layout.radius3xl), isInteractive: true))
     }
 
+    // In the send button's colors rather than the system tint, so the two blues match.
     func makeTrailingComposerView(options: AIComposerTrailingViewOptions) -> some View {
-        Button(action: onTalk) {
+        let colors = AIAppearance.shared.colors
+        return Button(action: onTalk) {
             Image(systemName: "waveform")
                 .fontWeight(.semibold)
+                .foregroundStyle(Color(colors.composerSendButtonIcon))
         }
         .buttonStyle(.borderedProminent)
         .buttonBorderShape(.circle)
+        .tint(Color(colors.composerSendButtonBackground))
         .accessibilityLabel("Talk to Juno")
     }
 }
@@ -228,14 +251,19 @@ private struct Floating<S: Shape>: ViewModifier {
 
 /// What a new conversation shows before anything is said.
 private struct Welcome: View {
+    let isIncognito: Bool
+
     var body: some View {
         VStack(spacing: 8) {
-            Image(systemName: "sparkles")
+            Image(systemName: isIncognito ? "circle.dashed" : "sparkles")
                 .font(.system(size: 44))
                 .foregroundStyle(.tint)
-            Text(greeting)
+            Text(isIncognito ? "Incognito chat" : greeting)
                 .font(.title2.weight(.semibold))
-            Text("Ask me anything, show me a photo, or tap the waveform to talk.")
+            Text(
+                isIncognito
+                    ? "This chat won't be saved or listed, and Juno won't remember anything from it."
+                    : "Ask me anything, show me a photo, or tap the waveform to talk.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

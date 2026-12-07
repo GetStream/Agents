@@ -8,7 +8,9 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent/streamedge"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
@@ -23,8 +25,24 @@ const agentTokenValidity = 12 * time.Hour
 
 // edgeFor joins a session's call in the Stream app the session is pinned to, with that
 // app's own credential. Nothing is read from the environment: the identity is the whole
-// answer, so a customer's call is never joined in whichever app the deployment names.
-func edgeFor(clients *streamapp.Clients) session.EdgeFactory {
+// answer, so a customer's call is never joined in whichever app the deployment names. With
+// phone.echo_cancellation on, a phone caller's audio has the agent's voice taken out of it;
+// a config the canceller refuses is refused here, at start, rather than on every call.
+func edgeFor(clients *streamapp.Clients, phoneSettings config.Phone) (session.EdgeFactory, error) {
+	var echo *streamedge.EchoCancellation
+	if phoneSettings.EchoCancellation {
+		cancelling := echocancel.Config{MaxDelay: phoneSettings.EchoMaxDelay}
+		if err := echocancel.Check(cancelling); err != nil {
+			return nil, err
+		}
+		echo = &streamedge.EchoCancellation{
+			Config: cancelling,
+			From: func(userID string) bool {
+				_, caller := phone.CallerNumber(userID)
+				return caller
+			},
+		}
+	}
 	return func(ctx context.Context, spec session.Spec, stream streamapp.Bound, logger *slog.Logger) (agent.Edge, error) {
 		identity := stream.Identity
 		if identity.APIKey == "" {
@@ -51,29 +69,8 @@ func edgeFor(clients *streamapp.Clients) session.EdgeFactory {
 			BaseURL:    identity.BaseURL,
 			HTTPClient: clients.HTTPClient(),
 			Logger:     logger,
-		})
-	}
-}
 
-// transcriptFor writes a session's transcript in the Stream app it is pinned to, with the
-// client already held for that app. timings has each reply carry how long its turn took, which
-// is for a developer and not for a customer.
-func transcriptFor(timings bool) session.TranscriptFactory {
-	return func(_ context.Context, spec session.Spec, stream streamapp.Bound, logger *slog.Logger) (session.Transcript, error) {
-		if stream.Client == nil {
-			return nil, errNoStreamApp
-		}
-		return chatlog.New(chatlog.Options{
-			AgentID: spec.AgentID,
-			// The same reading the session's episode card names (Spec.TranscriptChannel).
-			Channel:      spec.ConversationChannel(),
-			Opened:       spec.PersistConversation,
-			CustomerID:   spec.CustomerID,
-			Agent:        chatlog.User{ID: spec.UserID, Name: spec.UserName},
-			VisibleTools: spec.VisibleTools,
-			Timings:      timings,
-			Client:       stream.Client,
-			Logger:       logger,
+			EchoCancellation: echo,
 		})
-	}
+	}, nil
 }

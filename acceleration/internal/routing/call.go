@@ -1,12 +1,15 @@
 package routing
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -51,6 +54,15 @@ type Meter struct {
 	// row settles it at what the work cost; a refusal asks no vendor and records no row. Nil
 	// sets nothing aside.
 	Estimate pricing.Quantities
+	// ReserveFor is how long the estimate is set aside. Zero is ReserveTTL. Work that may run
+	// longer, such as a picture a queued provider takes minutes over, holds it for as long as
+	// it may run, or concurrent work could spend past a limit once the hold lapsed.
+	ReserveFor time.Duration
+	// Recorded, when set, is told how a Call ended once its row is recorded: the stat the row
+	// was made of and what the row costs, priced as Record prices it (free work and a quoted
+	// cost included), for a line logged beside the row. It is told of a failure and a panic
+	// too, and not of work Omit leaves out. Nil tells nobody.
+	Recorded func(stat Stat, costMicros int64)
 }
 
 // ReserveTTL is how long what a unit of request-and-answer work may cost is set aside before
@@ -58,7 +70,9 @@ type Meter struct {
 const ReserveTTL = 2 * time.Minute
 
 // reserve sets the meter's estimate aside under the stat's usage id, giving it one when it has
-// none, and answers the id reserved under: nil when nothing was.
+// none, and answers the id reserved under: nil when nothing was. The estimate is priced with
+// the stat's attributes, as its row will be, so work priced by them, such as a text by where
+// it goes, holds what it may cost.
 func (m Meter) reserve(stat *Stat) (uuid.UUID, error) {
 	if m.Estimate == nil || m.Recorder == nil || m.Free {
 		return uuid.Nil, nil
@@ -66,7 +80,9 @@ func (m Meter) reserve(stat *Stat) (uuid.UUID, error) {
 	if stat.UsageID == uuid.Nil {
 		stat.UsageID = uuid.Must(uuid.NewV7())
 	}
-	if err := m.Recorder.Reserve(m.Config, m.Owner, stat.UsageID, m.Estimate, ReserveTTL); err != nil {
+	estimate := Stat{Attributes: stat.Attributes}
+	estimate.Use(m.Estimate)
+	if err := m.Recorder.ReserveStat(m.Config, m.Owner, stat.UsageID, estimate, cmp.Or(m.ReserveFor, ReserveTTL)); err != nil {
 		return uuid.Nil, refusedReservation{err}
 	}
 	return stat.UsageID, nil
@@ -94,7 +110,8 @@ type Identified interface {
 // Call makes one request to a vendor and records it however it ends: one row for a result, an
 // error or a panic. A failure is recorded without quantities, so it is not billed. With an
 // estimate, its price is reserved first; a refusal is answered at once, with no vendor asked
-// and no row.
+// and no row. ask is made for the recorder's modality and the meter's model, which a refusal of
+// a pooled key names (keypool.WithCaller).
 func Call[R pricing.Metered](ctx context.Context, meter Meter, ask func(context.Context) (R, error)) (R, error) {
 	started := time.Now()
 	stat := meter.stat(started)
@@ -106,7 +123,7 @@ func Call[R pricing.Metered](ctx context.Context, meter Meter, ask func(context.
 		var refused R
 		return refused, err
 	}
-	stat.ErrorCode = "panic"
+	stat.ErrorCode = errcode.Panic
 	omitted := false
 	// Deferred so a vendor that panics still leaves its row; the panic carries on.
 	defer func() {
@@ -121,9 +138,13 @@ func Call[R pricing.Metered](ctx context.Context, meter Meter, ask func(context.
 		if reserved != uuid.Nil && (omitted || stat.UsageID != reserved) {
 			meter.Recorder.Release(reserved)
 		}
+		// Last, so a hook that panics leaves the row queued and the reservation let go.
+		if !omitted && meter.Recorded != nil {
+			meter.Recorded(stat, meter.cost(stat))
+		}
 	}()
 
-	result, err := ask(ctx)
+	result, err := ask(keypool.WithCaller(ctx, meter.Recorder.product(), meter.Config.Model))
 	if err != nil {
 		stat.ErrorCode, stat.ErrorMessage = meter.code(err), err.Error()
 		return result, err
@@ -131,6 +152,15 @@ func Call[R pricing.Metered](ctx context.Context, meter Meter, ask func(context.
 	meter.settle(&stat, result)
 	omitted = meter.Omit != nil && meter.Omit(result.Used())
 	return result, nil
+}
+
+// product is the modality the recorder records, which names the product a refused key was
+// asked for: empty for no recorder.
+func (r *Recorder) product() string {
+	if r == nil {
+		return ""
+	}
+	return string(r.modality)
 }
 
 // Settle records work billed after the fact, with no vendor call in hand: a call leg that
@@ -211,6 +241,15 @@ func (m Meter) record(stat Stat) {
 	if m.Recorder != nil {
 		m.Recorder.Record(m.Config, stat)
 	}
+}
+
+// cost is what the stat's row costs, priced as Record prices it. Zero with no recorder.
+func (m Meter) cost(stat Stat) int64 {
+	if m.Recorder == nil {
+		return 0
+	}
+	request, _ := m.Recorder.price(m.Config, stat)
+	return request.CostMicros
 }
 
 func (m Meter) code(err error) string {

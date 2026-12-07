@@ -1,26 +1,27 @@
+from typing import Any
+
 import pytest
 from vision_agents.core.llm import (
     CallNotHeld,
     FunctionRegistry,
-    ToolCall,
+    ToolCallContext,
     ToolPolicy,
-    using_tool_call_context,
-    get_tool_call_context,
 )
 
 
 class Line:
-    """A line that records what a call sent and answers holds as it is told."""
+    """A line that answers holds as it is told."""
 
     def __init__(self, holds: bool = True):
-        self.sent: list[tuple[str, str, bool]] = []
         self.holds = holds
-
-    async def update(self, call_id: str, text: str, verbatim: bool) -> None:
-        self.sent.append((call_id, text, verbatim))
 
     async def hold(self, call_id: str) -> bool:
         return self.holds
+
+    async def update(
+        self, call_id: str, title: str, custom: dict[str, Any] | None
+    ) -> None:
+        pass
 
 
 class TestPolicies:
@@ -84,34 +85,73 @@ class TestPolicies:
             FunctionRegistry().register(**options)
 
 
-class TestCurrentCall:
-    async def test_outside_a_call_there_is_an_empty_one_that_does_nothing(self):
-        tool_call_context = get_tool_call_context()
+class TestToolCallContext:
+    async def test_a_function_whose_first_parameter_is_a_tool_call_is_handed_it(self):
+        registry = FunctionRegistry()
 
-        await tool_call_context.update("still going")
-        await tool_call_context.say("one moment")
-        await tool_call_context.disallow_interruptions()
+        @registry.register()
+        async def search(tool_call_context: ToolCallContext, city: str) -> str:
+            return f"{tool_call_context.id} {city}"
 
-        assert tool_call_context == ToolCall()
+        answer = await registry.call_function(
+            "search", {"city": "Rome"}, ToolCallContext(id="call-1", line=Line())
+        )
 
-    async def test_a_call_set_for_a_function_is_the_one_it_reads(self):
-        line = Line()
+        assert answer == "call-1 Rome"
 
-        async def search() -> str:
-            await get_tool_call_context().update("checking")
-            await get_tool_call_context().say("One moment.")
-            return get_tool_call_context().id
+    def test_the_model_is_not_told_about_the_tool_call(self):
+        registry = FunctionRegistry()
 
-        with using_tool_call_context(ToolCall(id="call-1", line=line)):
-            assert await search() == "call-1"
+        @registry.register()
+        async def search(tool_call_context: ToolCallContext, city: str) -> str:
+            return city
 
-        assert line.sent == [
-            ("call-1", "checking", False),
-            ("call-1", "One moment.", True),
-        ]
-        assert get_tool_call_context() == ToolCall()
+        (schema,) = registry.get_tool_schemas()
+        assert set(schema["parameters_schema"]["properties"]) == {"city"}
+        assert schema["parameters_schema"]["required"] == ["city"]
+
+    async def test_a_function_that_takes_only_its_arguments_is_handed_only_them(self):
+        registry = FunctionRegistry()
+
+        @registry.register()
+        async def search(city: str) -> str:
+            return city
+
+        assert (
+            await registry.call_function("search", {"city": "Rome"}, ToolCallContext())
+            == "Rome"
+        )
+
+    async def test_without_a_call_there_is_an_empty_one_that_does_nothing(self):
+        registry = FunctionRegistry()
+        seen: list[ToolCallContext] = []
+
+        @registry.register()
+        async def search(tool_call_context: ToolCallContext) -> str:
+            await tool_call_context.disallow_interruptions()
+            seen.append(tool_call_context)
+            return "ok"
+
+        assert await registry.call_function("search", {}) == "ok"
+        assert seen == [ToolCallContext()]
+
+    async def test_a_schema_given_as_written_still_hands_the_call(self):
+        registry = FunctionRegistry()
+        schema = {"type": "object", "properties": {"city": {"type": "string"}}}
+
+        @registry.register(parameters_schema=schema)
+        async def search(tool_call_context: ToolCallContext, **arguments) -> str:
+            return f"{tool_call_context.id} {arguments['city']}"
+
+        assert (
+            await registry.call_function(
+                "search", {"city": "Rome"}, ToolCallContext(id="c")
+            )
+            == "c Rome"
+        )
 
     async def test_a_call_stopped_before_it_was_held_says_so(self):
-        with using_tool_call_context(ToolCall(id="call-1", line=Line(holds=False))):
-            with pytest.raises(CallNotHeld):
-                await get_tool_call_context().disallow_interruptions()
+        with pytest.raises(CallNotHeld):
+            await ToolCallContext(
+                id="call-1", line=Line(holds=False)
+            ).disallow_interruptions()

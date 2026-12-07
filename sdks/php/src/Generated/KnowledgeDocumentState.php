@@ -7,9 +7,13 @@ declare(strict_types=1);
 namespace GetStream\VisionAgents\Generated;
 
 /**
- * Where the document has got to. Pending is an uploaded file waiting to be read or being read;
- * failed is one that could not be read, and error says why. Text posted is indexed when it is
- * written.
+ * Where the document has got to. Pending is an uploaded file waiting to be read or being read,
+ * or posted text whose passages are being written; text that stays pending was cut off and is
+ * fixed by posting it again. Failed is a file that could not be read, posted text whose write
+ * stopped part way, a document whose removal did not finish, or one whose passages a read of a
+ * removed document of its source may have written over, and error says why: the passages still
+ * stored can be looked up, and posting or uploading the document again or deleting it fixes
+ * it.
  */
 enum KnowledgeDocumentState: string
 {

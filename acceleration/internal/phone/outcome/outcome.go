@@ -18,6 +18,10 @@ const (
 	Unknown Outcome = "unknown"
 )
 
+// stored are the outcomes a call is stored with: every Outcome but the empty one. A new
+// Outcome constant goes in here too, or its series is not set to 0 before the first call.
+var stored = []Outcome{Completed, Busy, NoAnswer, Failed, Canceled, Unknown}
+
 // Unanswered reports whether the person never picked up.
 func (o Outcome) Unanswered() bool {
 	switch o {
@@ -37,6 +41,29 @@ type Key struct {
 	CallID      string
 	Local       string
 	Remote      string
+}
+
+// Leg is what a call's legs know of the leg that ended: the vendor that carried it, whether
+// the call arrived rather than was placed, when its phone joined, nil if it never did, and
+// whether the router refused the arriving call, so no agent answered it. Revived is a leg that
+// had already ended once, revived by a join delivered again after it (store.CallLeg.Revived).
+type Leg struct {
+	Vendor     string
+	Inbound    bool
+	AnsweredAt *time.Time
+	Refused    bool
+	Revived    bool
+}
+
+// Report is one report a vendor posted on a placed call. Outcome is empty when it is not
+// final, and Word is the vendor's own. The rest is phone.CallStatus's, zero when the vendor
+// says nothing of it.
+type Report struct {
+	Outcome       Outcome
+	Word          string
+	SIPCode       int
+	Ringing       bool
+	PostDialDelay time.Duration
 }
 
 // Call is one placed call and what is known of how it ended.

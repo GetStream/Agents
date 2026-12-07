@@ -5,6 +5,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +28,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/turbopuffer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
@@ -75,10 +78,44 @@ func routableConfig() routing.ModalityConfig {
 
 // searchConfig is routableConfig at a price per search, so what a search is billed can be
 // read off its row.
+//
+// It also holds the models a question can be sent to by name to see a search fail: a vendor that is
+// down, one that cannot be built, one whose answer is a refusal about money, one whose own HTTP
+// client timed out, and one that answers nothing until the caller hangs up. No shortcut asks
+// for Latin, so none of them is ever chosen for a question that names no target.
 func searchConfig() routing.ModalityConfig {
 	config := routableConfig()
 	config.Providers[0].Price = routing.Price{PerThousandRequests: 5}
+	for _, provider := range []string{"down", "unbuildable", "broke", "slow", "hang"} {
+		config.Providers = append(config.Providers, routing.ProviderConfig{
+			Provider: provider, Model: failingSearchModels[provider], Languages: []string{"la"}})
+	}
+	// A vendor that is down and takes a category, which down's other model does not.
+	config.Providers = append(config.Providers, routing.ProviderConfig{
+		Provider: "down", Model: failingSearchModels["down-news"], Languages: []string{"la"}, Terms: []options.Term{options.Category}})
 	return config
+}
+
+// fallingModel and unfitModel are the two models of the fallsToARefusal shortcut, new each run
+// for the reason refusingModel is.
+var (
+	fallingModel = "failing-" + rand.Text()
+	unfitModel   = "unfit-" + rand.Text()
+)
+
+// fallsToARefusal is the shortcut whose first model fails at its vendor and whose only other
+// model refuses the request.
+const fallsToARefusal = "falls-to-a-refusal"
+
+// failingSearchModels are the models searchConfig adds, by provider. They are new each run, for the
+// reason refusingModel is: a failure marks a model unavailable in a Redis other runs share.
+var failingSearchModels = map[string]string{
+	"down":        "down-" + rand.Text(),
+	"unbuildable": "unbuildable-" + rand.Text(),
+	"broke":       "broke-" + rand.Text(),
+	"slow":        "slow-" + rand.Text(),
+	"hang":        "hang-" + rand.Text(),
+	"down-news":   "down-news-" + rand.Text(),
 }
 
 // recordingConfig adds the batch half a whole recording is served by, so a job sent to the
@@ -124,6 +161,7 @@ func reasoningConfig() routing.ModalityConfig {
 		routing.ProviderConfig{Provider: "echo", Model: "local-model", Languages: []string{"la"}, Local: true},
 		routing.ProviderConfig{Provider: "noted", Model: "noted-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "tooling", Model: "tool-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "long-tooling", Model: "long-tool-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "hanging-up", Model: "hanging-up-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "scheduling", Model: "scheduling-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "connecting", Model: "connector-model", Languages: []string{"la"}},
@@ -132,17 +170,25 @@ func reasoningConfig() routing.ModalityConfig {
 		routing.ProviderConfig{Provider: "stuck", Model: "stuck-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "recites", Model: "recites-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "holding", Model: "holding-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "thinking", Model: "thinking-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "counted", Model: "counted-model", Languages: []string{"la"},
 			Price: routing.Price{PerMillionInputTokens: 1, PerMillionCachedInputTokens: 0.5, PerMillionOutputTokens: 10}},
 		routing.ProviderConfig{Provider: "failing", Model: "failing-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "screened", Model: "screened-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unchecked", Model: "unchecked-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unreadable", Model: "unreadable-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "guarded", Model: "guarded-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "checking", Model: "checking-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "summarising", Model: "summarising-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "analysing", Model: "analysing-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "judging", Model: "judging-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "pondering", Model: "pondering-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "failing", Model: fallingModel, Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "unfit", Model: unfitModel, Languages: []string{"la"}},
 	)
+	// A model that fails at its vendor, whose only fallback refuses the request.
+	config.Aliases[fallsToARefusal] = routing.Alias{Languages: []string{"la"}, Prefer: "failing/" + fallingModel,
+		Only: []string{"failing/" + fallingModel, "unfit/" + unfitModel}}
 	// Where a socket that names no target goes. It pins the stub as router.yaml pins its
 	// model: the vision model speaks English too, and left to the ranking the default would
 	// be whichever of the two ranks first on the health every suite records in Redis. The pin
@@ -201,6 +247,8 @@ type scriptedLLM struct {
 	// refusesQuoting, when set, has a request quoting it refused as the prompt injection
 	// screen refuses one, after a word of the reply had streamed.
 	refusesQuoting string
+	// thinks is the signed thinking the first turn writes, each block where it says it stood.
+	thinks []llm.ReasoningBlock
 }
 
 func (s *scriptedLLM) Start(context.Context) error { return nil }
@@ -249,8 +297,10 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	}
 	held, refuses := s.held, s.refuses
 	var calls []llm.ToolCall
+	var thinks []llm.ReasoningBlock
 	if first {
 		calls = append([]llm.ToolCall(nil), s.calls...)
+		thinks = s.thinks
 	}
 	s.mu.Unlock()
 
@@ -282,12 +332,25 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 		script.Fail(fmt.Errorf("%w: instruction_override", policy.ErrPromptInjection), "llm")
 		return script.Stream(), nil
 	}
-	script.OutputText(reply)
+	written := 0
+	for _, block := range thinks {
+		if block.AfterToolCalls == 0 {
+			script.OutputText(reply[written:block.AfterText])
+			written = block.AfterText
+			script.ReasoningBlock(block)
+		}
+	}
+	script.OutputText(reply[written:])
 	if s.usage != (llm.Usage{}) {
 		script.Usage(s.usage)
 	}
 	if len(calls) > 0 {
 		script.ToolCalls(calls...)
+	}
+	for _, block := range thinks {
+		if block.AfterToolCalls > 0 {
+			script.ReasoningBlock(block)
+		}
 	}
 	script.Done()
 	return script.Stream(), nil
@@ -349,6 +412,13 @@ type quietSTT struct {
 	emitter *stt.Emitter
 	// started is told when the router starts it, which a readiness probe never does.
 	started func(*quietSTT)
+	// fails has every write of audio fail, and lastWords is how many turns it settles as it
+	// closes, when a test sets them.
+	fails     atomic.Bool
+	lastWords atomic.Int64
+	// heard is how many frames of audio it took.
+	heard   atomic.Int64
+	closing sync.Once
 }
 
 func (s *quietSTT) Start(context.Context) error {
@@ -356,12 +426,24 @@ func (s *quietSTT) Start(context.Context) error {
 	return nil
 }
 
-func (s *quietSTT) ProcessAudio(stt.PcmData, stt.Participant) error { return nil }
-func (s *quietSTT) Events() <-chan stt.Event                        { return s.emitter.Events() }
-func (s *quietSTT) Provider() string                                { return "stub" }
-func (s *quietSTT) Model() string                                   { return "stub-stt" }
+func (s *quietSTT) ProcessAudio(stt.PcmData, stt.Participant) error {
+	if s.fails.Load() {
+		return errors.New("stub: the write failed")
+	}
+	s.heard.Add(1)
+	return nil
+}
+
+func (s *quietSTT) Events() <-chan stt.Event { return s.emitter.Events() }
+func (s *quietSTT) Provider() string         { return "stub" }
+func (s *quietSTT) Model() string            { return "stub-stt" }
 
 func (s *quietSTT) Close() error {
+	s.closing.Do(func() {
+		for range s.lastWords.Load() {
+			s.emitter.Send(stt.Transcript{Text: "the last words", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+		}
+	})
 	s.emitter.Close()
 	return nil
 }
@@ -542,7 +624,7 @@ func (t *recordedTranscriber) Transcribe(_ context.Context, recording stt.Record
 		case refuseForMoney:
 			return stt.Transcription{}, fmt.Errorf("stub: %w", policy.ErrBudgetSpent)
 		case failToTranscribe:
-			return stt.Transcription{}, errors.New("stub: the provider answered 500")
+			return stt.Transcription{}, providerfailure.Wrap(errors.New("stub: the provider answered 500"))
 		}
 		transcription.Text = string(said)
 	}
@@ -578,6 +660,9 @@ func recorderRegistry() *ttsrouter.Recorders {
 	registry.Register("down", func(spec routing.Spec) (tts.Recorder, error) {
 		return &downVoice{recordedVoice{model: spec.Model}}, nil
 	})
+	registry.Register("brief", func(spec routing.Spec) (tts.Recorder, error) {
+		return &briefVoice{recordedVoice{model: spec.Model}}, nil
+	})
 	return registry
 }
 
@@ -589,6 +674,15 @@ func (*downVoice) Record(context.Context, tts.Recording) (tts.Recorded, error) {
 }
 
 func (*downVoice) Provider() string { return "down" }
+
+// briefVoice refuses every text as longer than one recording takes, as Inworld does.
+type briefVoice struct{ recordedVoice }
+
+func (*briefVoice) Record(context.Context, tts.Recording) (tts.Recorded, error) {
+	return tts.Recorded{}, routing.Refused(errors.New("brief: text is longer than one recording takes"))
+}
+
+func (*briefVoice) Provider() string { return "brief" }
 
 func (v *recordedVoice) Record(_ context.Context, recording tts.Recording) (tts.Recorded, error) {
 	format := recording.Format
@@ -615,8 +709,42 @@ type answerer struct{}
 func searchRegistry() *searchrouter.Registry {
 	registry := searchrouter.NewRegistry()
 	registry.Register("stub", func(routing.Spec) (search.Provider, error) { return answerer{}, nil })
+	registry.Register("down", func(routing.Spec) (search.Provider, error) {
+		return failingSearch{errors.New("down: search: 503 Service Unavailable: overloaded")}, nil
+	})
+	registry.Register("unbuildable", func(routing.Spec) (search.Provider, error) {
+		return nil, errors.New("unbuildable: dial tcp: connection refused")
+	})
+	registry.Register("broke", func(routing.Spec) (search.Provider, error) {
+		return failingSearch{fmt.Errorf("broke: %w", policy.ErrBudgetSpent)}, nil
+	})
+	registry.Register("slow", func(routing.Spec) (search.Provider, error) {
+		return failingSearch{fmt.Errorf("slow: Post \"https://vendor.test/search\": %w", context.DeadlineExceeded)}, nil
+	})
+	registry.Register("hang", func(routing.Spec) (search.Provider, error) { return hangingSearch{}, nil })
 	return registry
 }
+
+// hangingSearch is a search provider that answers nothing until the question's context ends, and
+// then fails as an HTTP client does.
+type hangingSearch struct{ failingSearch }
+
+func (hangingSearch) Search(ctx context.Context, _ search.Query) (search.Result, error) {
+	<-ctx.Done()
+	return search.Result{}, fmt.Errorf("hang: Post \"https://vendor.test/search\": %w", ctx.Err())
+}
+
+// failingSearch is a search provider whose every question fails with err.
+type failingSearch struct{ err error }
+
+func (f failingSearch) Search(context.Context, search.Query) (search.Result, error) {
+	return search.Result{}, f.err
+}
+
+func (failingSearch) Start(context.Context) error { return nil }
+func (failingSearch) Close() error                { return nil }
+func (failingSearch) Provider() string            { return "failing" }
+func (failingSearch) Model() string               { return "failing-search" }
 
 func (answerer) Search(_ context.Context, query search.Query) (search.Result, error) {
 	return search.Result{Answer: "A call costs a penny.", Documents: []search.Document{
@@ -852,10 +980,14 @@ type stubConversation struct {
 // landed on.
 var conversing = make(chan *stubConversation, 16)
 
-func stsrouterStub() (*stsrouter.Router, error) {
+func stsrouterStub(writer *routing.Writer) (*stsrouter.Router, error) {
 	config := routing.ModalityConfig{
 		Providers: []routing.ProviderConfig{{
 			Provider: "stub", Model: "stub-sts", Languages: []string{"en"}, Realtime: true,
+			Voices: []routing.ModelVoice{
+				{ID: "alpha", Name: "Alpha", Description: "Warm, natural", Gender: "female", Default: true},
+				{ID: "beta", Name: "Beta", Description: "Clear, steady", Gender: "male"},
+			},
 			// What a session's speech-to-speech agent asks of its model (MessageHooksSuite).
 			Terms: []options.Term{options.InputTranscript, options.OutputTranscript},
 		}},
@@ -871,7 +1003,7 @@ func stsrouterStub() (*stsrouter.Router, error) {
 		}
 		return stub, nil
 	})
-	return stsrouter.New(stsrouter.Options{Config: config, Registry: registry})
+	return stsrouter.New(stsrouter.Options{Config: config, Registry: registry, Writer: writer})
 }
 
 func newStubConversation(capabilities sts.Capabilities) *stubConversation {
@@ -937,6 +1069,69 @@ type knowledgeBase struct {
 	passages map[string]map[string]knowledge.Document
 	// down makes every write fail, naming the namespace as turbopuffer's errors do.
 	down bool
+	// writesLeft, when set, is how many writes succeed before down is set.
+	writesLeft *int
+	// beforeWrite, beforeDelete and afterDelete each run once around the next such call,
+	// without the lock held. An error from beforeDelete fails its delete.
+	// afterWrite's write is kept whatever it answers.
+	beforeWrite func()
+	afterWrite  func() error
+	// writing is the context of the last write.
+	writing context.Context
+	// wrote is what the last write kept.
+	wrote        []knowledge.Document
+	beforeDelete func() error
+	afterDelete  func()
+	afterDrop    func()
+}
+
+// onceBeforeWrite runs hook before the next write.
+func (b *knowledgeBase) onceBeforeWrite(hook func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.beforeWrite = hook
+}
+
+// onceAfterWrite runs hook after the next write is kept, and answers it with the hook's error.
+func (b *knowledgeBase) onceAfterWrite(hook func() error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterWrite = hook
+}
+
+// lastWrite is what the last write kept.
+func (b *knowledgeBase) lastWrite() []knowledge.Document {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.wrote
+}
+
+// writeCancelled is closed once the last write's caller gave up on it.
+func (b *knowledgeBase) writeCancelled() <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.writing.Done()
+}
+
+// onceBeforeDelete runs hook before the next delete, which fails with the hook's error.
+func (b *knowledgeBase) onceBeforeDelete(hook func() error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.beforeDelete = hook
+}
+
+// onceAfterDelete runs hook after the next delete, before its caller hears of it.
+func (b *knowledgeBase) onceAfterDelete(hook func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterDelete = hook
+}
+
+// onceAfterDrop runs hook after the next drop, before its caller hears of it.
+func (b *knowledgeBase) onceAfterDrop(hook func()) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.afterDrop = hook
 }
 
 func newKnowledgeBase() *knowledgeBase {
@@ -948,25 +1143,55 @@ func (b *knowledgeBase) failWrites(down bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.down = down
+	b.writesLeft = nil
 }
 
-// knowledgeQueried is what the stub bills a query as having searched: the least a small
-// namespace is billed at turbopuffer.
-const knowledgeQueried = 1_280_000_000
+// refuseWritesAfter lets n more writes through, then fails every write until failWrites(false).
+func (b *knowledgeBase) refuseWritesAfter(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.writesLeft = &n
+}
 
 // passageBytes is a passage's logical size, as turbopuffer bills it.
 func passageBytes(document knowledge.Document) int64 {
 	return int64(len(document.ID) + len(document.Text) + len(document.Source))
 }
 
-func (b *knowledgeBase) Upsert(_ context.Context, namespace string, documents []knowledge.Document) (knowledge.Billed, error) {
+func (b *knowledgeBase) Upsert(ctx context.Context, namespace string, documents []knowledge.Document) (knowledge.Billed, error) {
+	b.mu.Lock()
+	before := b.beforeWrite
+	b.beforeWrite = nil
+	b.writing = ctx
+	b.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	b.mu.Lock()
+	after := b.afterWrite
+	b.afterWrite = nil
+	b.mu.Unlock()
+	billed, err := b.keep(namespace, documents)
+	if err == nil && after != nil {
+		err = after()
+	}
+	return billed, err
+}
+
+func (b *knowledgeBase) keep(namespace string, documents []knowledge.Document) (knowledge.Billed, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if b.writesLeft != nil {
+		if *b.writesLeft == 0 {
+			b.down = true
+		}
+		*b.writesLeft--
+	}
 	if b.down {
 		return knowledge.Billed{}, fmt.Errorf("turbopuffer: write to %s: 503 Service Unavailable", namespace)
 	}
-	b.namespace = namespace
+	b.namespace, b.wrote = namespace, documents
 	if b.passages[namespace] == nil {
 		b.passages[namespace] = map[string]knowledge.Document{}
 	}
@@ -980,6 +1205,18 @@ func (b *knowledgeBase) Upsert(_ context.Context, namespace string, documents []
 
 func (b *knowledgeBase) Delete(_ context.Context, namespace string, ids []string) (knowledge.Billed, error) {
 	b.mu.Lock()
+	before, after := b.beforeDelete, b.afterDelete
+	b.beforeDelete, b.afterDelete = nil, nil
+	b.mu.Unlock()
+	if before != nil {
+		if err := before(); err != nil {
+			return knowledge.Billed{}, err
+		}
+	}
+	if after != nil {
+		defer after()
+	}
+	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	billed := knowledge.Billed{Requests: 1}
@@ -991,6 +1228,13 @@ func (b *knowledgeBase) Delete(_ context.Context, namespace string, ids []string
 }
 
 func (b *knowledgeBase) Drop(_ context.Context, namespace string) (knowledge.Dropped, error) {
+	b.mu.Lock()
+	after := b.afterDrop
+	b.afterDrop = nil
+	b.mu.Unlock()
+	if after != nil {
+		defer after()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -1006,7 +1250,7 @@ func (b *knowledgeBase) Fetch(_ context.Context, namespace string, ids []string)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
-	found := knowledge.Found{Billed: knowledge.Billed{Requests: 1, BytesQueried: knowledgeQueried}}
+	found := knowledge.Found{Billed: knowledge.Billed{Requests: 1, BytesQueried: turbopuffer.MinimumQueried}}
 	for _, id := range ids {
 		if document, ok := b.passages[namespace][id]; ok {
 			found.Documents = append(found.Documents, document)
@@ -1018,7 +1262,7 @@ func (b *knowledgeBase) Fetch(_ context.Context, namespace string, ids []string)
 }
 
 func (b *knowledgeBase) Search(context.Context, knowledge.Query) (knowledge.Found, error) {
-	return knowledge.Found{Billed: knowledge.Billed{Requests: 1, BytesQueried: knowledgeQueried}}, nil
+	return knowledge.Found{Billed: knowledge.Billed{Requests: 1, BytesQueried: turbopuffer.MinimumQueried}}, nil
 }
 
 func (b *knowledgeBase) Namespaces(context.Context, string) ([]string, error) { return nil, nil }
@@ -1026,6 +1270,8 @@ func (b *knowledgeBase) Namespaces(context.Context, string) ([]string, error) { 
 func (b *knowledgeBase) Stored(context.Context, string) (knowledge.Billed, error) {
 	return knowledge.Billed{}, knowledge.ErrNoNamespace
 }
+
+func (b *knowledgeBase) MinimumQueried() int64 { return turbopuffer.MinimumQueried }
 
 func (b *knowledgeBase) Provider() string { return "kept" }
 
@@ -1068,6 +1314,15 @@ func (pageReader) Read(_ context.Context, address string) (search.Page, error) {
 type keptMemories struct {
 	mu   sync.Mutex
 	kept []memory.Scope
+	// moveFails and truncateFails are a store that fails every move or every truncate, as one
+	// out of quota does.
+	moveFails, truncateFails bool
+	// moves is how many passes of a move ran, by the user they moved from, and copies how many
+	// copies they made.
+	moves  map[string]int
+	copies int
+	// copying, when set, runs in a pass once it found the move held, before it copies.
+	copying func()
 }
 
 func (m *keptMemories) Recall(context.Context, memory.Query) (memory.Recalled, error) {
@@ -1082,6 +1337,12 @@ func (m *keptMemories) Remember(_ context.Context, scope memory.Scope, _ []llm.M
 }
 
 func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Billed, error) {
+	m.mu.Lock()
+	fails := m.truncateFails
+	m.mu.Unlock()
+	if fails {
+		return memory.Billed{}, errors.New("kept: usage quota exceeded")
+	}
 	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
 	return memory.Billed{Requests: 1}, nil
 }
@@ -1089,6 +1350,94 @@ func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory
 func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Billed, error) {
 	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
 	return memory.Billed{Requests: 1}, nil
+}
+
+// MoveUser copies what is kept under fromUserID to toUserID, then deletes the originals, as
+// mem0 is moved: each copy is labelled with an id of its own, and held is asked before the
+// copies are made and before the originals are deleted.
+func (m *keptMemories) MoveUser(ctx context.Context, appID, fromUserID, toUserID string, held func(context.Context) error) (memory.Moved, error) {
+	m.mu.Lock()
+	if m.moves == nil {
+		m.moves = map[string]int{}
+	}
+	m.moves[fromUserID]++
+	fails, copying := m.moveFails, m.copying
+	var originals []memory.Scope
+	for i, kept := range m.kept {
+		if kept.AppID == appID && kept.UserID == fromUserID {
+			if kept.Extra["id"] == "" {
+				m.copies++
+				m.kept[i].Extra = map[string]string{"id": fmt.Sprintf("memory-%d", m.copies)}
+			}
+			originals = append(originals, m.kept[i])
+		}
+	}
+	m.mu.Unlock()
+	if fails {
+		return memory.Moved{}, errors.New("kept: usage quota exceeded")
+	}
+	moved := memory.Moved{Found: len(originals), Left: len(originals)}
+	if len(originals) == 0 {
+		return moved, nil
+	}
+	if err := held(ctx); err != nil {
+		return moved, err
+	}
+	if copying != nil {
+		copying()
+	}
+	m.mu.Lock()
+	taken := make([]string, 0, len(originals))
+	for _, kept := range originals {
+		taken = append(taken, kept.Extra["id"])
+		copy := kept
+		copy.UserID = toUserID
+		m.copies++
+		id := fmt.Sprintf("copy-%d", m.copies)
+		copy.Extra = map[string]string{"id": id}
+		m.kept = append(m.kept, copy)
+		moved.Copies = append(moved.Copies, id)
+		moved.Requests++
+	}
+	m.mu.Unlock()
+	if err := held(ctx); err != nil {
+		return moved, err
+	}
+	m.forget(func(kept memory.Scope) bool { return slices.Contains(taken, kept.Extra["id"]) })
+	moved.Left = 0
+	return moved, nil
+}
+
+func (m *keptMemories) DeleteMemories(_ context.Context, _ string, ids []string) (memory.Billed, error) {
+	m.forget(func(kept memory.Scope) bool { return slices.Contains(ids, kept.Extra["id"]) })
+	return memory.Billed{Requests: 1}, nil
+}
+
+// passes is how many passes moved memories away from userID.
+func (m *keptMemories) passes(userID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.moves[userID]
+}
+
+// heldBy is how many memories are kept about one user of one app.
+func (m *keptMemories) heldBy(appID, userID string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	held := 0
+	for _, kept := range m.kept {
+		if kept.AppID == appID && kept.UserID == userID {
+			held++
+		}
+	}
+	return held
+}
+
+func (m *keptMemories) ForgetTurns(_ context.Context, appID, runID string, turnIDs []string) (memory.Billed, error) {
+	m.forget(func(kept memory.Scope) bool {
+		return kept.AppID == appID && kept.RunID == runID && slices.Contains(turnIDs, kept.TurnID)
+	})
+	return memory.Billed{Requests: int64(len(turnIDs))}, nil
 }
 
 func (m *keptMemories) Provider() string { return "kept" }

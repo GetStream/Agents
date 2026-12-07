@@ -4,21 +4,29 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"log/slog"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/getsentry/sentry-go"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/turbopuffer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/turbopuffer/turbopuffertest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
 )
 
 // storageHour is the hour the storage tests record.
@@ -28,7 +36,7 @@ var storageHour = time.Date(2026, 10, 23, 14, 0, 0, 0, time.UTC)
 // organization leaves them.
 func (s *UsageCommandsSuite) deploymentApps(ids ...string) {
 	for _, id := range ids {
-		_, err := s.store.DB().NewInsert().
+		_, err := s.store.GlobalDB().NewInsert().
 			Model(&store.AppOrganization{AppID: id, OrganizationID: "org-" + id, SeenAt: time.Now().UTC()}).Exec(s.ctx)
 		s.Require().NoError(err)
 	}
@@ -92,6 +100,32 @@ func (s *UsageCommandsSuite) TestStorageIsRecordedOncePerNamespacePerHour() {
 	s.Len(s.requests(), 4, "the next hour is billed again")
 }
 
+func (s *UsageCommandsSuite) TestAJobShipsItsEventsUnderAJobSourceTheEventLagLeavesOut() {
+	service := usagetest.Start(s.T(), usagetest.Options{DSN: usagetest.Database(s.T(), "usage_jobsource")})
+	usagetest.Empty(s.T(), service.Ledger)
+	s.settings.Usage = config.Usage{URL: service.URL, Token: service.Token}
+	s.deploymentApps("app-1")
+	turbo := turbopuffertest.Start(s.T())
+	turbo.Holds("app-1__docs", 2_000_000_000)
+
+	_, lagBefore := alerts.Above(server.EventLag, 600)
+	_, err := s.runStorage(turbo, storageHour, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	s.Eventually(func() bool {
+		var sources []string
+		s.Require().NoError(service.Ledger.DB().NewSelect().Table("usage_events").Column("source").Scan(s.ctx, &sources))
+		return len(sources) == 1
+	}, 10*time.Second, 50*time.Millisecond, "the storage row reaches the usage service")
+	var source string
+	s.Require().NoError(service.Ledger.DB().NewSelect().Table("usage_events").Column("source").Scan(s.ctx, &source))
+	host, _ := os.Hostname()
+	s.Equal(routing.JobSource(cmp.Or(s.settings.Shard, routing.Unsharded), host), source)
+	s.True(strings.HasPrefix(source, "job/"), source)
+	_, lagAfter := alerts.Above(server.EventLag, 600)
+	s.Equal(lagBefore, lagAfter, "a job's row, dated to the hour it bills, is not observed as a router's event lag")
+}
+
 // keptKeys are the keys customers keep, by customer, provider and region.
 type keptKeys map[string]string
 
@@ -106,7 +140,7 @@ func (s *UsageCommandsSuite) TestABaseInACustomersOwnAccountIsSampledOnTheirKeyA
 	theirs.Holds(knowledge.Scoped("app-1", "docs"), 1_000_000)
 	inTheirs := store.KnowledgePlace{Region: pricing.RegionUS, Account: store.KnowledgeAccountCustomer}
 	for app, namespace := range map[string]string{"app-1": "docs", "app-2": "handbook"} {
-		_, err := s.store.ClaimKnowledgePlace(s.ctx, app, namespace, inTheirs)
+		_, err := s.store.KnowledgeNamespaces.Claim(s.ctx, app, namespace, inTheirs)
 		s.Require().NoError(err)
 	}
 	logger := slog.New(slog.DiscardHandler)
@@ -114,7 +148,7 @@ func (s *UsageCommandsSuite) TestABaseInACustomersOwnAccountIsSampledOnTheirKeyA
 	s.Require().NoError(err)
 	recorder, stop, err := jobRecorder(s.ctx, s.settings, s.store, routing.Knowledge, logger)
 	s.Require().NoError(err)
-	base := metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionUS: backend}, recorder, nil, s.store)
+	base := metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionUS: backend}, recorder, nil, s.store.KnowledgeNamespaces)
 	base.WithCustomerAccounts(keptKeys{"app-1/turbopuffer/us": "tpuf_customer_0123456789abcdef"}, func(_, key string) (knowledge.Backend, error) {
 		return turbopuffer.New(turbopuffer.Options{APIKey: key, BaseURL: theirs.URL, Logger: logger})
 	})
@@ -134,13 +168,56 @@ func (s *UsageCommandsSuite) TestABaseInACustomersOwnAccountIsSampledOnTheirKeyA
 	s.Equal(pricing.Quantities{pricing.Requests: 1, pricing.ByteHours: 1_000_000}, rows[0].Quantities())
 }
 
+// The job opens a key sealed under the app's data key with the data keys its settings name,
+// through Cloud KMS, and samples the base in the customer's own account on it.
+func (s *UsageCommandsSuite) TestTheStorageJobReadsABaseInACustomersOwnAccountOnAKeyUnderTheAppsDataKey() {
+	s.deploymentApps("app-1")
+	ours, theirs := turbopuffertest.Start(s.T()), turbopuffertest.Start(s.T())
+	theirs.Holds(knowledge.Scoped("app-1", "docs"), 1_000_000)
+	_, err := s.store.KnowledgeNamespaces.Claim(s.ctx, "app-1", "docs",
+		store.KnowledgePlace{Region: pricing.RegionUS, Account: store.KnowledgeAccountCustomer})
+	s.Require().NoError(err)
+	serveFakeCloudKMS(s.T())
+	s.settings.Auth.AppKeysKMSKey, s.settings.Auth.AppKeysSeal = testKMSKey, true
+	const customerTurbopufferKey = "tpuf_customer_0123456789abcdef"
+	s.keepUnderDataKey("app-1", providerkeys.Turbopuffer, customerTurbopufferKey)
+	logger := slog.New(slog.DiscardHandler)
+	backend, err := turbopuffer.New(turbopuffer.Options{APIKey: "test-key", BaseURL: ours.URL, Logger: logger})
+	s.Require().NoError(err)
+	recorder, stop, err := jobRecorder(s.ctx, s.settings, s.store, routing.Knowledge, logger)
+	s.Require().NoError(err)
+	base := metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionUS: backend}, recorder, nil, s.store.KnowledgeNamespaces)
+	var keys []string
+	closeAccounts, err := withCustomerAccounts(s.ctx, s.settings, s.store, base, func(_, key string) (knowledge.Backend, error) {
+		keys = append(keys, key)
+		return turbopuffer.New(turbopuffer.Options{APIKey: key, BaseURL: theirs.URL, Logger: logger})
+	})
+	s.Require().NoError(err)
+	defer closeAccounts()
+
+	var out bytes.Buffer
+	err = recordStorage(s.ctx, base, s.store, storageHour, logger, &out)
+	stop()
+
+	s.Require().NoError(err)
+	s.Equal([]string{customerTurbopufferKey}, keys)
+	s.Contains(out.String(), "1 knowledge bases recorded")
+	rows := s.requests()
+	s.Require().Len(rows, 1)
+	s.True(strings.HasSuffix(rows[0].SKU, "-us-byok"), rows[0].SKU)
+}
+
 func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	var mu sync.Mutex
-	var fingerprints []string
-	client, err := sentry.NewClient(sentry.ClientOptions{BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	const unpriced = "usage_unpriced:test:knowledge/turbopuffer/storage/eu/false"
+	var fingerprints, sources []string
+	client, err := sentry.NewClient(sentry.ClientOptions{Environment: "test", BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		mu.Lock()
 		defer mu.Unlock()
 		fingerprints = append(fingerprints, event.Fingerprint...)
+		if slices.Contains(event.Fingerprint, unpriced) {
+			sources = append(sources, event.Tags["source"])
+		}
 		return nil
 	}})
 	s.Require().NoError(err)
@@ -151,7 +228,7 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	s.deploymentApps("app-1")
 	server := turbopuffertest.Start(s.T())
 	server.Holds(knowledge.Scoped("app-1", "docs"), 1_000_000)
-	_, err = s.store.ClaimKnowledgePlace(s.ctx, "app-1", "docs", store.KnowledgePlace{Region: pricing.RegionEU})
+	_, err = s.store.KnowledgeNamespaces.Claim(s.ctx, "app-1", "docs", store.KnowledgePlace{Region: pricing.RegionEU})
 	s.Require().NoError(err)
 	logger := slog.New(slog.DiscardHandler)
 	backend, err := turbopuffer.New(turbopuffer.Options{APIKey: "test-key", BaseURL: server.URL, Logger: logger})
@@ -159,7 +236,7 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	recorder, stop, err := jobRecorder(s.ctx, s.settings, s.store, routing.Knowledge, logger)
 	s.Require().NoError(err)
 
-	err = recordStorage(s.ctx, metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionEU: backend}, recorder, nil, s.store),
+	err = recordStorage(s.ctx, metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionEU: backend}, recorder, nil, s.store.KnowledgeNamespaces),
 		s.store, storageHour, logger, &bytes.Buffer{})
 	stop()
 
@@ -167,7 +244,9 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	s.Require().Len(s.requests(), 1)
 	mu.Lock()
 	defer mu.Unlock()
-	s.Contains(fingerprints, "usage_unpriced:knowledge/turbopuffer/storage/eu/false", "vendor.json prices no eu storage")
+	s.Contains(fingerprints, unpriced, "vendor.json prices no eu storage")
+	host, _ := os.Hostname()
+	s.Equal([]string{routing.JobSource(cmp.Or(s.settings.Shard, routing.Unsharded), host)}, sources, "the alert names the job, not a router")
 }
 
 func (s *UsageCommandsSuite) TestAKnowledgeBaseThatCannotBeReadIsAMissedHour() {

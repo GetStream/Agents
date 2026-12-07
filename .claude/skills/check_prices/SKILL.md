@@ -51,6 +51,9 @@ Pages to start from. A subagent that finds one moved, or a provider missing, fix
 | `deepseek`, `baseten` | https://www.baseten.co/library/ (each model's page): the `deepseek` provider calls Baseten's Model APIs unless `DEEPSEEK_BASE_URL` names another endpoint, so DeepSeek's own prices do not apply |
 | `qwen` | https://www.alibabacloud.com/help/en/model-studio/model-pricing (International) |
 | `fish` | https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits |
+| `microsoft` | https://microsoft.ai/models/mai-transcribe-2-5/ (and Azure Speech Retail Prices API) |
+| `telnyx` | https://telnyx.com/pricing/voice-api and https://telnyx.com/pricing/elastic-sip: `call_minutes` in the US is the per-minute voice rate plus the SIP leg to the Stream trunk (Voice API $0.002 + Elastic SIP); in Canada, outbound is Voice API $0.002 + Zone 3 termination $0.02 from the pay-as-you-go rate deck (https://portal.telnyx.com/downloads/global_conversational/global_conver_884e43be81.csv) (standing in for the Elastic SIP fee; Zones 4, 5 and N11 are not covered), and there is no inbound Canada rate. Inbound rates are local-number rates; calls to toll-free numbers are billed at them too, because a leg does not carry the number type |
+| `twilio` | https://www.twilio.com/en-us/voice/pricing/us (and `/ca`): `call_minutes` is the local per-minute rate plus the SIP interface. Inbound rates are local-number rates; calls to toll-free numbers are billed at them too, because a leg does not carry the number type |
 | `meta` (WhatsApp) | https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing |
 | `exa` | https://exa.ai/pricing |
 | `tavily` | https://www.tavily.com/pricing |
@@ -117,7 +120,7 @@ For each vendor announcement, one price change as JSON in `.claude/skills/check_
 
 - Every entry names its `region`; a change without one is refused. The BYOK twin is an item of its own, so a vendor's new rate is written to it too, with the same rates and its own price in force.
 - An entry replaces the item's entry whole, so it carries every rate and tier the item has, not only the one that moved.
-- It carries the item's price too (`prices`, and `price_tiers` for each of its `tiers`), with the same meters as its rates: the price in force, unchanged, as `router prices show --json` gives it. What customers are charged is the operator's decision, never this skill's; a new item takes its new rates times 1.2 and says so in `reason`.
+- It carries the item's price too (`prices`, and `price_tiers` for each of its `tiers`), with the same meters as its rates: the price in force, unchanged, as `router prices show --json` gives it. What customers are charged is the operator's decision, never this skill's; a new item takes its new rates times 1.08 (`pricing.PriceFactorBps`) and says so in `reason`.
 - `reason` says old → new with units for each model; `source` the URL and the date read; `effective_at` the vendor's date when it is in the future, else leave it out.
 - A `gone` model is withdrawn (`"withdrawn": true`, one entry for each `when` it has) only when it is also gone from `router.yaml`; otherwise report it.
 - Never a markup, and never a price moved.

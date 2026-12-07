@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/stretchr/testify/suite"
 )
@@ -27,7 +27,7 @@ func TestTurnRecorderSuite(t *testing.T) {
 // recorder is one with nowhere to write. Nothing here lets a row reach the writer, so the
 // store it would need is never touched.
 func (s *TurnRecorderSuite) recorder() *turnRecorder {
-	return newTurnRecorder(nil, nil, routing.Owner{CustomerID: "acme"}, slog.New(slog.DiscardHandler))
+	return newTurnRecorder(nil, routing.Owner{CustomerID: "acme"}, slog.New(slog.DiscardHandler))
 }
 
 // TestATurnRecordedAfterCloseIsLetGo covers the one send that cannot be recovered from.
@@ -77,9 +77,9 @@ func (s *TurnRecorderSuite) TestTurnsRecordedWhileClosingAreLetGo() {
 
 // slowRecorder is one whose writes are whatever write says, not a store, with a logger
 // that keeps what it says.
-func (s *TurnRecorderSuite) slowRecorder(drain time.Duration, write func(context.Context, live.Turn) error) (*turnRecorder, *bytes.Buffer) {
+func (s *TurnRecorderSuite) slowRecorder(drain time.Duration, write func(context.Context, store.Turn) error) (*turnRecorder, *bytes.Buffer) {
 	var logs bytes.Buffer
-	r := buildTurnRecorder(nil, nil, routing.Owner{CustomerID: "acme", AgentID: "agent-1"}, slog.New(slog.NewTextHandler(&logs, nil)))
+	r := buildTurnRecorder(nil, routing.Owner{CustomerID: "acme", AgentID: "agent-1"}, slog.New(slog.NewTextHandler(&logs, nil)))
 	r.drainTimeout = drain
 	r.write = write
 	return r.start(), &logs
@@ -99,7 +99,7 @@ func (s *TurnRecorderSuite) TestTheDrainDeadlineIsTwoWrites() {
 func (s *TurnRecorderSuite) TestCloseGivesUpOnAStoreThatNeverAnswers() {
 	const queued = 20
 	var attempts atomic.Int64
-	r, logs := s.slowRecorder(200*time.Millisecond, func(ctx context.Context, _ live.Turn) error {
+	r, logs := s.slowRecorder(200*time.Millisecond, func(ctx context.Context, _ store.Turn) error {
 		attempts.Add(1)
 		<-ctx.Done()
 		return ctx.Err()
@@ -132,7 +132,7 @@ func (s *TurnRecorderSuite) TestCloseGivesUpOnAStoreThatNeverAnswers() {
 func (s *TurnRecorderSuite) TestCloseWritesEveryQueuedRowWhenTheStoreAnswers() {
 	var mu sync.Mutex
 	var written []string
-	r, logs := s.slowRecorder(time.Minute, func(_ context.Context, row live.Turn) error {
+	r, logs := s.slowRecorder(time.Minute, func(_ context.Context, row store.Turn) error {
 		time.Sleep(time.Millisecond)
 		mu.Lock()
 		defer mu.Unlock()
@@ -160,7 +160,7 @@ func (s *TurnRecorderSuite) TestCloseWritesEveryQueuedRowWhenTheStoreAnswers() {
 // the one in flight when the deadline passes is stored, the two behind it are dropped.
 func (s *TurnRecorderSuite) TestAWriteThatFinishesPastTheDeadlineIsNotCounted() {
 	var attempts atomic.Int64
-	r, _ := s.slowRecorder(50*time.Millisecond, func(context.Context, live.Turn) error {
+	r, _ := s.slowRecorder(50*time.Millisecond, func(context.Context, store.Turn) error {
 		attempts.Add(1)
 		time.Sleep(300 * time.Millisecond)
 		return nil
@@ -179,9 +179,9 @@ func (s *TurnRecorderSuite) TestAWriteThatFinishesPastTheDeadlineIsNotCounted() 
 // in a stuck store: the first rows give up on their own timeout, before any deadline.
 func (s *TurnRecorderSuite) TestAWriteThatTimesOutOnItsOwnIsCounted() {
 	var logs bytes.Buffer
-	r := buildTurnRecorder(nil, nil, routing.Owner{CustomerID: "acme"}, slog.New(slog.NewTextHandler(&logs, nil)))
+	r := buildTurnRecorder(nil, routing.Owner{CustomerID: "acme"}, slog.New(slog.NewTextHandler(&logs, nil)))
 	r.writeTimeout = 20 * time.Millisecond
-	r.write = func(ctx context.Context, _ live.Turn) error {
+	r.write = func(ctx context.Context, _ store.Turn) error {
 		<-ctx.Done()
 		return ctx.Err()
 	}
@@ -199,7 +199,7 @@ func (s *TurnRecorderSuite) TestAWriteThatTimesOutOnItsOwnIsCounted() {
 // TestAFailedWriteIsNotADrop keeps the count to what the deadline cut: a store that
 // answers with an error is logged by the writer, and the call is not behind.
 func (s *TurnRecorderSuite) TestAFailedWriteIsNotADrop() {
-	r, _ := s.slowRecorder(time.Minute, func(context.Context, live.Turn) error {
+	r, _ := s.slowRecorder(time.Minute, func(context.Context, store.Turn) error {
 		return context.DeadlineExceeded
 	})
 	for i := 0; i < 5; i++ {
@@ -429,4 +429,82 @@ func (s *TurnRecorderSuite) TestMarksAreOnlyHandedOutWhileTheTurnStillWantsThem(
 	marks.FirstAudiblePulled(base.Add(900 * time.Millisecond))
 
 	s.Nil(tracker.marksFor("turn-1"), "once the speech has been heard, the edge has no more to say")
+}
+
+// Catches a line said while a scheduled task's turn still runs taken for the answer it waits on,
+// and that turn held back once it hands work on: nobody in the call waited on it (AI-2969 R1.1).
+func (s *TurnRecorderSuite) TestAScheduledTurnIsNotAnsweredByALineSaidForIt() {
+	var finished Turn
+	tracker := newTurnTracker(routing.Owner{AgentID: "agent-1", CallID: "call-1"}, func(turn Turn) { finished = turn })
+	at := time.Now()
+	tracker.started("turn-scheduled", kindCaller)
+	tracker.scheduledTurn("turn-scheduled")
+	tracker.begin("turn-scheduled", stt.Participant{ID: "caller"}, at, at, 0)
+	tracker.started("reply-update", kindUpdate)
+
+	tracker.firstAudio("reply-update", at.Add(400*time.Millisecond))
+	tracker.owes("turn-scheduled", "")
+	tracker.completed("turn-scheduled", 0, 0)
+
+	s.Equal("turn-scheduled", finished.TurnID, "the scheduled turn was held back for a line said for it")
+	s.Zero(finished.RoundtripMs, "the scheduled turn was timed to the update")
+}
+
+// Catches a native reply nobody's silence opened recorded as answering a caller turn that waits
+// for nothing: only one that handed work on and said nothing is owed it (AI-2969 R1.2). It is
+// recorded as the work handed on, a tool's or the subagent's (AI-2969 R2.2).
+func (s *TurnRecorderSuite) TestANativeReplyAnswersOnlyACallerTurnOwedALine() {
+	for _, answer := range []string{kindTool, kindFollowUp} {
+		s.Run(answer, func() {
+			tracker := newTurnTracker(routing.Owner{AgentID: "agent-1", CallID: "call-1"}, nil)
+			at := time.Now()
+			tracker.started("r1", kindCaller)
+			tracker.begin("r1", stt.Participant{ID: "alice"}, at, at, 0)
+
+			tracker.answering("r2")
+			tracker.owes("r1", answer)
+			tracker.answering("r3")
+
+			s.Equal(origin{}, tracker.originOf("r2"), "a reply was recorded for a turn that waited for nothing")
+			s.Equal(origin{kind: answer, parent: "r1", pipeline: pipelineNative}, tracker.originOf("r3"))
+		})
+	}
+}
+
+// Catches a caller turn answered by a later line timed from when its words were ready rather
+// than from their last revision, as a turn answered by its own reply is (AI-2969 R1.4).
+func (s *TurnRecorderSuite) TestACallerTurnAnsweredByALaterLineIsTimedFromTheLastRevision() {
+	var finished Turn
+	tracker := newTurnTracker(routing.Owner{AgentID: "agent-1", CallID: "call-1"}, func(turn Turn) { finished = turn })
+	revisedAt := time.Now()
+	tracker.started("turn-caller", kindCaller)
+	tracker.begin("turn-caller", stt.Participant{ID: "alice"}, revisedAt.Add(300*time.Millisecond), revisedAt, 50)
+	tracker.owes("turn-caller", "")
+	tracker.completed("turn-caller", 0, 0)
+	tracker.started("reply-follow", kindFollowUp)
+
+	tracker.firstAudio("reply-follow", revisedAt.Add(time.Second))
+
+	s.Equal("turn-caller", finished.TurnID)
+	s.InDelta(1000, finished.RoundtripMs, 1e-9)
+	s.InDelta(1050, finished.SpeechEndToAudioMs, 1e-9)
+}
+
+// A turn's guardrail check is stored with its timings: the row is what a call's timeline
+// reads back.
+func (s *TurnRecorderSuite) TestATurnsGuardrailCheckIsKeptOnItsRow() {
+	probability := 0.07
+	check := &store.GuardrailCheck{Kind: "decision_model", Model: "typesafe/jev-latest", Probability: &probability, Allowed: true, LatencyMs: 140, Mode: "parallel"}
+	rows := make(chan store.Turn, 2)
+	r, _ := s.slowRecorder(time.Minute, func(_ context.Context, row store.Turn) error {
+		rows <- row
+		return nil
+	})
+
+	r.Record(Turn{TurnID: "turn-1", StartedAt: time.Now().UTC(), Guardrail: check})
+	r.Record(Turn{TurnID: "turn-2", StartedAt: time.Now().UTC()})
+	r.Close()
+
+	s.Equal(check, (<-rows).Guardrail)
+	s.Nil((<-rows).Guardrail)
 }

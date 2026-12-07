@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing/failovertest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/muse"
@@ -170,7 +171,7 @@ func (s *SessionSuite) TestARefusedSessionIsCarriedOnByTheNextModel() {
 	router.Close()
 
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).
 		Where("customer_id = ?", s.customerID).Scan(s.ctx))
 	var recorded []string
 	for _, row := range rows {
@@ -193,6 +194,43 @@ func (s *SessionSuite) TestARefusalNoOtherModelCanTakeOverEndsTheSession() {
 	s.Empty(s.drain(session))
 }
 
+func (s *SessionSuite) TestARefusalTheNextModelTookOverIsAFailoverOfTheRefusingOne() {
+	router := s.router(1, refused())
+	defer router.Close()
+	session := s.start(router)
+	defer session.Close()
+
+	s.IsType(stt.Transcript{}, s.speakInto(session))
+	s.IsType(stt.Failover{}, s.speakInto(session))
+
+	s.Equal(map[string]float64{"stt session vendor": 1}, failovertest.Of(s.T(), s.refusing))
+	s.Empty(failovertest.Of(s.T(), s.working), "it took the session over")
+}
+
+func (s *SessionSuite) TestASettingTheModelRefusedIsAFailoverUnderRequest() {
+	router := s.router(1, stt.Error{Err: routing.Refused(errors.New(refusal)), Context: "unaccepted_terms", Fatal: true})
+	defer router.Close()
+	session := s.start(router)
+	defer session.Close()
+
+	s.IsType(stt.Transcript{}, s.speakInto(session))
+	s.IsType(stt.Failover{}, s.speakInto(session))
+
+	s.Equal(map[string]float64{"stt session request": 1}, failovertest.Of(s.T(), s.refusing), "a refusal ErrRequest marks is the setting's, not the vendor's")
+}
+
+func (s *SessionSuite) TestARefusalNoOtherModelTookOverIsNoFailover() {
+	router := s.router(1, refused())
+	defer router.Close()
+	session := s.startOn(router, s.refusing+"/live")
+	defer session.Close()
+
+	s.IsType(stt.Transcript{}, s.speakInto(session))
+	s.IsType(stt.Error{}, s.speakInto(session))
+
+	s.Empty(failovertest.Of(s.T(), s.refusing))
+}
+
 func (s *SessionSuite) TestASocketThatDroppedIsNotHandedToTheNextModel() {
 	drop := stt.Error{Err: errors.New("websocket: close 1006 (abnormal closure)"), Context: "read", Fatal: true}
 	router := s.router(1, drop)
@@ -203,6 +241,7 @@ func (s *SessionSuite) TestASocketThatDroppedIsNotHandedToTheNextModel() {
 	s.IsType(stt.Transcript{}, s.speakInto(session))
 	s.Equal(drop, s.speakInto(session))
 	s.Equal(s.refusing, session.Provider())
+	s.Empty(failovertest.Of(s.T(), s.refusing), "nothing took over")
 }
 
 func (s *SessionSuite) TestAnErrorTheProviderOutlivesIsNotHandedToTheNextModel() {
@@ -313,7 +352,7 @@ func (s *SessionSuite) TestAudioStopsReachingTheProviderBeforeTheCallerHearsOfAF
 	provider := &countingSTT{emitter: stt.NewEmitter(128)}
 	recorder := routing.NewRecorder(routing.STT, nil, nil, nil, slog.Default())
 	defer recorder.Close()
-	session := newSession(provider, routing.ProviderConfig{Provider: "counting", Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "counting", Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, nil, nil)
 	defer session.Close()
 	// Revisions nobody reads fill the session's buffer, so the fatal error is held until the
@@ -343,7 +382,7 @@ func (s *SessionSuite) TestAWriteUnderWayWhenTheProviderFailsIsDropped() {
 		writing: make(chan struct{}), release: make(chan struct{})}
 	recorder := routing.NewRecorder(routing.STT, nil, nil, nil, slog.Default())
 	defer recorder.Close()
-	session := newSession(provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, nil, nil)
 	defer session.Close()
 	written := make(chan error, 1)
@@ -366,7 +405,7 @@ func (s *SessionSuite) TestAWriteUnderWayWhenTheNextModelTakesOverIsDropped() {
 	reopen := func([]string) (stt.STT, routing.ProviderConfig, error) {
 		return next, routing.ProviderConfig{Provider: "next", Model: "live"}, nil
 	}
-	session := newSession(provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, reopen, nil)
 	defer session.Close()
 	written := make(chan error, 1)
@@ -437,7 +476,7 @@ func (s *SessionSuite) TestNothingTheRefusingModelSaysAfterItsRefusalIsRecorded(
 	recorder.Close()
 
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).
 		Where("customer_id = ?", s.customerID).Scan(s.ctx))
 	var recorded []string
 	for _, row := range rows {
@@ -499,7 +538,7 @@ func (s *SessionSuite) TestAWriteThatFailsWhileTheNextModelStartsDoesNotWaitForI
 		<-started
 		return &quietSTT{emitter: stt.NewEmitter(64)}, routing.ProviderConfig{Provider: "next", Model: "live"}, nil
 	}
-	session := newSession(provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "stalled", Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, reopen, nil)
 	defer session.Close()
 	written := make(chan error, 1)
@@ -530,7 +569,7 @@ func (s *SessionSuite) TestAWriteThatFailsAsTheVendorRefusesNeverWaitsForTheNext
 			<-release
 			return &quietSTT{emitter: stt.NewEmitter(64)}, routing.ProviderConfig{Provider: "next", Model: "live"}, nil
 		}
-		session := newSession(provider, routing.ProviderConfig{Provider: "closed", Model: "live"},
+		session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "closed", Model: "live"},
 			routing.Owner{CustomerID: s.customerID}, recorder, reopen, nil)
 
 		// The dial is released only after the write returns, so a write waiting for it never does.
@@ -554,7 +593,7 @@ func (s *SessionSuite) TestACallerThatHangsUpWhileTheNextModelDialsEndsTheDial()
 		<-ctx.Done()
 		return nil, routing.ProviderConfig{}, ctx.Err()
 	}
-	session := newSession(provider, routing.ProviderConfig{Provider: "closed", Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: "closed", Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, reopen, cancel)
 	s.Require().NoError(s.write(session))
 	<-dialling
@@ -586,7 +625,7 @@ func (s *SessionSuite) TestAFatalErrorIsRecordedWithTheVendorsReason() {
 	router.Close()
 
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).
 		Where("customer_id = ?", s.customerID).Scan(s.ctx))
 	s.Require().Len(rows, 1)
 	s.Equal("provider_fatal", rows[0].ErrorCode)
@@ -602,7 +641,7 @@ func (s *SessionSuite) TestAnErrorThatIsNotFatalIsRecordedWithItsMessage() {
 	router.Close()
 
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).
 		Where("customer_id = ?", s.customerID).Scan(s.ctx))
 	s.Require().Len(rows, 1)
 	s.Equal("commit_throttled", rows[0].ErrorCode)
@@ -858,7 +897,7 @@ func (s *SessionSuite) handingOver(provider stt.STT, next ...stt.STT) (*Session,
 		}
 		return next[len(refused)-1], routing.ProviderConfig{Provider: fmt.Sprintf("next-%d", len(refused)), Model: "live"}, nil
 	}
-	session := newSession(provider, routing.ProviderConfig{Provider: provider.Provider(), Model: "live"},
+	session := newSession(context.Background(), provider, routing.ProviderConfig{Provider: provider.Provider(), Model: "live"},
 		routing.Owner{CustomerID: s.customerID}, recorder, reopen, nil)
 	s.T().Cleanup(func() { _ = session.Close() })
 	return session, recorder

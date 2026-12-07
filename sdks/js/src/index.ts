@@ -7,30 +7,28 @@
  * conversations that user owns and nothing about how an agent is configured.
  *
  * Reading an agent directory needs a filesystem, so `loadFolder` lives in
- * `@stream-io/calypso/node`.
+ * `@stream-io/stream-agents/node`.
  */
 
 export {
-  API_KEY_ENV,
-  API_SECRET_ENV,
-  AUTHENTICATE_ENV,
   Backend,
-  CUSTOMER_ENV,
   DEFAULT_URL,
-  REGION_ENV,
-  URL_ENV,
-  regionUrl,
-  signToken,
+  VERSION,
   type BackendOptions,
   type StreamCredentials,
   type StreamUser,
   type TokenSource,
+  type UserTokenOptions,
+  type VerifiedToken,
+  type HeaderWebSocketConstructor,
   type WebSocketConstructor,
+  type WebSocketInit,
   type WebSocketLike,
 } from "./backend.js";
 
 export {
   Client,
+  type ClientOptions,
   type Method,
   type PathsWith,
   type RequestOptions,
@@ -38,7 +36,26 @@ export {
   type Schemas,
 } from "./client.js";
 
+export {
+  agentsLoggerSystem,
+  LogLevelEnum,
+  type AgentsLoggerScope,
+  type ConfigureLoggersOptions,
+  type LogLevel,
+  type Sink,
+} from "./logger.js";
+
 export { AgentHandle } from "./handle.js";
+
+export {
+  Connections,
+  type Authorization,
+  type AuthorizationOptions,
+  type Connection,
+  type ConnectionFilter,
+  type ConnectionOptions,
+  type ConnectionUser,
+} from "./connections.js";
 
 export { Memories } from "./memories.js";
 
@@ -47,9 +64,29 @@ export { ScheduledTasks, type ScheduledTaskQuery } from "./scheduled-tasks.js";
 export { Router, type RouterOptions } from "./router.js";
 
 export {
+  SpendLimits,
+  type GrantFilter,
+  type GrantSpec,
+  type LimitFilter,
+  type LimitInterval,
+  type LimitLevel,
+  type LimitReset,
+  type LimitSpec,
+  type LimitSubject,
+  type LimitTarget,
+  type SubjectIds,
+} from "./spend-limits.js";
+export { Teams, type TeamLimit, type TeamLimitTarget } from "./teams.js";
+export { USD, type Amount } from "./usd.js";
+
+export {
   Sessions,
   type CreateSessionOptions,
+  type SessionFilter,
   type SessionQuery,
+  type SessionSearch,
+  type SessionSort,
+  type SessionSortField,
   type SessionSpec,
 } from "./sessions.js";
 
@@ -57,13 +94,23 @@ export {
   AgentResponse,
   Items,
   Responses,
+  type BranchResponseOptions,
+  type Branching,
   type CreateResponseOptions,
   type ImageSource,
+  type ResponseRef,
   type UIAction,
 } from "./responses.js";
 
 export {
-  GUEST_STORAGE_KEY,
+  branchErrorOf,
+  supportBranchOf,
+  type BranchErrorCode,
+  type RewoundTo,
+  type SupportBranch,
+} from "./branches.js";
+
+export {
   browserStore,
   claimGuestUser,
   forgetGuest,
@@ -74,49 +121,86 @@ export {
 } from "./guests.js";
 
 export {
+  CallFailedError,
+  CallNotHeldError,
   ConfigurationError,
+  EventsOverrunError,
   HostingRefusedError,
+  NoCallError,
+  NoFrames,
   RouterError,
   SocketClosedError,
+  SocketSilentError,
+  StreamAgentsError,
+  ToolCallNotYoursError,
+  UnnamedTurnError,
   type RouterErrorType,
-} from "./errors.js";
-
-export type { components, operations, paths } from "./generated/api.js";
+} from "./errors/index.js";
 
 export {
   Socket,
   flag,
-  nested,
-  number,
   text,
   type Frame,
   type Message,
 } from "./socket.js";
 
 export {
-  CallNotHeldError,
-  ToolCall,
+  ToolCallContext,
   ToolOutput,
   type ToolOutputPart,
   Tools,
-  render,
   type ParameterSchema,
   type StandardIssue,
   type StandardToolSchema,
   type Tool,
   type ToolApproval,
   type ToolCallFields,
+  type ToolCallUpdate,
   type ToolConversation,
   type ToolLine,
   type ToolUser,
+  type ToolsOptions,
 } from "./tools.js";
 
 export { LiveReasoning } from "./reasoning.js";
+export {
+  compileUIPrompt,
+  uiPascalName,
+  validateOpenUIProgram,
+  type UIBlueprint,
+  type UIDeclaration,
+  type UIPortableComponent,
+} from "./ui-catalog.js";
 
-export { ConversationState, type AgentState, type ConversationSnapshot } from "./state.js";
-export { Conversation, type ConversationRecord, type Turn } from "./conversation.js";
+export {
+  RECONNECT_DEFAULTS,
+  type ConnectionState,
+  type ReconnectOptions,
+  type Resumption,
+} from "./reconnect.js";
+export { toolCallTitle, turnToolCalls, type ToolCallStatus } from "./tool-calls.js";
+export {
+  mergeOpenUIStatements,
+  type ReasoningStep,
+  type ToolCallStep,
+  type TranscriptCaptureStatus,
+  type TranscriptFinality,
+  type Turn,
+  type TurnStep,
+  type TurnUI,
+} from "./conversation.js";
+export { isLive } from "./session-state.js";
+export type {
+  AgentFailure,
+  ClientState,
+  DispatchState,
+  SessionActivity,
+  SessionState,
+  ToolCall,
+} from "./state-types.js";
 
-export { CameraFrames, NoFrames, type CameraFrame } from "./frames.js";
+export { CameraFrames, type CameraFrame } from "./frames.js";
 
 export type { ChatClient, StreamClients, VideoClient } from "./stream.js";
 
@@ -124,20 +208,20 @@ export {
   Session,
   Voice,
   connectorScopeRequiredOf,
-  eventOf,
   type ConnectorScopeRequired,
   type ForkOptions,
   type Participant,
+  type AttachOptions,
+  type ResumeOptions,
   type SessionChat,
   type SessionEvent,
   type SessionOptions,
   type SessionVideo,
   type ToolApprovalRequest,
+  type ToolDecision,
 } from "./session.js";
 
 export {
-  DEFAULT_CHARS_PER_MS,
-  SPEECH_GRACE_MS,
   Speech,
   type HeardSpeech,
   type SpeechOptions,
@@ -146,7 +230,6 @@ export {
 
 export {
   Agent,
-  USER_KEY,
   daytona,
   userIdOf,
   type AgentOptions,
@@ -171,7 +254,7 @@ export {
   type User,
 } from "./edge.js";
 
-export { callOf, messageOf, type InboundCall, type InboundImage, type InboundMessage } from "./inbound.js";
+export type { InboundCall, InboundImage, InboundMessage } from "./inbound.js";
 
 export {
   Dispatch,

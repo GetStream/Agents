@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -70,17 +69,32 @@ func runUsageStorage(ctx context.Context, args []string, settings config.Config,
 		return err
 	}
 	defer stop()
-	base := metered.NewRegionalKnowledge(backends, recording, nil, pgStore)
-	// The bases kept in customers' own accounts are read on their keys, which only the keyring
-	// they were sealed under opens.
-	secrets, err := newSecretSealer(ctx, settings)
+	base := metered.NewRegionalKnowledge(backends, recording, nil, pgStore.KnowledgeNamespaces)
+	closeAccounts, err := withCustomerAccounts(ctx, settings, pgStore, base, knowledgeAccounts(settings.Knowledge, storageReadTimeout, logger))
 	if err != nil {
 		return fmt.Errorf("usage storage: %w", err)
 	}
-	if secrets != nil {
-		base.WithCustomerAccounts(providerkeys.NewKeyring(pgStore, secrets), knowledgeAccounts(settings.Knowledge, storageReadTimeout, logger))
-	}
+	defer closeAccounts()
 	return recordStorage(ctx, base, pgStore, hour, logger, out)
+}
+
+// withCustomerAccounts lets base read the bases kept in customers' own accounts, through
+// accounts, on the keys the customers keep. Those keys open only with the keyring and the data
+// keys they were sealed under, so both come from settings. close closes the KMS client.
+func withCustomerAccounts(ctx context.Context, settings config.Config, pgStore *store.Store, base *metered.Knowledge,
+	accounts metered.AccountBackend) (func(), error) {
+	secrets, err := newSecretSealer(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	dataKeys, closeDataKeys, err := newAppKeys(ctx, settings, pgStore)
+	if err != nil {
+		return nil, err
+	}
+	if secrets != nil {
+		base.WithCustomerAccounts(providerkeys.NewKeyring(pgStore.ProviderKeys, secrets, dataKeys), accounts)
+	}
+	return closeDataKeys, nil
 }
 
 // storageHourOf is the hour a run records: the one --hour names, or else the last one to have
@@ -98,40 +112,34 @@ func storageHourOf(text string, now time.Time) (time.Time, error) {
 
 // jobRecorder is the recorder a job's rows of modality are written through, by a writer of the
 // job's own that ships to the usage service when one is set, priced by the list in force, with
-// the policies saying whose app each row's organization is and its tier. stop drains the
-// writer; what it has not shipped by then, the routers' sweeper ships.
+// the policies saying whose app each row's organization is and its tier. The writer ships under
+// a job source, job/<shard>/<host>: the rows are dated to the period they bill, so they are not
+// a router's event lag. stop drains the writer; what it has not shipped by then, the routers'
+// sweeper ships, under its own router/<shard>/<host> source, so those rows do count in the lag.
 func jobRecorder(ctx context.Context, settings config.Config, pgStore *store.Store, modality routing.Modality,
 	logger *slog.Logger) (*routing.Recorder, func(), error) {
 	usageClient, err := newUsageClient(settings, pgStore, logger)
 	if err != nil {
 		return nil, nil, err
 	}
-	configs, err := appconfig.New(appconfig.Options{
-		Store: pgStore, Address: settings.Redis.Addr, Username: settings.Redis.Username, Password: settings.Redis.Password, Logger: logger,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
 	// The job admits nothing, so it reads no money and holds none: its policies only attribute
 	// each row.
-	policies, err := policy.New(configs, policy.Settings{Mode: config.LimitsOff}, logger)
+	policies, err := policy.New(pgStore, policy.Settings{Mode: config.LimitsOff}, logger)
 	if err != nil {
-		configs.Close()
 		return nil, nil, err
 	}
 	fallback, err := prices.Embedded(nil, release, logger)
 	if err != nil {
 		policies.Close()
-		configs.Close()
 		return nil, nil, err
 	}
 	reading, stopReading := context.WithCancel(ctx)
 	active := pricing.NewActive(reading, pricing.ActiveOptions{
-		Source: pgStore.PriceSource(), Fallback: fallback, Interval: time.Hour, Logger: logger,
+		Source: pgStore.PriceEntries.Source(), Fallback: fallback, Interval: time.Hour, Logger: logger,
 	})
 	host, _ := os.Hostname()
 	shard := cmp.Or(settings.Shard, routing.Unsharded)
-	source := routing.Source(shard, host)
+	source := routing.JobSource(shard, host)
 	writer := routing.NewWriter(routing.WriterOptions{
 		Store: pgStore, Logger: logger, Gate: policies, Usage: usageClient, Source: source,
 	})
@@ -145,7 +153,6 @@ func jobRecorder(ctx context.Context, settings config.Config, pgStore *store.Sto
 		stopAlerts()
 		stopReading()
 		policies.Close()
-		configs.Close()
 	}, nil
 }
 
@@ -169,7 +176,6 @@ func recordStorage(ctx context.Context, base *metered.Knowledge, pgStore *store.
 	for _, region := range base.Regions() {
 		listed, err := base.Namespaces(ctx, region, "")
 		if err != nil {
-			logger.Error("could not list the knowledge bases, so no storage is recorded for the hour", "hour", at, "region", region, "error", err)
 			alerts.SendItem(storageMissed, at, alerts.Warn, map[string]any{"hour": at, "region": region, "listing": err.Error()})
 			return fmt.Errorf("usage storage: list the knowledge bases in %s: %w", region, err)
 		}
@@ -177,9 +183,8 @@ func recordStorage(ctx context.Context, base *metered.Knowledge, pgStore *store.
 			namespaces = append(namespaces, located{place: store.KnowledgePlace{Region: region, Account: store.KnowledgeAccountStream}, namespace: namespace})
 		}
 	}
-	theirs, err := pgStore.KnowledgeInCustomerAccounts(ctx)
+	theirs, err := pgStore.KnowledgeNamespaces.SelectInCustomerAccounts(ctx)
 	if err != nil {
-		logger.Error("could not list the knowledge bases in customers' own accounts, so no storage is recorded for the hour", "hour", at, "error", err)
 		alerts.SendItem(storageMissed, at, alerts.Warn, map[string]any{"hour": at, "listing": err.Error()})
 		return fmt.Errorf("usage storage: %w", err)
 	}
@@ -195,7 +200,7 @@ func recordStorage(ctx context.Context, base *metered.Knowledge, pgStore *store.
 			ids = append(ids, customerID)
 		}
 	}
-	known, err := pgStore.KnownApps(ctx, ids)
+	known, err := pgStore.Apps.Known(ctx, ids)
 	if err != nil {
 		alerts.SendItem(storageMissed, at, alerts.Warn, map[string]any{"hour": at, "apps": err.Error()})
 		return fmt.Errorf("usage storage: which apps are this deployment's: %w", err)

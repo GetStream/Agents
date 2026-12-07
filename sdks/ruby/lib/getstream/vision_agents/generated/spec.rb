@@ -8,10 +8,16 @@ module GetStream
       SPEC_VERSION = "0.2.0"
 
       OPERATIONS = {
+        "activateResponse" => {
+          method: :post, path: "/v1/agents/sessions/{id}/responses/{response_id}/activate",
+          path_params: %w[id response_id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: true
+        }.freeze,
         "addCampaignContacts" => {
           method: :post, path: "/v1/agents/campaigns/{id}/contacts",
           path_params: %w[id].freeze, query: [].freeze,
-          body: "ContactsRequest", body_required: true,
+          body: "AddContactsRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "addKnowledgeUrl" => {
@@ -19,6 +25,12 @@ module GetStream
           path_params: [].freeze, query: [].freeze,
           body: "KnowledgeUrlRequest", body_required: true,
           socket: false, client_accessible: false
+        }.freeze,
+        "addSessionTools" => {
+          method: :post, path: "/v1/agents/sessions/{id}/tools",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: "AddSessionToolsRequest", body_required: true,
+          socket: false, client_accessible: true
         }.freeze,
         "addTrunkNumber" => {
           method: :post, path: "/v1/phone/trunks/{id}/numbers",
@@ -37,6 +49,12 @@ module GetStream
           path_params: [].freeze, query: [].freeze,
           body: "AnalyzeReviewsRequest", body_required: true,
           socket: false, client_accessible: false
+        }.freeze,
+        "answerConversationToolApproval" => {
+          method: :post, path: "/v1/agents/conversations/{cid}/tool_approvals",
+          path_params: %w[cid].freeze, query: [].freeze,
+          body: "ToolApprovalAnswer", body_required: true,
+          socket: false, client_accessible: true
         }.freeze,
         "answerProviderAppHandshake" => {
           method: :get, path: "/v1/connectors/events/{connector_id}/{provider_app_id}",
@@ -89,7 +107,7 @@ module GetStream
         "connectChannel" => {
           method: :post, path: "/v1/agents/channels",
           path_params: [].freeze, query: [].freeze,
-          body: "ConnectChannelRequest", body_required: false,
+          body: "ConnectChannelRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createAgentConfig" => {
@@ -167,7 +185,7 @@ module GetStream
         "createOptOut" => {
           method: :post, path: "/v1/phone/opt-outs",
           path_params: [].freeze, query: [].freeze,
-          body: "CreateOptOutRequest", body_required: false,
+          body: "CreateOptOutRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createPriceChange" => {
@@ -227,7 +245,7 @@ module GetStream
         "createUseCase" => {
           method: :post, path: "/v1/phone/use-cases",
           path_params: [].freeze, query: [].freeze,
-          body: "UseCaseRequest", body_required: false,
+          body: "UseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "createVoice" => {
@@ -238,6 +256,24 @@ module GetStream
         }.freeze,
         "deleteAgentConfig" => {
           method: :delete, path: "/v1/agents/configs/{id}",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "deleteCampaign" => {
+          method: :delete, path: "/v1/agents/campaigns/{id}",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "deleteCampaignContact" => {
+          method: :delete, path: "/v1/agents/campaigns/{id}/contacts/{contact_id}",
+          path_params: %w[id contact_id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "deleteCampaignContacts" => {
+          method: :delete, path: "/v1/agents/campaigns/{id}/contacts",
           path_params: %w[id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
@@ -404,6 +440,12 @@ module GetStream
           body: nil, body_required: false,
           socket: true, client_accessible: false
         }.freeze,
+        "duplicateCampaign" => {
+          method: :post, path: "/v1/agents/campaigns/{id}/duplicate",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: "DuplicateCampaignRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
         "exportConnectionToken" => {
           method: :post, path: "/v1/agents/connections/{id}/token",
           path_params: %w[id].freeze, query: [].freeze,
@@ -466,13 +508,13 @@ module GetStream
         }.freeze,
         "getAgentLog" => {
           method: :get, path: "/v1/agents/logs/{id}",
-          path_params: %w[id].freeze, query: [].freeze,
+          path_params: %w[id].freeze, query: %w[region].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
         "getAgentStats" => {
           method: :get, path: "/v1/stats/agents",
-          path_params: [].freeze, query: %w[from to].freeze,
+          path_params: [].freeze, query: %w[from to agent].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -527,6 +569,18 @@ module GetStream
         "getCampaign" => {
           method: :get, path: "/v1/agents/campaigns/{id}",
           path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "getCampaignAnalytics" => {
+          method: :get, path: "/v1/agents/campaigns/{id}/analytics",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "getCampaignContact" => {
+          method: :get, path: "/v1/agents/campaigns/{id}/contacts/{contact_id}",
+          path_params: %w[id contact_id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -620,6 +674,12 @@ module GetStream
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
+        "getOrganizationActivity" => {
+          method: :get, path: "/v1/ops/orgs/{org_id}/activity",
+          path_params: %w[org_id].freeze, query: %w[since].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
         "getOrganizationPolicy" => {
           method: :get, path: "/v1/policies/organization",
           path_params: [].freeze, query: [].freeze,
@@ -644,6 +704,12 @@ module GetStream
           body: nil, body_required: false,
           socket: false, client_accessible: true
         }.freeze,
+        "getResponseBranch" => {
+          method: :get, path: "/v1/agents/sessions/{id}/responses/{response_id}/branch",
+          path_params: %w[id response_id].freeze, query: %w[limit cursor].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: true
+        }.freeze,
         "getRouterConfig" => {
           method: :get, path: "/v1/router/configs/{id}",
           path_params: %w[id].freeze, query: [].freeze,
@@ -665,6 +731,12 @@ module GetStream
         "getSessionCommand" => {
           method: :get, path: "/v1/agents/sessions/{id}/commands/{request_id}",
           path_params: %w[id request_id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "getSessionTokens" => {
+          method: :get, path: "/v1/agents/sessions/{id}/tokens",
+          path_params: %w[id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -778,7 +850,7 @@ module GetStream
         }.freeze,
         "importData" => {
           method: :post, path: "/v1/data/import",
-          path_params: [].freeze, query: [].freeze,
+          path_params: [].freeze, query: %w[full].freeze,
           body: nil, body_required: true,
           socket: false, client_accessible: false
         }.freeze,
@@ -806,6 +878,12 @@ module GetStream
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
+        "launchCampaign" => {
+          method: :post, path: "/v1/agents/campaigns/{id}/launch",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: "LaunchCampaignRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
         "liftTelephonySuspension" => {
           method: :delete, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
           path_params: %w[customer_id].freeze, query: [].freeze,
@@ -815,7 +893,13 @@ module GetStream
         "linkChannelNumber" => {
           method: :post, path: "/v1/agents/channels/links",
           path_params: [].freeze, query: [].freeze,
-          body: "LinkChannelRequest", body_required: false,
+          body: "LinkChannelRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
+        "listActivity" => {
+          method: :get, path: "/v1/ops/activity",
+          path_params: [].freeze, query: %w[from to org_id app_id limit cursor].freeze,
+          body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
         "listAgentConfigs" => {
@@ -826,25 +910,25 @@ module GetStream
         }.freeze,
         "listAgentLogs" => {
           method: :get, path: "/v1/agents/logs",
-          path_params: [].freeze, query: %w[config_id session_id user_id severity source q from to cursor limit].freeze,
+          path_params: [].freeze, query: %w[config_id session_id user_id severity source q from to region cursor limit].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
         "listCalls" => {
           method: :get, path: "/v1/agents/calls",
-          path_params: [].freeze, query: %w[running limit agent_id campaign_id from to max_review_score].freeze,
+          path_params: [].freeze, query: %w[running limit agent_id session_id campaign_id from to max_review_score].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
         "listCampaignContacts" => {
           method: :get, path: "/v1/agents/campaigns/{id}/contacts",
-          path_params: %w[id].freeze, query: [].freeze,
+          path_params: %w[id].freeze, query: %w[limit cursor stage number].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
         "listCampaigns" => {
           method: :get, path: "/v1/agents/campaigns",
-          path_params: [].freeze, query: [].freeze,
+          path_params: [].freeze, query: %w[state limit cursor].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -856,7 +940,7 @@ module GetStream
         }.freeze,
         "listConnectionInvocations" => {
           method: :get, path: "/v1/agents/connections/{id}/invocations",
-          path_params: %w[id].freeze, query: %w[limit cursor].freeze,
+          path_params: %w[id].freeze, query: %w[limit cursor region].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -989,6 +1073,12 @@ module GetStream
         "listResponseItems" => {
           method: :get, path: "/v1/agents/sessions/{id}/responses/items",
           path_params: %w[id].freeze, query: %w[response_id limit cursor].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: true
+        }.freeze,
+        "listResponseSiblings" => {
+          method: :get, path: "/v1/agents/sessions/{id}/responses/{response_id}/siblings",
+          path_params: %w[id response_id].freeze, query: %w[of limit cursor].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: true
         }.freeze,
@@ -1346,6 +1436,24 @@ module GetStream
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
+        "receiveTelnyxEvent" => {
+          method: :post, path: "/v1/phone/hooks/telnyx/events",
+          path_params: [].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "receiveTwilioCall" => {
+          method: :post, path: "/v1/phone/hooks/twilio",
+          path_params: [].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "receiveTwilioEvent" => {
+          method: :post, path: "/v1/phone/hooks/twilio/events",
+          path_params: [].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
         "recordSpeech" => {
           method: :post, path: "/v1/tts/recordings",
           path_params: [].freeze, query: [].freeze,
@@ -1363,6 +1471,12 @@ module GetStream
           path_params: %w[e164].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
+        }.freeze,
+        "removeSessionTool" => {
+          method: :delete, path: "/v1/agents/sessions/{id}/tools/{name}",
+          path_params: %w[id name].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: true
         }.freeze,
         "resetLimitUsage" => {
           method: :post, path: "/v1/spend/limits/usage/reset",
@@ -1382,16 +1496,28 @@ module GetStream
           body: "RespondRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
+        "resumeCampaign" => {
+          method: :post, path: "/v1/agents/campaigns/{id}/resume",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
         "resumeScheduledTask" => {
           method: :post, path: "/v1/agents/scheduled-tasks/{id}/resume",
           path_params: %w[id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: true
         }.freeze,
+        "resumeSession" => {
+          method: :post, path: "/v1/agents/sessions/{id}/resume",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: "ResumeSessionRequest", body_required: false,
+          socket: false, client_accessible: true
+        }.freeze,
         "reviewUseCase" => {
           method: :post, path: "/v1/ops/use-cases/{id}/review",
           path_params: %w[id].freeze, query: [].freeze,
-          body: "ReviewUseCaseRequest", body_required: false,
+          body: "ReviewUseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "revokeLimitGrant" => {
@@ -1439,7 +1565,7 @@ module GetStream
         "saveBusinessProfile" => {
           method: :put, path: "/v1/phone/business-profile",
           path_params: [].freeze, query: [].freeze,
-          body: "BusinessProfileRequest", body_required: false,
+          body: "BusinessProfileRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "saySession" => {
@@ -1487,7 +1613,7 @@ module GetStream
         "setSandboxRecipients" => {
           method: :put, path: "/v1/phone/sandbox/recipients",
           path_params: [].freeze, query: [].freeze,
-          body: "SetSandboxRecipientsRequest", body_required: false,
+          body: "SetSandboxRecipientsRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "setSessionSettings" => {
@@ -1496,17 +1622,23 @@ module GetStream
           body: "SessionSettingsRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
-        "startCampaign" => {
-          method: :post, path: "/v1/agents/campaigns/{id}/start",
-          path_params: %w[id].freeze, query: [].freeze,
-          body: nil, body_required: false,
-          socket: false, client_accessible: false
-        }.freeze,
         "startSessionVoice" => {
           method: :post, path: "/v1/agents/sessions/{id}/voice",
           path_params: %w[id].freeze, query: [].freeze,
           body: "StartSessionVoiceRequest", body_required: false,
           socket: false, client_accessible: true
+        }.freeze,
+        "stopCampaign" => {
+          method: :post, path: "/v1/agents/campaigns/{id}/stop",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
+        }.freeze,
+        "stopCampaignContact" => {
+          method: :post, path: "/v1/agents/campaigns/{id}/contacts/{contact_id}/stop",
+          path_params: %w[id contact_id].freeze, query: [].freeze,
+          body: nil, body_required: false,
+          socket: false, client_accessible: false
         }.freeze,
         "stopSession" => {
           method: :post, path: "/v1/agents/sessions/{id}/stop",
@@ -1522,7 +1654,7 @@ module GetStream
         }.freeze,
         "streamAgentLogs" => {
           method: :get, path: "/v1/agents/logs/stream",
-          path_params: [].freeze, query: %w[config_id session_id user_id severity source q from to cursor].freeze,
+          path_params: [].freeze, query: %w[config_id session_id user_id severity source q from to region cursor].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -1541,7 +1673,7 @@ module GetStream
         "suspendTelephony" => {
           method: :put, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
           path_params: %w[customer_id].freeze, query: [].freeze,
-          body: "SuspendTelephonyRequest", body_required: false,
+          body: "SuspendTelephonyRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "syncAgent" => {
@@ -1584,6 +1716,24 @@ module GetStream
           method: :put, path: "/v1/policies/app",
           path_params: [].freeze, query: [].freeze,
           body: "Policy", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
+        "updateAppSettings" => {
+          method: :patch, path: "/v1/settings/app",
+          path_params: [].freeze, query: [].freeze,
+          body: "UpdateAppSettings", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
+        "updateCampaign" => {
+          method: :patch, path: "/v1/agents/campaigns/{id}",
+          path_params: %w[id].freeze, query: [].freeze,
+          body: "CampaignRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
+        "updateCampaignContact" => {
+          method: :patch, path: "/v1/agents/campaigns/{id}/contacts/{contact_id}",
+          path_params: %w[id contact_id].freeze, query: [].freeze,
+          body: "ContactUpdateRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "updateCustomModel" => {
@@ -1649,7 +1799,7 @@ module GetStream
         "updateUseCase" => {
           method: :put, path: "/v1/phone/use-cases/{id}",
           path_params: %w[id].freeze, query: [].freeze,
-          body: "UseCaseRequest", body_required: false,
+          body: "UseCaseRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
         "updateUser" => {
@@ -1690,7 +1840,7 @@ module GetStream
         }.freeze,
         "watchSession" => {
           method: :get, path: "/v1/agents/sessions/{id}/events",
-          path_params: %w[id].freeze, query: %w[interim decisions replay_pending_tools tools resumable cursor request_id].freeze,
+          path_params: %w[id].freeze, query: %w[interim decisions replay_pending_tools tools resumable cursor request_id healthcheck].freeze,
           body: nil, body_required: false,
           socket: true, client_accessible: true
         }.freeze,
@@ -1698,12 +1848,64 @@ module GetStream
 
       SCHEMAS = {
         "Account" => {
-          properties: %w[balance_micros balance_state balance_warning_micros balance_warning_source granted_micros limits organization_id own_limits spend_hard_limit spent_micros status tier].freeze,
-          required: %w[organization_id status tier balance_micros granted_micros spent_micros balance_warning_micros balance_warning_source balance_state limits].freeze, open: false
+          properties: %w[balance_micros balance_state balance_warning_micros balance_warning_source funded granted_micros limits organization_id own_limits spend_hard_limit spent_micros status tier trial_micros].freeze,
+          required: %w[organization_id status tier balance_micros granted_micros trial_micros funded spent_micros balance_warning_micros balance_warning_source balance_state limits].freeze, open: false
+        }.freeze,
+        "ActivatedBranch" => {
+          properties: %w[already_active leaf_response_id resent rewound_to].freeze,
+          required: %w[leaf_response_id already_active resent].freeze, open: false
+        }.freeze,
+        "ActivityArea" => {
+          properties: %w[area client first_at last_at last_refusal_code refused requests].freeze,
+          required: %w[area client first_at last_at requests refused last_refusal_code].freeze, open: false
         }.freeze,
         "ActivityBucket" => {
           properties: %w[active_users bucket calls messages phone_minutes sessions voice_minutes].freeze,
           required: %w[active_users bucket calls messages phone_minutes sessions voice_minutes].freeze, open: false
+        }.freeze,
+        "ActivityDay" => {
+          properties: %w[app_id area client day first_at last_at last_refusal_code organization_id refused requests].freeze,
+          required: %w[organization_id app_id day area client first_at last_at requests refused last_refusal_code].freeze, open: false
+        }.freeze,
+        "ActivityEnding" => {
+          properties: %w[end_reason sessions].freeze,
+          required: %w[sessions].freeze, open: false
+        }.freeze,
+        "ActivityLatency" => {
+          properties: %w[leg p50_ms p95_ms p99_ms turns].freeze,
+          required: %w[leg turns].freeze, open: false
+        }.freeze,
+        "ActivityMeter" => {
+          properties: %w[audio_ms characters cost_micros duration_ms input_tokens meter output_tokens requests].freeze,
+          required: %w[meter requests input_tokens output_tokens audio_ms characters duration_ms cost_micros].freeze, open: false
+        }.freeze,
+        "ActivityPage" => {
+          properties: %w[has_more items next_cursor organizations].freeze,
+          required: %w[items organizations has_more].freeze, open: false
+        }.freeze,
+        "ActivitySession" => {
+          properties: %w[agent_name app_id closed_at created_at end_reason id modality].freeze,
+          required: %w[id app_id agent_name modality created_at].freeze, open: false
+        }.freeze,
+        "ActivitySessions" => {
+          properties: %w[ended latest opened running].freeze,
+          required: %w[opened running ended latest].freeze, open: false
+        }.freeze,
+        "ActivityStepDay" => {
+          properties: %w[first_answered step].freeze,
+          required: %w[step first_answered].freeze, open: false
+        }.freeze,
+        "AddContactsRequest" => {
+          properties: %w[contacts default_country].freeze,
+          required: %w[contacts].freeze, open: false
+        }.freeze,
+        "AddContactsResponse" => {
+          properties: %w[added refused].freeze,
+          required: %w[added refused].freeze, open: false
+        }.freeze,
+        "AddSessionToolsRequest" => {
+          properties: %w[tools].freeze,
+          required: %w[tools].freeze, open: false
         }.freeze,
         "AddTrunkNumberRequest" => {
           properties: %w[country e164 tags].freeze,
@@ -1721,20 +1923,24 @@ module GetStream
           properties: %w[identity imessage sms whatsapp].freeze,
           required: [].freeze, open: false
         }.freeze,
+        "AgentChatChannel" => {
+          properties: %w[answer type].freeze,
+          required: %w[type].freeze, open: false
+        }.freeze,
         "AgentConfig" => {
-          properties: %w[calls channels connectors created_at dispatch episode_cards greeting guardrail harness id instructions keyterms knowledge_namespace left_out_connectors llm mode name region resume_history review role sandbox sandbox_options scheduling search skills sts stt subagent sync_hash tags tools tts updated_at video visible_tools voice].freeze,
+          properties: %w[agents calls channels chat_channels connectors created_at dispatch episode_cards floor_control greeting guardrail harness id identity image instructions keyterms knowledge_namespace left_out_connectors llm llm_fallbacks mode name prompt_cache_ttl region resume_history review role routing_policy sandbox sandbox_options scheduling search skills sts stt subagent sync_hash tags tools tts ui_instructions updated_at video visible_tools voice].freeze,
           required: %w[created_at id mode name region updated_at].freeze, open: false
         }.freeze,
         "AgentConfigPatch" => {
-          properties: %w[calls channels connectors dispatch episode_cards greeting guardrail harness instructions keyterms knowledge_namespace llm mcp_servers mode name plugin_events plugins region resume_history review role sandbox sandbox_options scheduling search skills sts stt subagent tags tools tts video visible_tools voice].freeze,
+          properties: %w[agents calls channels chat_channels connectors dispatch episode_cards floor_control greeting guardrail harness identity image instructions keyterms knowledge_namespace llm llm_fallbacks mcp_servers mode name plugin_events plugins prompt_cache_ttl region resume_history review role routing_policy sandbox sandbox_options scheduling search skills sts stt subagent tags tools tts ui_instructions updated_at video visible_tools voice].freeze,
           required: [].freeze, open: false
         }.freeze,
         "AgentConfigRequest" => {
-          properties: %w[calls channels connectors dispatch episode_cards greeting guardrail harness instructions keyterms knowledge_namespace llm mcp_servers mode name plugin_events plugins region resume_history review role sandbox sandbox_options scheduling search skills sts stt subagent tags tools tts video visible_tools voice].freeze,
+          properties: %w[agents calls channels chat_channels connectors dispatch episode_cards floor_control greeting guardrail harness identity image instructions keyterms knowledge_namespace llm llm_fallbacks mcp_servers mode name plugin_events plugins prompt_cache_ttl region resume_history review role routing_policy sandbox sandbox_options scheduling search skills sts stt subagent tags tools tts ui_instructions video visible_tools voice].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "AgentConnectorBinding" => {
-          properties: %w[connection connector_id events name policy require_approval required sandbox timeout_ms tool_patterns tools].freeze,
+          properties: %w[connection connector_id events loading name output_retention policy require_approval required sandbox templates timeout_ms tool_patterns tools].freeze,
           required: %w[name connector_id connection tools].freeze, open: false
         }.freeze,
         "AgentConnectorSelection" => {
@@ -1743,6 +1949,10 @@ module GetStream
         }.freeze,
         "AgentDispatch" => {
           properties: %w[incoming_call text].freeze,
+          required: [].freeze, open: false
+        }.freeze,
+        "AgentIdentity" => {
+          properties: %w[agent_id user_id user_name].freeze,
           required: [].freeze, open: false
         }.freeze,
         "AgentLog" => {
@@ -1754,7 +1964,7 @@ module GetStream
           required: %w[coverage dropped_logs has_more items next_cursor resume_cursor].freeze, open: false
         }.freeze,
         "AgentResponse" => {
-          properties: %w[created_at error finished_at id said session_id status].freeze,
+          properties: %w[branch created_at error error_code finished_at id parent_response_id rewound_to said session_id status].freeze,
           required: %w[created_at id session_id status].freeze, open: false
         }.freeze,
         "AgentResponseItem" => {
@@ -1778,12 +1988,8 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "AgentStats" => {
-          properties: %w[peak_at peak_concurrent_sessions tool_calls tools].freeze,
-          required: %w[peak_concurrent_sessions peak_at tool_calls tools].freeze, open: false
-        }.freeze,
-        "AgentTools" => {
-          properties: %w[output_retention progressive].freeze,
-          required: [].freeze, open: false
+          properties: %w[avg_turns peak_at peak_concurrent_sessions sessions tool_calls tools].freeze,
+          required: %w[peak_concurrent_sessions peak_at sessions avg_turns tool_calls tools].freeze, open: false
         }.freeze,
         "AgentUser" => {
           properties: %w[include_phone_history phone phone_history_since user_id].freeze,
@@ -1798,8 +2004,8 @@ module GetStream
           required: %w[from to].freeze, open: false
         }.freeze,
         "AppSettings" => {
-          properties: %w[stream].freeze,
-          required: %w[stream].freeze, open: false
+          properties: %w[routing_policy stream].freeze,
+          required: %w[stream routing_policy].freeze, open: false
         }.freeze,
         "ApprovedConnectionTool" => {
           properties: %w[name previous_schema_digest schema_digest].freeze,
@@ -1853,6 +2059,14 @@ module GetStream
           properties: %w[capabilities country e164 locality monthly_cost_micros number_type region vendor].freeze,
           required: %w[capabilities country e164 vendor].freeze, open: false
         }.freeze,
+        "BranchMessage" => {
+          properties: %w[attachments created_at custom id role text user_id].freeze,
+          required: %w[id text attachments custom created_at user_id].freeze, open: false
+        }.freeze,
+        "BranchMessagePage" => {
+          properties: %w[active has_more items next_cursor].freeze,
+          required: %w[active has_more items].freeze, open: false
+        }.freeze,
         "BusinessProfile" => {
           properties: %w[authorized_contact_email authorized_contact_first_name authorized_contact_last_name authorized_contact_phone authorized_contact_title brand_id brand_name brand_status business_registration_country business_verification_documents created_at industry legal_business_name legal_entity_type organization_type privacy_policy_url registered_address stock_exchange stock_symbol tax_id tax_id_issuing_country terms_and_conditions_url updated_at website_url].freeze,
           required: %w[created_at updated_at].freeze, open: false
@@ -1866,7 +2080,7 @@ module GetStream
           required: %w[e164 vendor].freeze, open: false
         }.freeze,
         "Call" => {
-          properties: %w[agent_id call_id campaign_id config_id contact_id direction ended_at from_number id instructions llm llm_used mode review_notes review_score skills started_at sts sts_used stt stt_used subagent subagent_used summary tags to_number tts tts_used usage user_id voice voice_used].freeze,
+          properties: %w[agent_id call_id campaign_id contact_id direction ended_at from_number id instructions llm llm_used mode region review_notes review_score session_id skills started_at sts sts_used stt stt_used subagent subagent_used summary tags to_number tts tts_used usage voice voice_used].freeze,
           required: %w[agent_id call_id direction id started_at].freeze, open: false
         }.freeze,
         "CallEvent" => {
@@ -1889,13 +2103,65 @@ module GetStream
           properties: %w[cached_input_tokens cost_micros input_tokens output_tokens requests].freeze,
           required: %w[cached_input_tokens cost_micros input_tokens output_tokens requests].freeze, open: false
         }.freeze,
+        "CallingHours" => {
+          properties: %w[excluded_dates time_zone windows].freeze,
+          required: %w[windows time_zone excluded_dates].freeze, open: false
+        }.freeze,
+        "CallingWindow" => {
+          properties: %w[end start].freeze,
+          required: %w[start end].freeze, open: false
+        }.freeze,
         "Campaign" => {
-          properties: %w[concurrency config_id created_at finished_at from_number id name paused_reason started_at state tags].freeze,
-          required: %w[concurrency config_id created_at from_number id name state].freeze, open: false
+          properties: %w[calling_hours completed_at concurrency config_id contacts created_at default_country from_number id launched_at name paused_reason sequence start_at started_at state stopped_at tags type].freeze,
+          required: %w[id name type state config_id from_number default_country concurrency sequence calling_hours tags created_at contacts].freeze, open: false
+        }.freeze,
+        "CampaignAnalytics" => {
+          properties: %w[call_outcomes connected conversion_rate converted dialed dials_per_day outcomes].freeze,
+          required: %w[dialed connected converted conversion_rate outcomes call_outcomes dials_per_day].freeze, open: false
+        }.freeze,
+        "CampaignAttempt" => {
+          properties: %w[delay_minutes].freeze,
+          required: %w[delay_minutes].freeze, open: false
+        }.freeze,
+        "CampaignDialDay" => {
+          properties: %w[answered date dials voicemail].freeze,
+          required: %w[date dials answered voicemail].freeze, open: false
+        }.freeze,
+        "CampaignNext" => {
+          properties: %w[end step].freeze,
+          required: [].freeze, open: false
+        }.freeze,
+        "CampaignOutcome" => {
+          properties: %w[description id name next].freeze,
+          required: %w[id name description next].freeze, open: false
+        }.freeze,
+        "CampaignPage" => {
+          properties: %w[has_more items next_cursor].freeze,
+          required: %w[items has_more].freeze, open: false
         }.freeze,
         "CampaignRequest" => {
-          properties: %w[concurrency config_id from_number name tags].freeze,
-          required: %w[config_id from_number name].freeze, open: false
+          properties: %w[calling_hours concurrency config_id default_country from_number name sequence tags type].freeze,
+          required: [].freeze, open: false
+        }.freeze,
+        "CampaignRoute" => {
+          properties: %w[next].freeze,
+          required: %w[next].freeze, open: false
+        }.freeze,
+        "CampaignSequence" => {
+          properties: %w[double_dial steps].freeze,
+          required: %w[steps double_dial].freeze, open: false
+        }.freeze,
+        "CampaignStep" => {
+          properties: %w[attempts config_id goal id no_response other outcomes voicemail].freeze,
+          required: %w[id config_id attempts outcomes other no_response].freeze, open: false
+        }.freeze,
+        "CampaignTimeZone" => {
+          properties: %w[fallback fixed mode].freeze,
+          required: %w[mode fallback].freeze, open: false
+        }.freeze,
+        "CampaignVoicemail" => {
+          properties: %w[action message].freeze,
+          required: %w[action].freeze, open: false
         }.freeze,
         "CancelPriceChangeInput" => {
           properties: %w[reason].freeze,
@@ -1928,6 +2194,10 @@ module GetStream
         "ChatTokenRequest" => {
           properties: %w[agent_id user_id user_name].freeze,
           required: %w[agent_id].freeze, open: false
+        }.freeze,
+        "ChildAgent" => {
+          properties: %w[config description max_tool_rounds timeout_ms tool].freeze,
+          required: %w[config tool].freeze, open: false
         }.freeze,
         "ClaimGuestRequest" => {
           properties: %w[guest_id user_id].freeze,
@@ -1977,6 +2247,10 @@ module GetStream
           properties: %w[expected_revision values].freeze,
           required: %w[expected_revision].freeze, open: false
         }.freeze,
+        "ConnectionInstructions" => {
+          properties: %w[digest text].freeze,
+          required: %w[text digest].freeze, open: false
+        }.freeze,
         "ConnectionInvocation" => {
           properties: %w[arguments binding config_id connection_id connector_id error_message error_type id latency_ms provider_status session_id started_at tool].freeze,
           required: %w[id connection_id connector_id config_id binding tool started_at latency_ms].freeze, open: false
@@ -2014,7 +2288,7 @@ module GetStream
           required: %w[name schema_digest].freeze, open: false
         }.freeze,
         "ConnectionTools" => {
-          properties: %w[checked_at connection_id digest tools].freeze,
+          properties: %w[checked_at connection_id digest instructions tools].freeze,
           required: %w[connection_id tools].freeze, open: false
         }.freeze,
         "ConnectionToolsApproval" => {
@@ -2034,8 +2308,8 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup].freeze,
-          required: %w[id revision name custom schemes inputs scopes client channel created_at].freeze, open: false
+          properties: %w[category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
+          required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
           properties: %w[access_expires_at access_fingerprint previous_access_fingerprint previous_refresh_fingerprint refresh_expires_at refresh_fingerprint rotated].freeze,
@@ -2078,7 +2352,7 @@ module GetStream
           required: %w[destination secret].freeze, open: false
         }.freeze,
         "ConnectorInput" => {
-          properties: %w[default description enum label name pattern].freeze,
+          properties: %w[default description enum label name optional pattern].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "ConnectorOAuthClient" => {
@@ -2117,17 +2391,37 @@ module GetStream
           properties: %w[description title].freeze,
           required: %w[title description].freeze, open: false
         }.freeze,
+        "ConnectorSource" => {
+          properties: %w[kind].freeze,
+          required: %w[kind].freeze, open: false
+        }.freeze,
         "ConnectorToolGrant" => {
           properties: %w[name schema_digest].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "Contact" => {
-          properties: %w[attempts call_id error id instructions outcome state to_number vendor_call_id].freeze,
-          required: %w[attempts id state to_number].freeze, open: false
+          properties: %w[attempts attempts_made attempts_total call_id converted created_at id next_attempt_at outcome reason stage time_zone to_number variables zone].freeze,
+          required: %w[id to_number variables zone stage attempts_made attempts_total converted created_at].freeze, open: false
         }.freeze,
-        "ContactsRequest" => {
-          properties: %w[contacts].freeze,
-          required: %w[contacts].freeze, open: false
+        "ContactAttempt" => {
+          properties: %w[attempt call_id call_outcome dial ended_at outcome result started_at].freeze,
+          required: %w[attempt dial result started_at].freeze, open: false
+        }.freeze,
+        "ContactCounts" => {
+          properties: %w[completed converted dialed enrolled failed in_progress rejected stopped total].freeze,
+          required: %w[total enrolled in_progress completed rejected stopped failed dialed converted].freeze, open: false
+        }.freeze,
+        "ContactInput" => {
+          properties: %w[instructions time_zone to_number variables].freeze,
+          required: %w[to_number].freeze, open: false
+        }.freeze,
+        "ContactPage" => {
+          properties: %w[has_more items next_cursor].freeze,
+          required: %w[items has_more].freeze, open: false
+        }.freeze,
+        "ContactUpdateRequest" => {
+          properties: %w[instructions time_zone to_number variables].freeze,
+          required: [].freeze, open: false
         }.freeze,
         "CostSource" => {
           properties: %w[cost_micros source].freeze,
@@ -2138,7 +2432,7 @@ module GetStream
           required: %w[recipient channel].freeze, open: false
         }.freeze,
         "CreateResponseRequest" => {
-          properties: %w[audio images max_output_tokens reasoning_effort request_id text ui_action videos].freeze,
+          properties: %w[audio files images max_output_tokens reasoning_effort replaces request_id text ui_action videos].freeze,
           required: %w[text].freeze, open: false
         }.freeze,
         "CreateRunRequest" => {
@@ -2150,7 +2444,7 @@ module GetStream
           required: %w[title instructions schedule].freeze, open: false
         }.freeze,
         "CreateSessionRequest" => {
-          properties: %w[agent agent_id backchannel call config_id connector_bindings context_truncated custom description greeting history id incognito instructions keyterms languages llm max_tokens max_tool_rounds memory min_confidence model_overwrites navigating phone project_id resume_history return_url search start_voice sts stt tags timezone title tool_timeout_ms tools tts user_id user_name video voice].freeze,
+          properties: %w[agent agent_id backchannel call config_id connector_bindings context_truncated custom description floor_control greeting history id incognito instructions keyterms languages llm max_tokens max_tool_rounds memory min_confidence model_overwrites navigating phone project_id resume_history return_url search start_voice sts stt tags team timezone title tool_timeout_ms tools tts ui user_id user_name video voice].freeze,
           required: [].freeze, open: false
         }.freeze,
         "CreateSipTrunkRequest" => {
@@ -2166,8 +2460,20 @@ module GetStream
           required: %w[items has_more].freeze, open: false
         }.freeze,
         "CustomConnectorRequest" => {
-          properties: %w[category client description endpoint id name schemes scopes].freeze,
-          required: %w[id name endpoint schemes].freeze, open: false
+          properties: %w[category check_changes client description endpoint http id name schemes scopes sync_hash].freeze,
+          required: %w[id name schemes].freeze, open: false
+        }.freeze,
+        "CustomHTTPAPI" => {
+          properties: %w[base_url tools].freeze,
+          required: %w[base_url tools].freeze, open: false
+        }.freeze,
+        "CustomHTTPParameter" => {
+          properties: %w[description required type].freeze,
+          required: %w[type].freeze, open: false
+        }.freeze,
+        "CustomHTTPTool" => {
+          properties: %w[description method name parameters path read_only].freeze,
+          required: %w[name description method path].freeze, open: false
         }.freeze,
         "CustomModel" => {
           properties: %w[base_url context_window created_at has_api_key id input_modalities model name per_million_input_tokens per_million_output_tokens retention target trains_on_data updated_at].freeze,
@@ -2190,7 +2496,7 @@ module GetStream
           required: %w[changes cursor].freeze, open: false
         }.freeze,
         "DataImport" => {
-          properties: %w[cursor rows tables].freeze,
+          properties: %w[cursor rows skipped skipped_more tables].freeze,
           required: %w[rows].freeze, open: false
         }.freeze,
         "DataPolicy" => {
@@ -2217,6 +2523,10 @@ module GetStream
           properties: %w[cost_micros detections error error_code id model provider status].freeze,
           required: %w[cost_micros detections id status].freeze, open: false
         }.freeze,
+        "DuplicateCampaignRequest" => {
+          properties: %w[contacts].freeze,
+          required: %w[contacts].freeze, open: false
+        }.freeze,
         "EffectiveQuota" => {
           properties: %w[messages_per_user_per_day messages_set_by tokens_per_user_per_day tokens_set_by].freeze,
           required: %w[messages_per_user_per_day messages_set_by tokens_per_user_per_day tokens_set_by].freeze, open: false
@@ -2226,15 +2536,35 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "ErrorDetail" => {
-          properties: %w[code doc_url message type].freeze,
+          properties: %w[code doc_url limit message type].freeze,
           required: %w[message type code doc_url].freeze, open: false
         }.freeze,
         "ErrorResponse" => {
           properties: %w[error].freeze,
           required: %w[error].freeze, open: false
         }.freeze,
+        "FileSource" => {
+          properties: %w[name url].freeze,
+          required: %w[url].freeze, open: false
+        }.freeze,
+        "FloorCheck" => {
+          properties: %w[acted at kind latency_ms options paused_ms point ruling].freeze,
+          required: %w[acted at kind latency_ms ruling].freeze, open: false
+        }.freeze,
+        "FloorControl" => {
+          properties: %w[max_wait_ms model].freeze,
+          required: [].freeze, open: false
+        }.freeze,
+        "FloorOption" => {
+          properties: %w[option probability].freeze,
+          required: %w[option probability].freeze, open: false
+        }.freeze,
+        "FloorRuling" => {
+          properties: %w[cannot disposition floor tool].freeze,
+          required: %w[disposition floor].freeze, open: false
+        }.freeze,
         "ForkSessionRequest" => {
-          properties: %w[agent config_id custom description incognito messages model_overwrites project_id response_id title].freeze,
+          properties: %w[agent config_id custom description incognito messages model_overwrites project_id response_id title tool_timeout_ms].freeze,
           required: [].freeze, open: false
         }.freeze,
         "GeneratedImage" => {
@@ -2244,6 +2574,10 @@ module GetStream
         "Greeting" => {
           properties: %w[mode text].freeze,
           required: %w[text].freeze, open: false
+        }.freeze,
+        "GuardrailCheck" => {
+          properties: %w[allowed failed held_ms kind latency_ms mode model probability threshold].freeze,
+          required: %w[allowed kind latency_ms mode].freeze, open: false
         }.freeze,
         "GuestUser" => {
           properties: %w[custom expires_at id name refresh_secret token].freeze,
@@ -2286,7 +2620,7 @@ module GetStream
           required: %w[url].freeze, open: false
         }.freeze,
         "IndexedKnowledgeDocument" => {
-          properties: %w[bytes content_type created_at error id namespace pages passages source state text updated_at].freeze,
+          properties: %w[bytes content_type created_at error error_code id namespace pages passages source state text updated_at].freeze,
           required: %w[bytes content_type created_at id namespace pages passages source state updated_at].freeze, open: false
         }.freeze,
         "IngestKnowledgeRequest" => {
@@ -2314,7 +2648,7 @@ module GetStream
           required: %w[id source text].freeze, open: false
         }.freeze,
         "KnowledgeUrl" => {
-          properties: %w[created_at description error id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
+          properties: %w[created_at description error error_code id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
           required: %w[created_at id namespace passages state updated_at url].freeze, open: false
         }.freeze,
         "KnowledgeUrlDeclaration" => {
@@ -2324,6 +2658,10 @@ module GetStream
         "KnowledgeUrlRequest" => {
           properties: %w[description namespace refresh_hours title url].freeze,
           required: %w[namespace url].freeze, open: false
+        }.freeze,
+        "LaunchCampaignRequest" => {
+          properties: %w[consent start_at].freeze,
+          required: %w[consent].freeze, open: false
         }.freeze,
         "LeftOutConnector" => {
           properties: %w[connection connector_id name].freeze,
@@ -2414,7 +2752,7 @@ module GetStream
           required: %w[actor].freeze, open: false
         }.freeze,
         "ModelCallTiming" => {
-          properties: %w[duration_ms error_code input_tokens model operation_id output_tokens provider purpose started_at success ttft_ms].freeze,
+          properties: %w[duration_ms error_code error_message input_tokens model operation_id output_tokens provider purpose started_at success ttft_ms].freeze,
           required: %w[model provider started_at success].freeze, open: false
         }.freeze,
         "ModelOverwrites" => {
@@ -2424,6 +2762,10 @@ module GetStream
         "ModelTokens" => {
           properties: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze,
           required: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze, open: false
+        }.freeze,
+        "ModelVoice" => {
+          properties: %w[default description gender id name].freeze,
+          required: %w[id name].freeze, open: false
         }.freeze,
         "NumberSearchResult" => {
           properties: %w[numbers skipped].freeze,
@@ -2442,7 +2784,7 @@ module GetStream
           required: %w[cost_micros id markdown status].freeze, open: false
         }.freeze,
         "OfferedTool" => {
-          properties: %w[description name parameters tokens].freeze,
+          properties: %w[description loading name parameters source tokens].freeze,
           required: %w[name description tokens].freeze, open: false
         }.freeze,
         "OfferedTools" => {
@@ -2456,6 +2798,14 @@ module GetStream
         "OptOutPage" => {
           properties: %w[has_more items next_cursor].freeze,
           required: %w[has_more items].freeze, open: false
+        }.freeze,
+        "OrganizationActivity" => {
+          properties: %w[areas first_seen furthest_step last_seen latency meters organization_id sessions shards since steps].freeze,
+          required: %w[organization_id since furthest_step steps areas meters shards sessions latency].freeze, open: false
+        }.freeze,
+        "OrganizationProgress" => {
+          properties: %w[funded furthest_step organization_id steps].freeze,
+          required: %w[organization_id furthest_step steps].freeze, open: false
         }.freeze,
         "PhoneNumber" => {
           properties: %w[agent_config_id capabilities country e164 monthly_cost_micros purchased_at released_at sip_trunk_id stream_trunk_id tags vendor].freeze,
@@ -2478,7 +2828,7 @@ module GetStream
           required: %w[status vendor_call_id].freeze, open: false
         }.freeze,
         "Policy" => {
-          properties: %w[allowed_models balance_warning_micros budget data_policy prompt_injection quota require_own_stream_app resume_history tags tool_output_retention].freeze,
+          properties: %w[allowed_models balance_warning_micros budget data_policy prompt_injection prompt_injection_fail_closed quota require_own_stream_app resume_history tags tool_output_retention].freeze,
           required: [].freeze, open: false
         }.freeze,
         "PolicyDataPolicy" => {
@@ -2562,7 +2912,7 @@ module GetStream
           required: %w[at entries upcoming].freeze, open: false
         }.freeze,
         "Provider" => {
-          properties: %w[benchmark description health languages model price provider realtime region supports tier usage_share].freeze,
+          properties: %w[benchmark description health languages model price provider realtime region supports tier usage_share voices].freeze,
           required: %w[health languages model provider realtime region tier].freeze, open: false
         }.freeze,
         "ProviderBenchmark" => {
@@ -2601,12 +2951,32 @@ module GetStream
           properties: %w[audio url].freeze,
           required: [].freeze, open: false
         }.freeze,
+        "RefusedContact" => {
+          properties: %w[index reason to_number].freeze,
+          required: %w[index to_number reason].freeze, open: false
+        }.freeze,
         "RespondRequest" => {
-          properties: %w[audio client_id request_id text].freeze,
+          properties: %w[audio client_id images request_id text].freeze,
           required: %w[text].freeze, open: false
+        }.freeze,
+        "ResponseBranch" => {
+          properties: %w[count index of].freeze,
+          required: %w[of index count].freeze, open: false
+        }.freeze,
+        "ResponseSibling" => {
+          properties: %w[active created_at id index said].freeze,
+          required: %w[id created_at active index].freeze, open: false
+        }.freeze,
+        "ResponseSiblingPage" => {
+          properties: %w[has_more items next_cursor].freeze,
+          required: %w[has_more items].freeze, open: false
         }.freeze,
         "ResumeHistory" => {
           properties: %w[include_tools max_characters max_messages].freeze,
+          required: [].freeze, open: false
+        }.freeze,
+        "ResumeSessionRequest" => {
+          properties: %w[tool_timeout_ms tools].freeze,
           required: [].freeze, open: false
         }.freeze,
         "ReviewAnalysis" => {
@@ -2633,6 +3003,10 @@ module GetStream
           properties: %w[response_id].freeze,
           required: %w[response_id].freeze, open: false
         }.freeze,
+        "RewoundTo" => {
+          properties: %w[inclusive message_id].freeze,
+          required: %w[message_id inclusive].freeze, open: false
+        }.freeze,
         "RollupRequest" => {
           properties: %w[from granularity to].freeze,
           required: %w[from to].freeze, open: false
@@ -2646,15 +3020,15 @@ module GetStream
           required: %w[candidates description id title].freeze, open: false
         }.freeze,
         "RouterConfig" => {
-          properties: %w[created_at id llm name search sts stt tts updated_at].freeze,
+          properties: %w[created_at id llm name search sts stt sync_hash tts updated_at].freeze,
           required: %w[created_at id name updated_at].freeze, open: false
         }.freeze,
         "RouterConfigRequest" => {
-          properties: %w[llm name search sts stt tts].freeze,
+          properties: %w[check_changes llm name search sts stt sync_hash tts].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "Run" => {
-          properties: %w[final_text model_route session_id usage].freeze,
+          properties: %w[children final_text model_route session_id usage].freeze,
           required: %w[final_text model_route session_id usage].freeze, open: false
         }.freeze,
         "SandboxLimits" => {
@@ -2714,7 +3088,7 @@ module GetStream
           required: %w[url].freeze, open: false
         }.freeze,
         "Session" => {
-          properties: %w[agent agent_id call_id call_outcome call_type closed_at config_id context_truncated conversation_id created_at custom description end_reason forked_from id incognito instructions last_response_at llm modality mode model_overwrites project_id review_notes review_score state sts stt subagent summary text title tts usage user_id video voice].freeze,
+          properties: %w[agent agent_id call_id call_outcome call_type closed_at config_id context_truncated conversation_id created_at custom description end_fault end_reason end_stage forked_from id incognito instructions last_response_at llm modality mode model_overwrites pinned_at project_id region review_notes review_score state sts stt subagent summary team text title tts usage user_id video voice].freeze,
           required: %w[agent_id call_id call_type created_at id modality state user_id].freeze, open: false
         }.freeze,
         "SessionCall" => {
@@ -2730,12 +3104,12 @@ module GetStream
           required: %w[name connection_id].freeze, open: false
         }.freeze,
         "SessionFilter" => {
-          properties: %w[agent agent_id config_id created_at custom modality project_id state text user_id].freeze,
+          properties: %w[$and $or agent config_id created_at custom project_id review_score state text user_id].freeze,
           required: [].freeze, open: false
         }.freeze,
         "SessionMemory" => {
-          properties: %w[app_id filter user_id].freeze,
-          required: [].freeze, open: false
+          properties: %w[app_id enabled filter user_id].freeze,
+          required: %w[enabled].freeze, open: false
         }.freeze,
         "SessionPage" => {
           properties: %w[has_more items next_cursor].freeze,
@@ -2790,7 +3164,7 @@ module GetStream
           required: %w[assertion config_id created_at id max_turns mode name scenario variations].freeze, open: false
         }.freeze,
         "SimulationCase" => {
-          properties: %w[call_id ended error finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
+          properties: %w[call_id ended error error_code finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
           required: %w[id scenario started_at state turns variation].freeze, open: false
         }.freeze,
         "SimulationDeclaration" => {
@@ -2806,7 +3180,7 @@ module GetStream
           required: %w[assertion config_id name scenario].freeze, open: false
         }.freeze,
         "SimulationRun" => {
-          properties: %w[assertion cases config_id conversations error failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
+          properties: %w[assertion cases config_id conversations error error_code failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
           required: %w[cases failed id passed simulation_id started_at state].freeze, open: false
         }.freeze,
         "SipTrunk" => {
@@ -2826,7 +3200,7 @@ module GetStream
           required: %w[reason vendor].freeze, open: false
         }.freeze,
         "Speech" => {
-          properties: %w[audio audio_duration_ms characters completed_at created_at error format id model provider status updated_at url voice].freeze,
+          properties: %w[audio audio_duration_ms characters completed_at created_at error error_code format id model provider status updated_at url voice].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "SpeechRequest" => {
@@ -2834,7 +3208,7 @@ module GetStream
           required: %w[text].freeze, open: false
         }.freeze,
         "SpendBucket" => {
-          properties: %w[bucket cost_micros_total request_count value].freeze,
+          properties: %w[bucket cost_micros_total other request_count value].freeze,
           required: %w[bucket cost_micros_total request_count value].freeze, open: false
         }.freeze,
         "SpendHardLimit" => {
@@ -2882,12 +3256,16 @@ module GetStream
           required: %w[reason suspended_by].freeze, open: false
         }.freeze,
         "SyncAgentRequest" => {
-          properties: %w[base_change calls channels check_changes connectors dispatch greeting guardrail harness hash instructions keyterms knowledge knowledge_urls left_out_connectors llm mcp_servers mode name plugin_events plugins region resume_history role sandbox sandbox_options scheduling search simulations skills sts stt subagent tags tools tts video voice].freeze,
+          properties: %w[agents base_change calls channels chat_channels check_changes connectors dispatch floor_control greeting guardrail harness hash image instructions keyterms knowledge knowledge_urls left_out_connectors llm mcp_servers mode name plugin_events plugins prompt_cache_ttl region resume_history role sandbox sandbox_options scheduling search simulations skills sts stt subagent tags tools tts ui_instructions video voice].freeze,
           required: %w[name hash].freeze, open: false
         }.freeze,
         "SyncAgentResult" => {
-          properties: %w[config unchanged warnings].freeze,
+          properties: %w[changes config unchanged warnings].freeze,
           required: %w[unchanged config].freeze, open: false
+        }.freeze,
+        "SyncChange" => {
+          properties: %w[action kind name].freeze,
+          required: %w[kind name action].freeze, open: false
         }.freeze,
         "TagKeySummary" => {
           properties: %w[cost_micros_total coverage key request_count top_values value_count].freeze,
@@ -2917,25 +3295,37 @@ module GetStream
           properties: %w[$q].freeze,
           required: %w[$q].freeze, open: false
         }.freeze,
-        "TimeRange" => {
+        "TimeWindow" => {
           properties: %w[$gte $lt].freeze,
           required: [].freeze, open: false
         }.freeze,
         "TimelineEntry" => {
-          properties: %w[audio_out_ms cadence_ms decision_ms first_audible_frame_ms first_frame_queued_ms heard interrupted llm_ttft_ms model_calls model_to_first_text_ms roundtrip_ms said speech_end_to_audible_ms speech_end_to_audio_ms started_at stt_latency_ms text_to_tts_ms tts_to_audio_ms tts_ttfb_ms turn_id].freeze,
+          properties: %w[audio_out_ms cadence_ms decision_ms first_audible_frame_ms first_frame_queued_ms floor_checks guardrail heard interrupted llm_ttft_ms model_calls model_to_first_text_ms roundtrip_ms said speech_end_to_audible_ms speech_end_to_audio_ms started_at stt_latency_ms text_to_tts_ms tts_to_audio_ms tts_ttfb_ms turn_id].freeze,
           required: %w[started_at turn_id].freeze, open: false
+        }.freeze,
+        "ToolApprovalAnswer" => {
+          properties: %w[allowed request_id summary tool_call_id].freeze,
+          required: %w[tool_call_id request_id allowed].freeze, open: false
         }.freeze,
         "ToolApprovalCommand" => {
           properties: %w[allowed request_id summary tool_call_id turn_id type].freeze,
           required: %w[allowed request_id tool_call_id type].freeze, open: false
+        }.freeze,
+        "ToolCallState" => {
+          properties: %w[approved_at custom display_title duration_ms error progress rejected_at started_at status tool tool_call_id turn_id type].freeze,
+          required: %w[type tool_call_id tool turn_id status started_at duration_ms].freeze, open: false
+        }.freeze,
+        "ToolGroup" => {
+          properties: %w[loading name output_retention tools].freeze,
+          required: %w[name tools].freeze, open: false
         }.freeze,
         "ToolResultCommand" => {
           properties: %w[error output request_id tool_call_id turn_id type].freeze,
           required: %w[tool_call_id type].freeze, open: false
         }.freeze,
         "ToolStats" => {
-          properties: %w[avg_ms avg_tokens calls failed p99_ms tool].freeze,
-          required: %w[tool calls failed avg_tokens avg_ms p99_ms].freeze, open: false
+          properties: %w[avg_ms avg_tokens avg_turns_before_use calls definition_tokens failed loading p99_ms session_share sessions summary_tokens tool].freeze,
+          required: %w[tool calls failed sessions session_share avg_turns_before_use avg_tokens avg_ms p99_ms loading definition_tokens summary_tokens].freeze, open: false
         }.freeze,
         "TranscriptEntity" => {
           properties: %w[end_ms start_ms text type].freeze,
@@ -2950,7 +3340,7 @@ module GetStream
           required: %w[end_ms start_ms text].freeze, open: false
         }.freeze,
         "Transcription" => {
-          properties: %w[audio_duration_ms completed_at created_at entities error id language model provider speakers status subtitles summary text updated_at words].freeze,
+          properties: %w[audio_duration_ms completed_at created_at entities error error_code id language model provider speakers status subtitles summary text updated_at words].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "TranscriptionRequest" => {
@@ -2981,12 +3371,16 @@ module GetStream
           properties: %w[byok effective_at free local modality model price_tiers prices provider rates reason region sku tiers version when withdrawn].freeze,
           required: %w[reason modality provider model region].freeze, open: false
         }.freeze,
+        "UpdateAppSettings" => {
+          properties: %w[routing_policy].freeze,
+          required: [].freeze, open: false
+        }.freeze,
         "UpdateScheduledTaskRequest" => {
           properties: %w[deliver_to instructions next quiet_hours schedule title].freeze,
           required: [].freeze, open: false
         }.freeze,
         "UpdateSessionRequest" => {
-          properties: %w[custom description llm max_output_tokens sts stt temperature thinking title tts verbosity voice].freeze,
+          properties: %w[custom description llm max_output_tokens pinned sts stt temperature thinking title tts verbosity voice].freeze,
           required: [].freeze, open: false
         }.freeze,
         "UpdateSipTrunkRequest" => {
@@ -3050,7 +3444,7 @@ module GetStream
           required: %w[created_at id name updated_at].freeze, open: false
         }.freeze,
         "VoiceBinding" => {
-          properties: %w[error external_id provider state synced_at updated_at].freeze,
+          properties: %w[error error_code external_id provider state synced_at updated_at].freeze,
           required: %w[provider state].freeze, open: false
         }.freeze,
         "VoicePreview" => {
@@ -3084,6 +3478,10 @@ module GetStream
         "WhatsAppProfile" => {
           properties: %w[business_account business_portfolio display_name phone_number verification_method].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "WhatsAppTemplate" => {
+          properties: %w[language name].freeze,
+          required: %w[name language].freeze, open: false
         }.freeze,
         "WindowSpend" => {
           properties: %w[interval spent_micros window_end window_start].freeze,

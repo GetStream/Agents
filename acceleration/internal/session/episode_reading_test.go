@@ -91,7 +91,7 @@ func (s *EpisodeReadingSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "episode_reading"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -308,7 +308,7 @@ func (s *EpisodeReadingSuite) episode(episode omnichannel.Episode) omnichannel.O
 
 // summarize closes an episode with a summary, as T55 will: the card's text and the status.
 func (s *EpisodeReadingSuite) summarize(opened omnichannel.Opened, summary string) {
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE episodes SET status = ?, ended_at = ? WHERE id = ?",
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE episodes SET status = ?, ended_at = ? WHERE id = ?",
 		store.EpisodeSummarized, s.now, opened.Episode.ID)
 	s.Require().NoError(err)
 	_, err = s.chat.Client.Chat().UpdateMessagePartial(s.ctx, opened.Episode.CardMessageID, &getstream.UpdateMessagePartialRequest{
@@ -326,8 +326,8 @@ func (s *EpisodeReadingSuite) phone(number string) omnichannel.Person {
 
 // link points a Slack user at a phone's omni-channel, as account linking will.
 func (s *EpisodeReadingSuite) link(slack omnichannel.Person, phone omnichannel.Opened) {
-	_, err := s.store.MapContact(s.ctx, &store.ContactMapEntry{
-		CustomerID: s.customerID, AgentConfigID: s.configID, Kind: slack.Kind, Address: slack.Address,
+	_, err := s.store.ContactMapEntries.Map(s.ctx, &store.ContactMapEntry{
+		CustomerID: s.customerID, ConfigID: s.configID, Kind: slack.Kind, Address: slack.Address,
 		ConversationID: phone.Contact.ConversationID,
 	})
 	s.Require().NoError(err)
@@ -351,12 +351,16 @@ func (s *EpisodeReadingSuite) chatNow() time.Time {
 // textSession opens the session on a thread channel the message hook opens, and tells it
 // text, as api.answerThread does.
 func (s *EpisodeReadingSuite) textSession(thread string, cards bool, text string) llm.ResponseParams {
-	spec := Spec{
+	return s.threadSession(Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,
 		Text: true, PersistConversation: true, ConversationID: thread, Thread: true,
 		LLMTarget: "en-low-latency", Instructions: "be brief",
-	}
-	created, err := s.manager.Create(persistent.RouterOpensThread(s.ctx, thread), spec)
+	}, text)
+}
+
+// threadSession opens spec's session on its thread channel and tells it text.
+func (s *EpisodeReadingSuite) threadSession(spec Spec, text string) llm.ResponseParams {
+	created, err := s.manager.Create(persistent.RouterOpensThread(s.ctx, spec.ConversationID), spec)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
 	s.Require().NoError(created.FollowUp(s.ctx, "follow-up-"+uuid.NewString(), text, nil))
@@ -648,8 +652,8 @@ func (s *EpisodeReadingSuite) contactRows(number string) func() int {
 	db, customer, config := s.store, s.customerID, s.configID
 	return func() int {
 		var count int
-		err := db.DB().QueryRowContext(context.Background(),
-			"SELECT count(*) FROM contact_map WHERE customer_id = ? AND agent_config_id = ? AND address = ?",
+		err := db.GlobalDB().QueryRowContext(context.Background(),
+			"SELECT count(*) FROM contact_map WHERE customer_id = ? AND config_id = ? AND address = ?",
 			customer, config, number).Scan(&count)
 		if err != nil {
 			return 1
@@ -678,7 +682,7 @@ func (s *EpisodeReadingSuite) callEpisodes(sessions ...string) map[string]string
 }
 
 func callEpisodesIn(db *store.Store, sessions ...string) map[string]string {
-	rows, err := db.DB().QueryContext(context.Background(), "SELECT session_id, thread_channel FROM episodes WHERE session_id IN (?)", bun.In(sessions))
+	rows, err := db.GlobalDB().QueryContext(context.Background(), "SELECT session_id, thread_channel FROM episodes WHERE session_id IN (?)", bun.In(sessions))
 	if err != nil {
 		return nil
 	}

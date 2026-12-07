@@ -184,6 +184,12 @@ type Settings struct {
 	// llm alone, and the router refuses one that names it.
 	Subagent string `yaml:"subagent"`
 	Search   string `yaml:"search"`
+	// Image is what the agent draws pictures with, such as image-fast. Nil, a file that names
+	// none, leaves the stored one; an empty string, image: "", turns drawing off.
+	Image *string `yaml:"image"`
+	// PromptCacheTTL is how long the model keeps the agent's tools and instructions cached
+	// between requests: 5m or 1h. Empty leaves the stored one.
+	PromptCacheTTL string `yaml:"prompt_cache_ttl"`
 	// Greeting is what the agent opens the call with. Nil leaves the stored one.
 	Greeting *GreetingSettings `yaml:"greeting"`
 	Sandbox  string            `yaml:"sandbox"`
@@ -194,37 +200,104 @@ type Settings struct {
 	// file lists none, which removes them. A null entry is refused: dropping it
 	// would sync an empty list and wipe the stored bindings.
 	Connectors connectorList `yaml:"connectors"`
-	// Tools is how MCP server and connector tools are offered. Nil when the
-	// declaration says nothing about it.
-	Tools *ToolSettings `yaml:"tools"`
+	// Tools are the groups naming the functions this process provides that the agent may
+	// offer: a function no group names is never offered. Nil when the declaration says
+	// nothing, which leaves the groups stored.
+	Tools *toolGroupList `yaml:"tools"`
 	// Channels are the lines the agent answers on besides its Stream Chat channel: a
 	// WhatsApp number, a number to text, an iMessage line. Each names a number the app
 	// connected on the router, which is where the provider's credentials live.
 	Channels *ChannelsSettings `yaml:"channels"`
+	// ChatChannels are the Stream Chat channel types of the app's own Stream app the agent
+	// answers in besides agent channels, such as the type a team's group channels are made
+	// with. Nil when the declaration says nothing, which leaves the stored list; empty when the
+	// file lists none, which removes it.
+	ChatChannels *[]ChatChannelSettings `yaml:"chat_channels"`
 	// Scheduling is whether the agent may schedule tasks for its users: reminders
 	// and check-ins it creates in conversation and carries out when they come due.
 	Scheduling *SchedulingSettings `yaml:"scheduling"`
 	// Calls are the tools the agent has on a phone call. A sync always sends them, with
 	// the defaults for what the file leaves out, so it replaces what the dashboard set.
-	Calls    *CallSettings     `yaml:"calls"`
+	Calls *CallSettings `yaml:"calls"`
+	// FloorControl is the model that controls the agent's floor, and how long a caller may
+	// wait once they stop. Nil leaves the stored choice; an empty mapping ({}) is the default
+	// flow controller again, which an agent that never chose has.
+	FloorControl *FloorControlSettings `yaml:"floor_control"`
+	// Agents are the app's other text agents this one may hand work to, each offered to its
+	// model as a tool. Nil when the declaration says nothing, which leaves the stored list;
+	// empty when the file lists none, which removes it. Only a text agent has them, and each
+	// one named must already be synced.
+	Agents   *[]AgentSettings  `yaml:"agents"`
 	Keyterms []string          `yaml:"keyterms"`
 	Tags     map[string]string `yaml:"tags"`
 	Video    *VideoSettings    `yaml:"video"`
 	Dispatch *DispatchSettings `yaml:"dispatch"`
+	UI       *UISettings       `yaml:"ui"`
 	// App is the application's own section of the declaration, which this SDK never reads
 	// and the backend is never sent. It is the one place an unknown key is not refused.
 	App map[string]any `yaml:"app"`
 }
 
-// ToolSettings is how MCP server and connector tools are offered, and how long what any tool
-// was given and gave back is kept.
-type ToolSettings struct {
-	// Progressive offers each tool by a summary, the first call to it returning its full
-	// description instead of running it. Nil when the declaration says nothing about it.
-	Progressive *bool `yaml:"progressive"`
-	// OutputRetention is how long the agent's sessions keep a tool's arguments and output:
-	// none, or a duration such as 12h or 30d. Nil when the declaration says nothing about it.
-	OutputRetention *string `yaml:"output_retention"`
+// ToolGroupSettings is one group of the agent's functions, and how they are offered.
+type ToolGroupSettings struct {
+	Name string `yaml:"name"`
+	// Loading is full, the whole description and schema; summary, the first line, with the
+	// first call returning the rest; or deferred, offered only once the model finds and loads
+	// it. Empty is full.
+	Loading string `yaml:"loading"`
+	// Tools are the names of the functions in the group.
+	Tools []string `yaml:"tools"`
+	// OutputRetention is how long the agent's sessions keep what the group's tools were
+	// given and gave back: none, or a duration such as 12h or 30d. Empty is as long as the
+	// session.
+	OutputRetention string `yaml:"output_retention"`
+}
+
+// toolLoadings are what a group's or a connector's loading may say.
+var toolLoadings = []string{"full", "summary", "deferred"}
+
+// toolGroupList is the tools list. The mapping tools was before groups is refused with where
+// each of its settings went.
+type toolGroupList []ToolGroupSettings
+
+func (t *toolGroupList) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.MappingNode {
+		return fmt.Errorf("line %d: tools is a list of groups, each with a name and its tools, such as "+
+			"- {name: booking, loading: full, tools: [lookup_booking]}; progressive: true is now "+
+			"loading: summary, and output_retention moves onto each group and connector", node.Line)
+	}
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: tools must be a list of groups", node.Line)
+	}
+	keys := []string{"name", "loading", "tools", "output_retention"}
+	groups := make(toolGroupList, 0, len(node.Content))
+	for _, item := range node.Content {
+		if item.Kind != yaml.MappingNode {
+			return fmt.Errorf("line %d: a tool group is a mapping with a name and its tools", item.Line)
+		}
+		for index := 0; index < len(item.Content); index += 2 {
+			if key := item.Content[index]; !slices.Contains(keys, key.Value) {
+				return fmt.Errorf("line %d: %q is not something a tool group says; %s are", key.Line, key.Value,
+					strings.Join(keys, ", "))
+			}
+		}
+		var group ToolGroupSettings
+		if err := item.Decode(&group); err != nil {
+			return err
+		}
+		switch {
+		case group.Name == "":
+			return fmt.Errorf("line %d: a tool group needs a name", item.Line)
+		case len(group.Tools) == 0:
+			return fmt.Errorf("line %d: tool group %q names no tools", item.Line, group.Name)
+		case group.Loading != "" && !slices.Contains(toolLoadings, group.Loading):
+			return fmt.Errorf("line %d: tool group %q: loading is %s, not %q", keyLine(item, "loading"), group.Name,
+				strings.Join(toolLoadings, ", "), group.Loading)
+		}
+		groups = append(groups, group)
+	}
+	*t = groups
+	return nil
 }
 
 // ConnectorSettings is one connector the agent binds. agent.yaml gives it as the alias
@@ -249,6 +322,27 @@ type ConnectorSettings struct {
 	// RequireApproval are names or path.Match patterns of the tools whose every call waits for
 	// the session's user to allow it. Nil sends no require_approval key.
 	RequireApproval *[]string `yaml:"require_approval"`
+	// Loading is how the connector's tools are offered, as a tool group's: full, summary or
+	// deferred. Empty is full.
+	Loading string `yaml:"loading"`
+	// OutputRetention is how long the agent's sessions keep what the connector's tools were
+	// given and gave back: none, or a duration such as 12h or 30d. Empty is as long as the
+	// session.
+	OutputRetention string `yaml:"output_retention"`
+	// Templates are the approved WhatsApp message templates the agent may send through the
+	// whatsapp connector. The agent sends utility templates only: a listed template of another
+	// category, such as marketing, is accepted here and refused when the agent tries to send it.
+	// Templates need Connection, the line's own connection. The router refuses them on any other
+	// connector. Nil sends no templates key. It is a pointer so that ConnectorSettings stays
+	// comparable with ==.
+	Templates *[]TemplateSettings `yaml:"templates"`
+}
+
+// TemplateSettings is one approved WhatsApp message template, by the name it has in WhatsApp
+// Manager and the language code of its translation, such as en_US.
+type TemplateSettings struct {
+	Name     string `yaml:"name"`
+	Language string `yaml:"language"`
 }
 
 // connectorKeys are the keys a connector entry may hold: the yaml tags of ConnectorSettings.
@@ -289,6 +383,16 @@ func (c *ConnectorSettings) UnmarshalYAML(node *yaml.Node) error {
 	}
 	if c.Connection != nil && *c.Connection == "" {
 		return fmt.Errorf("line %d: connector %q: connection must be a connection id or label", keyLine(node, "connection"), c.Name)
+	}
+	// The router sends a template only through the line's own connection, so it refuses
+	// templates on an entry with none.
+	if c.Templates != nil && len(*c.Templates) > 0 && c.Connection == nil {
+		return fmt.Errorf("line %d: connector %q: templates need the WhatsApp line's connection: add connection: "+
+			"with its id or label", keyLine(node, "templates"), c.Name)
+	}
+	if c.Loading != "" && !slices.Contains(toolLoadings, c.Loading) {
+		return fmt.Errorf("line %d: connector %q: loading is %s, not %q", keyLine(node, "loading"), c.Name,
+			strings.Join(toolLoadings, ", "), c.Loading)
 	}
 	return nil
 }
@@ -335,6 +439,15 @@ type ChannelsSettings struct {
 	// an end user of its own; link answers only a number somebody tied to an end user with
 	// a code.
 	Identity string `yaml:"identity"`
+}
+
+// ChatChannelSettings is one Stream Chat channel type an agent answers in.
+type ChatChannelSettings struct {
+	// Type is the channel type's name, as it comes before the colon in a channel's cid.
+	Type string `yaml:"type"`
+	// Answer is which messages there the agent answers: always, the default, or mentioned,
+	// only a message that mentions the agent.
+	Answer string `yaml:"answer"`
 }
 
 // SchedulingSettings is an agent's scheduled tasks: whether its users may ask
@@ -388,6 +501,62 @@ type TransferDestination struct {
 	Warm bool `yaml:"warm"`
 }
 
+// FloorControlSettings is the model that controls the agent's floor, hearing the caller: when
+// they have finished, and what to do about speech over the agent. MaxWaitMs is how long a
+// caller may wait once they stop; left out, the server's default point.
+//
+//	floor_control:
+//	    model: stream/chorus-asr
+//	    max_wait_ms: 800
+//
+// Each is nil when the file doesn't name it, and both are sent as written: which models there
+// are, and whether a wait needs one, is the router's to say, and it refuses stream/chorus-asr
+// when it has no chorus-asr server. An empty mapping is no choice again, which the router's
+// default rules; {model: flow-controller} keeps the flow controller whatever that default.
+type FloorControlSettings struct {
+	// Model is the model that controls the floor: stream/chorus-asr, or flow-controller for the
+	// flow controller.
+	Model *string
+	// MaxWaitMs is the most a caller who has finished may wait for the answer, in
+	// milliseconds: the server's measured point with the fewest cut-ins within it.
+	MaxWaitMs *int
+}
+
+// UnmarshalYAML reads floor_control by hand, so that each refusal names what is wrong: a value
+// that is not a mapping, such as the string it once was, a key nobody knows, a model that is
+// not a string, or a wait that is not an integer.
+func (settings *FloorControlSettings) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return errors.New("floor_control is a mapping of model and, optionally, max_wait_ms")
+	}
+	var read FloorControlSettings
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		if key != "model" && key != "max_wait_ms" {
+			return fmt.Errorf("%q is not a floor_control setting; model and max_wait_ms are", key)
+		}
+		if value.ShortTag() == "!!null" {
+			continue
+		}
+		switch key {
+		case "model":
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+				return errors.New("floor_control.model must be a string, such as stream/chorus-asr")
+			}
+			model := value.Value
+			read.Model = &model
+		case "max_wait_ms":
+			var wait int
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&wait) != nil {
+				return errors.New("floor_control.max_wait_ms must be an integer of milliseconds")
+			}
+			read.MaxWaitMs = &wait
+		}
+	}
+	*settings = read
+	return nil
+}
+
 // ChannelSettings is one line the agent is reachable on.
 type ChannelSettings struct {
 	Number string `yaml:"number"`
@@ -398,8 +567,40 @@ type ChannelSettings struct {
 type GreetingSettings struct {
 	Text string `yaml:"text"`
 	// Mode is exact, said word for word, or variation, which the model rewords on every
-	// call. Empty is exact.
+	// call. agent.yaml leaving it out is variation; empty in a GreetingSettings built in
+	// code is exact.
 	Mode string `yaml:"mode"`
+}
+
+// UnmarshalYAML reads greeting as its text alone, such as `greeting: Hello`, or as a mapping
+// of text and mode. Either way a greeting that names no mode is a variation.
+func (g *GreetingSettings) UnmarshalYAML(node *yaml.Node) error {
+	read := GreetingSettings{Mode: "variation"}
+	switch node.Kind {
+	case yaml.ScalarNode:
+		read.Text = node.Value
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key, value := node.Content[i].Value, node.Content[i+1]
+			if value.Kind != yaml.ScalarNode {
+				return fmt.Errorf("greeting.%s must be a string", key)
+			}
+			switch key {
+			case "text":
+				read.Text = value.Value
+			case "mode":
+				if value.Value != "" {
+					read.Mode = value.Value
+				}
+			default:
+				return fmt.Errorf("%q is not a greeting setting; text and mode are", key)
+			}
+		}
+	default:
+		return errors.New("greeting is its text, or a mapping of text and mode")
+	}
+	*g = read
+	return nil
 }
 
 type VideoSettings struct {
@@ -469,6 +670,10 @@ type Folder struct {
 	Settings Settings
 	// Instructions is instructions.md, or empty if there is none.
 	Instructions string
+	// UIInstructions is agent.yaml's ui compiled into what teaches the model to answer with
+	// UI, or empty without one. It is synced apart from Instructions, so a session opened
+	// with ui false is not told it.
+	UIInstructions string
 	// Guardrail is guardrail.md, whole and unparsed, or empty if there is none. The
 	// backend parses it, so a policy this SDK has never heard of still reaches it.
 	Guardrail string
@@ -498,9 +703,14 @@ func Load(path string) (*Folder, error) {
 		return nil, fmt.Errorf("agents: %s is not an agent directory", path)
 	}
 
+	// What is loaded is what the directory holds: a link out of it is refused wherever it is.
+	root, err := realPath(path)
+	if err != nil {
+		return nil, fmt.Errorf("agents: reading %s: %w", path, err)
+	}
 	folder := &Folder{Path: path, Name: filepath.Base(filepath.Clean(path))}
 
-	declaration, err := os.ReadFile(filepath.Join(path, AgentFile))
+	declaration, err := readInside(root, filepath.Join(path, AgentFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("agents: %s has no %s, so it is not an agent directory", path, AgentFile)
 	}
@@ -515,7 +725,7 @@ func Load(path string) (*Folder, error) {
 		folder.Name = folder.Settings.Name
 	}
 
-	instructions, err := os.ReadFile(filepath.Join(path, InstructionsFile))
+	instructions, err := readInside(root, filepath.Join(path, InstructionsFile))
 	switch {
 	case err == nil:
 		folder.Instructions = strings.TrimSpace(string(instructions))
@@ -523,7 +733,7 @@ func Load(path string) (*Folder, error) {
 		return nil, fmt.Errorf("agents: reading %s: %w", InstructionsFile, err)
 	}
 
-	policy, err := os.ReadFile(filepath.Join(path, GuardrailFile))
+	policy, err := readInside(root, filepath.Join(path, GuardrailFile))
 	switch {
 	case err == nil:
 		folder.Guardrail = strings.TrimSpace(string(policy))
@@ -531,17 +741,22 @@ func Load(path string) (*Folder, error) {
 		return nil, fmt.Errorf("agents: reading %s: %w", GuardrailFile, err)
 	}
 
-	if folder.Skills, err = loadSkills(filepath.Join(path, SkillsDir)); err != nil {
+	if folder.Skills, err = loadSkills(root, filepath.Join(path, SkillsDir)); err != nil {
 		return nil, err
 	}
-	if folder.Knowledge, err = loadKnowledge(filepath.Join(path, KnowledgeDir)); err != nil {
+	if folder.Knowledge, err = loadKnowledge(root, filepath.Join(path, KnowledgeDir)); err != nil {
 		return nil, err
 	}
-	if folder.KnowledgeURLs, err = loadKnowledgeURLs(filepath.Join(path, KnowledgeDir, KnowledgeURLsFile)); err != nil {
+	if folder.KnowledgeURLs, err = loadKnowledgeURLs(root, filepath.Join(path, KnowledgeDir, KnowledgeURLsFile)); err != nil {
 		return nil, err
 	}
-	if folder.Simulations, err = loadSimulations(filepath.Join(path, SimulationsDir)); err != nil {
+	if folder.Simulations, err = loadSimulations(root, filepath.Join(path, SimulationsDir)); err != nil {
 		return nil, err
+	}
+	if folder.Settings.UI != nil {
+		if folder.UIInstructions, err = loadUIPrompt(path, *folder.Settings.UI); err != nil {
+			return nil, err
+		}
 	}
 	return folder, nil
 }
@@ -587,7 +802,17 @@ func (f *Folder) KnowledgeNamespace() string {
 // Hash is a fingerprint of the directory. The same files produce the same hash, and the
 // Python SDK takes it the same way, so a stamp either one wrote is understood by both.
 func (f *Folder) Hash() string {
-	return fingerprint(f.Declaration, f.Instructions, f.Guardrail, f.Skills, f.Knowledge, f.KnowledgeURLs, f.Simulations)
+	return withUI(fingerprint(f.Declaration, f.Instructions, f.Guardrail, f.Skills, f.Knowledge, f.KnowledgeURLs, f.Simulations),
+		f.UIInstructions)
+}
+
+// withUI adds the compiled UI to a directory's hash. A directory without one keeps the hash
+// it had before UI was synced apart from the instructions, so it is not synced again.
+func withUI(hash, ui string) string {
+	if ui == "" {
+		return hash
+	}
+	return fingerprint(hash, ui, "", nil, nil, nil, nil)
 }
 
 func fingerprint(
@@ -686,6 +911,21 @@ func WriteStamp(path, hash string) error {
 	return nil
 }
 
+// AgentSettings is one of agent.yaml's agents: another of the app's text agents, offered to
+// this one's model as a tool that hands it work and answers with what it said.
+type AgentSettings struct {
+	// Config is the agent's name.
+	Config string `yaml:"config"`
+	// Tool is the name the model calls it by.
+	Tool        string `yaml:"tool"`
+	Description string `yaml:"description"`
+	// TimeoutMs is how long one call may take. Zero is the router's default, two minutes.
+	TimeoutMs int `yaml:"timeout_ms"`
+	// MaxToolRounds is the reply to a tool result the agent must answer at rather than call
+	// another tool. Zero is the router's default of 8; negative is no limit.
+	MaxToolRounds int `yaml:"max_tool_rounds"`
+}
+
 // declare reads agent.yaml. A key nobody knows is refused rather than dropped, since a
 // misspelled llm that goes quietly is a config running on a model the file does not name.
 func declare(raw []byte) (Settings, error) {
@@ -750,7 +990,7 @@ func refuseReplaced(key string, value yaml.Node, replacement string) error {
 
 // loadSkills reads skills/: a skill is either a markdown file, or a folder holding a
 // SKILL.md and whatever files it comes with, nested as deep as they are.
-func loadSkills(path string) ([]Skill, error) {
+func loadSkills(root, path string) ([]Skill, error) {
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -773,7 +1013,7 @@ func loadSkills(path string) ([]Skill, error) {
 			continue
 		}
 
-		content, err := os.ReadFile(file)
+		content, err := readInside(root, file)
 		if entry.IsDir() && errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("agents: %s has no %s, so it is not a skill", filepath.Join(path, entry.Name()), SkillFile)
 		}
@@ -790,7 +1030,7 @@ func loadSkills(path string) ([]Skill, error) {
 			return nil, fmt.Errorf("agents: %s: %w", file, err)
 		}
 		if entry.IsDir() {
-			if skill.Files, err = loadSkillFiles(filepath.Join(path, entry.Name())); err != nil {
+			if skill.Files, err = loadSkillFiles(root, filepath.Join(path, entry.Name())); err != nil {
 				return nil, err
 			}
 		}
@@ -801,7 +1041,7 @@ func loadSkills(path string) ([]Skill, error) {
 
 // loadSkillFiles reads every file in a skill folder but its SKILL.md, by slash path
 // relative to the folder. Nil when there are none.
-func loadSkillFiles(dir string) (map[string]string, error) {
+func loadSkillFiles(root, dir string) (map[string]string, error) {
 	var files map[string]string
 	err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -816,7 +1056,7 @@ func loadSkillFiles(dir string) (map[string]string, error) {
 		if entry.IsDir() || file == filepath.Join(dir, SkillFile) {
 			return nil
 		}
-		content, err := os.ReadFile(file)
+		content, err := readInside(root, file)
 		if err != nil {
 			return err
 		}
@@ -837,6 +1077,45 @@ func loadSkillFiles(dir string) (map[string]string, error) {
 		return nil, fmt.Errorf("agents: reading %s: %w", dir, err)
 	}
 	return files, nil
+}
+
+// inside is the real path of path, refused when it is outside the agent directory whose real
+// path is root, as a link left pointing elsewhere on the machine would be. A missing path is
+// an error wrapping fs.ErrNotExist, as from os.ReadFile.
+func inside(root, path string) (string, error) {
+	target, err := realPath(path)
+	if err != nil {
+		return "", err
+	}
+	if leaves(root, target) {
+		return "", fmt.Errorf("%s links outside the agent directory", path)
+	}
+	return target, nil
+}
+
+// realPath is path with every link resolved, made absolute first, since a relative path
+// resolves to a relative one and could not be told apart from an absolute link's target.
+func realPath(path string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(absolute)
+}
+
+// readInside reads file from where it really is, once inside has let it through.
+func readInside(root, file string) ([]byte, error) {
+	target, err := inside(root, file)
+	if err != nil {
+		return nil, err
+	}
+	return os.ReadFile(target)
+}
+
+// leaves says whether target is outside root, both real paths.
+func leaves(root, target string) bool {
+	relative, err := filepath.Rel(root, target)
+	return err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 // skipped says whether a file or folder in a skill folder is left behind: hidden ones such
@@ -923,22 +1202,32 @@ func cutFrontmatter(content string) (frontmatter, body string, found bool) {
 	return frontmatter, strings.TrimLeft(body, "-\r\n"), true
 }
 
-func loadKnowledge(path string) ([]Document, error) {
-	root, err := os.Stat(path)
+func loadKnowledge(root, path string) ([]Document, error) {
+	info, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agents: reading %s: %w", path, err)
 	}
-	if !root.IsDir() {
+	if !info.IsDir() {
 		return nil, fmt.Errorf("agents: %s is not a directory", path)
+	}
+	// A walk does not follow a linked knowledge/, so it would load as empty rather than refused.
+	if _, err := inside(root, path); err != nil {
+		return nil, fmt.Errorf("agents: reading %s: %w", path, err)
 	}
 
 	var documents []Document
 	err = filepath.WalkDir(path, func(file string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if skipped(entry.Name()) {
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if entry.IsDir() || !readable[strings.ToLower(filepath.Ext(entry.Name()))] {
 			return nil
@@ -950,7 +1239,7 @@ func loadKnowledge(path string) ([]Document, error) {
 			return nil
 		}
 
-		content, err := os.ReadFile(file)
+		content, err := readInside(root, file)
 		if err != nil {
 			return err
 		}
@@ -978,8 +1267,8 @@ func loadKnowledge(path string) ([]Document, error) {
 //
 // A bad url is refused here rather than when it is subscribed, since a directory that
 // cannot be turned into a knowledge base is worth hearing about before anything is written.
-func loadKnowledgeURLs(path string) ([]KnowledgeURL, error) {
-	raw, err := os.ReadFile(path)
+func loadKnowledgeURLs(root, path string) ([]KnowledgeURL, error) {
+	raw, err := readInside(root, path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -997,7 +1286,7 @@ func loadKnowledgeURLs(path string) ([]KnowledgeURL, error) {
 // loadSimulations reads every .yaml and .yml file in simulations/, each a list of
 // simulations. A key nobody knows is refused, as in agent.yaml, and so is a name two
 // simulations share, since a sync finds a simulation by its name.
-func loadSimulations(path string) ([]Simulation, error) {
+func loadSimulations(root, path string) ([]Simulation, error) {
 	entries, err := os.ReadDir(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -1015,7 +1304,7 @@ func loadSimulations(path string) ([]Simulation, error) {
 		}
 
 		file := filepath.Join(path, entry.Name())
-		raw, err := os.ReadFile(file)
+		raw, err := readInside(root, file)
 		if err != nil {
 			return nil, fmt.Errorf("agents: reading %s: %w", file, err)
 		}

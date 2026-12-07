@@ -3,6 +3,8 @@ package session
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -37,7 +39,7 @@ func (s *ReviewSuite) reviewerOver(logs *bytes.Buffer) (*reviewer, *gatedLLM) {
 	router, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
-	return newReviewer(router, nil, slog.New(slog.NewTextHandler(logs, nil))), model
+	return newReviewer(router, nil, nil, slog.New(slog.NewTextHandler(logs, nil))), model
 }
 
 // asked waits for the review to reach the model, which is where it is held.
@@ -82,7 +84,7 @@ func (s *ReviewSuite) toldWith(guide string) string {
 	router, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
-	reviews := newReviewer(router, nil, slog.New(slog.DiscardHandler))
+	reviews := newReviewer(router, nil, nil, slog.New(slog.DiscardHandler))
 
 	reviews.Review(store.Call{ID: "call-prompted", CustomerID: "customer-reviewed"}, routing.Attribution{}, "", "en-low-latency", guide, []spoken{{text: "hello?"}})
 	reviews.running.Wait()
@@ -158,6 +160,41 @@ func (s *ReviewSuite) TestAReviewThatFailsWhileTheReviewerIsOpenIsAnError() {
 	s.Contains(logs.String(), "call=call-unreadable")
 	s.Contains(logs.String(), "decode review")
 	s.NotContains(logs.String(), "level=WARN")
+}
+
+// refusingLLM refuses every request with err, the way a provider answers a failed request.
+type refusingLLM struct{ err error }
+
+func (r refusingLLM) Start(context.Context) error { return nil }
+func (r refusingLLM) Create(context.Context, llm.ResponseParams) (*llm.Stream, error) {
+	return nil, r.err
+}
+func (r refusingLLM) Provider() string               { return "stub" }
+func (r refusingLLM) Model() string                  { return "stub-llm" }
+func (r refusingLLM) Capabilities() llm.Capabilities { return llm.Capabilities{} }
+func (r refusingLLM) Close() error                   { return nil }
+
+// A provider that echoes the request's headers in its error puts the key it was sent into the
+// review's failure; the error line keeps the provider's reason and not the key.
+func (s *ReviewSuite) TestAReviewFailureLineKeepsTheProvidersReasonAndNotTheKeyItEchoed() {
+	key := rand.Text()
+	refused := refusingLLM{err: errors.New("502 Bad Gateway: upstream error: failed to connect to local service\n" +
+		"request headers: Authorization: Bearer sk-test-" + key)}
+	reasoning := llmrouter.NewRegistry()
+	reasoning.Register("stub", func(routing.Spec) (llmrouter.Provider, error) { return refused, nil })
+	router, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: slog.New(slog.DiscardHandler)})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	var logs bytes.Buffer
+	reviews := newReviewer(router, nil, nil, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: store.RedactLogAttr})))
+
+	reviews.Review(store.Call{ID: "call-refused", CustomerID: "customer-reviewed"}, routing.Attribution{}, "", "en-low-latency", "", []spoken{{text: "hello?"}})
+	reviews.running.Wait()
+	reviews.Close()
+
+	s.Contains(logs.String(), `msg="could not review the call" call=call-refused`)
+	s.Contains(logs.String(), `502 Bad Gateway: upstream error: failed to connect to local service\nrequest headers: [redacted]`)
+	s.NotContains(logs.String(), key)
 }
 
 // A review that outlives reviewTimeout fails with the reviewer still open, so it stays an
@@ -249,7 +286,7 @@ func (s *ReviewSuite) judgedBy(thinker *llmtest.Thinker) (judgement, error) {
 	router, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
-	reviews := newReviewer(router, nil, slog.New(slog.DiscardHandler))
+	reviews := newReviewer(router, nil, nil, slog.New(slog.DiscardHandler))
 	s.T().Cleanup(reviews.Close)
 	return reviews.judge(context.Background(), store.Call{ID: "call-thought-over", CustomerID: "customer-reviewed"},
 		"", "en-low-latency", "", thoughtOver)
@@ -277,7 +314,7 @@ func screenedBy(s *suite.Suite, config routing.ModalityConfig, provider llmroute
 }
 
 func (s *ReviewSuite) TestACallWithARefusedTurnIsReviewedWithItWithheld() {
-	reviews := newReviewer(screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}), nil, slog.New(slog.DiscardHandler))
+	reviews := newReviewer(screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}), nil, nil, slog.New(slog.DiscardHandler))
 	s.T().Cleanup(reviews.Close)
 	call := store.Call{ID: "call-refused", CustomerID: "customer-reviewed"}
 

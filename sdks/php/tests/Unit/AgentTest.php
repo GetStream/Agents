@@ -67,11 +67,40 @@ final class AgentTest extends TestCase
         self::assertSame('openai/gpt-5.6', $sent['llm']);
         self::assertSame(['fr'], $sent['languages']);
         self::assertSame(['env' => 'production'], $sent['tags']);
-        self::assertSame(['filter' => ['topic' => 'billing'], 'user_id' => '123'], $sent['memory']);
+        self::assertSame(['enabled' => true, 'filter' => ['topic' => 'billing'], 'user_id' => '123'], $sent['memory']);
         foreach (['sandbox', 'skills', 'subagent', 'tasks'] as $harness) {
             self::assertArrayNotHasKey($harness, $sent, 'the harness is the config\'s, written by sync');
         }
         self::assertArrayNotHasKey('stt', $sent, 'what was not set is left to the config');
+    }
+
+    /**
+     * @param array<string, string> $memoryFilter
+     * @param array<string, string>|null $narrowing
+     */
+    #[DataProvider('memoryFiltersNamingNoUser')]
+    public function testAMemoryFilterNamingNoUserLeavesMemoryOff(array $memoryFilter, ?array $narrowing): void
+    {
+        $this->router->answer('GET', '/v1/agents/configs', 200, [Rows::config('cfg_9', 'support')]);
+        $agent = new Agent(config: 'support', memoryFilter: $memoryFilter, client: $this->router->client());
+
+        $agent->chat();
+
+        $memory = $this->router->to('POST', '/v1/agents/sessions')[0]->json()['memory'];
+        self::assertIsArray($memory);
+        self::assertFalse($memory['enabled']);
+        self::assertArrayNotHasKey('user_id', $memory);
+        self::assertSame($narrowing, $memory['filter'] ?? null);
+    }
+
+    /** @return array<string, array{array<string, string>, array<string, string>|null}> */
+    public static function memoryFiltersNamingNoUser(): array
+    {
+        return [
+            'no user' => [['plan' => 'pro'], ['plan' => 'pro']],
+            'an empty user' => [['user_id' => ''], null],
+            'an empty user and a label' => [['user_id' => '', 'plan' => 'pro'], ['plan' => 'pro']],
+        ];
     }
 
     public function testSyncWritesTheHarnessOntoTheConfig(): void
@@ -339,6 +368,57 @@ final class AgentTest extends TestCase
         (new Agent(folder: $this->dir, client: $this->router->client()))->sync();
 
         self::assertSame(['text' => 'enabled'], $this->router->to('POST', '/v1/agents/sync')[0]->json()['dispatch']);
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function floorControls(): iterable
+    {
+        yield 'model and wait' => ["floor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 800\n", '{"max_wait_ms":800,"model":"stream/chorus-asr"}'];
+        yield 'model alone' => ["floor_control: {model: stream/chorus-asr}\n", '{"model":"stream/chorus-asr"}'];
+        yield 'empty, no choice again' => ["floor_control: {}\n", '{}'];
+        yield 'a model for the router to refuse' => ["floor_control:\n  model: other\n", '{"model":"other"}'];
+    }
+
+    /**
+     * agent.yaml's floor_control goes as written, an empty one as {} rather than [].
+     */
+    #[DataProvider('floorControls')]
+    public function testSyncSendsTheFloorControlTheAgentDeclared(string $declared, string $sent): void
+    {
+        $this->folder();
+        file_put_contents($this->dir . '/agent.yaml', "name: jean\n" . $declared);
+        $this->router->answer('POST', '/v1/agents/sync', 200, ['unchanged' => false, 'config' => Rows::config('cfg_1', 'jean')]);
+
+        (new Agent(folder: $this->dir, client: $this->router->client()))->sync();
+
+        self::assertStringContainsString('"floor_control":' . $sent, $this->router->to('POST', '/v1/agents/sync')[0]->body);
+    }
+
+    /**
+     * A file that names no floor_control sends none, so the stored choice stays.
+     */
+    #[DataProvider('noFloorControl')]
+    public function testSyncSendsNoFloorControlWhenAgentYamlNamesNone(string $declared): void
+    {
+        $this->folder();
+        file_put_contents($this->dir . '/agent.yaml', "name: jean\n" . $declared);
+        $this->router->answer('POST', '/v1/agents/sync', 200, ['unchanged' => false, 'config' => Rows::config('cfg_1', 'jean')]);
+
+        (new Agent(folder: $this->dir, client: $this->router->client()))->sync();
+
+        self::assertArrayNotHasKey('floor_control', $this->router->to('POST', '/v1/agents/sync')[0]->json());
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function noFloorControl(): iterable
+    {
+        yield 'left out' => ["llm: openai/gpt-5.6\n"];
+        yield 'no value' => ["floor_control:\n"];
+        yield 'null' => ["floor_control: ~\n"];
     }
 
     public function testSyncSendsHowTheSandboxIsBuiltAndWhatItMayReach(): void

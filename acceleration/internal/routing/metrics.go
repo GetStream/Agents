@@ -85,7 +85,7 @@ var (
 	usageUnowned = promauto.NewCounter(prometheus.CounterOpts{
 		Namespace: "router",
 		Name:      "usage_unowned_total",
-		Help:      "Usage rows a sweep left unshipped because their app has joined no organization yet",
+		Help:      "Times a sweep passed over a usage row because its app has joined no organization yet; a row is counted again at every sweep while it waits",
 	})
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
@@ -107,7 +107,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "usage_unshipped_rows",
-		Help:      "This shard's usage rows not yet in the usage service; every router of the shard reports the same count",
+		Help:      "This shard's usage rows with an organization not yet in the usage service; every router of the shard reports the same count",
 	}, func() float64 {
 		var rows int64
 		sweepers.Range(func(key, _ any) bool {
@@ -119,7 +119,7 @@ var (
 	_ = promauto.NewGaugeFunc(prometheus.GaugeOpts{
 		Namespace: "router",
 		Name:      "usage_unshipped_oldest_seconds",
-		Help:      "How long ago the work of this shard's oldest usage row not yet in the usage service started; every router of the shard reports it",
+		Help:      "How long ago the work of this shard's oldest usage row with an organization not yet in the usage service started; every router of the shard reports it",
 	}, unshippedOldest)
 )
 

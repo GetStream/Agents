@@ -60,10 +60,10 @@ Tool calls are answered by the session itself, whether or not anything is readin
 model is mid-sentence waiting. A tool that returns `Err` is reported to the model.
 
 A tool declared with `register_with_tool_call_context` says how the backend treats its calls,
-and is handed the call it runs for:
+and is handed the call it runs for, then the arguments:
 
 ```rust
-use vision_agents::{Error, ToolCall, types};
+use vision_agents::{Error, ToolCallContext, types};
 
 tools.register_with_tool_call_context(
     types::SessionTool {
@@ -75,8 +75,7 @@ tools.register_with_tool_call_context(
         approval: Some(types::SessionToolApproval { title: "Book flight {flight_id}?".into(), ..Default::default() }),
         ..Default::default()
     },
-    async |arguments, tool_call_context: ToolCall| {
-        tool_call_context.update("checking seats").await?;
+    async |tool_call_context: ToolCallContext, arguments| {
         tool_call_context.disallow_interruptions().await?;
         let user = &tool_call_context.user.id;
         Ok::<_, Error>(book(&arguments["flight_id"], user, &tool_call_context.id).await)
@@ -96,12 +95,23 @@ tools.register_with_tool_call_context(
 
 `tool_call_context.id` is the id the model gave the call, which a call sent again keeps, so it
 is the key to make a side effect happen once; `session_id`, `turn_id`, `user` and `conversation`
-say where it came from. `update(text)` says how the call is going: a voice agent tells the
-caller in its own words once nobody is talking. `say(text)` has it say `text` as written, which
-a speech-to-speech model may paraphrase. `disallow_interruptions` keeps the call going from then
-on, for a write that must not stop halfway, and returns `Error::NotHeld` when the router had
+say where it came from. `disallow_interruptions` keeps the call going from then on, for a write that must not stop halfway, and returns `Error::NotHeld` when the router had
 already cancelled it. A cancelled call is aborted at its next `.await` and is not answered. A
 call the router addresses to another watcher (`run: false`) is left alone.
+
+A running session takes more functions, and gives them back, from its next turn:
+
+```rust
+let seats = Tools::new();
+seats.register("reserve_table", "Reserve the table the caller picked", json!({}), reserve);
+session.add_tools(seats).await?;
+// later
+session.remove_tool("reserve_table").await?;
+```
+
+What is added is this session's alone, and goes when it ends. A name it already has is refused
+(409): remove it, then add it again. Both wait for the turn in progress and every call in
+flight, so never await them from inside one of the session's functions.
 
 A session closes when it is dropped. To close it at a point you choose and wait for it,
 scope it:
@@ -131,8 +141,8 @@ let api = Client::new(ClientOptions {
 ```
 
 `url` falls back to `STREAM_ACCELERATION_URL`, then Stream's hosted router, so it is only
-set for a self-hosted or local one. The hosted router is us-east4's unless
-`region: Some("europe-west4".into())`, or `STREAM_ACCELERATION_REGION`, names another region. The hosted router is reached through Stream's proxy,
+set for a self-hosted or local one. The hosted router routes to the nearest healthy region unless
+`region: Some("europe-west4".into())`, or `STREAM_ACCELERATION_REGION`, pins it to one region. The hosted router is reached through Stream's proxy,
 which is on by default for it; a self-hosted deployment behind the same proxy wants
 `authenticate: Some(true)`, or `STREAM_ACCELERATION_AUTHENTICATE`. Pass the client to an
 agent with `.client(api)`.
@@ -217,26 +227,33 @@ in `images`. `answer` has the model answer it on that session, shown those photo
 worker's own credential acting for the user who wrote it.
 `get_or_create_agent` refuses such a message.
 
-A worker can also host an agent's functions for every session opened under its name,
-including ones opened from a browser. The router offers them to each session and sends every
-call here:
+A worker can also host the app's functions, registered once on the client for every agent, for
+any session, including ones opened from a browser. The router offers a function to a session
+only where a tool group of its agent's agent.yaml names it, and sends every call here:
 
 ```rust
-let agent = client.agent("my-agent");
-agent.tools.register(
+client.tools().register(
     "get_weather",
     "The weather in a city",
     json!({"type": "object", "properties": {"city": {"type": "string"}}}),
     async |arguments| Ok::<_, String>(format!("sunny in {}", arguments["city"])),
 );
-dispatch.host(&agent, None); // None: the router waits its default 30 seconds for each tool call
-dispatch.run().await?;
+client.run_dispatch().await?;
 ```
 
 A hosted tool registered with `register_with_tool_call_context` takes the same `interruptible`,
 `timeout_ms` and `approval` (asked on a voice call), is handed its call, and is cancelled when
-the router gives up on it. A worker that only hosts tools needs no handler. If the router
-refuses the tools, `run` returns `Error::Failed` naming the agent and the reason.
+the router gives up on it. Without its own `timeout_ms` the router waits 30 seconds for a call.
+A worker that also answers calls or messages hosts the tools with `dispatch.host(&client, None)`
+before `run`. If the router refuses the tools, `run_dispatch` returns `Error::Failed` with the
+reason.
+
+The worker logs the tools it runs as it starts, a tool that fails, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go
+to standard error with no setup; `client.with_logging(Logging::Off)` (or `logging` in
+`ClientOptions`) keeps it quiet, and `Logging::custom(|level, line| ...)` hands each line to
+the app's own logger, such as `tracing` or `log`. `dispatch.log_every(duration)` changes the
+minute.
 
 Every caller to an attached number gets a session of their own: the `call` handed to a worker
 carries its `session_id`, and `answer` joins that session with voice on. `wait_for_call(number)`
@@ -271,13 +288,17 @@ agent.knowledge()?.add_url("https://example.com/pricing", "Pricing", "", Some(24
 `sync` stores the directory as a config in one request, and `.agent_sync` records its
 fingerprint, so syncing on every startup sends nothing when nothing changed. A key
 `agent.yaml` does not know is refused; besides the models it takes `harness`, `subagent`,
-`greeting` (`{text, mode}`), `connectors`, `sandbox` and `dispatch`. A
+`greeting` (`{text, mode}`), `connectors`, `sandbox`, `dispatch`, and `floor_control`, the model
+that controls the agent's floor and how long a caller may wait once they stop
+(`{model: stream/chorus-asr, max_wait_ms: 800}`, with `max_wait_ms` optional; `{}` for the default
+flow controller, sent as written; left out, the stored choice stays). A
 connector is its alias (`- github`) or `{name, connector, tools, connection, required}`; `connection`
 is an app connection's id or its only label. Leaving `connectors` out keeps the stored bindings, and
 `connectors: []` removes them. With a `simulations/` directory the config's
 simulations become exactly what it declares, and an empty one deletes them; without one they
 are left alone. `Agent::new("jean")` finds `agents/jean` or `examples/*/jean` from the
-working directory up and syncs it before the first session.
+working directory up, and `agent.sync()` stores it. Nothing syncs on its own: a session runs on
+the stored config, so sync before the agent takes calls.
 
 Part of a stored config is changed without restating the rest:
 
@@ -306,17 +327,58 @@ session opened from the config runs it.
 ## Reading conversations back
 
 ```rust
-use vision_agents::Query;
+use serde_json::json;
+use vision_agents::{Query, types};
 
 let sessions = &api.agent("support").sessions;
-let page = sessions.query(Query { state: Some("live".into()), ..Default::default() }).await?;
+let page = sessions.query(Query::default()).await?;
 let next = sessions.query(Query { cursor: page.next_cursor.clone(), ..Default::default() }).await?;
-let found = sessions.search("pricing", Query::default()).await?;
+let found = sessions
+    .search("pricing", Query { filter: json!({"project_id": "web"}), ..Default::default() })
+    .await?;
+let apps = sessions
+    .query(Query {
+        filter: json!({"$or": [{"project_id": "web"}, {"project_id": "ios"}]}),
+        sort: vec![types::SessionSort { field: types::SessionSortField::Pinned, direction: None }],
+        limit: Some(50),
+        ..Default::default()
+    })
+    .await?;
 ```
 
-Lists page by cursor: pass a page's `next_cursor` back, with the same filters, while
+The filter is the JSON the router takes, with its key names. The keys of one object are
+ANDed; `$and` and `$or` each take 1 to 10 filters and nest up to 3 deep.
+
+| Key            | Matches                                                                 |
+| -------------- | ----------------------------------------------------------------------- |
+| `project_id`   | `"p"`, `{"$eq": "p"}` or `{"$in": ["p", "q"]}` (up to 50)                 |
+| `text`         | `{"$q": "words"}`; `search` sets it. Once, never inside `$or`           |
+| `user_id`      | `"u"` or `{"$eq": "u"}`. Server side only, never inside `$or`           |
+| `review_score` | 1 to 5, or `{"$gte": 4}` with `$eq`, `$gt`, `$gte`, `$lt`, `$lte`. Server side only |
+| `agent`        | Always the agent the query is made from                                 |
+
+The router refuses any other key. The SDK only checks that the filter is an object and that
+a `search` filter has no `text` of its own.
+
+`sort` is a list of `types::SessionSort`. Empty is the most recently answered first, or the
+best match first for a search. Otherwise `LastMessageAt`; `Pinned`, optionally followed by
+`LastMessageAt`, for the pinned sessions first; `ReviewScore`, server side only; or
+`Relevance` for a search. A direction left `None` is descending, and
+`types::SessionSortDirection::try_from(1).ok()` is ascending.
+
+Lists page by cursor: pass a page's `next_cursor` back, with the same filter and sort, while
 `has_more` is true. `responses.list` and `items.list` page the same way; `items.all` reads
 every page.
+
+Pinning keeps a conversation at hand without moving it in the order of last answers. A
+pinned session carries `pinned_at`:
+
+```rust
+let pinned = session.pin().await?;                  // pinned.pinned_at is Some(..)
+session.unpin().await?;
+api.agent("support").sessions.pin(&session_id).await?;   // running or ended
+api.agent("support").sessions.unpin(&session_id).await?;
+```
 
 `close` stops a conversation and keeps what it recorded and remembered. Deleting is its own
 call:
@@ -359,7 +421,7 @@ api.agent("support").sessions.update(&session_id, &types::UpdateSessionRequest {
 }).await?;
 ```
 
-Title, description, custom, models and voice, in one call. It applies from the
+Title, description, custom, `pinned`, models and voice, in one call. It applies from the
 next turn; a field left `None` is left as it is.
 
 ## Simulations
@@ -402,6 +464,104 @@ voice.speak("hello", |audio| play(audio.pcm)).await?;
 `transcriber` and `completions` are the speech and model sockets; `transcribe` and `record`
 are the batch jobs. Options passed to any of them (`diarize`, `keyterms`, `voice`, ...)
 override that field of the config.
+
+## Spend limits and teams
+
+A backend caps what the organization, its apps, keys, end users, teams and usage categories may
+spend in each day, week, two weeks or month. Amounts are `Usd`, exact: the router counts in
+millionths of a dollar, and so does `Usd`. There is no constructor from a float.
+
+```rust
+use vision_agents::types::{CreateSessionRequest, LimitInterval, LimitSubject};
+use vision_agents::{Client, ClientOptions, Limit, LimitFilter, Reset, TeamLimit, Tools, Usd};
+
+let api = Client::from_env()?;
+let limits = api.spend_limits();
+limits.create(&Limit::new(LimitSubject::Organization, LimitInterval::Monthly, Usd::dollars(20_000))).await?;
+
+// Every key of app 1234 may spend $50 a day, and the CI key $10.
+limits.create(&Limit::new(LimitSubject::ApiKey, LimitInterval::Daily, Usd::dollars(50)).app_id("1234")).await?;
+limits.create(&Limit::new(LimitSubject::ApiKey, LimitInterval::Daily, Usd::dollars(10))
+    .app_id("1234").api_key("mz7kq2xa9b").note("CI key")).await?;
+let ci = limits.list(&LimitFilter { api_key: Some("mz7kq2xa9b".into()), ..Default::default() }).await?;
+limits.set_amount(ci[0].id, Usd::dollars(25)).await?;
+limits.delete(ci[0].id).await?;
+
+// Every user of app 1234 may spend $20 a day, and user-42 $50.
+limits.create(&Limit::new(LimitSubject::User, LimitInterval::Daily, Usd::dollars(20)).app_id("1234")).await?;
+limits.create(&Limit::new(LimitSubject::User, LimitInterval::Daily, Usd::dollars(50))
+    .app_id("1234").user_id("user-42")).await?;
+
+// Created or changed, whichever the team needs.
+api.teams().set_limit(&TeamLimit::new("finance", LimitInterval::Monthly, Usd::dollars(8_000))).await?;
+
+let session = api.agent("docs").sessions.create(
+    CreateSessionRequest { team: Some("finance".into()), ..Default::default() },
+    Tools::new(),
+).await?;
+let finance = Client::new(ClientOptions { team: Some("finance".into()), ..Default::default() })?;
+
+limits.reset(&Reset::new(LimitSubject::User, "refunded a failed run")
+    .app_id("1234").user_id("user-42").intervals([LimitInterval::Weekly])).await?;
+
+let amount: Usd = "12.50".parse()?; // from a form or a config file
+```
+
+The level of a limit is the most specific id it names: `User` with only an app id is the
+default for every user of the app, and with a user id that user's own. A team or category with
+an app id is the one within that app. What the router answers is micros too:
+`Usd::from_micros(limit.limit_micros)` prints as `$20000.00`. Work a limit refuses is an
+`Error::Router` of 402 `spend_limit_reached`, or 429 `user_limit_reached` for one end user's.
+
+Work counts under a team, and so against its limits, three ways. Whichever comes first wins,
+and a session is counted under one team at most:
+
+1. The team signed into the caller's token: `ClientOptions::team` and `usage_categories` are
+   signed into every token this client mints, and sent as `X-Stream-Usage-Categories` to a
+   router with no proxy in front of it. `api.user_token("user-42", Some("finance"), &[], 3600)`
+   mints one for a device. A session cannot be moved off it, so a `team` naming another is
+   refused with a 400.
+2. `team` on `CreateSessionRequest`, or `Agent::team`, from a backend. A device sending a team
+   is refused with a 403.
+3. The agent's tag: `tags: team: finance` in its `agent.yaml` counts that agent's sessions
+   under the team.
+
+## A user's own accounts
+
+A connection is one account at a connector, such as a user's Linear, that an agent's tools act
+through. A backend creates one for a user, sends the user's browser to the provider's consent,
+and reads whether it connected:
+
+```rust
+use vision_agents::{AuthorizeOptions, ConnectionFilter, NewConnection};
+
+let connections = api.connections();
+let alice = Some("alice".to_string());
+let connection = connections
+    .create(&NewConnection { connector: "linear".into(), user_id: alice.clone(), ..Default::default() })
+    .await?;
+let consent = connections
+    .authorize(&connection.id, &AuthorizeOptions {
+        return_url: Some("https://app.example.com/settings".into()),
+        user_id: alice.clone(),
+    })
+    .await?;
+// Open consent.launch_url in a popup from a page of the return URL's origin, and post it
+// consent.handoff_token. The attempt ends at consent.expires_at.
+
+let connection = connections.get(&connection.id, Some("alice")).await?; // pending until alice consents
+let theirs = connections
+    .list(&ConnectionFilter { user_id: alice.clone(), ..Default::default() })
+    .await?;
+connections.delete(&connection.id, Some("alice")).await?;
+```
+
+Each call names its user once, as `user_id`, and the SDK sends it as the owner and as
+`X-Stream-User-Id`, so the two never differ. Another user's connection is not found, the same
+as one that does not exist. An app's connection is reached by every call of a backend, one
+naming a user included, but `list` with a user lists only that user's. Leave `user_id` as
+`None` for the app's own connection, which any of its agents may be bound to; the client then
+keeps acting for whoever `ClientOptions::user_id` names, if anyone.
 
 ## Stream
 

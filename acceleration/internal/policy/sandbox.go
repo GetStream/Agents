@@ -13,6 +13,7 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -25,7 +26,7 @@ var ErrSandboxLimit = errors.New("policy: the sandbox is beyond the organization
 
 // SandboxLimitCode is the code a sandbox refusal is known by in logs and answers, and the
 // reason the would-refuse counter gives it.
-const SandboxLimitCode = "sandbox_limit"
+const SandboxLimitCode = errcode.SandboxLimit
 
 const reasonSandbox = SandboxLimitCode
 
@@ -201,7 +202,7 @@ func (f sandboxFound) beyond(ask SandboxAsk) error {
 	if l.Network != nil {
 		asked := SandboxNetwork(ask)
 		if networkRank(asked) > networkRank(*l.Network) {
-			return refusedWith(ErrSandboxLimit, "the sandbox may reach %s, and %s allows sandboxes %s: set sandbox_options.network "+
+			return refusedOver("sandbox_network", "the sandbox may reach %s, and %s allows sandboxes %s: set sandbox_options.network "+
 				"and its allow lists, and connector bindings with sandbox set, to no more than that", networkWords(asked),
 				f.whose(f.overridden(func(l usage.SandboxLimits) bool { return l.Network != nil })), networkWords(*l.Network))
 		}
@@ -217,7 +218,7 @@ func (f sandboxFound) beyond(ask SandboxAsk) error {
 		{"disk_gb", "GiB of disk", ask.Config.DiskGB, l.MaxDiskGB, func(l usage.SandboxLimits) bool { return l.MaxDiskGB != nil }},
 	} {
 		if size.most != nil && size.asked > *size.most {
-			return refusedWith(ErrSandboxLimit, "sandbox_options.%s is %d, and %s allows at most %d %s per sandbox",
+			return refusedOver("sandbox_"+size.field, "sandbox_options.%s is %d, and %s allows at most %d %s per sandbox",
 				size.field, size.asked, f.whose(f.overridden(size.set)), *size.most, size.unit)
 		}
 	}
@@ -318,13 +319,13 @@ func (s *sandboxSlots) Take(ctx context.Context, running bool) (func(), error) {
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
-	go s.renew(id, stop, done)
+	go s.renew(context.WithoutCancel(ctx), id, stop, done)
 	var released sync.Once
 	return func() {
 		released.Do(func() {
 			close(stop)
 			<-done
-			if _, _, err := s.call(context.Background(), id, "release"); err != nil {
+			if _, _, err := s.call(context.WithoutCancel(ctx), id, "release"); err != nil {
 				e.logger.Warn("could not give back a sandbox's slot, which lapses on its own",
 					append(who(s.organization), "lease", s.lease, "error", err)...)
 			}
@@ -333,7 +334,7 @@ func (s *sandboxSlots) Take(ctx context.Context, running bool) (func(), error) {
 }
 
 // renew keeps the slot held until stop is closed.
-func (s *sandboxSlots) renew(id string, stop <-chan struct{}, done chan<- struct{}) {
+func (s *sandboxSlots) renew(ctx context.Context, id string, stop <-chan struct{}, done chan<- struct{}) {
 	defer close(done)
 	ticker := time.NewTicker(s.lease / 3)
 	defer ticker.Stop()
@@ -342,11 +343,26 @@ func (s *sandboxSlots) renew(id string, stop <-chan struct{}, done chan<- struct
 		case <-stop:
 			return
 		case <-ticker.C:
-			if _, _, err := s.call(context.Background(), id, "renew"); err != nil &&
+			if _, _, err := s.call(ctx, id, "renew"); err != nil &&
 				s.enforcer.money.refusals.Due(s.organization+"\x00sandbox_renew", logEvery) {
 				s.enforcer.logger.Warn("could not renew a running sandbox's slot; it is tried again",
 					append(who(s.organization), "error", err)...)
 			}
 		}
 	}
+}
+
+// refusedOver is an ErrSandboxLimit refusal over the sandbox limit it names (SandboxLimit).
+func refusedOver(limit, format string, args ...any) error {
+	return &refused{kind: ErrSandboxLimit, message: fmt.Sprintf(format, args...), limit: limit}
+}
+
+// SandboxLimit is which of the organization's sandbox limits refused err: sandbox_network,
+// sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb. It is "" for any other error.
+func SandboxLimit(err error) string {
+	var refusal *refused
+	if errors.As(err, &refusal) {
+		return refusal.limit
+	}
+	return ""
 }

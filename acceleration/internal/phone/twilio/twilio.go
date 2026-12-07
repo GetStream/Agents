@@ -1,9 +1,10 @@
 // Package twilio buys and operates phone numbers at Twilio.
 //
 // Twilio's number API is the 2010-era one: form-encoded requests, basic auth with the
-// account SID and auth token, JSON responses. Inbound calls reach an agent by pointing the
-// number's voice webhook at TwiML that dials the Stream trunk, and outbound calls are
-// created with the same TwiML inline, because Stream cannot dial out itself.
+// account SID and auth token (or an API key SID and its secret), JSON responses. Inbound
+// calls reach an agent by pointing the number's voice webhook at TwiML that dials the Stream
+// trunk, and outbound calls are created with the same TwiML inline, because Stream cannot
+// dial out itself.
 package twilio
 
 import (
@@ -26,11 +27,13 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/twiliosig"
 )
 
 const (
 	accountSIDEnvVar = "TWILIO_ACCOUNT_SID"
 	authTokenEnvVar  = "TWILIO_AUTH_TOKEN"
+	apiKeySIDEnvVar  = "TWILIO_API_KEY_SID"
 )
 
 const (
@@ -46,6 +49,9 @@ const pricesTTL = 24 * time.Hour
 // errorBodyLimit caps how much of a failed response is read into an error message.
 const errorBodyLimit = 2048
 
+// callNotInProgress is Twilio refusing to change a call that is already over.
+const callNotInProgress = "21220"
+
 // addressRequired is Twilio's error for a number sold only with a verified address.
 const addressRequired = "21631"
 
@@ -59,8 +65,13 @@ const maxRingSeconds = 600
 type Options struct {
 	// AccountSID defaults to TWILIO_ACCOUNT_SID.
 	AccountSID string
-	// AuthToken defaults to TWILIO_AUTH_TOKEN.
+	// APIKeySID defaults to TWILIO_API_KEY_SID.
+	APIKeySID string
+	// AuthToken defaults to TWILIO_AUTH_TOKEN. With APIKeySID set it is that key's secret.
 	AuthToken string
+	// WebhookAuthToken defaults to TWILIO_WEBHOOK_AUTH_TOKEN, which the router checks its call
+	// webhook's signatures with. Without it no number is pointed at that webhook.
+	WebhookAuthToken string
 	// BaseURL defaults to Twilio's API host.
 	BaseURL string
 	// PricingURL defaults to Twilio's pricing host.
@@ -69,15 +80,25 @@ type Options struct {
 	Timeout time.Duration
 	// HTTPClient replaces the one built from Timeout.
 	HTTPClient *http.Client
+	// PlainHTTPHook lets a number's voice URL be an http address. Without it only https is
+	// taken, as the webhook's answer holds the number's trunk credentials. Only a bench whose
+	// answer holds none sets it.
+	PlainHTTPHook bool
 }
 
 // Provider is Twilio. It satisfies phone.Provider.
 type Provider struct {
 	accountSID string
+	// user is who requests are signed as: the API key when there is one, else the account.
+	user       string
 	authToken  string
 	baseURL    string
 	pricingURL string
 	client     *http.Client
+	// hookSigned is whether the router checks the signature of its call webhook.
+	hookSigned bool
+	// plainHTTPHook is whether the voice URL may be an http address.
+	plainHTTPHook bool
 
 	mu     sync.Mutex
 	prices map[string]countryPrices
@@ -97,6 +118,12 @@ func New(options Options) (*Provider, error) {
 	if options.AuthToken == "" {
 		options.AuthToken = os.Getenv(authTokenEnvVar)
 	}
+	if options.APIKeySID == "" {
+		options.APIKeySID = os.Getenv(apiKeySIDEnvVar)
+	}
+	if options.WebhookAuthToken == "" {
+		options.WebhookAuthToken = os.Getenv(twiliosig.AuthTokenEnvVar)
+	}
 	if options.AccountSID == "" || options.AuthToken == "" {
 		return nil, stack.Wrap(errors.New("twilio: " + accountSIDEnvVar + " and " + authTokenEnvVar + " are required"))
 	}
@@ -115,18 +142,22 @@ func New(options Options) (*Provider, error) {
 
 	return &Provider{
 		accountSID: options.AccountSID,
+		user:       cmp.Or(options.APIKeySID, options.AccountSID),
 		authToken:  options.AuthToken,
-		baseURL:    strings.TrimSuffix(options.BaseURL, "/"),
-		pricingURL: strings.TrimSuffix(options.PricingURL, "/"),
-		client:     options.HTTPClient,
-		prices:     map[string]countryPrices{},
+		hookSigned: options.WebhookAuthToken != "",
+
+		plainHTTPHook: options.PlainHTTPHook,
+		baseURL:       strings.TrimSuffix(options.BaseURL, "/"),
+		pricingURL:    strings.TrimSuffix(options.PricingURL, "/"),
+		client:        options.HTTPClient,
+		prices:        map[string]countryPrices{},
 	}, nil
 }
 
 // SearchNumbers returns numbers Twilio is offering in a country.
 func (p *Provider) SearchNumbers(ctx context.Context, search phone.Search) ([]phone.Available, error) {
 	if search.Country == "" {
-		return nil, stack.Wrap(errors.New("twilio: a country is required to search for numbers"))
+		return nil, stack.Wrap(phone.Invalid(errors.New("twilio: a country is required to search for numbers")))
 	}
 
 	query := url.Values{}
@@ -163,7 +194,7 @@ func (p *Provider) SearchNumbers(ctx context.Context, search phone.Search) ([]ph
 	}
 	resource, ok := resources[kind]
 	if !ok {
-		return nil, stack.Wrap(fmt.Errorf("twilio: does not sell %s numbers", kind))
+		return nil, stack.Wrap(phone.Invalid(fmt.Errorf("twilio: does not sell %s numbers", kind)))
 	}
 	path := fmt.Sprintf("/2010-04-01/Accounts/%s/AvailablePhoneNumbers/%s/%s.json",
 		p.accountSID, strings.ToUpper(search.Country), resource)
@@ -316,14 +347,19 @@ func (p *Provider) ReleaseNumber(ctx context.Context, e164 string) error {
 	return p.do(ctx, http.MethodDelete, p.baseURL, path, nil, nil, nil)
 }
 
-// ConfigureInbound points the number's voice webhook at TwiML that dials the Stream trunk,
-// so an incoming call is bridged straight to the agent.
+// ConfigureInbound points the number's voice webhook at the router's Twilio call webhook, which
+// runs the checks a call passes before it is answered and answers one that passes with TwiML
+// dialing the number's Stream trunk. The trunk's credentials are only in that answer's body.
 //
-// The TwiML is served inline through Twilio's echo endpoint rather than from a webhook of
-// this service's own: the instruction never varies per call, so a server that answers with
-// a constant would be one more thing to run and to be down.
+// The URL carries no connection overrides (#rp=, #rt=): the webhook answers each CallSid once,
+// which holds because Twilio by default sends a call again only when connecting failed
+// (https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides).
 func (p *Provider) ConfigureInbound(ctx context.Context, inbound phone.Inbound) error {
 	if err := inbound.Bridge.Validate(); err != nil {
+		return err
+	}
+	hook, err := p.callHook(inbound.PublicURL)
+	if err != nil {
 		return err
 	}
 	sid, err := p.sidFor(ctx, inbound.E164)
@@ -331,17 +367,57 @@ func (p *Provider) ConfigureInbound(ctx context.Context, inbound phone.Inbound) 
 		return err
 	}
 
-	instructions, err := dialBridge(inbound.Bridge)
-	if err != nil {
-		return err
-	}
-
 	form := url.Values{
-		"VoiceUrl":    {echoURL(instructions)},
-		"VoiceMethod": {http.MethodGet},
+		"VoiceUrl":    {hook},
+		"VoiceMethod": {http.MethodPost},
 	}
 	path := fmt.Sprintf("/2010-04-01/Accounts/%s/IncomingPhoneNumbers/%s.json", p.accountSID, sid)
 	return p.do(ctx, http.MethodPost, p.baseURL, path, nil, form, nil)
+}
+
+// CallHookReady reports which setting the router lacks to answer calls at its Twilio call
+// webhook on publicURL: the token it checks Twilio's signature with, or a public URL.
+func (p *Provider) CallHookReady(publicURL string) error {
+	_, err := p.callHook(publicURL)
+	return err
+}
+
+// OnCallHook reports whether the number's voice URL is already the router's call webhook on
+// publicURL, asked by POST, so moving it again would change nothing.
+func (p *Provider) OnCallHook(ctx context.Context, e164, publicURL string) (bool, error) {
+	hook, err := p.callHook(publicURL)
+	if err != nil {
+		return false, err
+	}
+	number, held, err := p.incoming(ctx, e164)
+	if err != nil {
+		return false, err
+	}
+	if !held {
+		return false, stack.Wrap(fmt.Errorf("twilio: %s is not one of this account's numbers", e164))
+	}
+	return number.VoiceURL == hook && number.VoiceMethod == http.MethodPost, nil
+}
+
+// callHook is the router's Twilio call webhook on publicURL. It is only given when the router
+// checks the webhook's signature, and publicURL is a bare https address: a query or a
+// fragment would reach Twilio as part of the URL, and a user would put a credential in it.
+func (p *Provider) callHook(publicURL string) (string, error) {
+	if !p.hookSigned {
+		return "", stack.Wrap(phone.NotConfigured(errors.New("twilio: " + twiliosig.AuthTokenEnvVar +
+			" is required to answer calls to a twilio number")))
+	}
+	if publicURL == "" {
+		return "", stack.Wrap(phone.NotConfigured(errors.New("twilio: ROUTER_PUBLIC_URL is required, " +
+			"as twilio asks the router there where each call to a number goes")))
+	}
+	parsed, err := url.Parse(publicURL)
+	if err != nil || (parsed.Scheme != "https" && !(p.plainHTTPHook && parsed.Scheme == "http")) ||
+		parsed.Host == "" || strings.ContainsAny(publicURL, "?#@") {
+		return "", stack.Wrap(phone.NotConfigured(errors.New("twilio: ROUTER_PUBLIC_URL must be an https " +
+			"address with no user, query or fragment")))
+	}
+	return strings.TrimSuffix(publicURL, "/") + phone.TwilioCallHookPath, nil
 }
 
 // StopInbound clears the number's voice webhook, so a caller no longer reaches the trunk.
@@ -383,9 +459,9 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 	if outbound.RingTimeout > 0 {
 		seconds := int(outbound.RingTimeout.Seconds())
 		if seconds > maxRingSeconds {
-			return phone.Dialed{}, stack.Wrap(fmt.Errorf(
+			return phone.Dialed{}, stack.Wrap(phone.Invalid(fmt.Errorf(
 				"twilio: %ds is longer than the %ds twilio will ring for",
-				seconds, maxRingSeconds))
+				seconds, maxRingSeconds)))
 		}
 		form.Set("Timeout", strconv.Itoa(seconds))
 	}
@@ -394,7 +470,10 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 	}
 	if outbound.StatusURL != "" {
 		form.Set("StatusCallback", outbound.StatusURL)
-		form.Set("StatusCallbackEvent", "completed")
+		// "ringing" is for the carrier KPIs' post-dial delay and "completed" for how the call ended. Twilio
+		// takes one event a parameter, not a list (https://www.twilio.com/docs/voice/api/call-resource:
+		// "specify each one in a separate status_callback_event parameter"), and "completed" alone is its default.
+		form["StatusCallbackEvent"] = []string{"ringing", "completed"}
 		form.Set("StatusCallbackMethod", http.MethodPost)
 	}
 	if outbound.MachineURL != "" {
@@ -412,8 +491,38 @@ func (p *Provider) Dial(ctx context.Context, outbound phone.Outbound) (phone.Dia
 	return phone.Dialed{VendorCallID: placed.SID, Status: placed.Status}, nil
 }
 
+// HangUp ends a call placed by Dial. Canceling is what stops a call that still rings, and
+// Twilio leaves an answered one up, so that one is completed in a second request
+// (https://www.twilio.com/docs/voice/api/call-resource#update-a-call-resource). A call that
+// is already over is not a failure: Twilio refuses it with 21220.
+func (p *Provider) HangUp(ctx context.Context, vendorCallID string) error {
+	if vendorCallID == "" {
+		return stack.Wrap(errors.New("twilio: hanging up needs the call to hang up"))
+	}
+	path := fmt.Sprintf("/2010-04-01/Accounts/%s/Calls/%s.json", p.accountSID, url.PathEscape(vendorCallID))
+
+	var canceled call
+	if err := p.post(ctx, path, url.Values{"Status": {"canceled"}}, &canceled); err != nil {
+		return callOver(err)
+	}
+	if canceled.Status != "in-progress" {
+		return nil
+	}
+	return callOver(p.post(ctx, path, url.Values{"Status": {"completed"}}, nil))
+}
+
+// callOver reads Twilio's refusal of a call that has already ended as success.
+func callOver(err error) error {
+	if refused, ok := errors.AsType[*phone.VendorError](err); ok && refused.Code == callNotInProgress {
+		return nil
+	}
+	return err
+}
+
 // ReadStatus reads the form Twilio posts to a call's StatusCallback. A CallStatus that does
-// not end the call is a report that is not final.
+// not end the call is a report that is not final: "ringing" says the phone is ringing.
+// SipResponseCode is the final SIP response, sent only with a final CallStatus
+// (https://www.twilio.com/docs/voice/api/call-resource); one that is no number is left out.
 func (p *Provider) ReadStatus(contentType string, body []byte) (phone.CallStatus, error) {
 	if media, _, err := mime.ParseMediaType(contentType); err != nil || media != "application/x-www-form-urlencoded" {
 		return phone.CallStatus{}, stack.Wrap(fmt.Errorf("twilio: a call status is a form, not %q", contentType))
@@ -426,7 +535,8 @@ func (p *Provider) ReadStatus(contentType string, body []byte) (phone.CallStatus
 	if word == "" {
 		return phone.CallStatus{}, stack.Wrap(errors.New("twilio: a call status without a CallStatus"))
 	}
-	return phone.CallStatus{Result: finalStatuses[word], Word: word}, nil
+	code, _ := strconv.Atoi(form.Get("SipResponseCode"))
+	return phone.CallStatus{Result: finalStatuses[word], Word: word, SIPCode: code, Ringing: word == "ringing"}, nil
 }
 
 // ReadMachine reads the form Twilio posts to a call's AsyncAmdStatusCallback.
@@ -477,22 +587,37 @@ func (p *Provider) Client() *http.Client { return p.client }
 // sidFor finds Twilio's own identifier for a number this account owns, which is what
 // changing or releasing it needs.
 func (p *Provider) sidFor(ctx context.Context, e164 string) (string, error) {
+	sid, held, err := p.HoldsNumber(ctx, e164)
+	if err == nil && !held {
+		return "", stack.Wrap(fmt.Errorf("twilio: %s is not one of this account's numbers", e164))
+	}
+	return sid, err
+}
+
+// HoldsNumber reports whether this account holds a number, and Twilio's sid for it.
+func (p *Provider) HoldsNumber(ctx context.Context, e164 string) (string, bool, error) {
+	number, held, err := p.incoming(ctx, e164)
+	return number.SID, held, err
+}
+
+// incoming is the account's number e164, and whether the account holds it.
+func (p *Provider) incoming(ctx context.Context, e164 string) (incomingNumber, bool, error) {
 	if e164 == "" {
-		return "", stack.Wrap(errors.New("twilio: a number is required"))
+		return incomingNumber{}, false, stack.Wrap(errors.New("twilio: a number is required"))
 	}
 
 	path := fmt.Sprintf("/2010-04-01/Accounts/%s/IncomingPhoneNumbers.json", p.accountSID)
 
 	var owned incomingNumbers
 	if err := p.get(ctx, path, url.Values{"PhoneNumber": {e164}}, &owned); err != nil {
-		return "", err
+		return incomingNumber{}, false, err
 	}
 	for _, number := range owned.IncomingPhoneNumbers {
 		if number.PhoneNumber == e164 {
-			return number.SID, nil
+			return number, true, nil
 		}
 	}
-	return "", stack.Wrap(fmt.Errorf("twilio: %s is not one of this account's numbers", e164))
+	return incomingNumber{}, false, nil
 }
 
 func (p *Provider) get(ctx context.Context, path string, query url.Values, into any) error {
@@ -518,7 +643,7 @@ func (p *Provider) do(ctx context.Context, method, base, path string, query, for
 	if err != nil {
 		return stack.Wrap(&phone.VendorError{Vendor: p.Vendor(), Path: path, Message: "could not build the request", Cause: err})
 	}
-	request.SetBasicAuth(p.accountSID, p.authToken)
+	request.SetBasicAuth(p.user, p.authToken)
 	request.Header.Set("Accept", "application/json")
 	if form != nil {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -580,12 +705,6 @@ func dialBridge(bridge phone.Bridge) (string, error) {
 		return "", stack.Wrap(fmt.Errorf("twilio: encode twiml: %w", err))
 	}
 	return xml.Header + string(encoded), nil
-}
-
-// echoURL wraps TwiML in Twilio's echo endpoint, which answers a webhook with whatever
-// was put in it. It is what lets a fixed instruction be configured without hosting it.
-func echoURL(instructions string) string {
-	return "https://twimlets.com/echo?Twiml=" + url.QueryEscape(instructions)
 }
 
 func dollarsToMicros(dollars string) int64 {
@@ -665,6 +784,10 @@ type incomingNumber struct {
 	// Twilio does not quote a price on the number itself, so this is only set when a
 	// deployment's account exposes one.
 	MonthlyPrice string `json:"monthly_price"`
+	// VoiceURL and VoiceMethod are where and how Twilio asks what to do with a call to the
+	// number (https://www.twilio.com/docs/phone-numbers/api/incomingphonenumber-resource).
+	VoiceURL    string `json:"voice_url"`
+	VoiceMethod string `json:"voice_method"`
 }
 
 type incomingNumbers struct {

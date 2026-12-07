@@ -1,5 +1,5 @@
 import type { Backend, WebSocketLike } from "./backend.js";
-import { SocketClosedError } from "./errors.js";
+import { SocketClosedError } from "./errors/index.js";
 
 /**
  * One JSON message on a router socket.
@@ -14,6 +14,15 @@ export type Frame = { readonly type?: string } & Readonly<Record<string, unknown
 /** What arrives on a socket: a JSON frame, or audio. */
 export type Message = Frame | Uint8Array;
 
+const BUFFERED_MESSAGES = 1024;
+const BUFFERED_BYTES = 8 * 1024 * 1024;
+
+/**
+ * How long the readers wait for the close behind an error before ending without it. A browser
+ * dispatches it in the same task as the error, so this only bounds a WebSocket that never does.
+ */
+const CLOSE_AFTER_ERROR_MS = 1000;
+
 /**
  * One WebSocket to the router.
  *
@@ -23,12 +32,21 @@ export type Message = Frame | Uint8Array;
  */
 export class Socket {
   private readonly socket: WebSocketLike;
-  private readonly arrived: Message[] = [];
+  private readonly arrived: { message: Message; bytes: number }[] = [];
   private readonly waiting: ((next: IteratorResult<Message>) => void)[] = [];
+  /** Set once the socket can carry nothing more: an error, a close, or `close()`. */
   private ended = false;
+  /**
+   * Set once `messages()` ends, which after an error is not until the close behind it: only the
+   * close says which code and why, and a reader that had ended would read `closedBy` without it.
+   */
+  private settled = false;
+  /** Ends the readers anyway when the close behind an error never comes. */
+  private settling: ReturnType<typeof setTimeout> | undefined;
   /** Set by `close()`, so a socket this side shut is never taken for one that failed. */
   private closing = false;
   private failure: SocketClosedError | undefined;
+  private bufferedBytes = 0;
 
   private constructor(socket: WebSocketLike) {
     this.socket = socket;
@@ -38,35 +56,93 @@ export class Socket {
     this.socket.addEventListener("error", this.finish);
   }
 
-  /** Dials the router and resolves once the upgrade is through. */
-  static open(backend: Backend, url: string): Promise<Socket> {
+  /**
+   * Opens a socket on a path of the router, credentials included, and tries once more with a
+   * fresh token if it is refused.
+   *
+   * A browser is not told why an upgrade was refused, so a token the router no longer takes
+   * looks like any other refusal: when a token function is what the socket carried, it is
+   * asked for a new one and the socket dialled again. Once, for the same reason a request is
+   * retried once: a second refusal is not the token being old.
+   */
+  static async dial(
+    backend: Backend,
+    path: string,
+    query: Record<string, string> = {},
+    signal?: AbortSignal,
+  ): Promise<Socket> {
+    signal?.throwIfAborted();
+    // Read before the token is: a socket refused for one user is never dialled again as the next.
+    const sentFor = backend.userId;
+    const url = await backend.socketURL(path, query);
+    const headers = await backend.socketHeaders();
+    try {
+      return await Socket.open(backend, url, signal, headers);
+    } catch (cause) {
+      signal?.throwIfAborted();
+      const carried =
+        headers?.["Authorization"]?.replace(/^Bearer /, "") ?? new URL(url).searchParams.get("token") ?? undefined;
+      if (!backend.expireToken(carried, sentFor)) {
+        throw cause;
+      }
+      return Socket.open(backend, await backend.socketURL(path, query), signal, await backend.socketHeaders());
+    }
+  }
+
+  /**
+   * Dials the router at a URL `backend.socketURL` built, and resolves once the upgrade is
+   * through. The headers it is opened with are `headers`, or else what `backend.socketHeaders()`
+   * answers: a backend holding the secret leaves its credential out of the URL, so a socket
+   * opened from that URL alone would carry none.
+   */
+  static async open(
+    backend: Backend,
+    url: string,
+    signal?: AbortSignal,
+    headers?: Record<string, string>,
+  ): Promise<Socket> {
+    signal?.throwIfAborted();
+    const sent = headers ?? (await backend.socketHeaders());
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
       let raw: WebSocketLike;
       try {
-        raw = backend.openSocket(url);
+        raw = backend.openSocket(url, sent);
       } catch (cause) {
         reject(cause);
         return;
       }
 
-      const opened = () => {
+      const cleanup = () => {
+        signal?.removeEventListener("abort", aborted);
         raw.removeEventListener("open", opened);
         raw.removeEventListener("error", refused);
         raw.removeEventListener("close", refused);
+      };
+      const opened = () => {
+        cleanup();
         resolve(new Socket(raw));
       };
       // A browser is told nothing about why an upgrade was refused, so the reason the
-      // router gave is not available to report. The URL is, and is usually the answer.
+      // router gave is not available to report. Where it was is, and is usually the answer;
+      // the query is left out, because it carries the credentials and errors end up in logs.
       const refused = () => {
-        raw.removeEventListener("open", opened);
-        raw.removeEventListener("error", refused);
-        raw.removeEventListener("close", refused);
-        reject(new SocketClosedError(`the router refused the socket at ${url}`));
+        cleanup();
+        reject(new SocketClosedError(`the router refused the socket at ${withoutQuery(url)}`));
+      };
+      const aborted = () => {
+        cleanup();
+        reject(signal?.reason);
+        raw.close();
       };
 
       raw.addEventListener("open", opened);
       raw.addEventListener("error", refused);
       raw.addEventListener("close", refused);
+      signal?.addEventListener("abort", aborted, { once: true });
     });
   }
 
@@ -111,10 +187,11 @@ export class Socket {
     while (true) {
       const next = this.arrived.shift();
       if (next !== undefined) {
-        yield next;
+        this.bufferedBytes -= next.bytes;
+        yield next.message;
         continue;
       }
-      if (this.ended) {
+      if (this.settled) {
         return;
       }
       const waited = await new Promise<IteratorResult<Message>>((resolve) => {
@@ -127,8 +204,29 @@ export class Socket {
     }
   }
 
-  /** Shuts the socket. Safe to call twice. */
+  /**
+   * Shuts the socket, and ends its readers at once, even ones waiting for the close behind an
+   * error. Safe to call twice.
+   */
   close(): void {
+    this.closing = true;
+    if (this.socket.readyState <= 1) {
+      this.socket.close();
+    }
+    this.finish();
+  }
+
+  /**
+   * Shuts a socket its owner found dead, as a drop rather than a close: `closedBy` is `cause`, as
+   * it would be for a socket that failed. For a socket that went quiet, whose close may never
+   * reach the far side, so nothing is waited for. Does nothing to a socket that already ended.
+   */
+  drop(cause: SocketClosedError): void {
+    if (this.ended) {
+      return;
+    }
+    this.failure = cause;
+    // Its own close event is this side's, and must not be read as the router's.
     this.closing = true;
     if (this.socket.readyState <= 1) {
       this.socket.close();
@@ -148,12 +246,14 @@ export class Socket {
         // stream over it would lose everything said after it.
         return;
       }
-      this.deliver(frame);
+      if (typeof frame === "object" && frame !== null && !Array.isArray(frame)) {
+        this.deliver(frame, data.length * 2);
+      }
       return;
     }
 
     if (data instanceof ArrayBuffer) {
-      this.deliver(new Uint8Array(data));
+      this.deliver(new Uint8Array(data), data.byteLength);
     }
   };
 
@@ -164,7 +264,7 @@ export class Socket {
       if (event?.type === "close" && !this.closing) {
         this.failure = failureOf(event) ?? this.failure;
       }
-      this.socket.removeEventListener("close", this.finish);
+      this.settle();
       return;
     }
     this.ended = true;
@@ -173,21 +273,54 @@ export class Socket {
     }
     this.socket.removeEventListener("message", this.receive);
     this.socket.removeEventListener("error", this.finish);
-    if (event?.type !== "error") {
-      this.socket.removeEventListener("close", this.finish);
+    if (event?.type === "error") {
+      // A browser runs whatever was waiting between the error and the close, so the readers wait
+      // for the close too: a `for await` that ended at the error would read a failure without
+      // the code and reason the close brings.
+      this.settling = setTimeout(this.settle, CLOSE_AFTER_ERROR_MS);
+      (this.settling as { unref?: () => void }).unref?.();
+      return;
     }
+    this.settle();
+  };
+
+  /** Ends every reader, the socket having said all it will about why it stopped. */
+  private readonly settle = () => {
+    clearTimeout(this.settling);
+    this.settling = undefined;
+    this.settled = true;
+    this.socket.removeEventListener("close", this.finish);
     for (const resolve of this.waiting.splice(0)) {
       resolve({ done: true, value: undefined });
     }
   };
 
-  private deliver(message: Message): void {
+  private deliver(message: Message, bytes: number): void {
     const resolve = this.waiting.shift();
     if (resolve) {
       resolve({ done: false, value: message });
       return;
     }
-    this.arrived.push(message);
+    if (this.arrived.length >= BUFFERED_MESSAGES || this.bufferedBytes + bytes > BUFFERED_BYTES) {
+      this.failure = new SocketClosedError("the socket reader fell behind its receive buffer", 4009);
+      this.arrived.length = 0;
+      this.bufferedBytes = 0;
+      this.socket.close(4009, "receive buffer exceeded");
+      this.finish();
+      return;
+    }
+    this.bufferedBytes += bytes;
+    this.arrived.push({ message, bytes });
+  }
+}
+
+/** A socket URL with its query, which holds the credentials, taken off. */
+function withoutQuery(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return url.split("?")[0] ?? "";
   }
 }
 
@@ -203,7 +336,7 @@ function failureOf(event: Event): SocketClosedError | undefined {
   if (code === undefined || code === 1000 || code === 1005) {
     return undefined;
   }
-  return new SocketClosedError(`the router closed the socket (${code}${reason ? `: ${reason}` : ""})`);
+  return new SocketClosedError(`the router closed the socket (${code}${reason ? `: ${reason}` : ""})`, code);
 }
 
 /** Reads a string field, or the empty string if it is absent or another type. */

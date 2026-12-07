@@ -25,7 +25,7 @@ class CustomModelRequest:
         api_key (str | Unset): Sent as a bearer token. Stored sealed and never returned. Left out of an update keeps the
             one stored; empty removes it.
         context_window (int | Unset): Tokens the model accepts, so the router can refuse a conversation that would not
-            fit. Omitted is unknown.
+            fit and keep its default reply cap within it. Omitted is unknown.
         input_modalities (list[str] | Unset): Input kinds beyond text the model accepts, e.g. image.
         per_million_input_tokens (float | Unset): What the host bills per million input tokens in USD, so usage can say
             what a conversation cost. Omitted is free.
@@ -126,7 +126,7 @@ class CustomModelRequest:
         if isinstance(_trains_on_data, Unset):
             trains_on_data = UNSET
         else:
-            trains_on_data = CustomModelRequestTrainsOnData(_trains_on_data)
+            trains_on_data = CustomModelRequestTrainsOnData._decode(_trains_on_data)
 
         custom_model_request = cls(
             base_url=base_url,

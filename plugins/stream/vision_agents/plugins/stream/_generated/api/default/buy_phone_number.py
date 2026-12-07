@@ -58,11 +58,6 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
-
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -97,6 +92,9 @@ def sync_detailed(
 ) -> Response[ErrorResponse | PhoneNumber]:
     """Buy a number, which starts its monthly charge
 
+     Numbers are sold only in the US and Canada. A number in any other country is refused, whatever
+    `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.
+
     Args:
         body (BuyNumberRequest):
 
@@ -126,6 +124,9 @@ def sync(
 ) -> ErrorResponse | PhoneNumber | None:
     """Buy a number, which starts its monthly charge
 
+     Numbers are sold only in the US and Canada. A number in any other country is refused, whatever
+    `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.
+
     Args:
         body (BuyNumberRequest):
 
@@ -149,6 +150,9 @@ async def asyncio_detailed(
     body: BuyNumberRequest,
 ) -> Response[ErrorResponse | PhoneNumber]:
     """Buy a number, which starts its monthly charge
+
+     Numbers are sold only in the US and Canada. A number in any other country is refused, whatever
+    `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.
 
     Args:
         body (BuyNumberRequest):
@@ -176,6 +180,9 @@ async def asyncio(
     body: BuyNumberRequest,
 ) -> ErrorResponse | PhoneNumber | None:
     """Buy a number, which starts its monthly charge
+
+     Numbers are sold only in the US and Canada. A number in any other country is refused, whatever
+    `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.
 
     Args:
         body (BuyNumberRequest):

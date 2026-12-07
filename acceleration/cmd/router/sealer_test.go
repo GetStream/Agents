@@ -2,10 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"io"
@@ -27,7 +23,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -46,11 +43,12 @@ func TestConnectorSealerSuite(t *testing.T) {
 }
 
 func (s *ConnectorSealerSuite) SetupTest() {
-	// The keyring is read from every ROUTER_AUTH_KEK_V<n> in the environment, so any the
-	// shell running the tests happens to hold are cleared too.
-	variables := []string{authKEKEnvVar, authKEKVersionEnvVar}
+	// The keyring is read from ROUTER_DEV_KEK and every ROUTER_AUTH_KEK_V<n>_WRAPPED in the
+	// environment, and a retired ROUTER_AUTH_KEK refuses a start, so any the shell running the
+	// tests happens to hold are cleared too.
+	variables := []string{devKEKEnvVar}
 	for _, variable := range os.Environ() {
-		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, authKEKEnvVar+"_V") {
+		if name, _, _ := strings.Cut(variable, "="); strings.HasPrefix(name, authKEKEnvVar) {
 			variables = append(variables, name)
 		}
 	}
@@ -67,15 +65,15 @@ func (s *ConnectorSealerSuite) TestProxyStartsWithoutAKEKWhenConnectorsAreOff() 
 	s.Require().NoError(err)
 	s.Nil(sealer)
 
-	_, err = newAuthenticator(s.T().Context(), s.settings, nil, sealer, slog.New(slog.DiscardHandler))
+	_, err = newAuthenticator(s.settings, nil, sealer, slog.New(slog.DiscardHandler))
 	s.NoError(err)
 }
 
 func (s *ConnectorSealerSuite) TestAKeyringIsBuiltWhenSetEvenIfNothingRequiresIt() {
 	// Channels seal a provider's credentials under the keyring when there is one, though
-	// they do not refuse to start without it, so a key set only as ROUTER_AUTH_KEK_V1 has
+	// they do not refuse to start without it, so a key set only as ROUTER_DEV_KEK has
 	// to reach them as much as connectors and app mode.
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
@@ -84,11 +82,29 @@ func (s *ConnectorSealerSuite) TestAKeyringIsBuiltWhenSetEvenIfNothingRequiresIt
 }
 
 func (s *ConnectorSealerSuite) TestAKeyringNothingRequiresIsStillChecked() {
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "two")
 
 	_, err := newSecretSealer(s.T().Context(), s.settings)
 	s.ErrorContains(err, "channels need ROUTER_AUTH_KEK_VERSION to be a positive integer")
+}
+
+func (s *ConnectorSealerSuite) TestAKMSKeyNothingRequiresIsStillChecked() {
+	s.startFakeCloudKMS()
+
+	_, err := newSecretSealer(s.T().Context(), s.settings)
+	s.ErrorContains(err, "channels need a key encryption keyring")
+}
+
+func (s *ConnectorSealerSuite) TestAnEmptyWrappedKeyBesideTheDevKEKHoldsNoKey() {
+	// An empty variable a chart or compose file passes through is not a wrapped key, so it
+	// neither refuses the dev key nor asks for a KMS key to unwrap it with.
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
+	s.T().Setenv("ROUTER_AUTH_KEK_V2_WRAPPED", "")
+
+	sealer, err := newSecretSealer(s.T().Context(), s.settings)
+	s.Require().NoError(err)
+	s.requireOpensWhatTheBaseSealed(sealer)
 }
 
 func (s *ConnectorSealerSuite) TestProxyWithConnectorsOnRefusesToStartWithoutAKeyring() {
@@ -97,21 +113,21 @@ func (s *ConnectorSealerSuite) TestProxyWithConnectorsOnRefusesToStartWithoutAKe
 	_, err := newSecretSealer(s.T().Context(), s.settings)
 	s.ErrorContains(err, "connectors.enabled needs a key encryption keyring")
 	s.NotContains(err.Error(), "stream.tenancy")
-	s.ErrorContains(err, "ROUTER_AUTH_KEK_V1")
+	s.ErrorContains(err, "set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key")
 }
 
 func (s *ConnectorSealerSuite) TestProxyWithConnectorsOnBuildsTheSealerFromTheKeyring() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
 	s.Equal(1, sealer.CurrentVersion())
 }
 
-func (s *ConnectorSealerSuite) TestAuthKEKIsVersionOne() {
+func (s *ConnectorSealerSuite) TestTheDevKEKIsVersionOne() {
 	s.settings.Connectors.Enabled = true
-	s.settings.Auth.KEK = "first-key"
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	apiSecrets, err := auth.NewSealer("first-key")
 	s.Require().NoError(err)
 	sealed, err := apiSecrets.Seal("vas_live_s3cret")
@@ -125,16 +141,16 @@ func (s *ConnectorSealerSuite) TestAuthKEKIsVersionOne() {
 }
 
 func (s *ConnectorSealerSuite) TestARowSealedUnderVersionOneOpensAfterVersionTwoIsAdded() {
-	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
-	before, err := newSecretSealer(s.T().Context(), s.settings)
+	kms := newLocalKMS(s)
+	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
+	before, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	sealed, err := before.SealWithAAD("connector secret", []byte("connection"))
 	s.Require().NoError(err)
 
-	s.T().Setenv("ROUTER_AUTH_KEK_V2", "second-key")
+	s.T().Setenv("ROUTER_AUTH_KEK_V2_WRAPPED", kms.wrap("second-key", "router-kek-v2"))
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "2")
-	after, err := newSecretSealer(s.T().Context(), s.settings)
+	after, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	s.Equal(2, after.CurrentVersion())
 	opened, err := after.OpenWithAADVersion(sealed, []byte("connection"), 1)
@@ -144,17 +160,27 @@ func (s *ConnectorSealerSuite) TestARowSealedUnderVersionOneOpensAfterVersionTwo
 
 func (s *ConnectorSealerSuite) TestAVersionWithoutItsKeyIsRefused() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "2")
 
 	_, err := newSecretSealer(s.T().Context(), s.settings)
-	s.ErrorContains(err, "needs a key for the version ROUTER_AUTH_KEK_VERSION names")
-	s.ErrorContains(err, "versions set: [1]")
+	s.EqualError(err, "connectors.enabled needs a key for the version ROUTER_AUTH_KEK_VERSION names, and ROUTER_DEV_KEK is version 1 only: "+
+		"unset ROUTER_AUTH_KEK_VERSION or set it to 1")
+}
+
+func (s *ConnectorSealerSuite) TestAWrappedVersionWithoutItsKeyIsRefused() {
+	kms := newLocalKMS(s)
+	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
+	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "2")
+
+	_, err := readKeyring(s.T().Context(), kms, "the test needs")
+	s.EqualError(err, "the test needs a key for the version ROUTER_AUTH_KEK_VERSION names: "+
+		"set the matching ROUTER_AUTH_KEK_V<n>_WRAPPED (versions set: [1])")
 }
 
 func (s *ConnectorSealerSuite) TestAVersionThatIsNotANumberIsRefused() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "two")
 
 	_, err := newSecretSealer(s.T().Context(), s.settings)
@@ -163,7 +189,7 @@ func (s *ConnectorSealerSuite) TestAVersionThatIsNotANumberIsRefused() {
 
 func (s *ConnectorSealerSuite) TestAKeyPastedIntoTheVersionIsNotRepeatedInTheError() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "pasted-key-encryption-key")
 
 	_, err := newSecretSealer(s.T().Context(), s.settings)
@@ -173,7 +199,7 @@ func (s *ConnectorSealerSuite) TestAKeyPastedIntoTheVersionIsNotRepeatedInTheErr
 
 func (s *ConnectorSealerSuite) TestAnAllDigitKeyPastedIntoTheVersionIsNotRepeatedInTheError() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "8473019385746201")
 
 	_, err := newSecretSealer(s.T().Context(), s.settings)
@@ -182,17 +208,17 @@ func (s *ConnectorSealerSuite) TestAnAllDigitKeyPastedIntoTheVersionIsNotRepeate
 }
 
 func (s *ConnectorSealerSuite) TestMovingTheVersionBackKeepsNewerKeysLoaded() {
-	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
-	s.T().Setenv("ROUTER_AUTH_KEK_V2", "second-key")
+	kms := newLocalKMS(s)
+	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
+	s.T().Setenv("ROUTER_AUTH_KEK_V2_WRAPPED", kms.wrap("second-key", "router-kek-v2"))
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "2")
-	forward, err := newSecretSealer(s.T().Context(), s.settings)
+	forward, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	sealed, err := forward.SealWithAAD("connector secret", []byte("connection"))
 	s.Require().NoError(err)
 
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "1")
-	back, err := newSecretSealer(s.T().Context(), s.settings)
+	back, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	s.Equal(1, back.CurrentVersion())
 	opened, err := back.OpenWithAADVersion(sealed, []byte("connection"), 2)
@@ -201,9 +227,12 @@ func (s *ConnectorSealerSuite) TestMovingTheVersionBackKeepsNewerKeysLoaded() {
 }
 
 func (s *ConnectorSealerSuite) TestOnlyThePlainSpellingOfAVersionIsAKey() {
+	// _V01 and _V0 never named a key, so they are neither read nor refused as retired ones.
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 	s.T().Setenv("ROUTER_AUTH_KEK_V01", "another-key")
+	s.T().Setenv("ROUTER_AUTH_KEK_V0", "another-key")
+	s.T().Setenv("ROUTER_AUTH_KEK_V01_WRAPPED", "another-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
@@ -216,19 +245,79 @@ func (s *ConnectorSealerSuite) TestOnlyThePlainSpellingOfAVersionIsAKey() {
 	s.Equal("connector secret", opened)
 }
 
-func (s *ConnectorSealerSuite) TestTwoDifferentVersionOneKeysAreRefused() {
-	s.settings.Connectors.Enabled = true
-	s.settings.Auth.KEK = "first-key"
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "another-key")
+func (s *ConnectorSealerSuite) TestAPlainKeyUnderARetiredNameRefusesToStart() {
+	cases := []struct {
+		name        string
+		set         map[string]string
+		connectors  bool
+		replacement string
+	}{
+		{"ROUTER_AUTH_KEK", map[string]string{"ROUTER_AUTH_KEK": "first-key"}, true, "ROUTER_AUTH_KEK_V1_WRAPPED"},
+		{"ROUTER_AUTH_KEK_V1", map[string]string{"ROUTER_AUTH_KEK_V1": "first-key"}, true, "ROUTER_AUTH_KEK_V1_WRAPPED"},
+		{"ROUTER_AUTH_KEK_V2", map[string]string{"ROUTER_AUTH_KEK_V2": "first-key"}, true, "ROUTER_AUTH_KEK_V2_WRAPPED"},
+		// Nothing needs a keyring here, so a start that only looked for one when needed
+		// would leave the old key unread without a word.
+		{"ROUTER_AUTH_KEK", map[string]string{"ROUTER_AUTH_KEK": "first-key"}, false, "ROUTER_AUTH_KEK_V1_WRAPPED"},
+		{"ROUTER_AUTH_KEK_V1", map[string]string{"ROUTER_AUTH_KEK_V1": "first-key"}, false, "ROUTER_AUTH_KEK_V1_WRAPPED"},
+		// The dev key beside it does not make the old one acceptable.
+		{"ROUTER_AUTH_KEK", map[string]string{"ROUTER_AUTH_KEK": "first-key", "ROUTER_DEV_KEK": "first-key"}, true,
+			"ROUTER_AUTH_KEK_V1_WRAPPED"},
+		// Beside a wrapped key of the same version, the plain one is what is refused.
+		{"ROUTER_AUTH_KEK_V1", map[string]string{"ROUTER_AUTH_KEK_V1": "first-key", "ROUTER_AUTH_KEK_V1_WRAPPED": "d3JhcHBlZA=="},
+			true, "ROUTER_AUTH_KEK_V1_WRAPPED"},
+	}
+	for _, c := range cases {
+		s.Run(c.name, func() {
+			s.SetupTest()
+			s.settings.Connectors.Enabled = c.connectors
+			for name, value := range c.set {
+				s.T().Setenv(name, value)
+			}
 
-	_, err := newSecretSealer(s.T().Context(), s.settings)
-	s.ErrorContains(err, "both version 1 and differ")
+			_, err := newSecretSealer(s.T().Context(), s.settings)
+			if c.name == "ROUTER_AUTH_KEK_V2" {
+				// ROUTER_DEV_KEK is version 1 only: it cannot open the rows of version 2.
+				s.EqualError(err, c.name+" is no longer read: set "+c.replacement+
+					" with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router")
+				return
+			}
+			s.EqualError(err, c.name+" is no longer read: set ROUTER_DEV_KEK on a laptop or in CI, or "+
+				c.replacement+" with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router")
+		})
+	}
+}
+
+func (s *ConnectorSealerSuite) TestMintingAKeyRefusesARetiredPlainKeyToo() {
+	s.T().Setenv("ROUTER_AUTH_KEK", "first-key")
+
+	_, err := loadKeyring(s.T().Context(), s.settings, "minting a key needs")
+	s.ErrorContains(err, "ROUTER_AUTH_KEK is no longer read")
+}
+
+func (s *ConnectorSealerSuite) TestARetiredNameSetEmptyIsNotAKey() {
+	// A compose file that passes the old variable through from an .env without it sets it
+	// empty, which holds no key to refuse.
+	s.T().Setenv("ROUTER_AUTH_KEK", "")
+	s.T().Setenv("ROUTER_AUTH_KEK_V1", "")
+
+	sealer, err := newSecretSealer(s.T().Context(), s.settings)
+	s.Require().NoError(err)
+	s.Nil(sealer)
+}
+
+func (s *ConnectorSealerSuite) TestAnUnrelatedNameBeginningWithTheRetiredOneIsNotAKey() {
+	// A backup of the old key kept beside it in the environment is no keyring.
+	s.T().Setenv("ROUTER_AUTH_KEK_BACKUP", "first-key")
+
+	sealer, err := newSecretSealer(s.T().Context(), s.settings)
+	s.Require().NoError(err)
+	s.Nil(sealer)
 }
 
 func (s *ConnectorSealerSuite) TestAppTenancyBuildsTheSealerInProxyMode() {
 	// Every Stream app's keys are sealed under the keyring, whatever decides who calls.
 	s.settings.Stream.Tenancy = config.TenancyApp
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 
@@ -243,7 +332,7 @@ func (s *ConnectorSealerSuite) TestAppTenancyWithoutAKeyringRefusesToStart() {
 	_, err := newSecretSealer(s.T().Context(), s.settings)
 
 	s.ErrorContains(err, "stream.tenancy=app needs a key encryption keyring")
-	s.ErrorContains(err, "ROUTER_AUTH_KEK_V1")
+	s.ErrorContains(err, "set ROUTER_DEV_KEK")
 }
 
 func (s *ConnectorSealerSuite) TestARefusalNamesEverySettingThatNeedsTheKeyring() {
@@ -272,30 +361,22 @@ const (
 	derivedOnBase = "b6b80eceb6a97ac5f0dc6f9a7fb263e6a1e1f4bf4343aec0ee1778f62784b90b"
 )
 
-// localKMS stands in for a cloud KMS: it wraps under a key of its own with AES-GCM and, like
-// Cloud KMS, unwraps only with the AAD a key was wrapped with.
+// localKMS is the in-process KMS the appkeys tests use too, with wrap giving the base64 form a
+// ROUTER_AUTH_KEK_V<n>_WRAPPED variable holds.
 type localKMS struct {
-	aead cipher.AEAD
+	*appkeystest.KMS
 }
 
-func newLocalKMS(s *ConnectorSealerSuite) *localKMS {
-	key := sha256.Sum256([]byte("local kms"))
-	block, err := aes.NewCipher(key[:])
-	s.Require().NoError(err)
-	aead, err := cipher.NewGCM(block)
-	s.Require().NoError(err)
-	return &localKMS{aead: aead}
+func newLocalKMS(*ConnectorSealerSuite) *localKMS {
+	return &localKMS{KMS: appkeystest.NewKMS()}
 }
 
 func (k *localKMS) wrap(plaintext, aad string) string {
-	nonce := make([]byte, k.aead.NonceSize())
-	_, _ = rand.Read(nonce)
-	return base64.StdEncoding.EncodeToString(k.aead.Seal(nonce, nonce, []byte(plaintext), []byte(aad)))
-}
-
-func (k *localKMS) Unwrap(_ context.Context, ciphertext, aad []byte) ([]byte, error) {
-	nonce, sealed := ciphertext[:k.aead.NonceSize()], ciphertext[k.aead.NonceSize():]
-	return k.aead.Open(nil, nonce, sealed, aad)
+	wrapped, err := k.Wrap(context.Background(), []byte(plaintext), []byte(aad))
+	if err != nil {
+		panic(err)
+	}
+	return base64.StdEncoding.EncodeToString(wrapped)
 }
 
 func (s *ConnectorSealerSuite) requireOpensWhatTheBaseSealed(sealer *auth.Sealer) {
@@ -308,9 +389,9 @@ func (s *ConnectorSealerSuite) requireOpensWhatTheBaseSealed(sealer *auth.Sealer
 	s.Equal(derivedOnBase, hex.EncodeToString(current))
 }
 
-func (s *ConnectorSealerSuite) TestAPlainKeyringOpensWhatItSealedBefore() {
+func (s *ConnectorSealerSuite) TestTheDevKEKOpensWhatThePlainKeySealedBefore() {
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
@@ -321,7 +402,7 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyOpensWhatThePlainOneSealed() {
 	kms := newLocalKMS(s)
 	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
 
-	sealer, err := readKeyring(s.T().Context(), s.settings, kms, "the test needs")
+	sealer, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	s.Equal(1, sealer.CurrentVersion())
 	s.requireOpensWhatTheBaseSealed(sealer)
@@ -329,11 +410,11 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyOpensWhatThePlainOneSealed() {
 
 func (s *ConnectorSealerSuite) TestAWrappedKeyCanSealNewRows() {
 	kms := newLocalKMS(s)
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
 	s.T().Setenv("ROUTER_AUTH_KEK_V2_WRAPPED", kms.wrap("second-key", "router-kek-v2"))
 	s.T().Setenv("ROUTER_AUTH_KEK_VERSION", "2")
 
-	sealer, err := readKeyring(s.T().Context(), s.settings, kms, "the test needs")
+	sealer, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.Require().NoError(err)
 	s.Equal(2, sealer.CurrentVersion())
 	sealed, err := sealer.SealWithAAD("connector secret", []byte("connection"))
@@ -347,11 +428,10 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyCanSealNewRows() {
 
 func (s *ConnectorSealerSuite) TestAWrappedKeyUnwrapsOnlyUnderItsOwnVersion() {
 	kms := newLocalKMS(s)
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
 	wrapped := kms.wrap("first-key", "router-kek-v1")
 	s.T().Setenv("ROUTER_AUTH_KEK_V2_WRAPPED", wrapped)
 
-	_, err := readKeyring(s.T().Context(), s.settings, kms, "the test needs")
+	_, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.ErrorContains(err, "ROUTER_AUTH_KEK_V2_WRAPPED: unwrap")
 	s.requireNoCiphertextOrKey(err, wrapped)
 }
@@ -360,19 +440,36 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyThatUnwrapsToNothingIsRefused() {
 	kms := newLocalKMS(s)
 	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("", "router-kek-v1"))
 
-	_, err := readKeyring(s.T().Context(), s.settings, kms, "the test needs")
+	_, err := readKeyring(s.T().Context(), kms, "the test needs")
 	s.ErrorContains(err, "ROUTER_AUTH_KEK_V1_WRAPPED: unwrapped to an empty key")
 }
 
-func (s *ConnectorSealerSuite) TestAVersionSetBothPlainAndWrappedIsRefused() {
-	kms := newLocalKMS(s)
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
-	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", kms.wrap("first-key", "router-kek-v1"))
+func (s *ConnectorSealerSuite) TestTheDevKEKBesideAWrappedKeyIsRefused() {
+	// Of any version: a dev key beside a wrapped version 2 would still seal version 1 rows.
+	for _, wrapped := range []string{"ROUTER_AUTH_KEK_V1_WRAPPED", "ROUTER_AUTH_KEK_V2_WRAPPED"} {
+		s.Run(wrapped, func() {
+			s.SetupTest()
+			s.settings.Connectors.Enabled = true
+			s.T().Setenv("ROUTER_DEV_KEK", "first-key")
+			s.T().Setenv(wrapped, newLocalKMS(s).wrap("first-key", "router-kek-v1"))
 
-	_, err := readKeyring(s.T().Context(), s.settings, kms, "the test needs")
-	s.ErrorContains(err, "ROUTER_AUTH_KEK_V1_WRAPPED and a plain version 1 key")
-	s.ErrorContains(err, "are both set")
-	s.NotContains(err.Error(), "first-key")
+			_, err := newSecretSealer(s.T().Context(), s.settings)
+			s.EqualError(err, "ROUTER_DEV_KEK is for a laptop or CI and is never set with "+wrapped+": unset ROUTER_DEV_KEK")
+		})
+	}
+}
+
+func (s *ConnectorSealerSuite) TestTheDevKEKBesideAKMSKeyIsRefusedBeforeAKMSClientOpens() {
+	// A client opened with these fails, so a refusal that came after opening one would
+	// say that instead.
+	kmsClientOptions = []option.ClientOption{option.WithCredentialsJSON([]byte("{}"))}
+	s.T().Cleanup(func() { kmsClientOptions = nil })
+	s.settings.Auth.KMSKey = testKMSKey
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
+
+	_, err := newSecretSealer(s.T().Context(), s.settings)
+	s.EqualError(err, "ROUTER_DEV_KEK is for a laptop or CI and is never set with auth.kms_key (ROUTER_AUTH_KMS_KEY): "+
+		"unset ROUTER_DEV_KEK")
 }
 
 func (s *ConnectorSealerSuite) TestAWrappedKeyWithoutAKMSKeyIsRefused() {
@@ -386,7 +483,7 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyWithoutAKMSKeyIsRefused() {
 func (s *ConnectorSealerSuite) TestAWrappedKeyThatIsNotBase64IsNotRepeatedInTheError() {
 	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", "first-key pasted here")
 
-	_, err := readKeyring(s.T().Context(), s.settings, newLocalKMS(s), "the test needs")
+	_, err := readKeyring(s.T().Context(), newLocalKMS(s), "the test needs")
 	s.ErrorContains(err, "ROUTER_AUTH_KEK_V1_WRAPPED: not standard base64")
 	s.NotContains(err.Error(), "first-key")
 }
@@ -395,15 +492,33 @@ func (s *ConnectorSealerSuite) TestAWrappedKeyThatIsNotBase64IsNotRepeatedInTheE
 // auth.kms_key takes.
 const testKMSKey = "projects/p/locations/global/keyRings/router/cryptoKeys/kek"
 
-// fakeCloudKMS answers Decrypt for testKMSKey as Cloud KMS does, unwrapping with localKMS
-// only under the AAD a key was wrapped with. It counts the Decrypts a start makes and the
+// fakeCloudKMS answers Encrypt and Decrypt for testKMSKey as Cloud KMS does, unwrapping with
+// localKMS only under the AAD a key was wrapped with. It counts the calls made to it and the
 // connections still open to it.
 type fakeCloudKMS struct {
 	kmspb.UnimplementedKeyManagementServiceServer
 	kms      *localKMS
 	refusal  error
 	decrypts atomic.Int64
+	encrypts atomic.Int64
 	open     atomic.Int64
+}
+
+// Encrypt wraps under the fake's key with the request's AAD, as Cloud KMS does under the key's
+// primary version.
+func (f *fakeCloudKMS) Encrypt(ctx context.Context, request *kmspb.EncryptRequest) (*kmspb.EncryptResponse, error) {
+	f.encrypts.Add(1)
+	if f.refusal != nil {
+		return nil, f.refusal
+	}
+	if request.GetName() != testKMSKey {
+		return nil, status.Error(codes.NotFound, "no such CryptoKey")
+	}
+	ciphertext, err := f.kms.Wrap(ctx, request.GetPlaintext(), request.GetAdditionalAuthenticatedData())
+	if err != nil {
+		return nil, status.Error(codes.Unavailable, err.Error())
+	}
+	return &kmspb.EncryptResponse{Name: testKMSKey + "/cryptoKeyVersions/1", Ciphertext: ciphertext}, nil
 }
 
 func (f *fakeCloudKMS) Decrypt(ctx context.Context, request *kmspb.DecryptRequest) (*kmspb.DecryptResponse, error) {
@@ -436,17 +551,25 @@ func (f *fakeCloudKMS) TagRPC(ctx context.Context, _ *stats.RPCTagInfo) context.
 
 func (f *fakeCloudKMS) HandleRPC(context.Context, stats.RPCStats) {}
 
-// startFakeCloudKMS serves a fakeCloudKMS in process, over an in-memory listener, and points
-// every KMS client the router opens at it, with no credentials and no TLS.
+// startFakeCloudKMS serves a fakeCloudKMS (serveFakeCloudKMS) and names its key in
+// auth.kms_key.
 func (s *ConnectorSealerSuite) startFakeCloudKMS() *fakeCloudKMS {
-	fake := &fakeCloudKMS{kms: newLocalKMS(s)}
+	fake := serveFakeCloudKMS(s.T())
+	s.settings.Auth.KMSKey = testKMSKey
+	return fake
+}
+
+// serveFakeCloudKMS serves a fakeCloudKMS in process, over an in-memory listener, and points
+// every KMS client the router opens at it, with no credentials and no TLS, until t ends.
+func serveFakeCloudKMS(t testing.TB) *fakeCloudKMS {
+	fake := &fakeCloudKMS{kms: &localKMS{KMS: appkeystest.NewKMS()}}
 	// 1 MiB of buffer is far more than one Decrypt sends: a key and its AAD are each at most
 	// 64 KiB (https://docs.cloud.google.com/sdk/gcloud/reference/kms/encrypt).
 	listener := bufconn.Listen(1 << 20)
 	server := grpc.NewServer(grpc.StatsHandler(fake))
 	kmspb.RegisterKeyManagementServiceServer(server, fake)
 	go func() { _ = server.Serve(listener) }()
-	s.T().Cleanup(server.Stop)
+	t.Cleanup(server.Stop)
 	// The client dials the fake itself, so the connection it closes is the one counted here.
 	// passthrough hands the target to the dialer unresolved
 	// (https://github.com/grpc/grpc/blob/master/doc/naming.md), and the dialer ignores it.
@@ -458,8 +581,7 @@ func (s *ConnectorSealerSuite) startFakeCloudKMS() *fakeCloudKMS {
 			return listener.DialContext(ctx)
 		})),
 	}
-	s.T().Cleanup(func() { kmsClientOptions = nil })
-	s.settings.Auth.KMSKey = testKMSKey
+	t.Cleanup(func() { kmsClientOptions = nil })
 	return fake
 }
 
@@ -557,7 +679,7 @@ func (s *ConnectorSealerSuite) TestWithoutAKMSKeyNoCloudKMSClientIsOpened() {
 	kmsClientOptions = []option.ClientOption{option.WithCredentialsJSON([]byte("{}"))}
 	s.T().Cleanup(func() { kmsClientOptions = nil })
 	s.settings.Connectors.Enabled = true
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	sealer, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
@@ -566,13 +688,12 @@ func (s *ConnectorSealerSuite) TestWithoutAKMSKeyNoCloudKMSClientIsOpened() {
 
 // apiKeyConfigs is the store api_key mode looks keys up in. Nothing here looks one up, and
 // opening a store connects to nothing until a query runs, so no database is needed.
-func (s *ConnectorSealerSuite) apiKeyConfigs() *appconfig.Store {
+func (s *ConnectorSealerSuite) apiKeyConfigs() *store.Store {
 	s.settings.Auth.Mode = string(auth.APIKey)
 	pg, err := store.Open("postgres://nobody@127.0.0.1:1/unused?sslmode=disable")
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { pg.Close() })
-	configs, err := appconfig.New(appconfig.Options{Store: pg})
-	s.Require().NoError(err)
+	configs := pg
 	return configs
 }
 
@@ -583,7 +704,7 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartUnwrapsTheKeyOnce() {
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	authenticator, err := newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.NotNil(authenticator)
 	s.Equal(int64(1), fake.decrypts.Load())
@@ -596,9 +717,10 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutTheKeyringUnwrapsNothing(
 	configs := s.apiKeyConfigs()
 	s.T().Setenv("ROUTER_AUTH_KEK_V1_WRAPPED", fake.kms.wrap("first-key", "router-kek-v1"))
 
-	_, err := newAuthenticator(s.T().Context(), s.settings, configs, nil, slog.New(slog.DiscardHandler))
+	_, err := newAuthenticator(s.settings, configs, nil, slog.New(slog.DiscardHandler))
 	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
-		"set ROUTER_AUTH_KEK_V1 (ROUTER_AUTH_KEK is version 1)")
+		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
+		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
 	s.Equal(int64(0), fake.decrypts.Load())
 }
 
@@ -607,18 +729,99 @@ func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithoutAKeyIsRefusedAsBefore() {
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	_, err = newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	_, err = newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.EqualError(err, "auth.mode=api_key needs a key encryption keyring to seal the secrets it holds: "+
-		"set ROUTER_AUTH_KEK_V1 (ROUTER_AUTH_KEK is version 1)")
+		"set ROUTER_DEV_KEK on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key "+
+		"(ROUTER_AUTH_KMS_KEY) on a hosted router")
 }
 
-func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithAPlainKeyAuthenticates() {
+func (s *ConnectorSealerSuite) TestAnAPIKeyStartWithTheDevKEKAuthenticates() {
 	configs := s.apiKeyConfigs()
-	s.T().Setenv("ROUTER_AUTH_KEK_V1", "first-key")
+	s.T().Setenv("ROUTER_DEV_KEK", "first-key")
 
 	secrets, err := newSecretSealer(s.T().Context(), s.settings)
 	s.Require().NoError(err)
-	authenticator, err := newAuthenticator(s.T().Context(), s.settings, configs, secrets, slog.New(slog.DiscardHandler))
+	authenticator, err := newAuthenticator(s.settings, configs, secrets, slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
 	s.NotNil(authenticator)
+}
+
+// appKeysOn points auth.app_keys_kms_key, not auth.kms_key, at the fake Cloud KMS.
+func (s *ConnectorSealerSuite) appKeysOn() *fakeCloudKMS {
+	fake := s.startFakeCloudKMS()
+	s.settings.Auth.KMSKey = ""
+	s.settings.Auth.AppKeysKMSKey = testKMSKey
+	s.settings.Connectors.Enabled = true
+	return fake
+}
+
+// unusedStore is a store that never connects: opening a pool dials nothing until a query runs.
+func (s *ConnectorSealerSuite) unusedStore() *store.Store {
+	db, err := store.Open("postgres://postgres@127.0.0.1:1/unused_test?sslmode=disable")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func (s *ConnectorSealerSuite) TestTheDataKeyClientStaysOpenUntilTheRouterStops() {
+	fake := s.appKeysOn()
+
+	keys, closeKeys, err := newAppKeys(s.T().Context(), s.settings, s.unusedStore())
+	s.Require().NoError(err)
+	s.NotNil(keys)
+	s.Require().Eventually(func() bool { return fake.open.Load() == 1 }, 5*time.Second, 10*time.Millisecond,
+		"every open of a data key row needs the client, so startup keeps it")
+	closeKeys()
+	s.Require().Eventually(func() bool { return fake.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond)
+}
+
+// TestTheDataKeysAreBuiltWithConnectorsOff: provider keys, phone trunks and the other sealed
+// records use the same keys, so the KMS key alone decides. auth.app_keys_seal still decides
+// whether they seal.
+func (s *ConnectorSealerSuite) TestTheDataKeysAreBuiltWithConnectorsOff() {
+	fake := s.appKeysOn()
+	s.settings.Connectors.Enabled = false
+	s.settings.Auth.AppKeysSeal = true
+
+	keys, closeKeys, err := newAppKeys(s.T().Context(), s.settings, s.unusedStore())
+	s.Require().NoError(err)
+	s.Require().NotNil(keys)
+	s.True(keys.Seals(), "auth.app_keys_seal did not reach the keys")
+	s.Require().Eventually(func() bool { return fake.open.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+	closeKeys()
+}
+
+func (s *ConnectorSealerSuite) TestNoDataKeyClientOpensWithoutTheSettingOrADatabase() {
+	// A client opened with these fails, so a start that opened one would fail too.
+	kmsClientOptions = []option.ClientOption{option.WithCredentialsJSON([]byte("{}"))}
+	s.T().Cleanup(func() { kmsClientOptions = nil })
+	s.settings.Auth.AppKeysKMSKey = testKMSKey
+	unset, unsetConnectorsOff := s.settings, s.settings
+	unset.Auth.AppKeysKMSKey = ""
+	unset.Connectors.Enabled = true
+	unsetConnectorsOff.Auth.AppKeysKMSKey = ""
+	unsetConnectorsOff.Connectors.Enabled = false
+
+	for _, built := range []func() (*appkeys.Keys, func(), error){
+		func() (*appkeys.Keys, func(), error) { return newAppKeys(s.T().Context(), unset, s.unusedStore()) },
+		func() (*appkeys.Keys, func(), error) {
+			return newAppKeys(s.T().Context(), unsetConnectorsOff, s.unusedStore())
+		},
+		func() (*appkeys.Keys, func(), error) { return newAppKeys(s.T().Context(), s.settings, nil) },
+	} {
+		keys, closeKeys, err := built()
+		s.Require().NoError(err)
+		s.Nil(keys)
+		closeKeys()
+	}
+}
+
+func (s *ConnectorSealerSuite) TestADataKeyClientThatCannotOpenFailsStartupNamingItsSetting() {
+	s.settings.Connectors.Enabled = true
+	s.settings.Auth.AppKeysKMSKey = testKMSKey
+	kmsClientOptions = []option.ClientOption{option.WithCredentialsJSON([]byte("{}"))}
+	s.T().Cleanup(func() { kmsClientOptions = nil })
+
+	_, _, err := newAppKeys(s.T().Context(), s.settings, s.unusedStore())
+	s.ErrorContains(err, "auth.app_keys_kms_key: open a Cloud KMS client")
 }

@@ -35,7 +35,7 @@ class TestAgent < LocalRouterTest
     assert started
     assert_equal({ "agent" => "support", "user_id" => "support", "user_name" => "support", "agent_id" => "support",
                    "tags" => { "env" => "production", "team" => "7" },
-                   "memory" => { "user_id" => "123", "filter" => { "plan" => "pro" } },
+                   "memory" => { "enabled" => true, "user_id" => "123", "filter" => { "plan" => "pro" } },
                    "start_voice" => true }, session_request)
   end
 
@@ -194,7 +194,7 @@ class TestAgent < LocalRouterTest
     end
   end
 
-  def test_a_tool_is_handed_its_call_and_says_how_it_is_going
+  def test_a_tool_is_handed_its_call
     seen = Thread::Queue.new
     frames = Thread::Queue.new
     serve_session do |peer|
@@ -202,21 +202,15 @@ class TestAgent < LocalRouterTest
       peer.send_frame(type: "tool_call", id: "t1", turn_id: "turn_2", name: "search", arguments: "{}",
                       user: { id: "sam", name: "Sam", custom: { tier: "gold" } },
                       conversation: { cid: "agent:kept", custom: { line: "support" } }, approved: true)
-      3.times { frames << peer.receive(timeout: 5) }
+      frames << peer.receive(timeout: 5)
       peer.receive_type("close", timeout: 10)
     end
-    tools = VA::Tools.new.register("search", description: "Search flights") do |_args, tool_call_context|
+    tools = VA::Tools.new.register("search", description: "Search flights") do |tool_call_context, _args|
       seen << tool_call_context
-      tool_call_context.update("checking three airlines")
-      tool_call_context.say("Still looking, one moment.")
       "found two"
     end
 
     agent(tools: tools).join(participant_wait_timeout: 0, wait_for_end: false) do
-      assert_equal({ "type" => "tool_update", "tool_call_id" => "t1", "text" => "checking three airlines",
-                     "verbatim" => false }, frames.pop(timeout: 5))
-      assert_equal({ "type" => "tool_update", "tool_call_id" => "t1", "text" => "Still looking, one moment.",
-                     "verbatim" => true }, frames.pop(timeout: 5))
       assert_equal "t1", frames.pop(timeout: 5)["tool_call_id"], "the call addressed elsewhere is left"
     end
     tool_call_context = seen.pop(timeout: 1)
@@ -240,7 +234,7 @@ class TestAgent < LocalRouterTest
       results << peer.receive_type("tool_result")
       peer.receive_type("close", timeout: 10)
     end
-    tools = VA::Tools.new.register("charge", description: "Charge the card") do |_args, tool_call_context|
+    tools = VA::Tools.new.register("charge", description: "Charge the card") do |tool_call_context, _args|
       tool_call_context.disallow_interruptions
       release.pop(timeout: 5)
       tool_call_context.cancelled? ? "stopped" : "charged"
@@ -249,6 +243,32 @@ class TestAgent < LocalRouterTest
     agent(tools: tools).join(participant_wait_timeout: 0, wait_for_end: false) do
       assert_equal({ "type" => "tool_hold", "tool_call_id" => "t1" }, results.pop(timeout: 5))
       assert_equal({ "type" => "tool_result", "tool_call_id" => "t1", "output" => "charged" }, results.pop(timeout: 5))
+    end
+  end
+
+  def test_a_tools_updates_reach_the_router_before_its_result
+    frames = Thread::Queue.new
+    serve_session do |peer|
+      peer.send_frame(type: "tool_call", id: "t1", name: "search_flights", arguments: "{}")
+      3.times { frames << peer.receive_type("tool_update") }
+      frames << peer.receive_type("tool_result")
+      peer.receive_type("close", timeout: 10)
+    end
+    tools = VA::Tools.new.register("search_flights", description: "Search flights") do |tool_call_context, _args|
+      tool_call_context.update("Comparing 40 flights")
+      tool_call_context.update("Booking the cheapest", custom: { cheapest: 129 })
+      tool_call_context.update(custom: { seat: "12A" })
+      "found 3"
+    end
+
+    agent(tools: tools).join(participant_wait_timeout: 0, wait_for_end: false) do
+      assert_equal({ "type" => "tool_update", "tool_call_id" => "t1", "text" => "Comparing 40 flights" },
+                   frames.pop(timeout: 5))
+      assert_equal({ "type" => "tool_update", "tool_call_id" => "t1", "text" => "Booking the cheapest",
+                     "custom" => { "cheapest" => 129 } }, frames.pop(timeout: 5))
+      assert_equal({ "type" => "tool_update", "tool_call_id" => "t1", "custom" => { "seat" => "12A" } },
+                   frames.pop(timeout: 5))
+      assert_equal "found 3", frames.pop(timeout: 5)["output"]
     end
   end
 
@@ -261,7 +281,7 @@ class TestAgent < LocalRouterTest
       wrote << (peer.receive_type("tool_result", timeout: 0.5) || :nothing)
       peer.receive_type("close", timeout: 10)
     end
-    tools = VA::Tools.new.register("charge", description: "Charge the card") do |_args, tool_call_context|
+    tools = VA::Tools.new.register("charge", description: "Charge the card") do |tool_call_context, _args|
       tool_call_context.disallow_interruptions
       wrote << :charged
     end
@@ -317,6 +337,24 @@ class TestAgent < LocalRouterTest
     assert_raises(VA::RouterError) { agent.join(participant_wait_timeout: 0) }
     assert_equal 1, @router.seen(:post, "/v1/agents/sessions/sess_9/stop").size
     assert_empty @router.seen(:delete, "/v1/agents/sessions/sess_9")
+  end
+
+  def test_a_memory_filter_that_names_no_user_leaves_memory_off
+    serve_session
+
+    [[{ plan: "pro" }, { "plan" => "pro" }], [{ user_id: "" }, nil], [{ user_id: "", plan: "pro" }, { "plan" => "pro" }]]
+      .each do |filter, narrowing|
+      agent(memory_filter: filter).chat { nil }
+
+      memory = session_request["memory"]
+      assert_equal false, memory["enabled"], filter.inspect
+      refute memory.key?("user_id"), filter.inspect
+      if narrowing.nil?
+        refute memory.key?("filter"), filter.inspect
+      else
+        assert_equal narrowing, memory["filter"], filter.inspect
+      end
+    end
   end
 
   def test_chat_holds_the_conversation_in_writing
@@ -609,6 +647,21 @@ class TestAgent < LocalRouterTest
     end
   end
 
+  # agent.yaml's floor_control goes as written, {} and a model the router does not know included,
+  # and a file that names none sends none, so the stored choice stays.
+  def test_sync_sends_the_floor_control_the_agent_declared
+    { "floor_control:\n  model: stream/chorus-asr\n  max_wait_ms: 800\n" =>
+        { "model" => "stream/chorus-asr", "max_wait_ms" => 800 },
+      "floor_control: {model: stream/chorus-asr}\n" => { "model" => "stream/chorus-asr" },
+      "floor_control: {}\n" => {},
+      "floor_control:\n  model: other\n" => { "model" => "other" } }.each do |declared, want|
+      assert_equal want, sync_declaring(declared)["floor_control"], declared
+    end
+    ["floor_control:\n", "llm: openai/gpt-5.6\n"].each do |declared|
+      refute sync_declaring(declared).key?("floor_control"), declared
+    end
+  end
+
   def test_sync_without_connectors_sends_none_and_leaves_the_fingerprint_alone
     request = sync_declaring("")
 
@@ -841,24 +894,187 @@ class TestAgent < LocalRouterTest
 end
 
 class TestSessions < LocalRouterTest
-  def test_sessions_are_queried_by_agent_a_page_at_a_time
+  def session_queries
     queries = []
     @router.on(:post, "/v1/agents/sessions/query") do |request|
       queries << request.json
       { "items" => [{ "id" => "s#{queries.size}" }], "has_more" => queries.size == 1, "next_cursor" => "c1" }
     end
+    queries
+  end
+
+  def test_a_query_with_no_filter_asks_for_the_agents_sessions
+    queries = session_queries
     sessions = client.agent("docs").sessions
 
-    first = sessions.query(user_id: "u1", state: "live", agent_id: "docs-1", limit: 10)
-    sessions.query(user_id: "u1", state: "live", agent_id: "docs-1", limit: 10, cursor: first["next_cursor"])
-    found = sessions.search("billing", modality: "text")
+    sessions.query
+    sessions.query(filter: nil)
+    sessions.query(filter: { agent: "other" })
+
+    assert_equal [{ "filter" => { "agent" => "docs" } }] * 3, queries
+  end
+
+  def test_a_query_filters_by_project
+    queries = session_queries
+    sessions = client.agent("docs").sessions
+
+    sessions.query(filter: { project_id: "docs" })
+    sessions.query(filter: { "project_id" => { "$eq" => "docs" } })
+    sessions.query(filter: { project_id: { "$in": %w[docs billing] } })
+    sessions.query(filter: { "$or" => [{ project_id: "docs" }, { project_id: "billing" }] })
+
+    assert_equal [{ "filter" => { "project_id" => "docs", "agent" => "docs" } },
+                  { "filter" => { "project_id" => { "$eq" => "docs" }, "agent" => "docs" } },
+                  { "filter" => { "project_id" => { "$in" => %w[docs billing] }, "agent" => "docs" } },
+                  { "filter" => { "$or" => [{ "project_id" => "docs" }, { "project_id" => "billing" }],
+                                  "agent" => "docs" } }],
+                 queries
+  end
+
+  def test_a_nested_filter_is_sent_as_written_with_the_agent_beside_it
+    queries = session_queries
+    filter = { "$and": [{ user_id: "u1" },
+                        { "$or": [{ project_id: "docs" },
+                                  { "$and": [{ project_id: { "$in": %w[billing sales] } },
+                                             { review_score: { "$gte": 4 } }] }] }] }
+
+    client.agent("docs").sessions.query(filter: filter)
+
+    assert_equal [{ "filter" => {
+                   "$and" => [{ "user_id" => "u1" },
+                              { "$or" => [{ "project_id" => "docs" },
+                                          { "$and" => [{ "project_id" => { "$in" => %w[billing sales] } },
+                                                       { "review_score" => { "$gte" => 4 } }] }] }],
+                   "agent" => "docs"
+                 } }],
+                 queries
+    assert_equal [:$and], filter.keys
+    assert_raises(VA::ConfigurationError) { client.agent("docs").sessions.query(filter: "docs") }
+  end
+
+  def test_a_query_filters_by_review_score_and_user
+    queries = session_queries
+    sessions = client.agent("docs").sessions
+
+    sessions.query(filter: { review_score: 5, user_id: "u1" })
+    sessions.query(filter: { review_score: { "$gte" => 2, "$lt" => 4 }, user_id: { "$eq" => "u1" } })
+
+    assert_equal [{ "filter" => { "review_score" => 5, "user_id" => "u1", "agent" => "docs" } },
+                  { "filter" => { "review_score" => { "$gte" => 2, "$lt" => 4 }, "user_id" => { "$eq" => "u1" },
+                                  "agent" => "docs" } }],
+                 queries
+  end
+
+  def test_a_search_sets_the_text_beside_the_callers_filter
+    queries = session_queries
+    sessions = client.agent("docs").sessions
+
+    found = sessions.search("billing")
+    sessions.search("billing", filter: { project_id: "docs" }, limit: 5, cursor: "c1")
+
+    assert_equal [{ "id" => "s1" }], found["items"]
+    assert_equal [{ "filter" => { "agent" => "docs", "text" => { "$q" => "billing" } } },
+                  { "filter" => { "project_id" => "docs", "agent" => "docs", "text" => { "$q" => "billing" } },
+                    "limit" => 5, "cursor" => "c1" }],
+                 queries
+    assert_raises(VA::ConfigurationError) { sessions.search("billing", filter: { text: { "$q" => "refund" } }) }
+    assert_raises(VA::ConfigurationError) { sessions.search("billing", filter: { "text" => { "$q" => "refund" } }) }
+    assert_raises(ArgumentError) { sessions.search("billing", sort: [{ field: "relevance" }]) }
+    assert_equal 2, queries.size
+  end
+
+  def test_a_query_is_sorted_as_asked
+    queries = session_queries
+    sessions = client.agent("docs").sessions
+
+    sessions.query(sort: [{ field: "last_message_at", direction: 1 }])
+    sessions.query(sort: [{ field: "last_message_at", direction: -1 }])
+    sessions.query(sort: [{ field: "pinned" }])
+    sessions.query(sort: [{ field: :pinned, direction: -1 }, { "field" => "last_message_at", "direction" => 1 }])
+    sessions.query(sort: [{ field: "review_score", direction: -1 }])
+    sessions.query(sort: [{ field: "review_score", direction: 1 }])
+    sessions.query(filter: { text: { "$q" => "billing" } }, sort: [{ field: "relevance", direction: -1 }])
+
+    assert_equal [[{ "field" => "last_message_at", "direction" => 1 }],
+                  [{ "field" => "last_message_at", "direction" => -1 }],
+                  [{ "field" => "pinned" }],
+                  [{ "field" => "pinned", "direction" => -1 }, { "field" => "last_message_at", "direction" => 1 }],
+                  [{ "field" => "review_score", "direction" => -1 }],
+                  [{ "field" => "review_score", "direction" => 1 }],
+                  [{ "field" => "relevance", "direction" => -1 }]],
+                 queries.map { |query| query["sort"] }
+    assert_equal({ "filter" => { "text" => { "$q" => "billing" }, "agent" => "docs" },
+                   "sort" => [{ "field" => "relevance", "direction" => -1 }] }, queries.last)
+  end
+
+  def test_a_query_is_paged_by_cursor
+    queries = session_queries
+    sessions = client.agent("docs").sessions
+    asked = { filter: { project_id: "docs" }, sort: [{ field: "pinned" }], limit: 10 }
+
+    first = sessions.query(**asked)
+    second = sessions.query(**asked, cursor: first["next_cursor"])
 
     assert_equal [{ "id" => "s1" }], first["items"]
-    assert_equal [{ "id" => "s3" }], found["items"]
-    filter = { "agent" => "docs", "user_id" => "u1", "state" => "live", "agent_id" => "docs-1" }
-    assert_equal [{ "filter" => filter, "limit" => 10 }, { "filter" => filter, "limit" => 10, "cursor" => "c1" },
-                  { "filter" => { "agent" => "docs", "modality" => "text", "text" => { "$q" => "billing" } } }],
-                 queries
+    assert first["has_more"]
+    refute second["has_more"]
+    sent = { "filter" => { "project_id" => "docs", "agent" => "docs" }, "sort" => [{ "field" => "pinned" }],
+             "limit" => 10 }
+    assert_equal [sent, sent.merge("cursor" => "c1")], queries
+  end
+
+  def test_the_old_flat_filters_are_gone
+    sessions = client.agent("docs").sessions
+
+    assert_raises(ArgumentError) { sessions.query(project_id: "docs") }
+    assert_raises(ArgumentError) { sessions.query(state: "live") }
+    assert_raises(ArgumentError) { sessions.search("billing", modality: "text") }
+    assert_empty @router.seen(:post, "/v1/agents/sessions/query")
+  end
+
+  def test_pinned_at_is_read_from_a_session
+    @router.on(:post, "/v1/agents/sessions/query",
+               body: { "items" => [{ "id" => "s1", "pinned_at" => "2026-11-10T09:30:00Z" }, { "id" => "s2" }],
+                       "has_more" => false })
+    @router.on(:get, "/v1/agents/sessions/s1", body: { "id" => "s1", "pinned_at" => "2026-11-10T09:30:00Z" })
+    sessions = client.agent("docs").sessions
+
+    items = sessions.query(sort: [{ field: "pinned" }])["items"]
+
+    assert_equal "2026-11-10T09:30:00Z", items.first["pinned_at"]
+    refute items.last.key?("pinned_at")
+    assert_equal "2026-11-10T09:30:00Z", sessions.get("s1")["pinned_at"]
+  end
+
+  def test_a_session_is_pinned_and_unpinned_by_id
+    @router.on(:patch, "/v1/agents/sessions/s1") do |request|
+      request.json["pinned"] ? { "id" => "s1", "pinned_at" => "2026-11-10T09:30:00Z" } : { "id" => "s1" }
+    end
+    sessions = client.agent("docs").sessions
+
+    assert_equal "2026-11-10T09:30:00Z", sessions.pin("s1")["pinned_at"]
+    refute sessions.unpin("s1").key?("pinned_at")
+    assert_equal "2026-11-10T09:30:00Z", sessions.update("s1", pinned: true, title: "Pricing")["pinned_at"]
+
+    assert_equal [{ "pinned" => true }, { "pinned" => false }, { "pinned" => true, "title" => "Pricing" }],
+                 @router.seen(:patch, "/v1/agents/sessions/s1").map(&:json)
+  end
+
+  def test_a_held_session_is_pinned_and_unpinned
+    serve_session
+    @router.on(:patch, "/v1/agents/sessions/sess_1") do |request|
+      request.json["pinned"] ? { "id" => "sess_1", "pinned_at" => "2026-11-10T09:30:00Z" } : { "id" => "sess_1" }
+    end
+    session = client.agent("docs").sessions.create
+
+    pinned = session.pin
+    unpinned = session.unpin
+    session.close
+
+    assert_equal "2026-11-10T09:30:00Z", pinned["pinned_at"]
+    refute unpinned.key?("pinned_at")
+    assert_equal [{ "pinned" => true }, { "pinned" => false }],
+                 @router.seen(:patch, "/v1/agents/sessions/sess_1").map(&:json)
   end
 
   def test_create_opens_a_written_conversation
@@ -872,6 +1088,17 @@ class TestSessions < LocalRouterTest
     assert_equal({ "agent" => "docs", "user_id" => "docs", "user_name" => "docs", "agent_id" => "docs",
                    "id" => "billing_ada-1", "title" => "Is Stream better?", "project_id" => "pricing" }, request)
     refute session.voice.started?
+  end
+
+  def test_a_session_is_counted_under_a_team_only_when_one_is_given
+    serve_session
+
+    client.agent("docs").sessions.create(team: "finance").close
+    assert_equal "finance", @router.last(:post, "/v1/agents/sessions").json["team"]
+    client.agent("docs").sessions.create(team: "").close
+    refute @router.last(:post, "/v1/agents/sessions").json.key?("team")
+    assert_raises(VA::ConfigurationError) { client.agent("docs").sessions.create(team: "team:finance") }
+    assert_equal 2, @router.seen(:post, "/v1/agents/sessions").size
   end
 
   def test_a_conversation_is_resumed_by_its_session_id
@@ -919,6 +1146,48 @@ class TestSessions < LocalRouterTest
     assert_equal 1, @router.seen(:delete, "/v1/agents/sessions/s1").size
   end
 
+  def test_a_sessions_metrics_are_read_back_by_its_id
+    @router.on(:get, "/v1/agents/sessions/s1/tokens",
+               body: { "input_tokens" => 1200, "cached_input_tokens" => 800, "output_tokens" => 90,
+                       "input_parts" => { "instructions" => 700, "messages" => 300, "tool_definitions" => 200 },
+                       "models" => [{ "modality" => "llm", "provider" => "openai", "model" => "gpt-5-mini" }] })
+    @router.on(:get, "/v1/agents/calls/s1/timeline",
+               body: [{ "heard" => "what time do you open", "roundtrip_ms" => 640 },
+                      { "heard" => "and on sundays", "roundtrip_ms" => 910 }])
+    @router.on(:get, "/v1/agents/calls/s1/events",
+               body: [{ "kind" => "ignore", "reason" => "not meant for the agent" }])
+    sessions = client.agent("docs").sessions
+
+    tokens = sessions.tokens("s1")
+    timeline = sessions.timeline("s1")
+    decisions = sessions.decisions("s1")
+
+    assert_equal [1200, 800, 200, ["gpt-5-mini"]],
+                 [tokens["input_tokens"], tokens["cached_input_tokens"], tokens["input_parts"]["tool_definitions"],
+                  tokens["models"].map { |model| model["model"] }]
+    assert_equal [["what time do you open", 640], ["and on sundays", 910]],
+                 timeline.map { |entry| [entry["heard"], entry["roundtrip_ms"]] }
+    assert_equal ["ignore"], decisions.map { |decision| decision["kind"] }
+  end
+
+  def test_a_sessions_metrics_of_an_unknown_session_are_refused
+    no_session = LocalRouter.failure("not_found", "session_not_found", "unknown session")
+    no_call = LocalRouter.failure("not_found", "call_not_found", "unknown call")
+    @router.on(:get, "/v1/agents/sessions/someone-elses/tokens", status: 404, body: no_session)
+    @router.on(:get, %r{\A/v1/agents/calls/someone-elses/}, status: 404, body: no_call)
+    sessions = client.agent("docs").sessions
+
+    { "tokens" => [-> { sessions.tokens("someone-elses") }, "session_not_found"],
+      "timeline" => [-> { sessions.timeline("someone-elses") }, "call_not_found"],
+      "decisions" => [-> { sessions.decisions("someone-elses") }, "call_not_found"] }.each do |read, (call, code)|
+      error = assert_raises(VA::RouterError, read) { call.call }
+      assert_equal [404, code], [error.status, error.code], read
+    end
+    assert_equal %w[/v1/agents/sessions/someone-elses/tokens /v1/agents/calls/someone-elses/timeline
+                    /v1/agents/calls/someone-elses/events],
+                 @router.requests.map(&:path)
+  end
+
   def test_closing_a_session_stops_it_and_only_delete_deletes_it
     closed = Thread::Queue.new
     serve_session { |peer| closed << peer.receive_type("close", timeout: 10) }
@@ -934,6 +1203,388 @@ class TestSessions < LocalRouterTest
 
     assert_equal 1, @router.seen(:delete, "/v1/agents/sessions/sess_1/memories").size
     assert_equal 1, @router.seen(:delete, "/v1/agents/sessions/sess_1").size
+  end
+
+  ADDED = "/v1/agents/sessions/sess_1/tools"
+  RESERVE_TABLE = "/v1/agents/sessions/sess_1/tools/reserve_table"
+
+  def setup
+    super
+    @asked = 0
+    @ran = []
+    @ran_lock = Mutex.new
+  end
+
+  def teardown
+    @calls&.each(&:close)
+    super
+  end
+
+  # Tools holding one function, name, that answers said and notes the call it ran for.
+  def tool(name, said)
+    VA::Tools.new.register(name, description: "Runs #{name}") do |tool_call_context, _args|
+      @ran_lock.synchronize { @ran << tool_call_context.id }
+      said
+    end
+  end
+
+  # Opens a session of an agent with tools, and the lambda that has the router call a tool on
+  # it by name: it answers what came back, or nil when nothing did.
+  def session_asked(id = "sess_1", tools: VA::Tools.new)
+    script, ask = asking
+    serve_session(id, &script)
+    [client.agent("docs", tools: tools).sessions.create, ask]
+  end
+
+  # A session socket's script that has the router call tools by name, and the lambda that
+  # names one: it answers what came back, or nil when nothing did and no function of tool's ran
+  # for the call. Tools run on threads of their own, so one slower than the router waits is
+  # still seen to have run.
+  def asking
+    calls = Thread::Queue.new
+    answers = Thread::Queue.new
+    (@calls ||= []) << calls
+    script = lambda do |peer|
+      while (call = calls.pop)
+        peer.send_frame(type: "tool_call", arguments: "{}", **call)
+        answers << peer.receive_type("tool_result", timeout: 0.3)
+      end
+    end
+    ask = lambda do |name|
+      id = "call_#{@asked += 1}"
+      calls << { id: id, name: name }
+      answer = answers.pop(timeout: 5)&.slice("output", "error")
+      answer || ({ "ran" => id } if @ran_lock.synchronize { @ran.include?(id) })
+    end
+    [script, ask]
+  end
+
+  # Has the router withdraw reserve_table the first time it is asked, and the caller not hear
+  # it: the connection drops unanswered, or a gateway in front of it gives answer. From then on
+  # it has no tool by that name.
+  def withdrawn_unanswered(answer = nil)
+    withdrawn = false
+    @router.on(:delete, RESERVE_TABLE) do
+      next [404, LocalRouter.failure("not_found", "tool_not_found", "no reserve_table")] if withdrawn
+
+      withdrawn = true
+      raise IOError, "dropped" unless answer
+
+      answer
+    end
+  end
+
+  def test_a_tool_added_while_the_session_runs_is_declared_and_run_here
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+
+    assert_nil session.add_tools(tool("reserve_table", "Reserved T4."))
+
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    assert_equal({ "tools" => [{ "name" => "reserve_table", "description" => "Runs reserve_table",
+                                 "parameters" => { "type" => "object", "properties" => {} } }] },
+                 @router.last(:post, ADDED).json)
+    assert_raises(VA::ConfigurationError) { session.add_tools(VA::Tools.new) }
+    assert_equal 1, @router.seen(:post, ADDED).size
+    session.close
+  end
+
+  def test_a_tool_the_router_refused_is_not_run_here
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 409,
+                             body: LocalRouter.failure("conflict", "tool_exists", "the session offers reserve_table"))
+
+    error = assert_raises(VA::RouterError) { session.add_tools(tool("reserve_table", "Reserved T4.")) }
+
+    assert_equal 409, error.status
+    assert_nil ask.call("reserve_table")
+    session.close
+  end
+
+  def test_a_tool_whose_adding_got_no_answer_runs_here_until_another_takes_its_name
+    session, ask = session_asked
+    lost = true
+    @router.on(:post, ADDED) do
+      # The connection drops unanswered, so whether the router added it is unknown here.
+      raise IOError, "dropped" if lost
+
+      [204, nil]
+    end
+    @router.on(:delete, RESERVE_TABLE, status: 404,
+                                       body: LocalRouter.failure("not_found", "tool_not_found", "no reserve_table"))
+
+    error = assert_raises(VA::RouterError) { session.add_tools(tool("reserve_table", "Reserved T4.")) }
+    assert_equal 0, error.status
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    lost = false
+    session.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal %w[POST DELETE POST],
+                 @router.requests.select { |request| request.path.start_with?(ADDED) }.map(&:method)
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_a_tool_whose_adding_a_gateway_answered_with_a_5xx_runs_here_until_another_takes_its_name
+    session, ask = session_asked
+    adds = 0
+    # The router adds it, and a gateway in front of it answers 502 all the same.
+    @router.on(:post, ADDED) { (adds += 1) == 1 ? [502, "<html>Bad Gateway</html>"] : [204, nil] }
+    @router.on(:delete, RESERVE_TABLE, status: 204)
+
+    assert_equal 502, assert_raises(VA::RouterError) { session.add_tools(tool("reserve_table", "Reserved T4.")) }.status
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    session.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal %w[POST DELETE POST],
+                 @router.requests.select { |request| request.path.start_with?(ADDED) }.map(&:method)
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_a_removed_tool_is_no_longer_run_here
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    @router.on(:delete, RESERVE_TABLE, status: 204)
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+
+    assert_nil session.remove_tool("reserve_table")
+
+    assert_equal 1, @router.seen(:delete, RESERVE_TABLE).size
+    assert_nil ask.call("reserve_table")
+    session.close
+  end
+
+  def test_a_404_settles_a_removal_only_of_a_tool_whose_adding_got_no_answer
+    session, = session_asked
+    @router.on(:post, ADDED) { raise IOError, "dropped" }
+    @router.on(:delete, RESERVE_TABLE, status: 404,
+                                       body: LocalRouter.failure("not_found", "tool_not_found", "no reserve_table"))
+    assert_raises(VA::RouterError) { session.add_tools(tool("reserve_table", "Reserved T4.")) }
+
+    assert_nil session.remove_tool("reserve_table")
+
+    assert_equal 404, assert_raises(VA::RouterError) { session.remove_tool("reserve_table") }.status
+    session.close
+  end
+
+  def test_a_tool_added_under_a_name_the_session_runs_keeps_its_function
+    session, ask = session_asked(tools: tool("weather", "clear"))
+    lost = false
+    @router.on(:post, ADDED) do
+      raise IOError, "dropped" if lost
+
+      [204, nil]
+    end
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+    lost = true
+    again = tool("reserve_table", "Reserved T9.").register("weather", description: "Runs weather") { "rain" }
+
+    assert_raises(VA::RouterError) { session.add_tools(again) }
+
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    assert_equal({ "output" => "clear" }, ask.call("weather"))
+    session.close
+  end
+
+  def test_a_tool_withdrawn_from_the_agents_runs_the_one_added_in_its_place
+    session, ask = session_asked(tools: tool("reserve_table", "Reserved by the agent."))
+    @router.on(:post, ADDED, status: 204)
+    @router.on(:delete, RESERVE_TABLE, status: 204)
+
+    session.remove_tool("reserve_table")
+    assert_nil ask.call("reserve_table")
+    session.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_tools_added_to_a_session_are_not_run_for_the_next
+    agent_tools = VA::Tools.new
+    first, = session_asked("sess_1", tools: agent_tools)
+    @router.on(:post, ADDED, status: 204)
+    first.add_tools(tool("reserve_table", "Reserved T4."))
+    first.close
+
+    second, ask = session_asked("sess_2", tools: agent_tools)
+
+    assert_nil ask.call("reserve_table")
+    second.close
+  end
+
+  def test_the_tools_change_one_at_a_time
+    serve_session
+    lock = Mutex.new
+    open = 0
+    overlapped = false
+    beside = Thread::Queue.new
+    @router.on(:post, ADDED) do
+      alone = lock.synchronize do
+        overlapped ||= open.positive?
+        (open += 1) == 1
+      end
+      # A change held open long enough for one sent beside it to arrive, which frees it.
+      alone ? beside.pop(timeout: 0.3) : beside << true
+      lock.synchronize { open -= 1 }
+      [204, nil]
+    end
+    session = client.agent("docs").sessions.create
+
+    %w[reserve_table cancel_table].map { |name| Thread.new { session.add_tools(tool(name, "done")) } }.each(&:join)
+
+    refute overlapped, "two changes of the session's tools were sent at once"
+    assert_equal 2, @router.seen(:post, ADDED).size
+    session.close
+  end
+
+  def test_a_tool_whose_removal_got_no_answer_runs_here_until_it_is_removed_again
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    withdrawn_unanswered
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+
+    assert_equal 0, assert_raises(VA::RouterError) { session.remove_tool("reserve_table") }.status
+    assert_equal 1, @router.seen(:delete, RESERVE_TABLE).size, "the removal was sent again"
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+
+    assert_nil session.remove_tool("reserve_table")
+    assert_nil ask.call("reserve_table")
+    session.close
+  end
+
+  def test_a_tool_whose_removal_a_gateway_answered_with_a_5xx_runs_here_until_it_is_removed_again
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    withdrawn_unanswered([504, "<html>Gateway Timeout</html>"])
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+
+    assert_equal 504, assert_raises(VA::RouterError) { session.remove_tool("reserve_table") }.status
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+
+    assert_nil session.remove_tool("reserve_table")
+    assert_nil ask.call("reserve_table")
+    session.close
+  end
+
+  def test_a_tool_whose_removal_got_no_answer_is_withdrawn_before_another_function_takes_its_name
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    withdrawn_unanswered
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+    assert_raises(VA::RouterError) { session.remove_tool("reserve_table") }
+
+    session.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal %w[POST DELETE DELETE POST],
+                 @router.requests.select { |request| request.path.start_with?(ADDED) }.map(&:method)
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_an_add_given_up_on_in_flight_runs_here_until_another_takes_its_name
+    session, ask = session_asked
+    held = Thread::Queue.new
+    adds = 0
+    @router.on(:post, ADDED) do
+      # The first is held past the caller's patience, so whether the router took it is unknown.
+      held.pop(timeout: 5) if (adds += 1) == 1
+      [204, nil]
+    end
+    @router.on(:delete, RESERVE_TABLE, status: 204)
+
+    assert_raises(Timeout::Error) { Timeout.timeout(0.2) { session.add_tools(tool("reserve_table", "Reserved T4.")) } }
+    held << true
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    session.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal %w[POST DELETE POST],
+                 @router.requests.select { |request| request.path.start_with?(ADDED) }.map(&:method)
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_a_removal_given_up_on_in_flight_runs_here_until_it_is_removed_again
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    held = Thread::Queue.new
+    removals = 0
+    @router.on(:delete, RESERVE_TABLE) do
+      # The first is held past the caller's patience and then withdrawn; from then on the router
+      # has no tool by that name.
+      next [404, LocalRouter.failure("not_found", "tool_not_found", "no reserve_table")] if (removals += 1) > 1
+
+      held.pop(timeout: 5)
+      [204, nil]
+    end
+    session.add_tools(tool("reserve_table", "Reserved T4."))
+
+    assert_raises(Timeout::Error) { Timeout.timeout(0.2) { session.remove_tool("reserve_table") } }
+    held << true
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+
+    assert_nil session.remove_tool("reserve_table")
+    assert_nil ask.call("reserve_table")
+    session.close
+  end
+
+  def test_an_added_tool_keeps_its_function_when_the_callers_tools_change
+    session, ask = session_asked
+    @router.on(:post, ADDED, status: 204)
+    extra = tool("reserve_table", "Reserved T4.")
+    session.add_tools(extra)
+
+    extra.register("reserve_table", description: "Runs reserve_table") { "Reserved T9." }
+
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    session.close
+  end
+
+  def test_a_fork_runs_the_tools_the_session_has_when_it_is_forked
+    parent, = session_asked(tools: tool("weather", "clear"))
+    @router.on(:post, ADDED, status: 204)
+    @router.on(:delete, "/v1/agents/sessions/sess_1/tools/weather", status: 204)
+    @router.on(:post, "/v1/agents/sessions/sess_1/fork", body: { "id" => "sess_2" })
+    script, ask = asking
+    @router.on_socket("/v1/agents/sessions/sess_2/events") do |peer|
+      script.call(peer)
+      peer.close
+    end
+    parent.add_tools(tool("reserve_table", "Reserved T4."))
+    parent.remove_tool("weather")
+
+    fork = parent.fork
+
+    assert_equal({ "output" => "Reserved T4." }, ask.call("reserve_table"))
+    assert_nil ask.call("weather")
+    fork.close
+    parent.close
+  end
+
+  def test_a_fork_withdraws_a_name_whose_adding_got_no_answer_before_another_function_takes_it
+    parent, = session_asked
+    # The router never adds it, and the connection drops unanswered.
+    @router.on(:post, ADDED) { raise IOError, "dropped" }
+    @router.on(:post, "/v1/agents/sessions/sess_1/fork", body: { "id" => "sess_2" })
+    @router.on(:delete, "/v1/agents/sessions/sess_2/tools/reserve_table",
+               status: 404, body: LocalRouter.failure("not_found", "tool_not_found", "no reserve_table"))
+    @router.on(:post, "/v1/agents/sessions/sess_2/tools", status: 204)
+    script, ask = asking
+    @router.on_socket("/v1/agents/sessions/sess_2/events") do |peer|
+      script.call(peer)
+      peer.close
+    end
+    assert_raises(VA::RouterError) { parent.add_tools(tool("reserve_table", "Reserved T4.")) }
+    fork = parent.fork
+
+    fork.add_tools(tool("reserve_table", "Reserved T9."))
+
+    assert_equal %w[DELETE POST],
+                 @router.requests.select { |request| request.path.start_with?("/v1/agents/sessions/sess_2/tools") }
+                        .map(&:method)
+    assert_equal({ "output" => "Reserved T9." }, ask.call("reserve_table"))
+    fork.close
+    parent.close
   end
 end
 

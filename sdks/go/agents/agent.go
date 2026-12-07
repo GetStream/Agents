@@ -44,6 +44,14 @@ type Options struct {
 	// not here, so a turn the policy refuses never reaches the model.
 	Guardrail string
 	// LLM is the pipeline running in the backend. Nil runs the stored config named Name.
+	//
+	// The pipeline's Config.Backend is also where the agent's sessions make their requests.
+	// Built on a client's Backend, what those requests cost reaches that client's WithUsage
+	// and WithBalanceWarning:
+	//
+	//	api, err := client.New(stream.Backend{}, client.WithUsage(record))
+	//	agent, err := agents.New(agents.Options{Name: "jean",
+	//		LLM: stream.Accelerated(stream.Config{Agent: "jean", Backend: api.Backend()})})
 	LLM *stream.Pipeline
 	// Harness is what stands between what a caller said and the model that answers them.
 	Harness *Harness
@@ -175,7 +183,7 @@ type SessionOptions struct {
 	// are searched, so the opening question makes a reasonable title.
 	Title       string
 	Description string
-	// ProjectID groups conversations, and is carried as a cost label too.
+	// ProjectID groups conversations, and is a cost label too when a backend names it.
 	ProjectID string
 	// Custom is anything of the caller's own worth remembering about the conversation, which
 	// a later query can match on.
@@ -200,8 +208,11 @@ func (s *Sessions) Create(ctx context.Context, options SessionOptions) (*Session
 }
 
 // Resume carries on a conversation held in writing, by the id of the session it was held
-// in. One that ended is reopened with what was said in it.
-func (s *Sessions) Resume(ctx context.Context, id string) (*Session, error) {
+// in. One that ended is reopened with what was said in it, the tools its caller declared and
+// the tool timeout it ran with; the agent's functions, when it has any, and the options'
+// ToolTimeout are written over those, as client.Sessions.Resume says. At most one
+// ResumeOptions is read.
+func (s *Sessions) Resume(ctx context.Context, id string, options ...client.ResumeOptions) (*Session, error) {
 	a := s.agent
 	backend, err := a.options.LLM.Backend()
 	if err != nil {
@@ -211,7 +222,11 @@ func (s *Sessions) Resume(ctx context.Context, id string) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	got, err := resources.Agent(a.options.Name).Sessions.Get(ctx, id)
+	var chosen client.ResumeOptions
+	if len(options) > 0 {
+		chosen = options[0]
+	}
+	got, err := a.options.LLM.Resume(ctx, id, chosen.ToolTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +312,9 @@ func (a *Agent) join(ctx context.Context, remote stream.Call, options ...Session
 	return &Session{Session: held, agent: a}, nil
 }
 
-// Client is the acceleration router this agent talks to.
+// Client is the generated client for the router this agent talks to, for the operations
+// this SDK has no method for yet. Like stream.Backend.Client, its operation methods carry no
+// compatibility promise.
 func (a *Agent) Client() (*acceleration.ClientWithResponses, error) {
 	backend, err := a.options.LLM.Backend()
 	if err != nil {
@@ -335,7 +352,7 @@ type Session struct {
 func (s *Session) Call() edge.Call { return edge.Call{ID: s.ID(), Type: edge.DefaultCallType} }
 
 // MonitorURL is a link a person can open to join this call from a browser and hear the
-// agent.
+// agent. It carries a token that joins the call, so keep it out of logs.
 func (s *Session) MonitorURL() (string, error) {
 	if !s.Voice.Started() {
 		return "", errors.New("agents: a conversation held in writing has no call to watch")
@@ -357,8 +374,10 @@ func memoryOf(filter map[string]string) *acceleration.SessionMemory {
 	narrowing := map[string]string{}
 	for key, value := range filter {
 		if key == UserKey {
-			user := value
-			memory.UserId = &user
+			if value != "" {
+				user := value
+				memory.UserId, memory.Enabled = &user, true
+			}
 			continue
 		}
 		narrowing[key] = value

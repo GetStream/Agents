@@ -21,15 +21,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -38,8 +44,10 @@ import (
 // acks let go of what was held against them.
 type AdmissionSuite struct {
 	RouterSuite
-	// line is Telnyx ringing the suite's numbers, and logged what the router said of it.
+	// line is Telnyx ringing the suite's numbers, twilio is Twilio ringing them, and logged
+	// what the router said of it.
 	line   telnyxRinger
+	twilio twilioRinger
 	logged *lockedLog
 	// sharing is the Redis the router shares its holds through, behind a proxy a test can
 	// take down.
@@ -52,14 +60,28 @@ func TestAdmissionSuite(t *testing.T) {
 
 func (s *AdmissionSuite) SetupSuite() {
 	s.limited = true
+	s.withKnowledgeFiles = true
+	// The campaign dialer a test runs claims every running campaign in its database.
+	s.database = "admission"
 	s.sharing, s.holds = newRedisProxy(s.T())
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	s.Require().NoError(err)
 	s.telnyxPublicKey, s.telnyxConnectionID = public, "1234567890"
+	s.twilioAuthToken, s.twilioAccountSID, s.publicURL = rand.Text(), twilioAccount(), twilioCallPublicURL
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	// A voice the deployment runs itself, reached by name only, so a voiced session on a free
+	// model has its flow controller as the only thing it opens that costs money.
+	s.ttsConfig = routableConfig()
+	s.ttsConfig.Providers = append(s.ttsConfig.Providers,
+		routing.ProviderConfig{Provider: "plain", Model: "local-voice", Languages: []string{"la"}, Local: true})
 	s.RouterSuite.SetupSuite()
 	s.line = telnyxRinger{suite: &s.RouterSuite, private: private}
+	s.twilio = twilioRinger{suite: &s.RouterSuite, token: s.twilioAuthToken, account: s.twilioAccountSID}
+	// A run cut short leaves its campaigns ringing, and this run's dialer would ring them.
+	_, err = s.store.GlobalDB().ExecContext(context.Background(), "UPDATE campaigns SET state = ? WHERE state IN (?, ?, ?)",
+		store.Stopped, store.Scheduled, store.Running, store.Paused)
+	s.Require().NoError(err)
 }
 
 // SetupTest gives every test an app, and so an organization, of its own: what one test grants,
@@ -154,6 +176,92 @@ func (s *AdmissionSuite) TestAnSTTSocketWithNoCreditIsRefusedWithTheEnvelope() {
 	s.Equal(websocket.ClosePolicyViolation, closed.Code, "the caller's to fix, by paying")
 }
 
+// The organization is suspended as the transcriber opens, after its socket was admitted.
+func (s *AdmissionSuite) TestAnSTTSocketIsEndedWhenItsOrganizationIsSuspended() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	owner := routing.Owner{CustomerID: s.customerID(), Attribution: routing.Attribution{OrganizationID: s.organization()}}
+	s.hearingOpens = func() {
+		s.usage.Suspend(s.T(), s.organization(), "a test")
+		s.Eventually(func() bool {
+			_, err := s.enforcer.Admit(s.T().Context(), owner)
+			return errors.Is(err, policy.ErrSuspended)
+		}, 10*time.Second, 5*time.Millisecond, "the suspension is read")
+	}
+	defer func() { s.hearingOpens = nil }()
+	listening := s.serverClient.opens("/v1/stt/stream")
+	s.Require().NoError(listening.WriteJSON(frame{"type": "start", "target": "stub/priced-model"}))
+	s.await(listening, "started")
+	s.ears().emitter.Send(stt.Transcript{Text: "what was said before", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+	s.Equal("what was said before", s.await(listening, "transcript")["text"])
+	s.ears().lastWords.Store(40)
+
+	silence := make([]byte, 640)
+	for range 20 {
+		s.Require().NoError(listening.WriteMessage(websocket.BinaryMessage, silence))
+	}
+
+	s.Require().NoError(listening.SetReadDeadline(time.Now().Add(settleFor)))
+	var told []map[string]any
+	var closed *websocket.CloseError
+	for {
+		_, payload, err := listening.ReadMessage()
+		if err != nil {
+			s.Require().ErrorAs(err, &closed)
+			break
+		}
+		var said map[string]any
+		s.Require().NoError(json.Unmarshal(payload, &said))
+		if said["type"] != "balance" {
+			told = append(told, said)
+		}
+	}
+	s.Require().NotEmpty(told)
+	var refusals []map[string]any
+	var transcribed int
+	for _, said := range told {
+		if said["type"] == "transcript" {
+			s.Empty(refusals, "its last words come before the refusal")
+			transcribed++
+		}
+		if said["type"] == "error" {
+			refusals = append(refusals, said)
+		}
+	}
+	s.Equal(40, transcribed, "and all of them come")
+	s.Require().Len(refusals, 1, "why is said once, not for each frame")
+	s.Equal("account_suspended", refusals[0]["code"])
+	s.Equal("closed", told[len(told)-1]["type"])
+	s.Equal(1008, closed.Code)
+}
+
+// Another reservation holds the last of the credit as the transcriber opens, so the first minute
+// of its lease is refused.
+func (s *AdmissionSuite) TestAnSTTSocketWhoseLeaseIsRefusedOnceStaysOpen() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	owner := routing.Owner{CustomerID: s.customerID(), Attribution: routing.Attribution{OrganizationID: s.organization()}}
+	held := uuid.Must(uuid.NewV7())
+	s.hearingOpens = func() {
+		s.Eventually(func() bool {
+			s.NoError(s.enforcer.Reserve(owner, held, 10_000_000, time.Minute))
+			admitted, err := s.enforcer.Admit(s.T().Context(), owner)
+			return err == nil && errors.Is(admitted.Spend, policy.ErrNoCredits)
+		}, 10*time.Second, 5*time.Millisecond, "the credit is held")
+	}
+	defer func() { s.hearingOpens = nil }()
+	listening := s.serverClient.opens("/v1/stt/stream")
+	s.Require().NoError(listening.WriteJSON(frame{"type": "start", "target": "stub/priced-model"}))
+	s.await(listening, "started")
+	for range 20 {
+		s.Require().NoError(listening.WriteMessage(websocket.BinaryMessage, make([]byte, 640)))
+	}
+	s.enforcer.Release(held)
+
+	s.ears().emitter.Send(stt.Transcript{Text: "still here", Mode: stt.ModeFinal, Provider: "stub", Model: "stub-stt"})
+
+	s.Equal("still here", s.await(listening, "transcript")["text"])
+	s.Eventually(func() bool { return s.ears().heard.Load() == 20 }, settleFor, 5*time.Millisecond, "every frame is transcribed")
+}
+
 // answersOnTheFreeModel asks the model the deployment runs itself, which costs nothing, for one
 // response over the LLM socket and says whether it answered.
 func (s *AdmissionSuite) answersOnTheFreeModel() {
@@ -173,12 +281,23 @@ func (s *AdmissionSuite) TestAFreeModelAnswersWithNoCredit() {
 	s.answersOnTheFreeModel()
 }
 
-func (s *AdmissionSuite) TestAnAgentWhoseFlowControllerCostsMoneyIsRefused() {
+func (s *AdmissionSuite) TestAVoicedAgentWhoseFlowControllerCostsMoneyIsRefused() {
 	status, failure := s.refused(http.MethodPost, "/v1/agents/sessions",
-		CreateSessionRequest{ConfigId: pointerTo(s.config("echo/local-model"))})
+		CreateSessionRequest{ConfigId: pointerTo(s.config("echo/local-model")), Tts: pointerTo("plain/local-voice"), StartVoice: pointerTo(true)})
 
 	s.Equal(http.StatusPaymentRequired, status, "every model a session opens is admitted, and its flow controller is priced")
 	s.Equal(codeInsufficientCredits, failure.Code)
+}
+
+// A conversation held in writing opens no flow controller, so on a model that costs nothing it
+// spends nothing and is admitted with no credit.
+func (s *AdmissionSuite) TestAWrittenSessionOnAFreeModelOpensWithNoCredit() {
+	// Warm the organization's money first, as refused does: a router that has read nothing
+	// yet admits anything, which would let this pass without the session being free.
+	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("echo/local-model")), Incognito: pointerTo(true)})
+	s.T().Cleanup(func() { s.serverClient.stopSession(opened.Id) })
 }
 
 func (s *AdmissionSuite) TestASuspendedAccountIsForbidden() {
@@ -198,6 +317,86 @@ func (s *AdmissionSuite) TestASuspendedAccountIsForbidden() {
 	}, 10*time.Second, 50*time.Millisecond, "restored, it is admitted again")
 }
 
+func (s *AdmissionSuite) TestASuspendedOrganizationMintsNoGuest() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	s.usage.Suspend(s.T(), s.organization(), "fraud review "+s.utils.uuid())
+	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/local-model"))
+
+	status, payload := s.data.createAnonymous().call(http.MethodPost, "/v1/agents/guests", GuestUserRequest{})
+
+	s.Require().Equal(http.StatusForbidden, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered))
+	s.Equal("account_suspended", answered.Error.Code)
+}
+
+func (s *AdmissionSuite) TestASuspendedOrganizationRefreshesNoGuest() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	var held GuestUser
+	s.Require().Equal(http.StatusCreated,
+		s.data.createAnonymous().do(http.MethodPost, "/v1/agents/guests", GuestUserRequest{}, &held))
+	s.usage.Suspend(s.T(), s.organization(), "fraud review "+s.utils.uuid())
+	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/local-model"))
+
+	status, _ := s.data.createAnonymous().call(http.MethodPost, "/v1/agents/guests",
+		GuestUserRequest{Id: &held.Id, RefreshSecret: held.RefreshSecret})
+	s.Equal(http.StatusForbidden, status, "the guest's own secret")
+
+	status, _ = s.serverClient.call(http.MethodPost, "/v1/agents/guests", GuestUserRequest{Id: &held.Id})
+	s.Equal(http.StatusForbidden, status, "the backend")
+}
+
+func (s *AdmissionSuite) TestAnOrganizationWithNoCreditStillMintsAGuest() {
+	// A guest costs nothing, and the models that cost nothing still answer them.
+	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/echo-model"))
+
+	status, payload := s.data.createAnonymous().call(http.MethodPost, "/v1/agents/guests", GuestUserRequest{})
+
+	s.Equal(http.StatusCreated, status, string(payload))
+}
+
+// recordedVoice is a voice of the app's with one recording, prepared with elevenlabs.
+func (s *AdmissionSuite) recordedVoice() string {
+	var created Voice
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/voices",
+		map[string]any{"name": "founder"}, &created))
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/voices/"+created.Id+"/samples",
+		map[string]any{"audio": []byte("speech"), "filename": "clip.wav"}, nil))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/voices/"+created.Id+"/prepare",
+		map[string]any{}, nil))
+	return created.Id
+}
+
+func (s *AdmissionSuite) TestHearingAVoiceWithNoCreditIsAPaymentRequired() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	voice := s.recordedVoice()
+	s.usage.Credit(s.T(), s.organization(), -10_000_000)
+
+	status, failure := s.refused(http.MethodPost, "/v1/agents/voices/"+voice+"/preview", map[string]any{"provider": "elevenlabs"})
+
+	s.Equal(http.StatusPaymentRequired, status)
+	s.Equal(codeInsufficientCredits, failure.Code)
+}
+
+func (s *AdmissionSuite) TestASuspendedAccountsVoicesAreForbidden() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	voice := s.recordedVoice()
+	s.usage.Suspend(s.T(), s.organization(), "review "+s.utils.uuid())
+	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/local-model"))
+
+	for path, body := range map[string]any{
+		"/samples": map[string]any{"audio": []byte("speech"), "filename": "clip.wav"},
+		"/prepare": map[string]any{},
+		"/preview": map[string]any{"provider": "elevenlabs"},
+	} {
+		status, failure := s.refused(http.MethodPost, "/v1/agents/voices/"+voice+path, body)
+		s.Equal(http.StatusForbidden, status, path)
+		s.Equal(codeAccountSuspended, failure.Code, path)
+	}
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/voices/"+voice, nil, nil),
+		"a voice can always be removed")
+}
+
 func (s *AdmissionSuite) TestASpentLimitIsAPaymentRequiredNotAServerError() {
 	s.usage.Credit(s.T(), s.organization(), 10_000_000)
 	s.limitApp(usage.Daily, 10_000)
@@ -209,6 +408,10 @@ func (s *AdmissionSuite) TestASpentLimitIsAPaymentRequiredNotAServerError() {
 	s.Equal(ErrorTypePaymentRequired, failure.Type)
 	s.Equal(codeSpendLimitReached, failure.Code)
 	s.Contains(failure.Message, "the daily limit of $0.01 on app "+s.customerID()+" is spent; it resets at")
+	response := s.serverClient.raw(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
+	defer response.Body.Close() //nolint:errcheck // a read-only body
+	s.Equal(http.StatusPaymentRequired, response.StatusCode)
+	s.Empty(response.Header.Get("Retry-After"), "only a user's spent limit is worth asking again on its own")
 }
 
 // TestALimitWhoseSpendIsUnreadIsNoSpentLimit keeps the app's spend unread when its limit lands:
@@ -244,7 +447,7 @@ func (s *AdmissionSuite) TestAUsersSpentLimitIsTooManyRequestsWithRetryAfter() {
 		Subject: usage.SubjectUser, Level: store.LevelApp, OrganizationID: s.organization(), AppID: s.customerID(),
 		Interval: usage.Daily, LimitMicros: 1, UpdatedBy: "test",
 	}
-	s.Require().NoError(s.store.CreateLimit(s.T().Context(), &limit, store.LimitAudit{CustomerID: s.customerID(), Source: store.AuditSourceAPI}))
+	s.Require().NoError(s.store.Limits.Insert(s.T().Context(), &limit, store.LimitAudit{CustomerID: s.customerID(), Source: store.AuditSourceAPI}))
 	spender := s.utils.uuid()
 	s.usage.Spend(s.T(), s.organization(), 1_000, func(event *usage.Event) { event.AppID, event.UserID = s.customerID(), spender })
 	asUser := s.signedIn(jwt.MapClaims{"user_id": spender}, auth.AuthTypeJWT, user, spender)
@@ -282,7 +485,7 @@ func (s *AdmissionSuite) TestAUserSpentForTheDayAndTheMonthRetriesAfterTheMonth(
 			Subject: usage.SubjectUser, Level: store.LevelApp, OrganizationID: s.organization(), AppID: s.customerID(),
 			Interval: interval, LimitMicros: 1, UpdatedBy: "test",
 		}
-		s.Require().NoError(s.store.CreateLimit(s.T().Context(), &limit, store.LimitAudit{CustomerID: s.customerID(), Source: store.AuditSourceAPI}))
+		s.Require().NoError(s.store.Limits.Insert(s.T().Context(), &limit, store.LimitAudit{CustomerID: s.customerID(), Source: store.AuditSourceAPI}))
 	}
 	spender := s.utils.uuid()
 	s.usage.Spend(s.T(), s.organization(), 1_000, func(event *usage.Event) { event.AppID, event.UserID = s.customerID(), spender })
@@ -341,24 +544,20 @@ func (s *AdmissionSuite) TestTheLLMSessionStopsAnsweringWhenCreditRunsOut() {
 }
 
 func (s *AdmissionSuite) TestSpendCheckUnavailableIsA503() {
-	s.usage.Credit(s.T(), s.organization(), 100_000_000)
-	s.Require().Eventually(func() bool {
-		status, _ := s.serverClient.call(http.MethodPost, "/v1/search", SearchRequest{Query: "warm"})
-		return status == http.StatusOK
-	}, 10*time.Second, 50*time.Millisecond, "a search is admitted once the credit is read")
+	s.credited(100_000_000)
 	s.sharing.stop()
 	defer s.sharing.down.Store(false)
 
-	var response *http.Response
+	// The gate is refused once a hold change has waited FlushMaxLag unshared (policy/shared.go
+	// unshared). A search admitted after the stop makes that change: the gate polls alone did not.
+	// So one search is sent here, and the wait is on the gate alone, so that how long a search
+	// takes does not count against it.
+	s.serverClient.call(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
 	s.Require().Eventually(func() bool {
-		// Each search the router admits holds its estimate, which cannot be shared.
-		response = s.serverClient.raw(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
-		if response.StatusCode != http.StatusServiceUnavailable {
-			_ = response.Body.Close()
-			return false
-		}
-		return true
+		return policy.Transient(s.gate.Allow(context.Background(), s.customerID(), dlc.SMS, "+1347"+digits(s.utils.uuid())))
 	}, 10*time.Second, 20*time.Millisecond, "refused once a hold waited unshared")
+	response := s.serverClient.raw(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
+	s.Require().Equal(http.StatusServiceUnavailable, response.StatusCode)
 	defer response.Body.Close() //nolint:errcheck // a read-only body
 
 	var answered ErrorResponse
@@ -371,16 +570,16 @@ func (s *AdmissionSuite) TestSpendCheckUnavailableIsA503() {
 
 	s.sharing.down.Store(false)
 	s.Require().Eventually(func() bool {
-		status, _ := s.serverClient.call(http.MethodPost, "/v1/search", SearchRequest{Query: "back"})
-		return status == http.StatusOK
+		return s.gate.Allow(context.Background(), s.customerID(), dlc.SMS, "+1347"+digits(s.utils.uuid())) == nil
 	}, 5*time.Second, 20*time.Millisecond, "admitted again once a flush lands")
+	status, body := s.serverClient.call(http.MethodPost, "/v1/search", SearchRequest{Query: "back"})
+	s.Equal(http.StatusOK, status, string(body))
 }
 
 // otherRouter is a second router's enforcer over the same usage service and the same Redis,
 // as another replica of the deployment.
 func (s *AdmissionSuite) otherRouter() *policy.Enforcer {
-	configs, err := appconfig.New(appconfig.Options{Store: s.store})
-	s.Require().NoError(err)
+	configs := s.store
 	client, err := usage.NewClient(usage.ClientOptions{URL: s.usage.URL, Token: s.usage.Token})
 	s.Require().NoError(err)
 	_, holds := newRedisProxy(s.T())
@@ -398,7 +597,7 @@ func (s *AdmissionSuite) TestTwoRoutersStopAnLLMSessionTogether() {
 	// One response of the counted model costs 1,000 micros.
 	s.usage.Credit(s.T(), s.organization(), 1_000_000)
 	other := s.otherRouter()
-	other.Join(s.customerID(), s.organization(), usage.DefaultTier)
+	other.Join(s.T().Context(), s.customerID(), s.organization(), usage.DefaultTier)
 	answering := s.serverClient.opens("/v1/llm/stream")
 	s.Require().NoError(answering.WriteJSON(frame{"type": "start", "target": "counted/counted-model"}))
 	s.Equal("started", s.await(answering, "started")["type"])
@@ -474,7 +673,7 @@ func (s *AdmissionSuite) TestASuspendedOrganizationCanNeitherBuyNorDialNorTransf
 	}
 }
 
-func (s *AdmissionSuite) TestACallOrATransferToACountryTheTierDoesNotAllowIsForbidden() {
+func (s *AdmissionSuite) TestACallOrATransferToACountryTheTierDoesNotAllowIsRefused() {
 	s.usage.Credit(s.T(), s.organization(), 10_000_000)
 	s.usage.SetLimits(s.T(), s.organization(), usage.Limits{Channels: map[string]usage.ChannelLimits{
 		dlc.Voice: {Countries: []string{"US", "CA"}},
@@ -487,24 +686,23 @@ func (s *AdmissionSuite) TestACallOrATransferToACountryTheTierDoesNotAllowIsForb
 	var failure string
 	s.Require().Eventually(func() bool {
 		status, failure = transfer("+442079460000")
-		return status == http.StatusForbidden
+		return strings.Contains(failure, "not allowed to reach")
 	}, 10*time.Second, 50*time.Millisecond, "the organization's limits are read")
 
+	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "the default tier is not allowed to reach GB by voice")
 	s.NotContains(failure, "+44", "the refusal does not name the number")
 	status, failure = s.serverClient.failure(http.MethodPost, "/v1/phone/calls", PlaceCallRequest{From: "+15125551234", To: "+442079460000"})
-	s.Equal(http.StatusForbidden, status)
+	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "not allowed to reach GB")
 	status, failure = transfer("+15125550111")
 	s.NotEqual(http.StatusForbidden, status, "a number of a country the tier allows passes the gate: %s", failure)
+	s.NotContains(failure, "not allowed to reach", "a number of a country the tier allows passes the gate")
 	s.NotEqual(http.StatusPaymentRequired, status, failure)
 }
 
 func (s *AdmissionSuite) TestWithCreditTelephonyGetsPastItsMoney() {
-	s.usage.Credit(s.T(), s.organization(), 10_000_000)
-	s.Require().Eventually(func() bool {
-		return s.serverClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil) == http.StatusOK
-	}, 10*time.Second, 50*time.Millisecond, "the credit is read")
+	s.credited(10_000_000)
 
 	for name, ask := range s.telephony() {
 		status, failure := ask()
@@ -541,16 +739,40 @@ func (s *AdmissionSuite) TestACallToANumberOfAnOrganizationThatMayNotPayIsReject
 	s.Contains(s.logged.String(), "code=account_suspended")
 }
 
+// Defect: a Twilio call to a number of an organization out of credit answered, or answered
+// first and then hung up, which bills the call.
+func (s *AdmissionSuite) TestATwilioCallToANumberOfAnOrganizationThatMayNotPayIsRejectedUnanswered() {
+	e164 := s.utils.number()
+	s.twilio.attach(e164, "sip:"+e164+"@trunk.sip.example.test", "trunk-user", "trunk-password")
+	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+	form := s.twilio.call(e164)
+
+	status, _, body := s.twilio.deliver(form, s.twilio.sign(form))
+
+	s.Equal(http.StatusOK, status)
+	s.Contains(body, `<Response><Reject reason="rejected"/></Response>`)
+	s.NotContains(body, "trunk-password")
+	s.Contains(s.logged.String(), "rejected a twilio call to a number of an organization that may not pay for it")
+	s.Contains(s.logged.String(), "code=insufficient_credits")
+
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	s.Eventually(func() bool {
+		form := s.twilio.call(e164)
+		_, _, body := s.twilio.deliver(form, s.twilio.sign(form))
+		return strings.Contains(body, "sip:"+e164+"@trunk.sip.example.test")
+	}, 10*time.Second, 50*time.Millisecond, "answered once it has credit")
+}
+
 func (s *AdmissionSuite) TestACallArrivingOverStreamForAnOrganizationThatMayNotPayIsNotAnswered() {
 	for _, refused := range []string{codeInsufficientCredits, codeAccountSuspended} {
 		s.Run(refused, func() {
 			s.SetupTest()
 			e164, callID := s.utils.number(), "phone-"+s.utils.uuid()
 			ctx := context.Background()
-			s.Require().NoError(s.store.RecordNumber(ctx, &store.PhoneNumber{
+			s.Require().NoError(s.store.PhoneNumbers.Insert(ctx, &store.PhoneNumber{
 				E164: e164, Vendor: "twilio", Country: "US", CustomerID: s.customerID(), PurchasedAt: time.Now().UTC(),
 			}))
-			s.Require().NoError(s.store.AttachNumber(ctx, s.customerID(), e164,
+			s.Require().NoError(s.store.PhoneNumbers.Attach(ctx, s.customerID(), e164,
 				store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: "default", CallID: callID}))
 			if refused == codeAccountSuspended {
 				s.usage.Credit(s.T(), s.organization(), 10_000_000)
@@ -575,17 +797,18 @@ func (s *AdmissionSuite) TestACallArrivingOverStreamForAnOrganizationThatMayNotP
 	}
 }
 
-func (s *AdmissionSuite) TestACampaignCannotStartWhenItsOrganizationMayNotPay() {
+func (s *AdmissionSuite) TestACampaignCannotLaunchWhenItsOrganizationMayNotPay() {
 	created := s.campaign(1)
 	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
 
-	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/start", nil)
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/launch",
+		map[string]any{"consent": true})
 
 	s.Equal(http.StatusPaymentRequired, status)
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeInsufficientCredits, answered.Error.Code)
-	s.Equal(ContactStatePending, s.campaignContacts(created.Id)[0].State, "nobody was rung")
+	s.Equal(CampaignStateDraft, s.campaignState(created.Id).State, "nobody was rung")
 }
 
 func (s *AdmissionSuite) TestACampaignRefusedMidwayPausesAndKeepsItsContacts() {
@@ -598,26 +821,19 @@ func (s *AdmissionSuite) TestACampaignRefusedMidwayPausesAndKeepsItsContacts() {
 	}
 }
 
-// pausedMidway starts a campaign of concurrency whose one contact is held off until the
-// organization is refused, and checks the refused call pauses it for good, with the contact
-// given back to be rung.
+// pausedMidway launches a campaign of concurrency with credit, refuses the organization, and
+// checks the next call the dialer places pauses it for good, with the contact given back to be
+// rung.
 func (s *AdmissionSuite) pausedMidway(refused string, concurrency int) {
 	s.SetupTest()
-	s.usage.Credit(s.T(), s.organization(), 10_000_000)
-	s.Require().Eventually(func() bool {
-		return s.serverClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil) == http.StatusOK
-	}, 10*time.Second, 50*time.Millisecond, "the credit is read")
+	s.credited(10_000_000)
 	created := s.campaign(concurrency)
-	// Locking the contact's row holds the runner off it, as SKIP LOCKED claims, so the
-	// campaign starts with credit and its call comes once it is refused.
-	ctx := context.Background()
-	locked, err := s.store.DB().BeginTx(ctx, nil)
-	s.Require().NoError(err)
-	defer locked.Rollback() //nolint:errcheck // nothing was written
-	_, err = locked.ExecContext(ctx, "SELECT id FROM campaign_contacts WHERE campaign_id = ? FOR UPDATE", created.Id)
-	s.Require().NoError(err)
-	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/start", nil, nil))
+	// Stopped whatever happens, so no later test's dialer rings it.
+	defer s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/stop", nil, nil)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/launch",
+		map[string]any{"consent": true}, nil))
 
+	ctx := context.Background()
 	switch refused {
 	case codeAccountSuspended:
 		s.usage.Suspend(s.T(), s.organization(), "fraud review")
@@ -626,23 +842,27 @@ func (s *AdmissionSuite) pausedMidway(refused string, concurrency int) {
 		s.usage.Credit(s.T(), s.organization(), -10_000_000)
 		s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
 	default:
-		s.Require().NoError(s.store.SuspendTelephony(ctx, &store.TelephonySuspension{
+		s.Require().NoError(s.store.TelephonySuspensions.Upsert(ctx, &store.TelephonySuspension{
 			CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@getstream.io",
 		}))
 	}
-	s.Require().NoError(locked.Rollback())
+	dialer := s.dialer()
 
-	read := func() (string, string) {
-		var campaign Campaign
-		s.serverClient.do(http.MethodGet, "/v1/agents/campaigns/"+created.Id, nil, &campaign)
-		return string(campaign.State), value(campaign.PausedReason)
+	read := func() (CampaignState, string) {
+		campaign := s.campaignState(created.Id)
+		return campaign.State, value(campaign.PausedReason)
 	}
-	s.Require().Eventually(func() bool { state, _ := read(); return state == string(CampaignStatePaused) },
+	s.Require().Eventually(func() bool { state, _ := read(); return state == CampaignStatePaused },
 		10*time.Second, 50*time.Millisecond, "paused at the refused call")
-	s.Never(func() bool { state, reason := read(); return state != string(CampaignStatePaused) || reason != refused },
+	s.Never(func() bool { state, reason := read(); return state != CampaignStatePaused || reason != refused },
 		500*time.Millisecond, 20*time.Millisecond, "and it stays paused, with why, whatever its other slots were doing")
-	s.Equal(ContactStatePending, s.campaignContacts(created.Id)[0].State,
-		"the contact nobody rang is given back, to be rung when the campaign is started again")
+	dialer.Close()
+	contacts, err := s.store.CampaignContacts.Select(ctx, created.Id, store.ContactFilter{})
+	s.Require().NoError(err)
+	s.Require().Len(contacts, 1)
+	s.Equal(store.Enrolled, contacts[0].Stage,
+		"the contact nobody rang is given back, to be rung when the campaign is resumed")
+	s.Zero(contacts[0].Attempt, "and the refused call used none of its attempts")
 
 	switch refused {
 	case codeAccountSuspended:
@@ -650,33 +870,76 @@ func (s *AdmissionSuite) pausedMidway(refused string, concurrency int) {
 	case codeInsufficientCredits:
 		s.usage.Credit(s.T(), s.organization(), 10_000_000)
 	default:
-		s.Require().NoError(s.store.LiftTelephonySuspension(ctx, s.customerID()))
+		s.Require().NoError(s.store.TelephonySuspensions.Delete(ctx, s.customerID()))
 	}
 	s.Require().Eventually(func() bool {
 		return s.serverClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil) == http.StatusOK
 	}, 10*time.Second, 50*time.Millisecond, "paid again")
-	var started Campaign
-	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/start", nil, &started))
-	s.Nil(started.PausedReason, "starting it again clears why it paused")
+	var resumed Campaign
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/resume", nil, &resumed))
+	s.Nil(resumed.PausedReason, "resuming it clears why it paused")
 }
 
-// campaign is a campaign of concurrency over a stored config with one person to ring.
+// dialer runs the campaign dialer every router runs, placing its calls through the suite's own
+// phone service and sessions, until the test closes it. It reaches every running campaign in
+// the suite's database, which is why the suite has one of its own.
+func (s *AdmissionSuite) dialer() *campaign.Runner {
+	runner, err := campaign.New(campaign.Options{
+		Store:       s.store,
+		Dialer:      campaign.NewPhoneDialer(s.router.phone, s.manager, s.store, slog.New(slog.DiscardHandler)),
+		Transcripts: s.router,
+		Classifier:  noOutcome{},
+		Tick:        50 * time.Millisecond,
+		Logger:      slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(runner.Close)
+	s.Require().NoError(runner.Start(context.Background()))
+	return runner
+}
+
+// noOutcome stands in for classifying an answered call, which no call here is.
+type noOutcome struct{}
+
+func (noOutcome) Classify(context.Context, store.Campaign, string, campaign.Step, []chatlog.Spoken) (string, error) {
+	return "", nil
+}
+
+// campaign is a campaign of concurrency, ready to launch, with one person to ring at any hour
+// from one of the app's numbers.
 func (s *AdmissionSuite) campaign(concurrency int) Campaign {
+	from := s.utils.number()
+	s.Require().NoError(s.store.PhoneNumbers.Insert(context.Background(), &store.PhoneNumber{
+		E164: from, Vendor: "twilio", Country: "US", CustomerID: s.customerID(), PurchasedAt: time.Now().UTC(),
+	}))
+	always := []CallingWindow{{Start: "00:00", End: "24:00"}}
+	utc := "UTC"
 	var created Campaign
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns", map[string]any{
-		"name": "campaign-" + s.utils.uuid(), "config_id": s.data.createAgentConfig().Id, "from_number": s.utils.number(),
-		"concurrency": concurrency,
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns", CampaignRequest{
+		Name: pointerTo("campaign-" + s.utils.uuid()), ConfigId: pointerTo(s.data.createAgentConfig().Id),
+		FromNumber: &from, Concurrency: &concurrency,
+		CallingHours: &CallingHours{
+			Windows: map[string][]CallingWindow{
+				"monday": always, "tuesday": always, "wednesday": always, "thursday": always,
+				"friday": always, "saturday": always, "sunday": always,
+			},
+			TimeZone:      CampaignTimeZone{Mode: "fixed", Fallback: utc, Fixed: &utc},
+			ExcludedDates: []string{},
+		},
 	}, &created))
+	sequence := created.Sequence
+	sequence.Steps[0].Goal = "Confirm the visit"
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/campaigns/"+created.Id,
+		CampaignRequest{Sequence: &sequence}, nil))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/campaigns/"+created.Id+"/contacts",
 		map[string]any{"contacts": []map[string]any{{"to_number": s.utils.number()}}}, nil))
 	return created
 }
 
-func (s *AdmissionSuite) campaignContacts(campaignID string) []Contact {
-	var listed []Contact
-	s.Require().Equal(http.StatusOK,
-		s.serverClient.do(http.MethodGet, "/v1/agents/campaigns/"+campaignID+"/contacts", nil, &listed))
-	return listed
+func (s *AdmissionSuite) campaignState(campaignID string) Campaign {
+	var campaign Campaign
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/campaigns/"+campaignID, nil, &campaign))
+	return campaign
 }
 
 func (s *AdmissionSuite) TestInlineSpeechWithNoCreditIsAPaymentRequired() {
@@ -753,6 +1016,30 @@ func (s *AdmissionSuite) TestAKnowledgeIngestWithNoCreditIsAPaymentRequiredAndWr
 	s.Empty(s.documents(namespace))
 }
 
+func (s *AdmissionSuite) TestAKnowledgeDocumentsPassagesNeedCredit() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	namespace := "namespace-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/knowledge",
+		s.knowledgeRequest(namespace, "refunds.md"), nil))
+	listed := s.documents(namespace)
+	s.Require().Len(listed, 1)
+	passages := "/v1/agents/knowledge/documents/" + listed[0].Id + "/passages"
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, passages, nil, nil))
+	s.usage.Credit(s.T(), s.organization(), -10_000_000)
+
+	status, failure := s.refused(http.MethodGet, passages, nil)
+
+	s.Equal(http.StatusPaymentRequired, status)
+	s.Equal(codeInsufficientCredits, failure.Code)
+
+	s.usage.Suspend(s.T(), s.organization(), "review "+s.utils.uuid())
+	s.Eventually(func() bool {
+		status, failure = s.refused(http.MethodGet, passages, nil)
+		return status == http.StatusForbidden
+	}, 10*time.Second, 50*time.Millisecond)
+	s.Equal(codeAccountSuspended, failure.Code)
+}
+
 func (s *AdmissionSuite) TestAKnowledgeIngestForASuspendedAccountIsForbidden() {
 	s.usage.Credit(s.T(), s.organization(), 10_000_000)
 	s.usage.Suspend(s.T(), s.organization(), "fraud review "+s.utils.uuid())
@@ -765,6 +1052,41 @@ func (s *AdmissionSuite) TestAKnowledgeIngestForASuspendedAccountIsForbidden() {
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeAccountSuspended, answered.Error.Code)
+}
+
+// syncWithNoCreditLeft syncs an agent with one document while the organization has credit,
+// then spends its credit, and returns the next sync's answer with the document's text.
+func (s *AdmissionSuite) syncWithNoCreditLeft(text string) (int, []byte) {
+	name := "agent-" + s.utils.uuid()
+	declaration := func(hash, instructions, text string) map[string]any {
+		return map[string]any{"name": name, "hash": hash, "instructions": instructions,
+			"knowledge": []map[string]string{{"source": "faq.md", "text": text}}}
+	}
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		declaration("v1", "Be brief.", "Open at nine."), nil))
+	s.usage.Credit(s.T(), s.organization(), -10_000_000)
+	s.refused(http.MethodPost, "/v1/agents/runs", s.run("echo/echo-model"))
+
+	return s.serverClient.call(http.MethodPost, "/v1/agents/sync", declaration("v2", "Be warm.", text))
+}
+
+func (s *AdmissionSuite) TestASyncThatLeavesItsKnowledgeAsItWasNeedsNoCredit() {
+	status, payload := s.syncWithNoCreditLeft("Open at nine.")
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	var synced SyncAgentResult
+	s.Require().NoError(json.Unmarshal(payload, &synced))
+	s.Equal("Be warm.", value(synced.Config.Instructions))
+}
+
+func (s *AdmissionSuite) TestASyncThatRewritesItsKnowledgeWithNoCreditIsAPaymentRequired() {
+	status, payload := s.syncWithNoCreditLeft("Open at eight.")
+
+	s.Require().Equal(http.StatusPaymentRequired, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered))
+	s.Equal(codeInsufficientCredits, answered.Error.Code)
 }
 
 func (s *AdmissionSuite) TestADocumentIsDeletedPastASpentLimit() {
@@ -796,7 +1118,7 @@ func (s *AdmissionSuite) TestAMoneyRefusalIsTheCodeNotTheText() {
 	_, ok = moneyError(nil)
 	s.False(ok)
 	var answer APIError
-	s.Require().True(errors.As(refusedRequest(errors.New("routing: unknown target")), &answer))
+	s.Require().True(errors.As(refusedRequest(routing.Refused(errors.New("routing: unknown target"))), &answer))
 	s.True(strings.HasPrefix(answer.Code, "invalid_request"))
 }
 
@@ -810,10 +1132,158 @@ func (s *AdmissionSuite) TestAScheduledDeliveryRefusedForMoneyIsRecordedUnderIts
 }
 
 func (s *AdmissionSuite) TestThePolicysCodesAreTheAPIs() {
-	for _, refusal := range []error{policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit, policy.ErrSpendCheckUnavailable} {
+	for _, refusal := range []error{policy.ErrSuspended, policy.ErrNoCredits, policy.ErrTopUpRequired, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit, policy.ErrSpendCheckUnavailable} {
 		answer, ok := moneyError(refusal)
 		s.Require().True(ok)
 		s.Equal(answer.Code, policy.Code(refusal), "a campaign records the code the API answers")
 	}
 	s.Empty(policy.Code(errors.New("anything else")))
+}
+
+// refusedTelephony sets the organization's voice limits and answers a call and a transfer once
+// they are refused: the limits are read after the organization's first admission.
+func (s *AdmissionSuite) refusedTelephony(limits usage.ChannelLimits) map[string]ErrorDetail {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	s.usage.SetLimits(s.T(), s.organization(), usage.Limits{Channels: map[string]usage.ChannelLimits{dlc.Voice: limits}})
+	answers := map[string]ErrorDetail{}
+	for name, ask := range s.telephony() {
+		if name == "buy" {
+			continue
+		}
+		s.Require().Eventually(func() bool {
+			status, failure := ask()
+			answers[name] = failure
+			return failure.Code == codeTierLimitReached || status == http.StatusForbidden
+		}, 10*time.Second, 50*time.Millisecond, "%s: the organization's limits are read", name)
+	}
+	return answers
+}
+
+// tierLimitReached checks every answer is the tier limit named limit, its message as before.
+func (s *AdmissionSuite) tierLimitReached(answers map[string]ErrorDetail, limit, message string) {
+	s.Require().Len(answers, 2)
+	for name, failure := range answers {
+		s.Equal(ErrorTypeInvalidRequest, failure.Type, name)
+		s.Equal("tier_limit_reached", failure.Code, name)
+		s.Equal(limit, failure.Limit, name)
+		s.Contains(failure.Message, message, name)
+		s.NotContains(failure.Message, "+1555", "%s: the refusal does not name the number", name)
+	}
+}
+
+func (s *AdmissionSuite) TestACallOverTheTiersCountriesIsATierLimitReached() {
+	s.tierLimitReached(s.refusedTelephony(usage.ChannelLimits{Countries: []string{"CA"}}), "country",
+		"the default tier allows voice only to CA")
+}
+
+func (s *AdmissionSuite) TestACallOverTheTiersMinutesADayIsATierLimitReached() {
+	s.tierLimitReached(s.refusedTelephony(usage.ChannelLimits{PerDay: new(0)}), "per_day",
+		"the default tier allows 0 minutes of voice a day")
+}
+
+func (s *AdmissionSuite) TestACallOverTheTiersRecipientsADayIsATierLimitReached() {
+	s.tierLimitReached(s.refusedTelephony(usage.ChannelLimits{RecipientsPerDay: new(0)}), "recipients_per_day",
+		"the default tier allows voice to 0 recipients a day")
+}
+
+func (s *AdmissionSuite) TestACallOverTheTiersCallsAtOnceIsATierLimitReached() {
+	s.tierLimitReached(s.refusedTelephony(usage.ChannelLimits{Concurrent: new(0)}), "concurrent",
+		"the default tier allows 0 calls at once")
+}
+
+func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillForbidden() {
+	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
+		CustomerID: s.customerID(), Recipient: "+15550001111", Channel: dlc.Voice, Source: "keyword",
+	}))
+
+	answers := s.refusedTelephony(usage.ChannelLimits{})
+
+	for name, failure := range answers {
+		s.Equal("forbidden", failure.Code, name)
+		s.Empty(failure.Limit, name)
+		s.Contains(failure.Message, "opted out", name)
+	}
+}
+
+func (s *AdmissionSuite) TestAScheduledCallOrTextATierLimitRefusedIsRecordedUnderTierLimitReached() {
+	daily := stack.Wrap(dlc.NewRefusal("per_day"))
+	country := stack.Wrap(dlc.NewRefusal("country"))
+	unreachable := func(refusal error) error { return fmt.Errorf("%w: %w", channels.ErrUnreachable, refusal) }
+
+	for name, failed := range map[string]error{
+		"a call":        unpaid(overTier(daily)),
+		"a text":        textUnreachable(unreachable(daily)),
+		"a thread text": threadUnreachable(fmt.Errorf("%w: %w", channelbridge.ErrHeldBack, daily)),
+	} {
+		s.Equal(scheduling.ReasonTierLimit, deliveryReason(failed), name)
+		s.False(s.finalFailure(failed), "%s: the day's limit passes on its own", name)
+	}
+	s.True(s.finalFailure(unpaid(overTier(country))), "a country the tier does not reach never passes")
+	s.True(s.finalFailure(textUnreachable(unreachable(country))))
+}
+
+func (s *AdmissionSuite) TestAScheduledTextTheGateRefusesForAnythingButATierLimitIsUnreachable() {
+	optedOut := stack.Wrap(dlc.NewRefusal("opted_out"))
+
+	s.Equal(scheduling.ReasonUnreachable, deliveryReason(textUnreachable(fmt.Errorf("%w: %w", channels.ErrUnreachable, optedOut))))
+	s.Equal(scheduling.ReasonFailed, deliveryReason(unpaid(overTier(optedOut))), "a call refused as before")
+}
+
+// finalFailure reports whether err is a run's failure that is not tried again.
+func (s *AdmissionSuite) finalFailure(err error) bool {
+	var failure *scheduling.Failure
+	s.Require().ErrorAs(err, &failure)
+	return failure.Final
+}
+
+// Defect: a socket session refused for money, in a frame after the 101, counted as answered, or
+// without the code it was refused with.
+func (s *AdmissionSuite) TestASocketSessionRefusedForASpentLimitIsCountedAsRefused() {
+	s.usage.Credit(s.T(), s.organization(), 10_000_000)
+	s.limitApp(usage.Daily, 10_000)
+	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "spends the limit"})
+
+	connection := s.serverClient.with(clientHeader, store.AuditSourceSDK).opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteJSON(frame{"type": "start",
+		"session": frame{"config_id": s.config("echo/local-model")}}))
+	s.Equal(codeSpendLimitReached, s.await(connection, "error")["code"])
+
+	row := s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
+	s.Equal(int64(1), row.refused)
+	s.Equal(codeSpendLimitReached, row.code)
+}
+
+// Defect: a call Telnyx signed to a number of an organization that may not pay, rejected in a
+// 200 plan, counted as answered or without the code it was refused with.
+func (s *AdmissionSuite) TestATelnyxCallRefusedForMoneyIsCountedRefused() {
+	e164 := s.utils.number()
+	s.line.attach(e164, "sip:"+e164+"@trunk.sip.example.test", "trunk-user", "trunk-password")
+	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	status, _, body := s.line.deliver(s.line.call(e164), true)
+	s.Require().Equal(http.StatusOK, status)
+	s.Require().Contains(body, "<Reject")
+
+	row := s.countedOnce(activity.AreaPhoneSMS, store.AuditSourceAPI)
+	s.Equal(int64(1), row.refused)
+	s.Equal(codeInsufficientCredits, row.code)
+}
+
+// Defect: a call Stream signed to a number of an organization that may not pay, refused and
+// ended but answered 200, counted as answered or without the code it was refused with.
+func (s *AdmissionSuite) TestAStreamCallRefusedForMoneyIsCountedRefused() {
+	e164, callID := s.utils.number(), "phone-"+s.utils.uuid()
+	ctx := context.Background()
+	s.Require().NoError(s.store.PhoneNumbers.Insert(ctx, &store.PhoneNumber{
+		E164: e164, Vendor: "twilio", Country: "US", CustomerID: s.customerID(), PurchasedAt: time.Now().UTC(),
+	}))
+	s.Require().NoError(s.store.PhoneNumbers.Attach(ctx, s.customerID(), e164,
+		store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: "default", CallID: callID}))
+	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", arrivingCall("default:"+callID)))
+
+	row := s.countedOnce(activity.AreaHooksIn, store.AuditSourceAPI)
+	s.Equal(int64(1), row.refused)
+	s.Equal(codeInsufficientCredits, row.code)
 }

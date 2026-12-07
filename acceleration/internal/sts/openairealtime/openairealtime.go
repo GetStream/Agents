@@ -33,6 +33,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -81,6 +82,9 @@ type Vendor struct {
 	// OutputSampleRate is the rate the model speaks at.
 	OutputSampleRate int
 	Dialect          Dialect
+	// SafetyHeader is the handshake header the vendor reads Options.SafetyIdentifier from, and
+	// empty for a vendor that reads none.
+	SafetyHeader string
 }
 
 // The vendors this package reaches.
@@ -93,6 +97,9 @@ var (
 		InputSampleRate:  24_000,
 		OutputSampleRate: 24_000,
 		Dialect:          DialectOpenAI,
+		// OpenAI's Realtime API reads the safety identifier from this header, where the Responses API
+		// reads it from the body (https://developers.openai.com/api/docs/guides/safety-checks).
+		SafetyHeader: "OpenAI-Safety-Identifier",
 	}
 	XAI = Vendor{
 		Provider:         "xai",
@@ -147,7 +154,9 @@ const (
 	eventSpeechStopped     = "input_audio_buffer.speech_stopped"
 	eventCommitted         = "input_audio_buffer.committed"
 	eventInputDelta        = "conversation.item.input_audio_transcription.delta"
+	eventInputUpdated      = "conversation.item.input_audio_transcription.updated"
 	eventInputCompleted    = "conversation.item.input_audio_transcription.completed"
+	eventInputFailed       = "conversation.item.input_audio_transcription.failed"
 	eventResponseCreated   = "response.created"
 	eventOutputItemAdded   = "response.output_item.added"
 	eventAudioDelta        = "response.output_audio.delta"
@@ -158,7 +167,12 @@ const (
 	eventTranscriptDoneV1  = "response.audio_transcript.done"
 	eventArgumentsDone     = "response.function_call_arguments.done"
 	eventResponseDone      = "response.done"
+	eventRateLimits        = "rate_limits.updated"
 )
+
+// rateLimitNames are the limits rate_limits.updated reports, the only ones kept:
+// https://developers.openai.com/api/reference/resources/realtime/server-events (rate_limits.updated).
+var rateLimitNames = []string{"requests", "tokens"}
 
 // cancelNotActive is what the server says about a cancel that found nothing to cancel,
 // which is not news to anyone.
@@ -204,8 +218,14 @@ type Options struct {
 	InterruptResponse *bool
 	// InputTranscript asks the model to write down what it heard. Qwen always does.
 	InputTranscript bool
+	// Language hints the spoken language to OpenAI's input transcriber (ISO-639-1; BCP-47
+	// region subtags such as "en-US" are stripped automatically).
+	Language string
 	// TranscriptionModel names the transcriber, on the vendors that let one be chosen.
 	TranscriptionModel string
+	// SafetyIdentifier is sent in the vendor's SafetyHeader as the socket opens, so the vendor can
+	// block one end user rather than the whole account. Empty sends none.
+	SafetyIdentifier string
 	// HandshakeTimeout bounds the connect and the configuration exchange.
 	HandshakeTimeout time.Duration
 	Logger           *slog.Logger
@@ -264,7 +284,8 @@ type audioFormat struct {
 }
 
 type transcription struct {
-	Model string `json:"model,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Language string `json:"language,omitempty"`
 }
 
 type turnDetection struct {
@@ -317,20 +338,30 @@ type responseRequest struct {
 // serverEvent is a frame from the server, with the fields every event type this package
 // reads might carry.
 type serverEvent struct {
-	Type       string      `json:"type"`
-	ResponseID string      `json:"response_id"`
-	ItemID     string      `json:"item_id"`
-	Delta      string      `json:"delta"`
-	Transcript string      `json:"transcript"`
-	CallID     string      `json:"call_id"`
-	Name       string      `json:"name"`
-	Arguments  string      `json:"arguments"`
-	Response   *response   `json:"response"`
-	Item       *serverItem `json:"item"`
-	Error      *apiError   `json:"error"`
+	Type         string      `json:"type"`
+	EventID      string      `json:"event_id"`
+	ResponseID   string      `json:"response_id"`
+	ItemID       string      `json:"item_id"`
+	Status       string      `json:"status"`
+	Delta        string      `json:"delta"`
+	Transcript   string      `json:"transcript"`
+	AudioStartMs *int64      `json:"audio_start_ms"`
+	AudioEndMs   *int64      `json:"audio_end_ms"`
+	CallID       string      `json:"call_id"`
+	Name         string      `json:"name"`
+	Arguments    string      `json:"arguments"`
+	Response     *response   `json:"response"`
+	Item         *serverItem `json:"item"`
+	Error        *apiError   `json:"error"`
 	// Usage is where xAI reports what a reply cost: on response.done beside the response,
 	// whose own usage it leaves empty.
-	Usage *usage `json:"usage"`
+	Usage      *usage      `json:"usage"`
+	RateLimits []rateLimit `json:"rate_limits"`
+}
+
+type rateLimit struct {
+	Name      string   `json:"name"`
+	Remaining *float64 `json:"remaining"`
 }
 
 type response struct {
@@ -418,6 +449,17 @@ func (e *apiError) Error() string {
 	return e.Message
 }
 
+// sessionState is the explicit lifecycle of one realtime session, guarded by s.mu.
+type sessionState uint8
+
+const (
+	sessionUnstarted sessionState = iota
+	sessionHandshaking
+	sessionRunning
+	sessionClosingGrace
+	sessionClosed
+)
+
 // STS is one realtime session.
 type STS struct {
 	options      Options
@@ -427,11 +469,19 @@ type STS struct {
 	logger       *slog.Logger
 	emitter      *sts.Emitter
 
-	conn *websocket.Conn
 	// writeMu serialises writes: a websocket connection allows only one writer.
 	writeMu sync.Mutex
 
 	mu sync.Mutex
+	// state is the session lifecycle; conn and key are installed only on the
+	// Handshaking -> Running transition.
+	state           sessionState
+	cancelHandshake context.CancelFunc
+	conn            *websocket.Conn
+	key             string
+	// call is the context of the call that Start got, without its cancel. The goroutine that
+	// settles the replies still open at Close starts under it.
+	call context.Context
 	// participant is the speaker of the most recent audio, used to label what the model
 	// heard and who it heard start and stop.
 	participant sts.Participant
@@ -461,16 +511,16 @@ type STS struct {
 	// the latest restatement of what they have said. xAI reports the transcript of a turn
 	// as it grows, each report restating it from the beginning, and only the one after
 	// speech stops is settled; OpenAI reports once, after the stop.
-	speaking   bool
-	heardSoFar string
-	// owed is a reply the server refused to open, for the caller's turn or for a request of
-	// ours, because another was still open. It is asked for once that one is done; a caller
-	// who speaks again cancels it, since the server answers their next stop on its own.
+	speaking        bool
+	activeInputItem string
+	heardSoFar      string
+	heardSoFarItem  string
+	// owed is a reply request the server refused because another reply was still open. It is
+	// set only while a turn is active (owed != nil implies turn != nil) and is sent when that
+	// turn finishes. If the caller speaks again, owed is dropped, because the server answers their next stop on its own.
 	// asked is the last reply request of ours, owed as it was sent when it is refused.
-	owed    *clientEvent
-	asked   clientEvent
-	started bool
-	closed  bool
+	owed  *clientEvent
+	asked clientEvent
 	// billedSeconds is the last running total of billable audio xAI reported, which each
 	// reply reports the growth since.
 	billedSeconds float64
@@ -554,6 +604,12 @@ func estimatorFor(dialect Dialect) *sts.Estimator {
 // bills it with the vendor's own count.
 var closeGrace = time.Second
 
+// settleWait is how long the bills of the replies still open at close wait, together, for the
+// consumer to take them. The router's socket writer gives up on a write after 10 s, so a consumer
+// that is still reading takes them well within this. One that stopped reading holds the events
+// open no longer than this, however many replies were open.
+var settleWait = 20 * time.Second
+
 // CapabilitiesFor is what a model at a vendor can be asked for. It is a table rather than
 // something learned from the session, because routing checks it before a session exists.
 func CapabilitiesFor(vendor Vendor, model string) sts.Capabilities {
@@ -573,6 +629,7 @@ func CapabilitiesFor(vendor Vendor, model string) sts.Capabilities {
 			MaxDuration:            60 * time.Minute,
 		}
 	case DialectXAI:
+		// xAI's response.done reports its tokens as zero and bills only the audio it counts.
 		return sts.Capabilities{
 			Text:                   true,
 			Tools:                  true,
@@ -581,7 +638,6 @@ func CapabilitiesFor(vendor Vendor, model string) sts.Capabilities {
 			Endpointing:            true,
 			InstructionsMidSession: true,
 			ToolsMidSession:        true,
-			Usage:                  true,
 			BilledAudio:            true,
 		}
 	case DialectQwen:
@@ -623,34 +679,77 @@ func dialectOf(vendor Vendor, model string) Dialect {
 // configuration. It returns once the model is ready to hear the caller.
 func (s *STS) Start(ctx context.Context) error {
 	s.mu.Lock()
-	if s.started {
+	switch s.state {
+	case sessionClosingGrace, sessionClosed:
+		s.mu.Unlock()
+		return stack.Wrap(fmt.Errorf("%s: session closed", s.options.Vendor.Provider))
+	case sessionHandshaking, sessionRunning:
 		s.mu.Unlock()
 		return stack.Wrap(fmt.Errorf("%s: already started", s.options.Vendor.Provider))
 	}
-	s.started = true
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	s.state = sessionHandshaking
+	s.cancelHandshake = cancelDial
+	s.call = context.WithoutCancel(ctx)
 	s.mu.Unlock()
+	defer cancelDial()
 
-	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
-	conn, response, _, err := s.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
-		return s.endpoint(), http.Header{"Authorization": []string{"Bearer " + key}}
-	})
-	if err != nil {
-		if response != nil {
-			return stack.Wrap(fmt.Errorf("%s: dial: %w (http %d)", s.options.Vendor.Provider, err, response.StatusCode))
+	rollback := func(err error) error {
+		s.mu.Lock()
+		s.cancelHandshake = nil
+		if s.state == sessionHandshaking {
+			s.state = sessionUnstarted
+			s.call = nil
 		}
-		return stack.Wrap(fmt.Errorf("%s: dial: %w", s.options.Vendor.Provider, err))
-	}
-	s.conn = conn
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	if err := s.handshake(); err != nil {
-		conn.Close()
+		closed := s.state == sessionClosed
+		s.mu.Unlock()
+		if closed {
+			return stack.Wrap(fmt.Errorf("%s: session closed", s.options.Vendor.Provider))
+		}
 		return err
 	}
 
+	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
+	conn, response, key, err := s.keys.Dial(dialCtx, dialer, func(key string) (string, http.Header) {
+		header := http.Header{"Authorization": []string{"Bearer " + key}}
+		if s.options.Vendor.SafetyHeader != "" && s.options.SafetyIdentifier != "" {
+			header.Set(s.options.Vendor.SafetyHeader, s.options.SafetyIdentifier)
+		}
+		return s.endpoint(), header
+	})
+	if err != nil {
+		if response != nil {
+			return rollback(stack.Wrap(fmt.Errorf("%s: dial: %w (http %d)", s.options.Vendor.Provider, err, response.StatusCode)))
+		}
+		return rollback(stack.Wrap(fmt.Errorf("%s: dial: %w", s.options.Vendor.Provider, err)))
+	}
+	stop := context.AfterFunc(dialCtx, func() { _ = conn.Close() })
+
+	if err := s.handshake(dialCtx, conn); err != nil {
+		stop()
+		_ = conn.Close()
+		return rollback(err)
+	}
+	if !stop() {
+		// The context was cancelled while the handshake finished, so the AfterFunc already closes conn.
+		_ = conn.Close()
+		return rollback(stack.Wrap(fmt.Errorf("%s: handshake cancelled: %w", s.options.Vendor.Provider, ctx.Err())))
+	}
+
+	s.mu.Lock()
+	s.cancelHandshake = nil
+	if s.state != sessionHandshaking {
+		// Close ran while handshake was finishing: abort without installing conn or starting readLoop.
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(fmt.Errorf("%s: session closed", s.options.Vendor.Provider))
+	}
+	s.conn, s.key = conn, key
+	s.state = sessionRunning
+	s.mu.Unlock()
+
 	s.emitter.Send(sts.Connected{Provider: s.options.Vendor.Provider, Model: s.options.Model, At: time.Now()})
-	go s.readLoop()
+	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	return nil
 }
 
@@ -755,6 +854,24 @@ func (s *STS) SetTools(tools []llm.Tool) error {
 // Answer returns a tool's result and asks the model to carry on, which this protocol does
 // not do on its own.
 func (s *STS) Answer(callID string, output string, err error) error {
+	return s.answerCall(callID, output, err, nil)
+}
+
+// AnswersWithoutTools reports whether a reply can be asked to call no tool. It is the same
+// documented tool_choice "none" that UpdateCall asks for.
+func (s *STS) AnswersWithoutTools() bool { return s.UpdatesCalls() }
+
+// AnswerWithoutTools returns what a tool produced and asks for a reply that calls no tool.
+func (s *STS) AnswerWithoutTools(callID string, output string, err error) error {
+	if !s.AnswersWithoutTools() {
+		return stack.Wrap(sts.ErrNoToolChoice)
+	}
+	return s.answerCall(callID, output, err, &responseRequest{ToolChoice: "none"})
+}
+
+// answerCall sends what a tool produced and asks for the reply to it. With a nil response, that
+// reply keeps the session's tools and instructions.
+func (s *STS) answerCall(callID string, output string, err error, response *responseRequest) error {
 	if !s.capabilities.Tools {
 		return sts.ErrNoTools
 	}
@@ -771,7 +888,7 @@ func (s *STS) Answer(callID string, output string, err error) error {
 	}}); sendErr != nil {
 		return sendErr
 	}
-	return s.ask(clientEvent{Type: eventResponseCreate})
+	return s.ask(clientEvent{Type: eventResponseCreate, Response: response})
 }
 
 // Prompt asks the model to reply now, guided by the text.
@@ -852,22 +969,37 @@ func (s *STS) Events() <-chan sts.Event { return s.emitter.Events() }
 // on an estimate, so every reply is billed once.
 func (s *STS) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.state == sessionClosingGrace || s.state == sessionClosed {
 		s.mu.Unlock()
 		return nil
 	}
-	s.closed = true
-	s.owed = nil
-	conn, open, cancel := s.conn, s.turn != nil || len(s.superseded) > 0, s.turn != nil
-	if open && conn != nil {
-		s.quiet = make(chan struct{})
+	cancelHandshake := s.cancelHandshake
+	s.cancelHandshake = nil
+	conn := s.conn
+	call := s.call
+	if call == nil {
+		// Close may run on a session that never started, so there is no call to start under.
+		call = context.Background()
 	}
-	quiet := s.quiet
+	s.owed = nil
+	open, cancelTurn := s.turn != nil || len(s.superseded) > 0, s.turn != nil
+	var quiet chan struct{}
+	if s.state == sessionRunning && open && conn != nil {
+		s.state = sessionClosingGrace
+		s.quiet = make(chan struct{})
+		quiet = s.quiet
+	} else {
+		s.state = sessionClosed
+	}
 	s.mu.Unlock()
 
+	if cancelHandshake != nil {
+		cancelHandshake()
+	}
+
 	if quiet != nil {
-		if cancel {
-			if err := s.send(clientEvent{Type: eventResponseCancel}); err != nil {
+		if cancelTurn {
+			if err := s.sendOn(conn, clientEvent{Type: eventResponseCancel}); err != nil {
 				s.logger.Debug("could not cancel the reply in flight", "error", err)
 			}
 		}
@@ -878,12 +1010,26 @@ func (s *STS) Close() error {
 		case <-grace.C:
 		}
 		grace.Stop()
+
+		s.mu.Lock()
+		s.state = sessionClosed
+		if s.quiet != nil {
+			close(s.quiet)
+			s.quiet = nil
+		}
+		s.mu.Unlock()
 	}
-	s.settleAll()
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 	}
-	s.emitter.Close()
+	// The replies still open are billed only by the events settled here. They are sent in the
+	// background so that Close does not wait on a consumer that is behind, and that consumer
+	// still gets them.
+	deadline := time.Now().Add(settleWait)
+	goroutine.Go(call, func() {
+		defer s.emitter.Close()
+		s.settleAll(deadline)
+	})
 	return nil
 }
 
@@ -916,7 +1062,11 @@ func (s *STS) TranscriptionModel() string {
 }
 
 // Client exposes the underlying WebSocket so callers can use the protocol directly.
-func (s *STS) Client() *websocket.Conn { return s.conn }
+func (s *STS) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket with the model on its query string, which is where every vendor
 // here takes it.
@@ -932,25 +1082,26 @@ func (s *STS) endpoint() string {
 func (s *STS) ready() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
+	switch s.state {
+	case sessionRunning:
+		return nil
+	case sessionClosingGrace, sessionClosed:
 		return stack.Wrap(fmt.Errorf("%s: session closed", s.options.Vendor.Provider))
-	}
-	if !s.started || s.conn == nil {
+	default:
 		return stack.Wrap(fmt.Errorf("%s: not started", s.options.Vendor.Provider))
 	}
-	return nil
 }
 
 // handshake waits for the server to open the session, configures it, and waits for the
 // server to say the configuration took. Audio sent before that would be heard by a session
 // configured some other way.
-func (s *STS) handshake() error {
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
+func (s *STS) handshake(ctx context.Context, conn *websocket.Conn) error {
+	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("%s: read handshake: %w", s.options.Vendor.Provider, err))
 	}
-	defer s.conn.SetReadDeadline(time.Time{})
+	defer conn.SetReadDeadline(time.Time{})
 
-	created, err := s.next()
+	created, err := s.next(ctx, conn)
 	if err != nil {
 		return stack.Wrap(err)
 	}
@@ -961,11 +1112,11 @@ func (s *STS) handshake() error {
 		return stack.Wrap(fmt.Errorf("%s: expected %s, got %s", s.options.Vendor.Provider, eventSessionCreated, created.Type))
 	}
 
-	if err := s.send(clientEvent{Type: eventSessionUpdate, Session: s.session()}); err != nil {
+	if err := s.sendOn(conn, clientEvent{Type: eventSessionUpdate, Session: s.session()}); err != nil {
 		return stack.Wrap(fmt.Errorf("%s: send session: %w", s.options.Vendor.Provider, err))
 	}
 	for {
-		event, err := s.next()
+		event, err := s.next(ctx, conn)
 		if err != nil {
 			return stack.Wrap(err)
 		}
@@ -979,8 +1130,8 @@ func (s *STS) handshake() error {
 }
 
 // next reads one server frame during the handshake.
-func (s *STS) next() (serverEvent, error) {
-	_, raw, err := s.conn.ReadMessage()
+func (s *STS) next(ctx context.Context, conn *websocket.Conn) (serverEvent, error) {
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return serverEvent{}, stack.Wrap(fmt.Errorf("%s: read handshake: %w", s.options.Vendor.Provider, err))
 	}
@@ -992,7 +1143,7 @@ func (s *STS) next() (serverEvent, error) {
 		event.Error = &apiError{Message: strings.TrimSpace(string(raw))}
 	}
 	if event.Type == eventError && event.Error.Code == codeInvalidAPIKey {
-		s.keys.InvalidKey()
+		s.keys.InvalidKey(ctx)
 	}
 	return event, nil
 }
@@ -1065,7 +1216,13 @@ func (s *STS) transcription() *transcription {
 	if model == "" && s.dialect == DialectOpenAI {
 		model = openaiTranscriber
 	}
-	return &transcription{Model: model}
+	configured := &transcription{Model: model}
+	if s.dialect == DialectOpenAI && s.options.Language != "" {
+		// OpenAI Realtime accepts ISO-639-1 ("en"), rejecting BCP-47 region tags ("en-US").
+		lang, _, _ := strings.Cut(s.options.Language, "-")
+		configured.Language = strings.ToLower(lang)
+	}
+	return configured
 }
 
 // turnDetection is the detector the session was asked for, or nil for the vendor's own.
@@ -1129,6 +1286,21 @@ func toolsOf(dialect Dialect, tools []llm.Tool) []tool {
 }
 
 func (s *STS) send(event clientEvent) error {
+	s.mu.Lock()
+	if s.state != sessionRunning || s.conn == nil {
+		state := s.state
+		s.mu.Unlock()
+		if state == sessionClosingGrace || state == sessionClosed {
+			return stack.Wrap(fmt.Errorf("%s: session closed", s.options.Vendor.Provider))
+		}
+		return stack.Wrap(fmt.Errorf("%s: not started", s.options.Vendor.Provider))
+	}
+	conn := s.conn
+	s.mu.Unlock()
+	return s.sendOn(conn, event)
+}
+
+func (s *STS) sendOn(conn *websocket.Conn, event clientEvent) error {
 	payload, err := json.Marshal(event)
 	if err != nil {
 		return stack.Wrap(err)
@@ -1136,17 +1308,17 @@ func (s *STS) send(event clientEvent) error {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
 		return stack.Wrap(fmt.Errorf("%s: write %s: %w", s.options.Vendor.Provider, event.Type, err))
 	}
 	return nil
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STS) readLoop() {
+func (s *STS) readLoop(conn *websocket.Conn) {
 	defer close(s.ended)
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -1165,13 +1337,13 @@ func (s *STS) readLoop() {
 // dead socket is still a reply that was billed for.
 func (s *STS) handleReadError(err error) {
 	s.mu.Lock()
-	closed := s.closed
+	closing := s.state == sessionClosingGrace || s.state == sessionClosed
 	s.mu.Unlock()
-	if closed {
+	if closing {
 		return
 	}
 
-	s.settleAll()
+	s.settleAll(time.Time{})
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		s.emitter.Send(sts.Disconnected{
 			Provider: s.options.Vendor.Provider,
@@ -1195,12 +1367,20 @@ func (s *STS) handleMessage(event serverEvent) {
 	case eventSpeechStarted:
 		s.mu.Lock()
 		s.speaking = true
+		if event.ItemID != "" {
+			s.activeInputItem = event.ItemID
+		}
 		s.owed = nil
 		s.mu.Unlock()
-		s.emitter.Send(sts.SpeechStarted{Participant: s.speaker(), At: time.Now()})
+		s.emitter.Send(sts.SpeechStarted{
+			Participant:  s.speaker(),
+			ItemID:       event.ItemID,
+			AudioStartMs: event.AudioStartMs,
+			At:           time.Now(),
+		})
 
 	case eventSpeechStopped:
-		s.stoppedHearing()
+		s.stoppedHearing(event.ItemID, event.AudioEndMs)
 
 	case eventCommitted:
 		// A semantic turn detector commits without ever saying speech stopped, so the
@@ -1210,19 +1390,43 @@ func (s *STS) handleMessage(event serverEvent) {
 		waiting := !s.heardAt.IsZero() || (s.turn != nil && s.turn == s.stoppedFor)
 		s.mu.Unlock()
 		if !waiting {
-			s.stoppedHearing()
+			s.stoppedHearing(event.ItemID, event.AudioEndMs)
 		}
 
 	case eventInputDelta:
 		if event.Delta != "" {
-			s.emitter.Send(sts.InputTranscript{Participant: s.speaker(), Mode: stt.ModeDelta, Text: event.Delta})
+			s.emitter.Send(sts.InputTranscript{
+				Participant:      s.speaker(),
+				Mode:             stt.ModeDelta,
+				Text:             event.Delta,
+				SegmentID:        event.ItemID,
+				EventID:          event.EventID,
+				ProviderFinality: sts.FinalityProvisional,
+			})
 		}
+
+	case eventInputUpdated:
+		// xAI emits input_audio_transcription.updated alongside a paired completed frame
+		// marked status="in_progress" carrying the exact same text; handling the latter
+		// avoids doubling every restatement.
 
 	case eventInputCompleted:
 		// The bill goes first: a caller who hangs up once they have the transcript closes
 		// the emitter, which drops every later send.
 		s.transcribed(event)
-		s.heardTranscript(strings.TrimSpace(event.Transcript))
+		s.heardTranscript(event)
+
+	case eventInputFailed:
+		failure := errors.New("input audio transcription failed")
+		if event.Error != nil {
+			failure = event.Error
+		}
+		s.emitter.Send(sts.Error{
+			Provider: s.options.Vendor.Provider,
+			Model:    s.options.Model,
+			Err:      failure,
+			Context:  "input_transcription",
+		})
 
 	case eventResponseCreated:
 		s.startTurn(event)
@@ -1238,21 +1442,50 @@ func (s *STS) handleMessage(event serverEvent) {
 		s.speak(event)
 
 	case eventTranscriptDelta, eventTranscriptDeltaV1:
-		if turn := s.turnNamed(event.ResponseID); turn != nil {
+		turn, respID := s.turnAndID(event.ResponseID)
+		gen := 0
+		if turn != nil {
 			turn.Said(event.Delta)
+			gen = turn.Generation
 		}
 		if event.Delta != "" {
-			s.emitter.Send(sts.OutputTranscript{ResponseID: s.responseID(event.ResponseID), Mode: stt.ModeDelta, Text: event.Delta})
+			s.emitter.Send(sts.OutputTranscript{
+				ResponseID:       respID,
+				Generation:       gen,
+				Mode:             stt.ModeDelta,
+				Text:             event.Delta,
+				SegmentID:        respID,
+				EventID:          event.EventID,
+				ProviderFinality: sts.FinalityUnspecified,
+			})
 		}
 
 	case eventTranscriptDone, eventTranscriptDoneV1:
 		if text := strings.TrimSpace(event.Transcript); text != "" {
-			s.emitter.Send(sts.OutputTranscript{ResponseID: s.responseID(event.ResponseID), Mode: stt.ModeFinal, Text: text})
+			turn, respID := s.turnAndID(event.ResponseID)
+			gen := 0
+			if turn != nil {
+				gen = turn.Generation
+			}
+			s.emitter.Send(sts.OutputTranscript{
+				ResponseID:       respID,
+				Generation:       gen,
+				Mode:             stt.ModeFinal,
+				Text:             text,
+				SegmentID:        respID,
+				EventID:          event.EventID,
+				ProviderFinality: sts.FinalityFinal,
+				GroupClosed:      true,
+			})
 		}
 
 	case eventArgumentsDone:
+		s.settleHeard(false, time.Time{})
+		responseID := s.responseID(event.ResponseID)
+		// The model makes its calls in one response and answers their results in the next.
 		s.emitter.Send(sts.ToolCall{
-			ResponseID: s.responseID(event.ResponseID),
+			ResponseID: responseID,
+			Round:      responseID,
 			CallID:     event.CallID,
 			Name:       event.Name,
 			Arguments:  event.Arguments,
@@ -1263,6 +1496,13 @@ func (s *STS) handleMessage(event serverEvent) {
 
 	case eventError:
 		s.fail(event)
+
+	case eventRateLimits:
+		for _, limit := range event.RateLimits {
+			if limit.Remaining != nil && slices.Contains(rateLimitNames, limit.Name) {
+				s.keys.Remaining(s.key, limit.Name, *limit.Remaining)
+			}
+		}
 
 	default:
 		if s.logger.Enabled(context.Background(), slog.LevelDebug) {
@@ -1275,10 +1515,11 @@ func (s *STS) handleMessage(event serverEvent) {
 // A reply opened while the caller was still talking, as a Prompt can, takes the stop
 // instead: the server refuses another reply while it is open, so none that follows answers
 // this stop, and one that did would be timed from a wait long over.
-func (s *STS) stoppedHearing() {
+func (s *STS) stoppedHearing(itemID string, audioEndMs *int64) {
 	now := time.Now()
 	s.mu.Lock()
 	s.speaking = false
+	itemID = cmp.Or(itemID, s.activeInputItem)
 	if s.turn != nil {
 		s.turn.HeardAt(now)
 		s.stoppedFor = s.turn
@@ -1287,27 +1528,44 @@ func (s *STS) stoppedHearing() {
 	}
 	participant := s.participant
 	s.mu.Unlock()
-	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: now})
+	s.emitter.Send(sts.SpeechStopped{Participant: participant, ItemID: itemID, AudioEndMs: audioEndMs, At: now})
 }
 
 // heardTranscript reports what the model wrote down of the caller. While they are still
-// talking it is a restatement that the next one supersedes; once they have stopped it is
-// the transcript the turn settles on.
-func (s *STS) heardTranscript(text string) {
+// talking (or when xAI tags the frame status="in_progress") it is a restatement that the
+// next one supersedes; once they have stopped — or when an async completed event arrives
+// for an earlier item_id after a newer turn began — it is the settled transcript.
+func (s *STS) heardTranscript(event serverEvent) {
+	text := strings.TrimSpace(event.Transcript)
 	if text == "" {
 		return
 	}
 	s.mu.Lock()
 	mode := stt.ModeFinal
-	if s.speaking {
+	finality := sts.FinalityFinal
+	closed := true
+	priorItem := event.ItemID != "" && s.activeInputItem != "" && event.ItemID != s.activeInputItem
+	if event.Status == "in_progress" || (s.speaking && !priorItem) {
 		mode = stt.ModeReplacement
+		finality = sts.FinalityProvisional
+		closed = false
 		s.heardSoFar = text
-	} else {
+		s.heardSoFarItem = event.ItemID
+	} else if !priorItem || event.ItemID == s.heardSoFarItem {
 		s.heardSoFar = ""
+		s.heardSoFarItem = ""
 	}
 	participant := s.participant
 	s.mu.Unlock()
-	s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: mode, Text: text})
+	s.emitter.Send(sts.InputTranscript{
+		Participant:      participant,
+		Mode:             mode,
+		Text:             text,
+		SegmentID:        event.ItemID,
+		EventID:          event.EventID,
+		ProviderFinality: finality,
+		GroupClosed:      closed,
+	})
 }
 
 // transcribed reports what writing down a caller turn cost, where OpenAI bills its transcriber
@@ -1339,16 +1597,37 @@ func (s *STS) transcribed(event serverEvent) {
 
 // settleHeard settles a restatement nothing followed. The reply beginning to speak is the
 // latest moment the caller's turn can still be open, so what was heard by then is what
-// was said.
-func (s *STS) settleHeard() {
+// was said. A non-zero deadline bounds delivery during Close so a stalled reader cannot
+// block billing or emitter shutdown.
+func (s *STS) settleHeard(incomplete bool, deadline time.Time) {
 	s.mu.Lock()
 	text := s.heardSoFar
+	itemID := s.heardSoFarItem
 	s.heardSoFar = ""
+	s.heardSoFarItem = ""
 	participant := s.participant
 	s.mu.Unlock()
-	if text != "" {
-		s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeFinal, Text: text})
+	if text == "" {
+		return
 	}
+	status := sts.CaptureCompleteSoFar
+	if incomplete {
+		status = sts.CaptureIncomplete
+	}
+	ev := sts.InputTranscript{
+		Participant:      participant,
+		Mode:             stt.ModeFinal,
+		Text:             text,
+		SegmentID:        itemID,
+		ProviderFinality: sts.FinalityUnspecified,
+		GroupClosed:      true,
+		CaptureStatus:    status,
+	}
+	if !deadline.IsZero() {
+		_ = s.emitter.SendWithin(ev, time.Until(deadline))
+		return
+	}
+	s.emitter.Send(ev)
 }
 
 // startTurn opens the bookkeeping for a reply. A reply that arrives while another is still
@@ -1374,7 +1653,7 @@ func (s *STS) startTurn(event serverEvent) {
 	s.mu.Unlock()
 
 	if earlier != nil {
-		s.complete(earlier, true, sts.Usage{})
+		s.complete(earlier, true, sts.Usage{}, time.Time{})
 	}
 	s.emitter.Send(sts.ResponseStarted{ResponseID: turn.ID, Generation: turn.Generation, At: time.Now()})
 }
@@ -1405,7 +1684,7 @@ func (s *STS) speak(event serverEvent) {
 		s.mu.Unlock()
 	}
 
-	s.settleHeard()
+	s.settleHeard(false, time.Time{})
 	pcm := audio.FromBytes(raw, s.options.Vendor.OutputSampleRate, 1)
 	s.emitter.Send(turn.Chunk(pcm))
 }
@@ -1428,22 +1707,38 @@ func (s *STS) finishTurn(event serverEvent) {
 		}
 	}
 	cost = usageOf(reported)
+
 	s.mu.Lock()
 	// A done for a reply a newer one superseded settles that reply. One for a reply this
 	// session does not know, or has settled, settles nothing: the reply open now is not the
 	// one it is about.
-	var earlier *sts.Turn
+	var earlier, active *sts.Turn
+	var owed *clientEvent
+	failedResponseID := ""
 	if event.Response != nil && event.Response.ID != "" {
+		failedResponseID = event.Response.ID
 		earlier = s.superseded[event.Response.ID]
 		delete(s.superseded, event.Response.ID)
+	} else if s.turn != nil {
+		failedResponseID = s.turn.ID
 	}
-	late := earlier != nil || s.turn != nil && event.Response != nil && event.Response.ID != "" && event.Response.ID != s.turn.ID
-	// The growth is billed by the reply it settles, so with none in flight, or for a reply
-	// settled already, it is left for the next one, which the vendor's next total includes.
-	if reported != nil && reported.BillableAudioSeconds != nil && s.turn != nil && !late {
-		grown := max(*reported.BillableAudioSeconds-s.billedSeconds, 0)
-		s.billedSeconds = max(*reported.BillableAudioSeconds, s.billedSeconds)
-		cost.BilledAudioMs, cost.AudioBilled = int64(math.Round(grown*1000)), true
+	activeMatches := earlier == nil && s.turn != nil &&
+		(event.Response == nil || event.Response.ID == "" || event.Response.ID == s.turn.ID)
+	if activeMatches {
+		// Billed audio is charged to the reply that finishes now. If no reply is open, or this one
+		// was already settled, the growth stays unbilled and the vendor's next total includes it.
+		if reported != nil && reported.BillableAudioSeconds != nil {
+			grown := max(*reported.BillableAudioSeconds-s.billedSeconds, 0)
+			s.billedSeconds = max(*reported.BillableAudioSeconds, s.billedSeconds)
+			cost.BilledAudioMs, cost.AudioBilled = int64(math.Round(grown*1000)), true
+		}
+		active = s.turn
+		s.turn = nil
+		s.named = false
+		s.itemID = ""
+		// Close clears s.owed and owe refuses to set it after Running, so s.owed is nil outside Running.
+		owed = s.owed
+		s.owed = nil
 	}
 	s.mu.Unlock()
 
@@ -1455,7 +1750,7 @@ func (s *STS) finishTurn(event serverEvent) {
 		s.emitter.Send(sts.Error{
 			Provider:   s.options.Vendor.Provider,
 			Model:      s.options.Model,
-			ResponseID: s.responseID(event.Response.ID),
+			ResponseID: failedResponseID,
 			Err:        err,
 			Context:    "response",
 		})
@@ -1465,37 +1760,38 @@ func (s *STS) finishTurn(event serverEvent) {
 	switch {
 	case earlier != nil:
 		// It was cut off by the reply that took its place, however its done describes it.
-		s.complete(earlier, true, cost)
+		s.complete(earlier, true, cost, time.Time{})
 		s.calm()
-	case !late:
-		s.settleTurn(interrupted, cost)
+	case active != nil:
+		s.complete(active, interrupted, cost, time.Time{})
+		s.calm()
 	}
 
-	s.mu.Lock()
-	owed, closed := s.owed, s.closed
-	s.owed = nil
-	s.mu.Unlock()
-	if owed != nil && !closed {
+	if owed != nil {
 		s.answer(*owed)
 	}
 }
 
 // settleTurn closes the reply in flight, if there is one, and reports it.
-func (s *STS) settleTurn(interrupted bool, cost sts.Usage) {
+func (s *STS) settleTurn(interrupted bool, cost sts.Usage, deadline time.Time) {
 	s.mu.Lock()
 	turn := s.turn
 	s.turn = nil
+	s.named = false
 	s.itemID = ""
+	s.owed = nil
 	s.mu.Unlock()
 	if turn != nil {
-		s.complete(turn, interrupted, cost)
+		s.complete(turn, interrupted, cost, deadline)
 	}
 	s.calm()
 }
 
 // settleAll settles every reply still open, those superseded and then the one in flight, for
-// which no response.done is coming any more.
-func (s *STS) settleAll() {
+// which no response.done is coming any more. A deadline that is not zero bounds the sends of
+// them all, not each one.
+func (s *STS) settleAll(deadline time.Time) {
+	s.settleHeard(true, deadline)
 	s.mu.Lock()
 	earlier := slices.SortedFunc(maps.Values(s.superseded), func(a, b *sts.Turn) int {
 		return a.Generation - b.Generation
@@ -1503,14 +1799,15 @@ func (s *STS) settleAll() {
 	clear(s.superseded)
 	s.mu.Unlock()
 	for _, turn := range earlier {
-		s.complete(turn, true, sts.Usage{})
+		s.complete(turn, true, sts.Usage{}, deadline)
 	}
-	s.settleTurn(true, sts.Usage{})
+	s.settleTurn(true, sts.Usage{}, deadline)
 }
 
 // complete reports a reply settled. A vendor that counts its replies but said nothing for
-// this one, cut off before its response.done, has it estimated from what it streamed.
-func (s *STS) complete(turn *sts.Turn, interrupted bool, cost sts.Usage) {
+// this one, cut off before its response.done, has it estimated from what it streamed. A
+// deadline that is not zero is when the consumer must have taken the event by.
+func (s *STS) complete(turn *sts.Turn, interrupted bool, cost sts.Usage, deadline time.Time) {
 	if s.capabilities.Usage {
 		if cost.Counted() {
 			s.estimator.Reported(turn, cost)
@@ -1520,7 +1817,14 @@ func (s *STS) complete(turn *sts.Turn, interrupted bool, cost sts.Usage) {
 			cost = estimate
 		}
 	}
-	s.emitter.Send(turn.Complete(s.options.Vendor.Provider, s.options.Model, interrupted, cost))
+	event := turn.Complete(s.options.Vendor.Provider, s.options.Model, interrupted, cost)
+	if !deadline.IsZero() {
+		if !s.emitter.SendWithin(event, time.Until(deadline)) {
+			s.logger.Warn("the reply open at close was not billed: its events were not read")
+		}
+		return
+	}
+	s.emitter.Send(event)
 }
 
 // calm lets a Close waiting for the open replies go on once none is left.
@@ -1533,14 +1837,18 @@ func (s *STS) calm() {
 	}
 }
 
-// turnNamed is the open reply an event names, or the one in flight when it names none.
-func (s *STS) turnNamed(id string) *sts.Turn {
+// turnAndID returns the open reply an event names (or the one in flight) and its ID under
+// one lock acquisition.
+func (s *STS) turnAndID(named string) (*sts.Turn, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if earlier, ok := s.superseded[id]; ok {
-		return earlier
+	if earlier, ok := s.superseded[named]; ok {
+		return earlier, cmp.Or(named, earlier.ID)
 	}
-	return s.turn
+	if s.turn == nil {
+		return nil, named
+	}
+	return s.turn, cmp.Or(named, s.turn.ID)
 }
 
 // fail reports a server error. A cancel that found no reply to cancel is not one.
@@ -1570,6 +1878,10 @@ func (s *STS) fail(event serverEvent) {
 // reply open is not owed: it reports false, and the caller reports it as an error.
 func (s *STS) owe(eventID string) bool {
 	s.mu.Lock()
+	if s.state == sessionClosingGrace || s.state == sessionClosed {
+		s.mu.Unlock()
+		return true
+	}
 	open, speaking := s.turn != nil, s.speaking
 	request := clientEvent{Type: eventResponseCreate}
 	if eventID == clientResponse {

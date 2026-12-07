@@ -14,10 +14,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
 	"github.com/GetStream/Vision-Agents/sdks/go/stream"
@@ -33,6 +35,8 @@ type router struct {
 	mu sync.Mutex
 	// asked is every request that arrived, as "METHOD /path?query", in order.
 	asked []string
+	// heard are the headers of each request in asked, at the same index.
+	heard []http.Header
 	// bodies are the decoded JSON bodies, keyed by "METHOD /path".
 	bodies map[string]map[string]any
 
@@ -44,6 +48,13 @@ type router struct {
 	items [][]acceleration.AgentResponseItem
 	// frames are what the session's socket was sent, close aside.
 	frames []map[string]any
+	// calls are the tool calls a session's socket sends once it opens, by session id.
+	calls map[string][]map[string]any
+	// connections are the stored connections, oldest first.
+	connections []acceleration.Connection
+	// unrecorded answers a question with no response id, as the router does for a session
+	// that records nothing.
+	unrecorded bool
 }
 
 func newRouter(t *testing.T) *router {
@@ -79,6 +90,18 @@ func newRouter(t *testing.T) *router {
 			return
 		}
 		answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "no such agent config"}})
+	})
+
+	mux.HandleFunc("GET /v1/stats/agents", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		if r.URL.Query().Get("agent") != "config-1" {
+			answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "no such agent config"}})
+			return
+		}
+		answer(w, http.StatusOK, acceleration.AgentStats{
+			Sessions: 40, AvgTurns: ptr(6.5),
+			Tools: []acceleration.ToolStats{{Tool: "weather_lookup", Calls: 12, Sessions: 10, SessionShare: ptr(0.25)}},
+		})
 	})
 
 	mux.HandleFunc("GET /v1/settings/app", func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +157,30 @@ func newRouter(t *testing.T) *router {
 		})
 	})
 
+	mux.HandleFunc("POST /v1/agents/sessions/{id}/tools", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("DELETE /v1/agents/sessions/{id}/tools/{name}", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	mux.HandleFunc("GET /v1/agents/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		answer(w, http.StatusOK, acceleration.Session{
+			Id: r.PathValue("id"), AgentId: "agent-1", UserId: "jean", State: "ended", CreatedAt: time.Now(),
+		})
+	})
+
+	mux.HandleFunc("POST /v1/agents/sessions/{id}/resume", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		answer(w, http.StatusOK, acceleration.Session{
+			Id: r.PathValue("id"), AgentId: "agent-1", UserId: "jean", State: "running", CreatedAt: time.Now(),
+		})
+	})
+
 	mux.HandleFunc("PATCH /v1/agents/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
 		// A target that does not route is refused, and the session carries on as it was.
@@ -144,18 +191,81 @@ func newRouter(t *testing.T) *router {
 			answer(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{Message: "nothing routes to nobody/nothing"}})
 			return
 		}
-		answer(w, http.StatusOK, acceleration.Session{
+		backend.mu.Lock()
+		pin := backend.bodies[r.Method+" "+r.URL.Path]["pinned"]
+		backend.mu.Unlock()
+		updated := acceleration.Session{
 			Id: r.PathValue("id"), AgentId: "agent-1", UserId: "jean", State: "running",
 			CreatedAt: time.Now(),
-		})
+		}
+		// A pinned session says when; one that is not carries no pinned_at at all.
+		if pin == true {
+			updated.PinnedAt = ptr(pinnedAt)
+		}
+		answer(w, http.StatusOK, updated)
 	})
 
 	mux.HandleFunc("POST /v1/agents/sessions/{id}/responses", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
+		backend.mu.Lock()
+		replaces, _ := backend.bodies[r.Method+" "+r.URL.Path]["replaces"].(string)
+		backend.mu.Unlock()
+		if replaces != "" {
+			// A regenerate or an edit, answered as the router answers one that hid the reply.
+			answer(w, http.StatusAccepted, acceleration.AgentResponse{
+				Id: "response-3", SessionId: r.PathValue("id"), Status: "running", CreatedAt: time.Now(),
+				ParentResponseId: ptr("response-1"),
+				Branch:           &acceleration.ResponseBranch{Of: "reply", Index: 2, Count: 2},
+				RewoundTo:        &acceleration.RewoundTo{MessageId: "question-2"},
+			})
+			return
+		}
+		backend.mu.Lock()
+		unrecorded := backend.unrecorded
+		backend.mu.Unlock()
+		if unrecorded {
+			answer(w, http.StatusAccepted, acceleration.AgentResponse{
+				SessionId: r.PathValue("id"), Status: "running", CreatedAt: time.Now(),
+			})
+			return
+		}
 		answer(w, http.StatusAccepted, acceleration.AgentResponse{
 			Id: "response-1", SessionId: r.PathValue("id"), Status: "running",
 			Said: ptr("Is Stream better?"), CreatedAt: time.Now(),
 		})
+	})
+
+	mux.HandleFunc("GET /v1/agents/sessions/{id}/responses/{response_id}/siblings", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		if r.URL.Query().Get("cursor") == "" {
+			answer(w, http.StatusOK, acceleration.ResponseSiblingPage{HasMore: true, NextCursor: ptr("sibling-2"),
+				Items: []acceleration.ResponseSibling{{Id: "response-2", Index: 1, CreatedAt: time.Now()}}})
+			return
+		}
+		answer(w, http.StatusOK, acceleration.ResponseSiblingPage{
+			Items: []acceleration.ResponseSibling{{Id: "response-3", Index: 2, Active: true, CreatedAt: time.Now()}}})
+	})
+
+	mux.HandleFunc("GET /v1/agents/sessions/{id}/responses/{response_id}/branch", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		switch r.PathValue("response_id") {
+		case "response-3":
+			answer(w, http.StatusOK, acceleration.BranchMessagePage{Active: true, Items: []acceleration.BranchMessage{}})
+		case "truncated":
+			answer(w, http.StatusGone, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+				Code: "branch_unavailable", Message: "this branch is no longer kept"}})
+		default:
+			answer(w, http.StatusOK, acceleration.BranchMessagePage{Items: []acceleration.BranchMessage{{
+				Id: "reply-2", Text: "Yes.", UserId: "docs", Role: ptr("assistant"), CreatedAt: time.Now(),
+				Attachments: []map[string]interface{}{}, Custom: map[string]interface{}{},
+			}}})
+		}
+	})
+
+	mux.HandleFunc("POST /v1/agents/sessions/{id}/responses/{response_id}/activate", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		answer(w, http.StatusOK, acceleration.ActivatedBranch{LeafResponseId: r.PathValue("response_id"), Resent: 1,
+			RewoundTo: &acceleration.RewoundTo{MessageId: "question-2"}})
 	})
 
 	mux.HandleFunc("GET /v1/agents/sessions/{id}/responses", func(w http.ResponseWriter, r *http.Request) {
@@ -182,13 +292,66 @@ func newRouter(t *testing.T) *router {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	// A call's reads answer with what is told apart by the session asked about, so a read of
+	// the wrong session, or of the wrong one of the three, is seen. session-1's newest call has
+	// an id of its own, so a session id read as a call id is unknown.
+	unknownCall := func(w http.ResponseWriter) {
+		answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+			Message: "unknown call", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
+		}})
+	}
+	mux.HandleFunc("GET /v1/agents/sessions/{id}/tokens", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		if r.PathValue("id") != "session-1" {
+			answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+				Message: "no such session", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
+			}})
+			return
+		}
+		answer(w, http.StatusOK, acceleration.CallTokens{
+			InputTokens: 1200, CachedInputTokens: 800, OutputTokens: 90, CostMicros: 4100, Requests: 3,
+			InputParts: acceleration.InputParts{Instructions: 700, Messages: 300, ToolDefinitions: 200},
+			Models:     []acceleration.ModelTokens{{Modality: "llm", Provider: "openai", Model: "gpt-5-mini", InputTokens: 1200}},
+		})
+	})
+	mux.HandleFunc("GET /v1/agents/calls", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		calls := []acceleration.Call{}
+		switch r.URL.Query().Get("session_id") {
+		case "session-1":
+			calls = []acceleration.Call{{Id: "call-2", SessionId: ptr("session-1")}, {Id: "call-1", SessionId: ptr("session-1")}}
+		}
+		answer(w, http.StatusOK, calls)
+	})
+	mux.HandleFunc("GET /v1/agents/calls/{id}/timeline", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		if r.PathValue("id") != "call-2" {
+			unknownCall(w)
+			return
+		}
+		answer(w, http.StatusOK, []acceleration.TimelineEntry{
+			{Heard: ptr("what time do you open"), RoundtripMs: ptr(640.0)},
+			{Heard: ptr("and on sundays"), RoundtripMs: ptr(910.0)},
+		})
+	})
+	mux.HandleFunc("GET /v1/agents/calls/{id}/events", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		if r.PathValue("id") != "call-2" {
+			unknownCall(w)
+			return
+		}
+		answer(w, http.StatusOK, []acceleration.CallEvent{
+			{Kind: acceleration.DecisionKindIgnore, Reason: "not meant for the agent", At: time.Now()},
+		})
+	})
+
 	mux.HandleFunc("DELETE /v1/agents/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
 		if r.PathValue("id") == "someone-elses" {
 			w.Header().Set(stream.RequestIDHeader, "request-1")
 			answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
-				Message: "unknown session", Type: acceleration.ErrorTypeNotFound, Code: "session_not_found",
-				DocUrl: "https://getstream.io/agents/docs/api/errors/#session_not_found",
+				Message: "unknown session", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
+				DocUrl: "https://getstream.io/agents/docs/api/errors/#not_found",
 			}})
 			return
 		}
@@ -250,6 +413,16 @@ func newRouter(t *testing.T) *router {
 		})
 	})
 
+	mux.HandleFunc("GET /v1/image/routes", func(w http.ResponseWriter, r *http.Request) {
+		backend.record(r)
+		// Listed as a deployment that offers the quality route first would, which is not the
+		// order a client sorting by name or by the default would give.
+		answer(w, http.StatusOK, []acceleration.Route{
+			{Id: "image-quality", Title: "Best images", Candidates: []acceleration.Candidate{{Provider: "google", Model: "gemini-3.1-flash-image"}}},
+			{Id: "image-fast", Title: "Fast images", Candidates: []acceleration.Candidate{{Provider: "fal", Model: "alibaba/qwen-image-3/text-to-image"}}},
+		})
+	})
+
 	mux.HandleFunc("POST /v1/agents/guests/claim", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
 		answer(w, http.StatusOK, acceleration.ClaimGuestResult{
@@ -263,6 +436,14 @@ func newRouter(t *testing.T) *router {
 			return
 		}
 		defer connection.Close()
+		backend.mu.Lock()
+		calls := backend.calls[r.PathValue("id")]
+		backend.mu.Unlock()
+		for _, call := range calls {
+			if err := connection.WriteJSON(call); err != nil {
+				return
+			}
+		}
 		for {
 			var frame map[string]any
 			if err := connection.ReadJSON(&frame); err != nil || frame["type"] == "close" {
@@ -273,6 +454,8 @@ func newRouter(t *testing.T) *router {
 			backend.mu.Unlock()
 		}
 	})
+
+	backend.serveConnections(mux)
 
 	backend.Server = httptest.NewServer(mux)
 	t.Cleanup(backend.Close)
@@ -299,6 +482,7 @@ func (r *router) record(request *http.Request) {
 	} else {
 		r.asked = append(r.asked, line)
 	}
+	r.heard = append(r.heard, request.Header.Clone())
 
 	if request.Body != nil {
 		var body map[string]any
@@ -671,6 +855,23 @@ func TestInstructionsGoOverOnlyWhenGiven(t *testing.T) {
 	}
 }
 
+func TestTheTeamGoesOverOnlyWhenGiven(t *testing.T) {
+	for given, sent := range map[string]any{"": nil, "finance": "finance"} {
+		backend := newRouter(t)
+		agent := backend.client(t).Agent("docs")
+
+		session, err := agent.Sessions.Create(t.Context(), SessionOptions{Team: given})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close(t.Context())
+
+		if body := backend.body(t, "POST", "/v1/agents/sessions"); body["team"] != sent {
+			t.Errorf("team %q went over as %v", given, body["team"])
+		}
+	}
+}
+
 func TestConnectorBindingsNameAConnectionPerAlias(t *testing.T) {
 	backend := newRouter(t)
 	agent := backend.client(t).Agent("docs")
@@ -722,77 +923,339 @@ func TestNoReturnURLSendsNone(t *testing.T) {
 	}
 }
 
-func TestQueryingNarrowsToTheAgentAndTheFiltersGiven(t *testing.T) {
-	backend := newRouter(t)
-	backend.sessions = []acceleration.Session{{Id: "session-1", State: "closed"}}
+// pinnedAt is when the fake router says a session was pinned.
+var pinnedAt = time.Date(2026, 11, 3, 9, 30, 0, 0, time.UTC)
 
-	listed, err := backend.client(t).Agent("docs").Sessions.Query(t.Context(), Query{
-		ProjectID: "docs",
-		UserID:    "jean",
-		Modality:  "video",
-		Limit:     50,
-	})
+// sentQuery checks the whole body of the last session query against want, written as JSON:
+// every key and value, and nothing besides.
+func sentQuery(t *testing.T, backend *router, want string) {
+	t.Helper()
+	var wanted map[string]any
+	if err := json.Unmarshal([]byte(want), &wanted); err != nil {
+		t.Fatalf("the wanted body does not parse: %v", err)
+	}
+	got := backend.body(t, "POST", "/v1/agents/sessions/query")
+	if !reflect.DeepEqual(got, wanted) {
+		sent, _ := json.Marshal(got)
+		t.Errorf("the query went over as\n  %s\nrather than\n  %s", sent, want)
+	}
+}
+
+func TestQueryBodies(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		query Query
+		want  string
+	}{
+		{
+			name:  "no filter is just the agent, with no sort, limit or cursor",
+			query: Query{},
+			want:  `{"filter": {"agent": "docs"}}`,
+		},
+		{
+			name:  "a project",
+			query: Query{Filter: Filter{"project_id": "docs"}, Limit: 50},
+			want:  `{"filter": {"agent": "docs", "project_id": "docs"}, "limit": 50}`,
+		},
+		{
+			name:  "either of two projects",
+			query: Query{Filter: Filter{"$or": []Filter{{"project_id": "docs"}, {"project_id": "blog"}}}},
+			want:  `{"filter": {"agent": "docs", "$or": [{"project_id": "docs"}, {"project_id": "blog"}]}}`,
+		},
+		{
+			name: "a nested $and and $or",
+			query: Query{Filter: Filter{"$and": []Filter{
+				{"user_id": "jean"},
+				{"$or": []Filter{
+					{"project_id": Filter{"$eq": "docs"}},
+					{"$and": []Filter{{"project_id": "blog"}, {"review_score": Filter{"$lte": 2}}}},
+				}},
+			}}},
+			want: `{"filter": {"agent": "docs", "$and": [
+				{"user_id": "jean"},
+				{"$or": [
+					{"project_id": {"$eq": "docs"}},
+					{"$and": [{"project_id": "blog"}, {"review_score": {"$lte": 2}}]}
+				]}
+			]}}`,
+		},
+		{
+			name:  "any of several projects",
+			query: Query{Filter: Filter{"project_id": Filter{"$in": []string{"docs", "blog", "help"}}}},
+			want:  `{"filter": {"agent": "docs", "project_id": {"$in": ["docs", "blog", "help"]}}}`,
+		},
+		{
+			name:  "one user's, as a backend asks",
+			query: Query{Filter: Filter{"user_id": "jean"}},
+			want:  `{"filter": {"agent": "docs", "user_id": "jean"}}`,
+		},
+		{
+			name:  "a review score",
+			query: Query{Filter: Filter{"review_score": 5}},
+			want:  `{"filter": {"agent": "docs", "review_score": 5}}`,
+		},
+		{
+			name:  "a range of review scores",
+			query: Query{Filter: Filter{"review_score": Filter{"$gte": 2, "$lt": 4}}},
+			want:  `{"filter": {"agent": "docs", "review_score": {"$gte": 2, "$lt": 4}}}`,
+		},
+		{
+			name:  "the agent asked overrules one written in the filter",
+			query: Query{Filter: Filter{"agent": "someone-else", "project_id": "docs"}},
+			want:  `{"filter": {"agent": "docs", "project_id": "docs"}}`,
+		},
+		{
+			name:  "last answered first",
+			query: Query{Sort: []Sort{{Field: SortLastMessageAt, Direction: -1}}},
+			want:  `{"filter": {"agent": "docs"}, "sort": [{"field": "last_message_at", "direction": -1}]}`,
+		},
+		{
+			name:  "last answered last",
+			query: Query{Sort: []Sort{{Field: SortLastMessageAt, Direction: 1}}},
+			want:  `{"filter": {"agent": "docs"}, "sort": [{"field": "last_message_at", "direction": 1}]}`,
+		},
+		{
+			name:  "pinned first, the direction left to the router",
+			query: Query{Sort: []Sort{{Field: SortPinned}}},
+			want:  `{"filter": {"agent": "docs"}, "sort": [{"field": "pinned"}]}`,
+		},
+		{
+			name:  "pinned first, then the oldest answer",
+			query: Query{Sort: []Sort{{Field: SortPinned, Direction: -1}, {Field: SortLastMessageAt, Direction: 1}}},
+			want: `{"filter": {"agent": "docs"}, "sort": [
+				{"field": "pinned", "direction": -1}, {"field": "last_message_at", "direction": 1}]}`,
+		},
+		{
+			name:  "best reviewed first",
+			query: Query{Sort: []Sort{{Field: SortReviewScore, Direction: -1}}},
+			want:  `{"filter": {"agent": "docs"}, "sort": [{"field": "review_score", "direction": -1}]}`,
+		},
+		{
+			name:  "worst reviewed first",
+			query: Query{Sort: []Sort{{Field: SortReviewScore, Direction: 1}}},
+			want:  `{"filter": {"agent": "docs"}, "sort": [{"field": "review_score", "direction": 1}]}`,
+		},
+		{
+			name: "the next page, with the filter and sort it came from",
+			query: Query{
+				Filter: Filter{"project_id": "docs"},
+				Sort:   []Sort{{Field: SortPinned}},
+				Limit:  20,
+				Cursor: "next-page",
+			},
+			want: `{"filter": {"agent": "docs", "project_id": "docs"}, "sort": [{"field": "pinned"}],
+				"limit": 20, "cursor": "next-page"}`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := newRouter(t)
+			if _, err := backend.client(t).Agent("docs").Sessions.Query(t.Context(), test.query); err != nil {
+				t.Fatal(err)
+			}
+			sentQuery(t, backend, test.want)
+		})
+	}
+}
+
+func TestQueryingReturnsThePageAndLeavesTheFilterAsItWasGiven(t *testing.T) {
+	backend := newRouter(t)
+	backend.sessions = []acceleration.Session{{Id: "session-1", State: "closed", PinnedAt: ptr(pinnedAt)}, {Id: "session-2"}}
+
+	filter := Filter{"project_id": "docs"}
+	listed, err := backend.client(t).Agent("docs").Sessions.Query(t.Context(), Query{Filter: filter})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(listed.Items) != 1 || listed.Items[0].Id != "session-1" {
+	if len(listed.Items) != 2 || listed.Items[0].Id != "session-1" {
 		t.Fatalf("the list came back as %v", listed)
 	}
+	if at := listed.Items[0].PinnedAt; at == nil || !at.Equal(pinnedAt) {
+		t.Errorf("the pinned session came back pinned at %v, want %s", at, pinnedAt)
+	}
+	if at := listed.Items[1].PinnedAt; at != nil {
+		t.Errorf("a session nobody pinned came back pinned at %s", at)
+	}
+	// Narrowing to the agent is done on a copy: the caller's map is theirs.
+	if len(filter) != 1 {
+		t.Errorf("the caller's filter was changed to %v", filter)
+	}
+}
 
-	body := backend.body(t, "POST", "/v1/agents/sessions/query")
-	filter, _ := body["filter"].(map[string]any)
-	for field, want := range map[string]string{
-		"agent":      "docs",
-		"project_id": "docs",
-		"user_id":    "jean",
-		"modality":   "video",
+func TestSearchBodies(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		query Query
+		want  string
+	}{
+		{
+			name:  "the phrase alone",
+			query: Query{},
+			want:  `{"filter": {"agent": "docs", "text": {"$q": "sendbird comparison"}}}`,
+		},
+		{
+			name:  "the phrase within a project, a page at a time",
+			query: Query{Filter: Filter{"project_id": "docs"}, Limit: 10, Cursor: "next-page"},
+			want: `{"filter": {"agent": "docs", "project_id": "docs", "text": {"$q": "sendbird comparison"}},
+				"limit": 10, "cursor": "next-page"}`,
+		},
+		{
+			name:  "the phrase beside a top-level $and, which is not wrapped in another",
+			query: Query{Filter: Filter{"$and": []Filter{{"user_id": "jean"}, {"project_id": "docs"}}}},
+			want: `{"filter": {"agent": "docs", "text": {"$q": "sendbird comparison"},
+				"$and": [{"user_id": "jean"}, {"project_id": "docs"}]}}`,
+		},
 	} {
-		if got := filter[field]; got != want {
-			t.Errorf("%s went over as %v rather than %q", field, got, want)
+		t.Run(test.name, func(t *testing.T) {
+			backend := newRouter(t)
+			if _, err := backend.client(t).Agent("docs").Sessions.Search(t.Context(), "sendbird comparison", test.query); err != nil {
+				t.Fatal(err)
+			}
+			sentQuery(t, backend, test.want)
+		})
+	}
+}
+
+func TestSearchingRefusesASecondPhraseAndASort(t *testing.T) {
+	backend := newRouter(t)
+	sessions := backend.client(t).Agent("docs").Sessions
+
+	if _, err := sessions.Search(t.Context(), "sendbird", Query{Filter: Filter{"text": Filter{"$q": "other"}}}); err == nil {
+		t.Error("a filter that already had text was searched")
+	}
+	if _, err := sessions.Search(t.Context(), "sendbird", Query{Sort: []Sort{{Field: SortLastMessageAt}}}); err == nil {
+		t.Error("a search was given a sort")
+	}
+	if asked := backend.requests("POST", "/v1/agents/sessions/query"); asked != 0 {
+		t.Errorf("the router was asked %d times for searches that were refused", asked)
+	}
+}
+
+func TestARefusedFilterIsTheRoutersError(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, http.StatusBadRequest, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
+			Message: "unknown filter field modality"}})
+	}))
+	defer backend.Close()
+	api, err := New(stream.Backend{URL: backend.URL, CustomerID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = api.Agent("docs").Sessions.Query(t.Context(), Query{Filter: Filter{"modality": "video"}})
+	if err == nil || !strings.Contains(err.Error(), "unknown filter field modality") {
+		t.Errorf("a refused filter came back as %v", err)
+	}
+}
+
+func TestPinningAndUnpinningById(t *testing.T) {
+	backend := newRouter(t)
+	sessions := backend.client(t).Agent("docs").Sessions
+
+	pinned, err := sessions.Pin(t.Context(), "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := backend.body(t, "PATCH", "/v1/agents/sessions/session-1"); !reflect.DeepEqual(body, map[string]any{"pinned": true}) {
+		t.Errorf("the pin went over as %v", body)
+	}
+	if pinned.PinnedAt == nil || !pinned.PinnedAt.Equal(pinnedAt) {
+		t.Errorf("the pinned session came back pinned at %v, want %s", pinned.PinnedAt, pinnedAt)
+	}
+
+	unpinned, err := sessions.Unpin(t.Context(), "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := backend.body(t, "PATCH", "/v1/agents/sessions/session-1"); !reflect.DeepEqual(body, map[string]any{"pinned": false}) {
+		t.Errorf("the unpin went over as %v", body)
+	}
+	if unpinned.PinnedAt != nil {
+		t.Errorf("the unpinned session came back pinned at %s", unpinned.PinnedAt)
+	}
+}
+
+func TestPinningAndUnpinningTheSessionHeld(t *testing.T) {
+	backend := newRouter(t)
+	session := open(t, backend)
+	path := "/v1/agents/sessions/" + session.ID()
+
+	pinned, err := session.Pin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := backend.body(t, "PATCH", path); !reflect.DeepEqual(body, map[string]any{"pinned": true}) {
+		t.Errorf("the pin went over as %v", body)
+	}
+	if pinned.PinnedAt == nil {
+		t.Error("the pinned session came back without pinned_at")
+	}
+
+	if _, err := session.Unpin(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if body := backend.body(t, "PATCH", path); !reflect.DeepEqual(body, map[string]any{"pinned": false}) {
+		t.Errorf("the unpin went over as %v", body)
+	}
+}
+
+func TestASessionsMetricsAreReadBackByItsID(t *testing.T) {
+	backend := newRouter(t)
+	sessions := backend.client(t).Agent("docs").Sessions
+
+	tokens, err := sessions.Tokens(t.Context(), "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tokens.InputTokens != 1200 || tokens.CachedInputTokens != 800 || tokens.InputParts.ToolDefinitions != 200 ||
+		len(tokens.Models) != 1 || tokens.Models[0].Model != "gpt-5-mini" {
+		t.Errorf("the tokens were read as %+v", tokens)
+	}
+
+	timeline, err := sessions.Timeline(t.Context(), "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(timeline) != 2 || *timeline[1].Heard != "and on sundays" || *timeline[1].RoundtripMs != 910 {
+		t.Errorf("the timeline was read as %+v", timeline)
+	}
+
+	decisions, err := sessions.Decisions(t.Context(), "session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decisions) != 1 || decisions[0].Kind != acceleration.DecisionKindIgnore {
+		t.Errorf("the decisions were read as %+v", decisions)
+	}
+}
+
+func TestASessionsMetricsOfAnUnknownSessionAreRefused(t *testing.T) {
+	backend := newRouter(t)
+	sessions := backend.client(t).Agent("docs").Sessions
+
+	_, tokens := sessions.Tokens(t.Context(), "someone-elses")
+	_, timeline := sessions.Timeline(t.Context(), "someone-elses")
+	_, decisions := sessions.Decisions(t.Context(), "someone-elses")
+
+	var refused *stream.RouterError
+	if !errors.As(tokens, &refused) || refused.Code != "not_found" {
+		t.Errorf("the tokens of an unknown session came back as %v, want not_found", tokens)
+	}
+	for read, err := range map[string]error{"timeline": timeline, "decisions": decisions} {
+		if !errors.Is(err, ErrNoCall) {
+			t.Errorf("the %s of an unknown session came back as %v, want ErrNoCall", read, err)
 		}
 	}
-	if _, sent := filter["text"]; sent {
-		t.Error("a listing was sent as a search")
-	}
-	if body["limit"] != float64(50) {
-		t.Errorf("the limit went over as %v", body["limit"])
-	}
-	// The first page is asked for without a cursor rather than with an empty one.
-	if _, sent := body["cursor"]; sent {
-		t.Error("a cursor nobody asked for was sent")
-	}
 }
 
-func TestQueryingTheNextPageSendsTheCursor(t *testing.T) {
+func TestPinningThroughUpdateSendsItWithTheRest(t *testing.T) {
 	backend := newRouter(t)
 
-	if _, err := backend.client(t).Agent("docs").Sessions.Query(t.Context(), Query{
-		Cursor: "next-page",
-	}); err != nil {
+	if _, err := backend.client(t).Agent("docs").Sessions.Update(t.Context(), "session-1",
+		SessionUpdate{Title: ptr("Pricing"), Pinned: ptr(true)}); err != nil {
 		t.Fatal(err)
 	}
-
-	if got := backend.body(t, "POST", "/v1/agents/sessions/query")["cursor"]; got != "next-page" {
-		t.Errorf("the cursor went over as %v", got)
-	}
-}
-
-func TestSearchingCarriesThePhraseAlongsideTheFilters(t *testing.T) {
-	backend := newRouter(t)
-	backend.sessions = []acceleration.Session{{Id: "session-1", State: "closed"}}
-
-	if _, err := backend.client(t).Agent("docs").Sessions.Search(t.Context(),
-		"sendbird comparison", Query{UserID: "jean"}); err != nil {
-		t.Fatal(err)
-	}
-
-	filter, _ := backend.body(t, "POST", "/v1/agents/sessions/query")["filter"].(map[string]any)
-	text, _ := filter["text"].(map[string]any)
-	if text["$q"] != "sendbird comparison" {
-		t.Errorf("the phrase went over as %v", filter["text"])
-	}
-	if filter["agent"] != "docs" || filter["user_id"] != "jean" {
-		t.Errorf("the filters went over as %v", filter)
+	if body := backend.body(t, "PATCH", "/v1/agents/sessions/session-1"); !reflect.DeepEqual(body, map[string]any{"title": "Pricing", "pinned": true}) {
+		t.Errorf("the update went over as %v", body)
 	}
 }
 
@@ -941,6 +1404,44 @@ func TestAClipOnDiskIsSentInline(t *testing.T) {
 	}
 }
 
+func TestADocumentGoesOverWithTheQuestionAndItsRequestID(t *testing.T) {
+	backend := newRouter(t)
+	session := open(t, backend)
+
+	if _, err := session.Responses.Create(t.Context(), "What is the deposit?",
+		Document{URL: "https://example.com/lease.pdf", Name: "lease.pdf"}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := backend.body(t, "POST", "/v1/agents/sessions/session-1/responses")
+	files, _ := json.Marshal(body["files"])
+	if string(files) != `[{"name":"lease.pdf","url":"https://example.com/lease.pdf"}]` {
+		t.Errorf("the document went over as %s", files)
+	}
+	if id, _ := body["request_id"].(string); len(id) != 32 {
+		t.Errorf("a question with a document went with request id %v, so a personal conversation refuses it", body["request_id"])
+	}
+}
+
+func TestADocumentOnDiskIsSentInlineUnderItsName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.pdf")
+	if err := os.WriteFile(path, []byte("%PDF-1.7"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	document, err := DocumentFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "data:application/octet-stream;base64,JVBERi0xLjc="; document.URL != want {
+		t.Errorf("the file went over as %q, want %q", document.URL, want)
+	}
+	if document.Name != "lease.pdf" {
+		t.Errorf("the file is named %q", document.Name)
+	}
+}
+
 func TestATurnsItemsAreNarrowedToThatTurn(t *testing.T) {
 	backend := newRouter(t)
 	backend.items = [][]acceleration.AgentResponseItem{{
@@ -963,6 +1464,29 @@ func TestATurnsItemsAreNarrowedToThatTurn(t *testing.T) {
 	query := backend.query(t, "GET", "/v1/agents/sessions/session-1/responses/items")
 	if query.Get("response_id") != "response-1" {
 		t.Errorf("the items were asked for with response_id %q", query.Get("response_id"))
+	}
+}
+
+func TestATurnWithNoIDHasNoItemsRatherThanTheWholeSessions(t *testing.T) {
+	backend := newRouter(t)
+	backend.unrecorded = true
+	backend.items = [][]acceleration.AgentResponseItem{{{ResponseId: "response-0", Kind: "said"}}}
+	session := open(t, backend)
+
+	answer, err := session.Responses.Create(t.Context(), "Is Stream better?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := answer.Items.All(t.Context())
+	if !errors.Is(err, ErrUnnamedTurn) {
+		t.Fatalf("the items of a turn with no id came back as %v, %v", items, err)
+	}
+	page, err := answer.Items.List(t.Context(), 0, "")
+	if !errors.Is(err, ErrUnnamedTurn) {
+		t.Fatalf("a page of the items of a turn with no id came back as %v, %v", page, err)
+	}
+	if asked := backend.requests("GET", "/v1/agents/sessions/session-1/responses/items"); asked != 0 {
+		t.Errorf("the router was asked %d times for the items", asked)
 	}
 }
 
@@ -1007,6 +1531,56 @@ func TestUnwindingFollowsTheCursorUntilTheLastPage(t *testing.T) {
 	}
 	if asked := backend.requests("GET", "/v1/agents/sessions/session-1/responses/items"); asked != 3 {
 		t.Errorf("the items were asked for %d times", asked)
+	}
+}
+
+func TestUnwindingAbandonedHalfwaySaysItWasCancelled(t *testing.T) {
+	backend := newRouter(t)
+	// Every page says there is more, so only cancelling ends the stream.
+	backend.items = [][]acceleration.AgentResponseItem{
+		items("response-1", 0, 2), items("response-1", 2, 2), items("response-1", 4, 2), items("response-1", 6, 2),
+	}
+	session := open(t, backend)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	stream := session.Responses.Items.Unwind(ctx, 2)
+	<-stream.Items()
+	cancel()
+	deadline := time.After(5 * time.Second)
+	for open := true; open; {
+		select {
+		case _, open = <-stream.Items():
+		case <-deadline:
+			t.Fatal("the stream was still open after its context was cancelled")
+		}
+	}
+
+	if !errors.Is(stream.Err(), context.Canceled) {
+		t.Errorf("an abandoned stream ended with %v, want context.Canceled", stream.Err())
+	}
+}
+
+func TestACancelledRequestReturnsTheContextsError(t *testing.T) {
+	asked := make(chan struct{})
+	waiting := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		close(asked)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(waiting.Close)
+	api, err := New(stream.Backend{URL: waiting.URL, CustomerID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		<-asked
+		cancel()
+	}()
+
+	_, err = api.Agent("docs").Config(ctx)
+
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("a request cancelled in flight returned %v, want context.Canceled", err)
 	}
 }
 
@@ -1120,9 +1694,9 @@ func TestARefusalCarriesEverythingTheRouterSaid(t *testing.T) {
 		DocURL: refused.DocURL, RequestID: refused.RequestID, Operation: refused.Operation,
 	}
 	want := stream.RouterError{
-		Status: http.StatusNotFound, Type: "not_found", Code: "session_not_found",
+		Status: http.StatusNotFound, Type: "not_found", Code: "not_found",
 		Message:   "unknown session",
-		DocURL:    "https://getstream.io/agents/docs/api/errors/#session_not_found",
+		DocURL:    "https://getstream.io/agents/docs/api/errors/#not_found",
 		RequestID: "request-1",
 		Operation: "deleting session someone-elses",
 	}
@@ -1372,6 +1946,75 @@ func TestForkingContinuesTheConversationAsANewOne(t *testing.T) {
 	}
 }
 
+func TestAForksToolTimeoutGoesOverInMilliseconds(t *testing.T) {
+	backend := newRouter(t)
+	session := open(t, backend)
+
+	forked, err := session.Fork(t.Context(), ForkOptions{ToolTimeout: 3 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forked.Close(t.Context())
+
+	if body := backend.body(t, "POST", "/v1/agents/sessions/session-1/fork"); body["tool_timeout_ms"] != float64(180_000) {
+		t.Errorf("tool_timeout_ms went over as %v", body["tool_timeout_ms"])
+	}
+}
+
+func TestAForksToolTimeoutUnderAMillisecondIsNotSent(t *testing.T) {
+	// Sent, it would be zero: 30 seconds, not the parent's timeout the field promises.
+	backend := newRouter(t)
+	session := open(t, backend)
+
+	forked, err := session.Fork(t.Context(), ForkOptions{ToolTimeout: 500 * time.Microsecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer forked.Close(t.Context())
+
+	if body := backend.body(t, "POST", "/v1/agents/sessions/session-1/fork"); body["tool_timeout_ms"] != nil {
+		t.Errorf("tool_timeout_ms went over as %v", body["tool_timeout_ms"])
+	}
+}
+
+func TestAResumesToolTimeoutGoesOverInMilliseconds(t *testing.T) {
+	backend := newRouter(t)
+
+	resumed, err := backend.client(t).Agent("docs").Sessions.Resume(t.Context(), "session-7",
+		ResumeOptions{ToolTimeout: 3 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close(t.Context())
+
+	body := backend.body(t, "POST", "/v1/agents/sessions/session-7/resume")
+	if body["tool_timeout_ms"] != float64(180_000) {
+		t.Errorf("tool_timeout_ms went over as %v", body["tool_timeout_ms"])
+	}
+	if _, sent := body["tools"]; sent {
+		t.Errorf("an agent with no functions declared tools: %v", body["tools"])
+	}
+}
+
+func TestAResumeWithNothingToSayReadsTheConversationAsItIs(t *testing.T) {
+	// A timeout under a millisecond would go over as zero, 30 seconds, not what it ran with.
+	backend := newRouter(t)
+
+	resumed, err := backend.client(t).Agent("docs").Sessions.Resume(t.Context(), "session-7",
+		ResumeOptions{ToolTimeout: 500 * time.Microsecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close(t.Context())
+
+	backend.query(t, "GET", "/v1/agents/sessions/session-7")
+	backend.mu.Lock()
+	defer backend.mu.Unlock()
+	if _, posted := backend.bodies["POST /v1/agents/sessions/session-7/resume"]; posted {
+		t.Error("a resume with nothing to say asked the router to carry the conversation on")
+	}
+}
+
 func TestForkingWithoutMessagesSaysSo(t *testing.T) {
 	backend := newRouter(t)
 	session := open(t, backend)
@@ -1390,11 +2033,12 @@ func TestForkingWithoutMessagesSaysSo(t *testing.T) {
 func TestAForkInheritsTheParentsFunctions(t *testing.T) {
 	backend := newRouter(t)
 	agent := backend.client(t).Agent("docs")
-	if err := register(agent.Tools(), "get_weather"); err != nil {
+	own := tools.NewRegistry()
+	if err := register(own, "get_weather"); err != nil {
 		t.Fatal(err)
 	}
 
-	session, err := agent.Sessions.Create(t.Context(), SessionOptions{})
+	session, err := agent.Sessions.Create(t.Context(), SessionOptions{Tools: own})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1412,14 +2056,71 @@ func TestAForkInheritsTheParentsFunctions(t *testing.T) {
 	}
 }
 
-func TestTheModelIsOfferedTheAgentsFunctions(t *testing.T) {
+// SessionToolsSuite is what a conversation runs once its tools changed while it ran.
+type SessionToolsSuite struct {
+	suite.Suite
+	backend *router
+}
+
+func TestSessionToolsSuite(t *testing.T) {
+	suite.Run(t, new(SessionToolsSuite))
+}
+
+func (s *SessionToolsSuite) SetupTest() {
+	s.backend = newRouter(s.T())
+}
+
+// The router gives a fork of a running session the tools it has now, so the fork runs those:
+// the ones added since it opened, and not the ones taken back.
+func (s *SessionToolsSuite) TestAForkRunsTheToolsTheSessionHasNow() {
+	s.backend.calls = map[string][]map[string]any{"session-2": {
+		{"type": "tool_call", "id": "call-1", "name": "get_weather", "arguments": `{"location":"Oslo"}`},
+		{"type": "tool_call", "id": "call-2", "name": "reserve_table", "arguments": `{"location":"T4"}`},
+	}}
+	agent := s.backend.client(s.T()).Agent("docs")
+	var withdrawnRan atomic.Bool
+	own := tools.NewRegistry()
+	s.Require().NoError(tools.Register(own, "get_weather", "What the weather is",
+		func(context.Context, struct{}) (any, error) {
+			withdrawnRan.Store(true)
+			return "raining", nil
+		}))
+	session, err := agent.Sessions.Create(s.T().Context(), SessionOptions{Tools: own})
+	s.Require().NoError(err)
+	defer session.Close(s.T().Context())
+	added := tools.NewRegistry()
+	s.Require().NoError(register(added, "reserve_table"))
+	s.Require().NoError(session.AddTools(s.T().Context(), added))
+	s.Require().NoError(session.RemoveTool(s.T().Context(), "get_weather"))
+
+	forked, err := session.Fork(s.T().Context(), ForkOptions{})
+	s.Require().NoError(err)
+
+	want := map[string]any{"type": "tool_result", "tool_call_id": "call-2", "output": "raining in T4"}
+	s.Require().Eventually(func() bool {
+		s.backend.mu.Lock()
+		defer s.backend.mu.Unlock()
+		return slices.ContainsFunc(s.backend.frames, func(frame map[string]any) bool { return reflect.DeepEqual(frame, want) })
+	}, 5*time.Second, 10*time.Millisecond, "the fork's call of the added tool was not answered")
+	// Closing waits for every call the fork started, so one of the withdrawn tool has run by now.
+	s.Require().NoError(forked.Close(s.T().Context()))
+	s.False(withdrawnRan.Load(), "the fork ran a tool the session had withdrawn")
+}
+
+func TestAConversationDeclaresItsOwnToolsAndNotTheApps(t *testing.T) {
+	// The app's tools are for every agent: declared on a session, the ones its agent's
+	// tool groups do not name would have the router refuse it.
 	backend := newRouter(t)
-	agent := backend.client(t).Agent("docs")
-	if err := register(agent.Tools(), "get_weather"); err != nil {
+	api := backend.client(t)
+	if err := register(api.Tools(), "get_weather"); err != nil {
+		t.Fatal(err)
+	}
+	own := tools.NewRegistry()
+	if err := register(own, "book_table"); err != nil {
 		t.Fatal(err)
 	}
 
-	session, err := agent.Sessions.Create(t.Context(), SessionOptions{})
+	session, err := api.Agent("docs").Sessions.Create(t.Context(), SessionOptions{Tools: own})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1429,7 +2130,7 @@ func TestTheModelIsOfferedTheAgentsFunctions(t *testing.T) {
 	if len(declared) != 1 {
 		t.Fatalf("the session declared %v", declared)
 	}
-	if tool, _ := declared[0].(map[string]any); tool["name"] != "get_weather" {
+	if tool, _ := declared[0].(map[string]any); tool["name"] != "book_table" {
 		t.Errorf("the declared tool is %v", declared[0])
 	}
 }
@@ -1481,6 +2182,37 @@ func TestUpdatingAnAgentNothingIsStoredUnderFails(t *testing.T) {
 		acceleration.AgentConfigPatch{Guardrail: &policy})
 	if err == nil || !strings.Contains(err.Error(), "nowhere") {
 		t.Errorf("updating an agent nobody stored answered %v", err)
+	}
+}
+
+func TestAnAgentsStatsAreReadForItsConfigOverTheWindow(t *testing.T) {
+	backend := newRouter(t)
+	backend.configs = []acceleration.AgentConfig{{Id: "config-1", Name: "docs"}}
+	from := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	to := from.AddDate(0, 1, 0)
+
+	stats, err := backend.client(t).Agent("docs").Stats(t.Context(), from, to)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.Sessions != 40 || len(stats.Tools) != 1 || stats.Tools[0].Tool != "weather_lookup" {
+		t.Fatalf("the stats came back as %+v", stats)
+	}
+	asked := backend.query(t, "GET", "/v1/stats/agents")
+	if asked.Get("from") != "2026-11-01T00:00:00Z" || asked.Get("to") != "2026-12-01T00:00:00Z" {
+		t.Errorf("the window went over as %v", asked)
+	}
+}
+
+func TestTheStatsOfAnAgentNothingIsStoredUnderFail(t *testing.T) {
+	backend := newRouter(t)
+
+	_, err := backend.client(t).Agent("nowhere").Stats(t.Context(), time.Now().Add(-time.Hour), time.Now())
+	if err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Errorf("reading the stats of an agent nobody stored answered %v", err)
+	}
+	if backend.requests("GET", "/v1/stats/agents") != 0 {
+		t.Error("an agent with no config had every agent's stats read for it")
 	}
 }
 
@@ -1562,6 +2294,26 @@ func TestClaimingNeedsBothTheGuestAndTheAccount(t *testing.T) {
 	}
 }
 
+// The router puts the default first; the client keeps its order, whatever it is, so the first
+// route a caller reads is the deployment's default.
+func TestTheImageRoutesAreListedInTheOrderTheRouterGave(t *testing.T) {
+	backend := newRouter(t)
+
+	routes, err := backend.client(t).Routes(t.Context(), acceleration.ModalityImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 2 || routes[0].Id != "image-quality" || routes[1].Id != "image-fast" {
+		t.Fatalf("listed %v", routes)
+	}
+	if routes[1].Candidates[0].Model != "alibaba/qwen-image-3/text-to-image" {
+		t.Errorf("image-fast resolves to %v", routes[1].Candidates)
+	}
+	if backend.requests("GET", "/v1/image/routes") != 1 {
+		t.Error("the image modality's routes were not asked for")
+	}
+}
+
 func TestAnImageComesBackAsTheBoxesFoundInIt(t *testing.T) {
 	backend := newRouter(t)
 
@@ -1602,6 +2354,22 @@ func TestSetUserRefusesAUserWithNothingToProveIt(t *testing.T) {
 	}
 	if _, err := api.SetUser("jean", ""); err == nil {
 		t.Error("a user with no token was allowed")
+	}
+}
+
+func TestSetUserLeavesTheTeamToTheUsersToken(t *testing.T) {
+	api, err := New(stream.Backend{URL: "http://localhost:8080", CustomerID: "acme",
+		Team: "finance", UsageCategories: []string{"project:onboarding"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jean, err := api.SetUser("jean", "minted.elsewhere")
+	if err != nil {
+		t.Fatalf("a client with a team could not act for a user: %v", err)
+	}
+	if backend := jean.Backend(); backend.Team != "" || len(backend.UsageCategories) > 0 {
+		t.Errorf("the user's client kept team %q and categories %q", backend.Team, backend.UsageCategories)
 	}
 }
 

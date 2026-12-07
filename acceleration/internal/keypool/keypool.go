@@ -8,12 +8,13 @@
 // sent again at once with the next key; only when every key has been refused does the
 // refusal reach the router, which then fails over to another provider as it always did.
 //
-// A pool is shared by every provider built from the same keys, so a key one session wore
-// out is not handed to the next.
+// A pool of the router's own keys is shared by every provider built from them, so a key one
+// session wore out is not handed to the next.
 package keypool
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"io"
 	"net/http"
@@ -54,13 +55,19 @@ func Parse(raw ...string) []string {
 }
 
 // Env reads the keys of the first of names that holds any: NAME itself, then NAME_1,
-// NAME_2 and on in numeric order.
+// NAME_2 and on in numeric order. It remembers that variable as where those keys come from, which the
+// vendor metrics name a pool by.
 func Env(names ...string) []string {
 	for _, name := range names {
 		if name == "" {
 			continue
 		}
 		if keys := Parse(numbered(name)...); len(keys) > 0 {
+			sharedMu.Lock()
+			if _, ok := readFrom[strings.Join(keys, ",")]; !ok {
+				readFrom[strings.Join(keys, ",")] = name
+			}
+			sharedMu.Unlock()
 			return keys
 		}
 	}
@@ -104,6 +111,9 @@ func numbered(name string) []string {
 var (
 	sharedMu sync.Mutex
 	shared   = map[string]*Pool{}
+	// readFrom is the variable Env first read each set of keys from, by the keys joined with
+	// commas. Keys that were never read from one, such as a customer's own, are not in it.
+	readFrom = map[string]string{}
 )
 
 // The status labels of a refusal that came in a websocket frame or close after the handshake,
@@ -113,12 +123,25 @@ const (
 	invalidKeyStatus    = "invalid_key"
 )
 
+// spendLimitStatus is the label of a 429 that says the account is past its spend cap, which
+// is no rate limit: the key stays refused until the cap is raised or resets.
+const spendLimitStatus = "spend_limit"
+
 // outOfFundsStatus is the label of a refusal in a frame for the lack of money, the one the
 // same refusal gets at the handshake as an HTTP 402.
 var outOfFundsStatus = strconv.Itoa(http.StatusPaymentRequired)
 
-// FromEnv is the shared pool for explicit when it names any key, or else for the keys Env
-// finds under envVars. The first of envVars names the pool's key variable in its metrics.
+// FromEnv returns the pool for the keys in explicit, or, when explicit holds none, for the keys
+// Env finds under envVars.
+//
+// Keys that Env read share one pool with every provider built from them, so a key that one
+// session wore out is rested for all of them. Any other keys, such as a customer's own, get a
+// pool of their own, which goes with the provider.
+//
+// Metrics name a pool by the variable Env read its keys from. The refusal counter names keys
+// that were never read from a variable by the first of envVars, and the vendor metrics keep no
+// series for them. A pool that has such a variable is served with its rate-limit refusal series
+// at 0 from the moment it is built.
 func FromEnv(explicit string, envVars ...string) *Pool {
 	keys := Parse(explicit)
 	if len(keys) == 0 {
@@ -128,13 +151,22 @@ func FromEnv(explicit string, envVars ...string) *Pool {
 
 	sharedMu.Lock()
 	defer sharedMu.Unlock()
-	pool, ok := shared[id]
-	if !ok {
+	source, ours := readFrom[id]
+	pool, kept := shared[id]
+	if !kept {
 		pool = &Pool{ring: newRing(keys)}
-		shared[id] = pool
+		// Only the router's own keys are kept, since nothing removes a pool from shared: a
+		// customer's key kept there would stay in memory until the router restarts.
+		if ours {
+			shared[id] = pool
+		}
 	}
 	if len(envVars) > 0 {
 		pool.name(envVars[0])
+	}
+	if ours {
+		pool.from(source)
+		zeroRateLimited(source, len(keys))
 	}
 	return pool
 }
@@ -163,8 +195,11 @@ type ring struct {
 	next int
 	// until is when each key's cooldown ends, zero for a key that is not resting.
 	until []time.Time
-	// keyVar is the variable the keys are read from, "" until a FromEnv names one.
+	// keyVar is the variable a FromEnv named the pool for, "" until one does.
 	keyVar string
+	// source is the variable Env read the keys from, "" for keys it never read: unlike
+	// keyVar, a customer's own key passed to FromEnv beside the router's variable has none.
+	source string
 }
 
 type pin struct {
@@ -255,10 +290,8 @@ func (r *ring) take() string {
 	return r.keys[soonest]
 }
 
-// name gives the ring its key variable unless it has one. A pool is shared by key set, so
-// one built from keys passed in (the Gemini LLM is given GOOGLE_API_KEY's keys) takes its
-// name from the provider that reads the same keys from their variable, whichever is built
-// first.
+// name gives the ring the variable a refusal of keys Env never read is counted under, unless
+// it has one.
 func (r *ring) name(keyVar string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -267,15 +300,32 @@ func (r *ring) name(keyVar string) {
 	}
 }
 
-// countRefused counts a refused attempt under the pool's key variable, never its key.
-func (r *ring) countRefused(status string) {
+// from gives the ring the variable Env read its keys from.
+func (r *ring) from(source string) {
 	r.mu.Lock()
-	keyVar := r.keyVar
+	defer r.mu.Unlock()
+	r.source = source
+}
+
+// countRefused counts a refused attempt under the pool's key variable, never its key, under
+// whose key it is: the router's own when Env read the keys from a variable, else a customer's,
+// and under the product and model ctx was made for (WithCaller). A customer's model is counted
+// under no name: the customer names their own models, so the names are no fixed set. The key
+// variable is the one Env read the keys from, as the vendor metrics name it, whatever name a
+// provider gave the pool: the keys of an instance's api_key_env are counted under it, not under
+// the provider's variable. Only a customer's own keys take the name FromEnv gave.
+func (r *ring) countRefused(ctx context.Context, status string) {
+	r.mu.Lock()
+	keyVar, source := cmp.Or(r.source, r.keyVar, unnamedKeyVar), r.source
 	r.mu.Unlock()
-	if keyVar == "" {
-		keyVar = unnamedKeyVar
+	asked, _ := ctx.Value(callerKey{}).(caller)
+	owner := customerOwner
+	if source != "" {
+		owner = ourOwner
+	} else {
+		asked.model = ""
 	}
-	refusedAttempts.WithLabelValues(keyVar, status).Inc()
+	refusedAttempts.WithLabelValues(keyVar, status, owner, asked.product, asked.model).Inc()
 }
 
 func (r *ring) resting(key string) bool {
@@ -306,24 +356,73 @@ func (p *Pool) Cooldown(key string, d time.Duration) {
 
 // QuotaExceeded rests key for as long as a pool can, after a websocket frame said its quota
 // is spent, and counts it as refused under the status "quota_exceeded": the frame has no
-// HTTP status.
-func (p *Pool) QuotaExceeded(key string) {
-	p.countRefused(quotaExceededStatus)
+// HTTP status. ctx is the socket's, which names its caller (WithCaller).
+func (p *Pool) QuotaExceeded(ctx context.Context, key string) {
+	p.countRefused(ctx, quotaExceededStatus)
 	p.Cooldown(key, MaxCooldown)
 }
 
 // InvalidKey counts as refused, under the status "invalid_key", a key a provider accepted at
 // the websocket handshake and refused in a frame or close after it. Like a 401 at the
-// handshake it leaves the key in turn: a key to replace, not one to wait out.
-func (p *Pool) InvalidKey() {
-	p.countRefused(invalidKeyStatus)
+// handshake it leaves the key in turn: a key to replace, not one to wait out. ctx is the
+// socket's, as for QuotaExceeded.
+func (p *Pool) InvalidKey(ctx context.Context) {
+	p.countRefused(ctx, invalidKeyStatus)
 }
 
 // OutOfFunds counts as refused, under the status "402", a key a provider accepted at the
 // websocket handshake and then refused in a frame for want of funds: the status the handshake
-// gives the same refusal. Like a 402 there it leaves the key in turn.
-func (p *Pool) OutOfFunds() {
-	p.countRefused(outOfFundsStatus)
+// gives the same refusal. Like a 402 there it leaves the key in turn. ctx is the socket's, as
+// for QuotaExceeded.
+func (p *Pool) OutOfFunds(ctx context.Context) {
+	p.countRefused(ctx, outOfFundsStatus)
+}
+
+// sentKey is the context key of the sentOn Sending makes.
+type sentKey struct{}
+
+// sentOn is the pool and the key the last attempt of a request went out on.
+type sentOn struct {
+	mu   sync.Mutex
+	ring *ring
+	key  string
+}
+
+func (s *sentOn) store(ring *ring, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ring, s.key = ring, key
+}
+
+// Sending is ctx for a request whose provider can refuse it in the body of a response it
+// answered 200, as a stream's error event: a pool that sends the request under it keeps the key
+// each attempt goes out on, for RateLimitedInStream.
+func Sending(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sentKey{}, &sentOn{})
+}
+
+// RateLimitedInStream counts a rate limit a provider sent in the stream of a response it had
+// answered 200 on the key the request under ctx (Sending) last went out on, as a 429 on that key
+// is counted: in the vendor rate-limit counter for one of the router's own keys, and in the
+// refusal counter under the status 429. It rests no key. It counts once per attempt, though a
+// provider may say so in two events (OpenAI's error and response.failed), and a request no
+// pool sent counts nothing.
+func RateLimitedInStream(ctx context.Context) {
+	sent, ok := ctx.Value(sentKey{}).(*sentOn)
+	if !ok {
+		return
+	}
+	sent.mu.Lock()
+	ring, key := sent.ring, sent.key
+	sent.key = ""
+	sent.mu.Unlock()
+	if key == "" {
+		return
+	}
+	if source, index, ok := ring.own(key); ok {
+		rateLimited.WithLabelValues(source, index).Inc()
+	}
+	ring.countRefused(ctx, strconv.Itoa(http.StatusTooManyRequests))
 }
 
 // CooldownFromResponse rests key for as long as the response's Retry-After asks, or for
@@ -440,15 +539,20 @@ func (p *Pool) Send(ctx context.Context, send func(key string) (*http.Response, 
 }
 
 func (p *Pool) sendTimes(ctx context.Context, attempts int, send func(key string) (*http.Response, error)) (*http.Response, error) {
+	sent, _ := ctx.Value(sentKey{}).(*sentOn)
 	for attempt := 0; ; attempt++ {
 		key := p.Next()
+		if sent != nil {
+			sent.store(p.ring, key)
+		}
 		response, err := send(key)
 		if err != nil || key == "" {
 			return response, err
 		}
+		p.observe(key, response)
 		rest, refused := p.refused(response)
 		if refused || rejectsKey(response) {
-			p.countRefused(strconv.Itoa(response.StatusCode))
+			p.countRefused(ctx, refusalStatus(response))
 		}
 		if !refused {
 			return response, nil
@@ -589,12 +693,15 @@ func (p *Pool) Dial(
 		key := p.Next()
 		endpoint, header := build(key)
 		conn, response, err := dialer.DialContext(ctx, endpoint, header)
+		if response != nil {
+			p.observe(key, response)
+		}
 		if err == nil || response == nil || key == "" {
 			return conn, response, key, err
 		}
 		rest, refused := p.refused(response)
 		if refused || rejectsKey(response) {
-			p.countRefused(strconv.Itoa(response.StatusCode))
+			p.countRefused(ctx, refusalStatus(response))
 		}
 		if !refused {
 			return conn, response, key, err

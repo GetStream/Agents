@@ -107,7 +107,7 @@ func (s *RecorderSuite) recordedAs(modality Modality, prices pricing.Pricer, con
 	recorder.Close()
 
 	var rows []store.Request
-	s.Require().NoError(s.store.DB().NewSelect().Model(&rows).Where("customer_id = ?", customer).Scan(s.ctx))
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&rows).Where("customer_id = ?", customer).Scan(s.ctx))
 	s.Require().Len(rows, len(stats))
 	return rows
 }
@@ -262,7 +262,7 @@ func (s *RecorderSuite) TestEachItemTheRecorderCountedIsAnAlertOfItsOwn() {
 
 	var mu sync.Mutex
 	var sent []*sentry.Event
-	client, err := sentry.NewClient(sentry.ClientOptions{BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
+	client, err := sentry.NewClient(sentry.ClientOptions{Environment: "test", BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		mu.Lock()
 		defer mu.Unlock()
 		sent = append(sent, event)
@@ -283,7 +283,7 @@ func (s *RecorderSuite) TestEachItemTheRecorderCountedIsAnAlertOfItsOwn() {
 			fingerprints = append(fingerprints, event.Fingerprint...)
 		}
 	}
-	s.Equal([]string{"usage_missing:llm/vendor/alarmed"}, fingerprints,
+	s.Equal([]string{"usage_missing:test:llm/vendor/alarmed"}, fingerprints,
 		"two rows of one item are one alert, and a response cut short is none")
 }
 
@@ -325,7 +325,7 @@ func (s *RecorderSuite) TestARowWithNothingBeyondItsColumnsStoresNoMeters() {
 func (s *RecorderSuite) TestACostTheVendorQuotedOutrightIsBillable() {
 	row := s.recorded(number, Stat{CostMicros: 1_150_000, Success: true})
 
-	s.EqualValues(1_380_000, row.CostMicros, "the vendor's 1,150,000 resold at the factor")
+	s.EqualValues(1_242_000, row.CostMicros, "the vendor's 1,150,000 resold at the factor")
 	s.EqualValues(1_150_000, row.BaseCostMicros)
 	s.True(row.Billable)
 }
@@ -338,7 +338,7 @@ func (s *RecorderSuite) TestACostTheVendorQuotedIsNotLoggedAsUnpriced() {
 
 	row := s.recordedAt(prices, unlisted, Stat{CostMicros: 1_000_000, Success: true})
 
-	s.EqualValues(1_200_000, row.CostMicros, "the vendor's 1,000,000 resold at the factor")
+	s.EqualValues(1_080_000, row.CostMicros, "the vendor's 1,000,000 resold at the factor")
 	s.True(row.Billable)
 	s.NotContains(logs.String(), "billable work has no price")
 
@@ -357,10 +357,10 @@ func (s *RecorderSuite) TestACostQuotedOutrightKeepsTheOutputShare() {
 	small := s.recorded(priced, Stat{Usage: Usage{InputTokens: 1_000, OutputTokens: 100}, CostMicros: 5_000, Success: true})
 	large := s.recorded(priced, Stat{Usage: Usage{InputTokens: 1_000, OutputTokens: 1_000}, CostMicros: 5_000, Success: true})
 
-	s.EqualValues(6_000, small.CostMicros, "the vendor's 5,000 resold at the factor")
+	s.EqualValues(5_400, small.CostMicros, "the vendor's 5,000 resold at the factor")
 	s.EqualValues(1_200, small.OutputCostMicros, "100 generated tokens at their rate")
-	s.EqualValues(6_000, large.CostMicros)
-	s.EqualValues(6_000, large.OutputCostMicros, "the output share is never more than the cost")
+	s.EqualValues(5_400, large.CostMicros)
+	s.EqualValues(5_400, large.OutputCostMicros, "the output share is never more than the cost")
 	s.True(small.Billable)
 }
 
@@ -412,7 +412,7 @@ func (s *RecorderSuite) TestARowOfABYOKInstanceCarriesTheBYOKSKUAndCostsTheOpera
 	s.Zero(row.BaseCostMicros)
 	s.True(row.Billable)
 	s.Equal("llm-vendor-priced-us", plain.SKU)
-	s.EqualValues(3_840, plain.CostMicros)
+	s.EqualValues(3_456, plain.CostMicros)
 	s.EqualValues(3_200, plain.BaseCostMicros)
 }
 
@@ -444,7 +444,7 @@ func (s *RecorderSuite) TestARowWithNoPriceNamesNone() {
 func (s *RecorderSuite) TestACostTheVendorQuotedOutrightIsResoldAtTheFactor() {
 	row := s.recordedAt(s.written(), number, Stat{CostMicros: 1_000_000, Success: true})
 
-	s.EqualValues(1_200_000, row.CostMicros)
+	s.EqualValues(1_080_000, row.CostMicros)
 	s.EqualValues(1_000_000, row.BaseCostMicros)
 	s.Equal(pricing.QuotedVersion, row.PriceVersion)
 	s.Equal("llm-vendor-number-us", row.SKU)

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/http"
@@ -17,10 +18,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -111,6 +114,20 @@ const (
 // answer, as store.ErrNoAuthorizationAttempt is one error, so a probe learns nothing.
 var errNoAttempt = invalidRequest("this consent is unknown, expired or already finished: start it again")
 
+// errAttemptKeyUnavailable is the answer when an attempt could not be opened because the app's
+// data key is unavailable. The attempt is unchanged, and the request log has the cause.
+var errAttemptKeyUnavailable = unavailable("This consent could not be read because the key that protects it is " +
+	"unavailable. Try again in a few minutes.")
+
+// attemptRecord is the record label the appkeys counters use for authorization attempts.
+const attemptRecord = "connector_authorization_attempts"
+
+// The series starts at 0 when the router starts, so a dashboard has a series to read before the
+// first attempt opens under the router's key.
+func init() {
+	appkeys.StartCounting(attemptRecord)
+}
+
 // AuthorizationKind is why an attempt was started.
 type AuthorizationKind string
 
@@ -141,9 +158,9 @@ type createAuthorizationRequest struct {
 	Body *AuthorizationRequest
 }
 
-// maxReturnURLBytes bounds return_url: 2048 is the length the router takes for every other URL
-// it keeps (ConnectorEventDestinationRequest.url).
-const maxReturnURLBytes = 2048
+// The return_url rules live in returnurl, so a payload package can use them too. This delegate spares the call sites
+// here.
+func checkReturnURL(raw string) error { return returnurl.Check(raw) }
 
 // AuthorizationRequest is what a backend may tell a consent it starts.
 type AuthorizationRequest struct {
@@ -180,7 +197,7 @@ type attempt struct {
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
 func (s *Server) registerAuthorizations(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createAuthorization",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/connections/{id}/authorizations",
@@ -215,7 +232,8 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, err
 	}
 	if s.connectorSecrets == nil || s.credentials == nil {
-		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment")
+		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
+			Because("connectors are not enabled on this deployment")
 	}
 	var returnURL string
 	if request.Body != nil {
@@ -223,7 +241,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 	}
 	if returnURL != "" {
 		if err := checkReturnURL(returnURL); err != nil {
-			return nil, invalidRequest("return_url: " + err.Error())
+			return nil, invalidRequest("return_url: " + err.Error()).Because("the return_url is not one a consent may return to")
 		}
 	}
 	begun, err := s.consents().begin(ctx, connection, nil, returnURL)
@@ -238,9 +256,12 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 // a consent begun from the chat is the same single-use attempt, bound to the first browser
 // that hands it off, as one the backend begins.
 type consents struct {
-	store     *store.Store
-	registry  core.Registry
-	secrets   *auth.Sealer
+	store    *store.Store
+	registry core.Registry
+	secrets  *auth.Sealer
+	// dataKeys seals new attempts under the app's data key when its sealing is on. It is nil
+	// when no KMS key wraps data keys.
+	dataKeys  *appkeys.Keys
 	publicURL string
 	// providerApps is whether PUT provider-app can answer on this deployment, which a missing
 	// client's answer names only then.
@@ -248,29 +269,31 @@ type consents struct {
 }
 
 func (s *Server) consents() consents {
-	return consents{store: s.store, registry: s.connectors, secrets: s.connectorSecrets, publicURL: s.publicURL,
-		providerApps: s.connectorSecrets != nil && s.slackApps != nil && providerAppsURL(s.publicURL)}
+	return consents{store: s.store, registry: s.connectors, secrets: s.connectorSecrets, dataKeys: s.connectorDataKeys,
+		publicURL: s.publicURL, providerApps: s.connectorSecrets != nil && s.slackApps != nil && providerAppsURL(s.publicURL)}
 }
 
-// ConnectorConsents is how a session begins a consent for its caller's own connection, when
-// a tool call needs one (session.Consents): the attempt createAuthorization begins, on the
-// connection chosen, or else on the caller's newest connection to the connector in any
-// status, or else on a new one. Nil when connectors are off or ROUTER_PUBLIC_URL is
-// unset, so no consent could begin: a session binding with no usable connection is then left
-// out of the session, as before.
-func ConnectorConsents(records *store.Store, registry core.Registry, secrets *auth.Sealer, publicURL string) session.Consents {
+// ConnectorConsents lets a session begin a consent for its caller's own connection when a
+// tool call needs one (session.Consents). It begins the same attempt createAuthorization
+// does. It uses the connection chosen, else the caller's newest connection to the connector
+// in any status, else a new one. It returns nil when connectors are off or ROUTER_PUBLIC_URL
+// is unset, and the session then leaves out any binding with no usable connection.
+// dataKeys is nil when no KMS key wraps data keys.
+func ConnectorConsents(records *store.Store, registry core.Registry, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	publicURL string) session.Consents {
 	if records == nil || secrets == nil || len(registry.Schemes) == 0 || strings.TrimRight(publicURL, "/") == "" {
 		return nil
 	}
 	// cmd/router builds the Slack apps client wherever connector secrets exist (main.go), and
 	// secrets are not nil here.
-	c := consents{store: records, registry: registry, secrets: secrets, publicURL: publicURL, providerApps: providerAppsURL(publicURL)}
+	c := consents{store: records, registry: registry, secrets: secrets, dataKeys: dataKeys, publicURL: publicURL,
+		providerApps: providerAppsURL(publicURL)}
 	return func(ctx context.Context, request session.ConsentRequest) (session.Consent, error) {
 		connection, err := c.connectionFor(ctx, request)
 		if err != nil {
 			return session.Consent{}, err
 		}
-		definition, err := records.ConnectorDefinition(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+		definition, err := records.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 		if err != nil {
 			return session.Consent{}, err
 		}
@@ -299,7 +322,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 			connection.ConnectorID == request.ConnectorID
 	}
 	if request.ConnectionID != "" {
-		connection, err := c.store.ConnectorConnection(ctx, request.CustomerID, request.ConnectionID)
+		connection, err := c.store.ConnectorConnections.Get(ctx, request.CustomerID, request.ConnectionID)
 		if err != nil {
 			return store.ConnectorConnection{}, err
 		}
@@ -308,9 +331,10 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 		}
 		return connection, nil
 	}
-	held, err := c.store.ConnectorConnectionsByOwner(ctx, request.CustomerID, store.ConnectionFilter{
+	held, err := c.store.ConnectorConnections.Select(ctx, request.CustomerID, store.ConnectionFilter{
 		OwnerType: store.OwnerUser, OwnerID: request.UserID, ConnectorID: request.ConnectorID,
 	})
+
 	if err != nil {
 		return store.ConnectorConnection{}, err
 	}
@@ -330,7 +354,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 			return connection, nil
 		}
 	}
-	definition, err := c.store.LatestConnectorDefinition(ctx, request.CustomerID, request.ConnectorID)
+	definition, err := c.store.ConnectorDefinitions.Latest(ctx, request.CustomerID, request.ConnectorID)
 	if err != nil {
 		return store.ConnectorConnection{}, err
 	}
@@ -346,7 +370,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 		return store.ConnectorConnection{}, stack.Wrap(fmt.Errorf("%s takes only a static token or key, which the chat cannot ask for",
 			definition.ID))
 	}
-	profile, err := definition.Manifest.Resolve(scheme, nil, nil)
+	profile, err := definition.Resolve(scheme, nil, nil)
 	if err != nil {
 		return store.ConnectorConnection{}, stack.Wrap(err)
 	}
@@ -354,7 +378,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 		CustomerID: request.CustomerID, ConnectorID: definition.ID, DefinitionRevision: definition.Revision,
 		OwnerType: store.OwnerUser, OwnerID: request.UserID, AuthScheme: scheme, Inputs: profile.Inputs,
 	}
-	if err := c.store.CreateConnectorConnection(ctx, c.registry, &connection); err != nil {
+	if err := c.store.ConnectorConnections.Insert(ctx, c.registry, &connection); err != nil {
 		return store.ConnectorConnection{}, err
 	}
 	return connection, nil
@@ -371,19 +395,19 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
 	if public == "" {
-		return Authorization{}, notConfigured("consents cannot be started: ROUTER_PUBLIC_URL is not set, " +
-			"so the provider has nowhere to send the browser back to")
+		return Authorization{}, notConfigured("this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
 	}
 	scheme, found := c.registry.Schemes[connection.AuthScheme]
 	if !found {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme)).
+			Because("this deployment does not have the auth_scheme")
 	}
 	// Every consent runs on the connector's latest revision, whatever the connection reads
 	// now: a pending one made before a fix, or one connected on a revision marked broken
 	// since, gets the fixed manifest. The connection moves to it only once the consent
 	// connects it (completeConsent), so a consent denied, failed or for another account
 	// leaves it reading what its grant was made with.
-	latest, err := c.store.LatestConnectorDefinition(ctx, connection.CustomerID, connection.ConnectorID)
+	latest, err := c.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -404,20 +428,27 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// The client comes from the app's own record or the operator's environment
 	// (ConnectorClients), so a connector that takes a client the app can give and finds none,
 	// or whose provider refused to register one (WWSD feedback #31, Gong), says how to give it
-	// one.
-	if errors.Is(err, oauth2code.ErrNoClient) || errors.Is(err, oauth2code.ErrRegistration) {
+	// one. A registration that never reached the provider is a network failure, whose text
+	// names hosts and addresses, so it is answered as one.
+	_, unreached := errors.AsType[net.Error](err)
+	if (errors.Is(err, oauth2code.ErrNoClient) || errors.Is(err, oauth2code.ErrRegistration)) && !unreached {
 		if failure, ok := missingOAuthClient(err, manifest, connection.ConnectorID, connectorCallbackURL(c.publicURL),
 			c.providerApps && whyNotManaged(latest.Manifest) == nil); ok {
-			return Authorization{}, failure
+			return Authorization{}, failure.Because(loggedClientRefusal(err))
 		}
+		// The scheme wrote these for the backend to fix, and quotes the provider's refusal.
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error()).Because(loggedClientRefusal(err))
+	}
+	if refused, ok := errors.AsType[*oauth2code.ManifestError](err); ok {
+		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason).
+			Because("the connector's endpoints or its authorization server cannot start a consent")
 	}
 	if err != nil {
-		// A scheme's error carries no secret (core AGENTS.md, «Secrets never print»), and it
-		// is what the backend needs to fix: a missing client, an unreachable server.
-		return Authorization{}, invalidRequest("the provider's consent could not be started: " + err.Error())
+		return Authorization{}, err
 	}
 	if begun.Done {
-		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme))
+		return Authorization{}, invalidRequest(fmt.Sprintf("auth_scheme %q needs no consent", connection.AuthScheme)).
+			Because("the auth_scheme needs no consent")
 	}
 	state, err := authorizeState(begun.AuthorizeURL)
 	if err != nil {
@@ -441,21 +472,24 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if err != nil {
 		return Authorization{}, err
 	}
-	sealed, err := c.secrets.SealWithAAD(string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
+	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(ctx, c.secrets, c.dataKeys,
+		attemptOf(connection.CustomerID, connection.ID, id), string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
 	if err != nil {
 		return Authorization{}, err
 	}
 	expires := time.Now().UTC().Add(attemptLifetime).Truncate(time.Microsecond)
-	err = c.store.CreateConnectorAuthorizationAttempt(ctx, &store.ConnectorAuthorizationAttempt{
-		ID:            id,
-		CustomerID:    connection.CustomerID,
-		ConnectionID:  connection.ID,
-		Kind:          kind,
-		StateHash:     store.AuthorizationStateHash(state),
-		AttemptSealed: sealed,
-		KEKVersion:    c.secrets.CurrentVersion(),
-		ExpiresAt:     expires,
+	err = c.store.ConnectorAuthorizationAttempts.Insert(ctx, &store.ConnectorAuthorizationAttempt{
+		ID:                    id,
+		CustomerID:            connection.CustomerID,
+		ConnectionID:          connection.ID,
+		Kind:                  kind,
+		StateHash:             store.AuthorizationStateHash(state),
+		AttemptSealed:         sealed,
+		KEKVersion:            kekVersion,
+		AttemptDataKeyVersion: dataKeyVersion,
+		ExpiresAt:             expires,
 	})
+
 	// Deleted between the read above and the insert.
 	if errors.Is(err, store.ErrNoConnectorConnection) {
 		return Authorization{}, errNoSuchConnection
@@ -568,11 +602,14 @@ const launchPolicy = "default-src 'none'; script-src 'nonce-%s'; connect-src 'se
 // follows is what is checked. An attempt that is unknown, expired or used gets the
 // dashboard's page, the one every attempt got before return_url, so the page says nothing
 // about an id but the origin a live one returns to, which only the backend and the browser
-// that holds the 128-bit id (store.NewID) know.
+// that holds the 128-bit id (store.NewID) know. One exception: when the app's data key cannot
+// be used, a live id gets a 503 and an unknown one still gets the dashboard's page. We accept
+// that, since the page of a live id cannot be served without the key, and only the holder of
+// the id can see the difference.
 func (s *Server) serveConnectorLaunch(w http.ResponseWriter, r *http.Request) {
 	launch, err := s.launchOpener(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeFailure(w, r, err)
+		writeAttemptFailure(w, r, err)
 		return
 	}
 	nonce, err := randomToken(nonceBytes)
@@ -668,7 +705,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		writeFailure(w, r, err)
+		writeAttemptFailure(w, r, err)
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.HandoffToken), []byte(sealed.Handoff)) != 1 {
@@ -689,12 +726,15 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		writeFailure(w, r, err)
 		return
 	}
-	resealed, err := s.connectorSecrets.SealWithAAD(string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
+	// The handoff writes a new blob, so it seals under the data key as a new attempt does, and
+	// falls back to the router's key when KMS is down.
+	resealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(r.Context(), s.connectorSecrets, s.connectorDataKeys,
+		attemptOf(row.CustomerID, row.ConnectionID, row.ID), string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
 	if err != nil {
 		writeFailure(w, r, err)
 		return
 	}
-	err = s.store.HandOffConnectorAuthorizationAttempt(r.Context(), row.ID, row.AttemptSealed, resealed, s.connectorSecrets.CurrentVersion())
+	err = s.store.ConnectorAuthorizationAttempts.HandOff(r.Context(), row.ID, row.AttemptSealed, resealed, kekVersion, dataKeyVersion)
 	if errors.Is(err, store.ErrNoAuthorizationAttempt) {
 		writeError(w, errNoAttempt)
 		return
@@ -717,7 +757,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 //  2. the browser holds that attempt's cookie (RFC 6749 section 10.12, RFC 9700 section
 //     2.1: the state is bound to the user agent), so a callback in another browser is
 //     refused and the right browser can still finish;
-//  3. the attempt is used up, once (store.ConsumeConnectorAuthorizationAttempt), so a
+//  3. the attempt is used up, once (store.ConnectorAuthorizationAttempts.Consume), so a
 //     replayed callback never reaches the provider again;
 //  4. the manifest's before_complete hook sees the whole callback;
 //  5. Scheme.Complete checks state, iss (RFC 9207 section 2.4) and the provider's error
@@ -741,6 +781,16 @@ func (s *Server) finishConnectorConsent(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errNoAttempt)
 		return
 	}
+	// A key that cannot be used says nothing about the attempt, so the browser gets the failed
+	// redirect and the person can start again. Without the opened attempt the router knows neither
+	// the browser that started it nor its return_url, so it consumes nothing and sends the browser
+	// to the dashboard. The redirect leaves out the connection, because the browser's cookie is
+	// not checked yet.
+	if errors.Is(err, core.ErrKeyUnavailable) {
+		recordFailure(ctx, err, stack.Trace(err))
+		s.endConsent(w, r, s.dashboardURL, "", consentFailed)
+		return
+	}
 	if err != nil {
 		writeFailure(w, r, err)
 		return
@@ -751,7 +801,7 @@ func (s *Server) finishConnectorConsent(w http.ResponseWriter, r *http.Request) 
 		writeError(w, forbidden("finish the consent in the browser that started it"))
 		return
 	}
-	consumed, err := s.store.ConsumeConnectorAuthorizationAttempt(ctx, states[0])
+	consumed, err := s.store.ConnectorAuthorizationAttempts.Consume(ctx, states[0])
 	if errors.Is(err, store.ErrNoAuthorizationAttempt) || err == nil && consumed.ID != row.ID {
 		writeError(w, errNoAttempt)
 		return
@@ -781,13 +831,21 @@ func (s *Server) finishConnectorConsent(w http.ResponseWriter, r *http.Request) 
 	if sealed.ReturnURL != "" {
 		returnTo = sealed.ReturnURL
 	}
+	s.endConsent(w, r, returnTo, row.ConnectionID, outcome)
+}
+
+// endConsent sends the browser back to returnTo with the connection and how its consent ended.
+// An empty connectionID leaves the connection out.
+func (s *Server) endConsent(w http.ResponseWriter, r *http.Request, returnTo, connectionID, outcome string) {
 	destination, err := url.Parse(returnTo)
 	if err != nil || returnTo == "" {
 		writeFailure(w, r, errors.Join(fmt.Errorf("the consent ended as %s, and DASHBOARD_BASE_URL is not set to go back to", outcome), err))
 		return
 	}
 	back := destination.Query()
-	back.Set("connection_id", row.ConnectionID)
+	if connectionID != "" {
+		back.Set("connection_id", connectionID)
+	}
 	back.Set("status", outcome)
 	destination.RawQuery = back.Encode()
 	http.Redirect(w, r, destination.String(), http.StatusFound)
@@ -802,7 +860,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 		s.logger.Error("a consent finished for a scheme this deployment no longer has", "scheme", sealed.Scheme)
 		return consentFailed
 	}
-	connection, err := s.store.ConnectorConnection(ctx, row.CustomerID, row.ConnectionID)
+	connection, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
 	if err != nil {
 		s.logger.Error("could not read the connection a consent finished for", "connection", row.ConnectionID,
 			"connector", sealed.ConnectorID, "error", err)
@@ -846,7 +904,7 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	// the consent link works in any browser, so another person could finish it (AI-1543).
 	var refusal string
 	if manifest.OwnerEmail && connection.OwnerType == store.OwnerUser {
-		asserted, err := s.store.UserEmail(ctx, connection.CustomerID, connection.OwnerID)
+		asserted, err := s.store.Users.GetEmail(ctx, connection.CustomerID, connection.OwnerID)
 		if err != nil {
 			s.logger.Error("could not read the email a consent is checked against", "connection", row.ConnectionID, "error", err)
 			return consentFailed
@@ -906,16 +964,19 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 	}
 	s.auditGrant(ctx, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 		store.AuditGrantCreated, store.AuditReasonConsent, committed.Revision, row.ID, change)
-	s.recordClient(ctx, connection.ID, credentials)
+	s.recordClient(ctx, connection.CustomerID, connection.ID, credentials)
 	// A reconnect brings back the MCP event subscriptions its bindings declare, as a validate
 	// does: one a disconnect or a long wait dropped is made again. The consent itself is done,
 	// so a failure here is logged and the next validate tries again.
 	if s.mcpEvents != nil {
-		connected, err := s.store.ConnectorConnection(ctx, row.CustomerID, row.ConnectionID)
+		connected, err := s.store.ConnectorConnections.Get(ctx, row.CustomerID, row.ConnectionID)
 		if err == nil {
 			err = s.mcpEvents.Reconcile(ctx, connected)
 		}
-		if err != nil {
+		if errors.Is(err, store.ErrNoConnectorConnection) {
+			s.logger.Info("a connection was deleted while its consent finished, so its MCP events were not subscribed", "connection", row.ConnectionID,
+				"connector", sealed.ConnectorID)
+		} else if err != nil {
 			s.logger.Error("could not subscribe a reconnected connection's MCP events", "connection", row.ConnectionID, "error", err)
 		}
 	}
@@ -961,10 +1022,11 @@ func (s *Server) recordRefusal(ctx context.Context, connection store.ConnectorCo
 	if code == "unauthorized_client" {
 		reason += " " + fmt.Sprintf(unauthorizedClientHint, connectorCallbackURL(s.publicURL))
 	}
-	err := s.store.PutConnectorConnectionValidation(ctx, &store.ConnectorConnectionValidation{
-		ConnectionID: connection.ID, Revision: connection.Revision, Status: validationFailed,
+	err := s.store.ConnectorConnections.PutValidation(ctx, connection.CustomerID, connection.ID, store.ConnectorConnectionValidation{
+		Revision: connection.Revision, Status: validationFailed,
 		Code: codeConsentRefused, Error: reason, CheckedAt: time.Now().UTC(),
 	})
+
 	if err != nil {
 		s.logger.Error("could not record why a consent was refused", "connection", connection.ID, "error", err)
 	}
@@ -992,7 +1054,7 @@ func (s *Server) beforeComplete(ctx context.Context, manifest core.ResolvedManif
 func (s *Server) serveConnectorClientMetadata(w http.ResponseWriter, _ *http.Request) {
 	clientID := ConnectorClientMetadataURL(s.publicURL)
 	if clientID == "" {
-		writeError(w, notFound("no client metadata document: ROUTER_PUBLIC_URL is not an https URL"))
+		writeError(w, notFound("no client metadata document"))
 		return
 	}
 	document := oauth2code.ClientMetadataDocument(clientID,
@@ -1040,6 +1102,15 @@ func (s *Server) attemptCookie(id, value string, expires time.Time) *http.Cookie
 		cookie.MaxAge = max(int(time.Until(expires).Seconds()), 1)
 	}
 	return cookie
+}
+
+// loggedClientRefusal is why a consent got no OAuth client, for the access line. The text of err
+// is not logged because a refused registration quotes the provider.
+func loggedClientRefusal(err error) apierr.LoggedReason {
+	if errors.Is(err, oauth2code.ErrRegistration) {
+		return "the provider did not register an OAuth client"
+	}
+	return "no OAuth client is set for the connector"
 }
 
 // missingOAuthClient answers a consent that found no OAuth client (oauth2code.ErrNoClient), or
@@ -1092,7 +1163,7 @@ func (s *Server) connectionManifest(ctx context.Context, connection store.Connec
 // not capture. At the connection's own revision every value is one it captured, so nothing
 // is left out.
 func connectionManifest(ctx context.Context, records *store.Store, connection store.ConnectorConnection, revision int) (core.ResolvedManifest, error) {
-	definition, err := records.ConnectorDefinition(ctx, connection.CustomerID, connection.ConnectorID, revision)
+	definition, err := records.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, revision)
 	if err != nil {
 		return core.ResolvedManifest{}, err
 	}
@@ -1107,34 +1178,59 @@ func definitionManifest(definition store.ConnectorDefinition, connection store.C
 	maps.DeleteFunc(metadata, func(name, _ string) bool {
 		return !slices.ContainsFunc(definition.Manifest.Capture, func(rule core.CaptureRule) bool { return rule.Name == name })
 	})
-	return definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, metadata)
+	return definition.Resolve(connection.AuthScheme, connection.Inputs, metadata)
 }
 
 // openAttemptByID and openAttemptByState read an open attempt and open what it sealed. A
-// blob that does not open for this row is the same as no attempt.
+// blob that does not open for this row is the same as no attempt. A data key that cannot be
+// used is core.ErrKeyUnavailable instead, since the attempt itself may be fine. Any other
+// error from reading the app's data key, such as a failed database read, is returned as it
+// is, so the caller answers 500 and logs the cause.
 func (s *Server) openAttemptByID(ctx context.Context, id string) (store.ConnectorAuthorizationAttempt, attempt, error) {
 	if id == "" {
 		return store.ConnectorAuthorizationAttempt{}, attempt{}, store.ErrNoAuthorizationAttempt
 	}
-	row, err := s.store.ConnectorAuthorizationAttemptByID(ctx, id)
-	return s.openedAttempt(row, err)
+	row, err := s.store.ConnectorAuthorizationAttempts.Get(ctx, id)
+	return s.openedAttempt(ctx, row, err)
 }
 
 func (s *Server) openAttemptByState(ctx context.Context, state string) (store.ConnectorAuthorizationAttempt, attempt, error) {
-	row, err := s.store.ConnectorAuthorizationAttemptByState(ctx, state)
-	return s.openedAttempt(row, err)
+	row, err := s.store.ConnectorAuthorizationAttempts.GetByState(ctx, state)
+	return s.openedAttempt(ctx, row, err)
 }
 
-func (s *Server) openedAttempt(row store.ConnectorAuthorizationAttempt, err error) (store.ConnectorAuthorizationAttempt, attempt, error) {
+func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthorizationAttempt, err error) (store.ConnectorAuthorizationAttempt, attempt, error) {
 	if err != nil {
 		return row, attempt{}, err
 	}
-	plain, err := s.connectorSecrets.OpenWithAADVersion(row.AttemptSealed, attemptAAD(row.CustomerID, row.ConnectionID, row.ID), row.KEKVersion)
+	plain, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, attemptOf(row.CustomerID, row.ConnectionID, row.ID),
+		row.AttemptSealed, row.KEKVersion, row.AttemptDataKeyVersion, attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
+	if errors.Is(err, core.ErrKeyUnavailable) ||
+		err != nil && row.AttemptDataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
+		return row, attempt{}, err
+	}
 	var opened attempt
 	if err != nil || json.Unmarshal([]byte(plain), &opened) != nil || opened.Handoff == "" {
 		return row, attempt{}, store.ErrNoAuthorizationAttempt
 	}
 	return row, opened, nil
+}
+
+// attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
+func attemptOf(customerID, connectionID, id string) appkeys.Record {
+	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
+		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
+}
+
+// writeAttemptFailure answers a launch page or a handoff whose attempt failed to open. A key
+// fault gets fixed text, because its cause can name a setting or the KMS key.
+func writeAttemptFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if !errors.Is(err, core.ErrKeyUnavailable) {
+		writeFailure(w, r, err)
+		return
+	}
+	recordFailure(r.Context(), err, stack.Trace(err))
+	writeError(w, errAttemptKeyUnavailable)
 }
 
 // attemptAAD binds a sealed attempt to its tenant, connection and id, so a blob copied onto
@@ -1182,75 +1278,10 @@ func originOf(raw string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
-// checkReturnURL is why raw cannot be a consent's return_url, or nil. The launch page posts
-// the handoff to its origin's opener and the callback sends the browser to it, so it must be
-// a page a browser opens: an http(s) URL with a host. Or it is a native app's own scheme,
-// which the callback's redirect hands back to the app, and whose launch page reads its fragment
-// rather than an opener, so it needs no host and no origin.
-func checkReturnURL(raw string) error {
-	if len(raw) > maxReturnURLBytes {
-		return fmt.Errorf("longer than %d bytes", maxReturnURLBytes)
-	}
-	parsed, err := url.Parse(raw)
-	app := err == nil && nativeAppScheme(parsed.Scheme)
-	if err != nil || !parsed.IsAbs() || (!app && parsed.Hostname() == "") {
-		return errors.New("not an absolute URL with a host")
-	}
-	// A browser's Origin holds the host in punycode (URL Standard, host parsing), so the origin
-	// the launch page would name for a Unicode host never matches event.origin.
-	host := parsed.Hostname()
-	for _, r := range host {
-		if r > unicode.MaxASCII && !app {
-			return errors.New("a host with non-ASCII characters is refused; write it in punycode (xn--)")
-		}
-	}
-	// A browser writes an IPv4-mapped address in its hexadecimal form ([::ffff:7f00:1]), not as
-	// written here, so the origin the launch page names would never match.
-	if ip := net.ParseIP(host); ip != nil && strings.Contains(host, ":") && ip.To4() != nil && !app {
-		return errors.New("an IPv4-mapped IPv6 address is refused; write the IPv4 address")
-	}
-	if parsed.User != nil {
-		return errors.New("a URL carrying a user name or password is refused")
-	}
-	// An empty fragment ("…#") leaves parsed.Fragment empty, so the string is what is checked.
-	if strings.Contains(raw, "#") {
-		return errors.New("a URL with a fragment is refused (RFC 6749 section 3.1.2)")
-	}
-	// The callback adds connection_id and status to the query (finishConnectorConsent); a pair
-	// that does not parse would be dropped there rather than kept.
-	if _, err := url.ParseQuery(parsed.RawQuery); err != nil {
-		return errors.New("a query that is not key=value pairs is refused, since the callback adds to it")
-	}
-	switch parsed.Scheme {
-	case "https":
-		return nil
-	case "http":
-		// RFC 8252 sections 7.3 and 8.3: plain http is for the loopback interface alone,
-		// which never leaves the machine.
-		if loopbackHost(parsed.Hostname()) {
-			return nil
-		}
-		return errors.New("http is taken for a loopback host alone (localhost, 127.0.0.0/8 or [::1]); use https")
-	}
-	if app {
-		return nil
-	}
-	return errors.New("the scheme must be https, or a native app's own in reverse domain form, " +
-		"such as com.example.app (RFC 8252 section 7.1)")
-}
-
-// nativeAppScheme is whether scheme is a native app's private-use one: RFC 8252 section 7.1
-// has an app use a domain name it controls, in reverse order, which is what keeps it from
-// colliding with another app's. Requiring that dot is also what leaves out javascript, data,
-// file and every other scheme a browser runs or reads rather than hands to an app.
-func nativeAppScheme(scheme string) bool {
-	return strings.Contains(scheme, ".") && scheme != "http" && scheme != "https"
-}
-
 // returnsToNativeApp is whether a return_url checkReturnURL took is a native app's own scheme.
 func returnsToNativeApp(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && nativeAppScheme(parsed.Scheme)
+	return err == nil && returnurl.NativeAppScheme(parsed.Scheme)
 }
 
 // randomToken is size bytes from crypto/rand, base64url without padding, which is safe in a

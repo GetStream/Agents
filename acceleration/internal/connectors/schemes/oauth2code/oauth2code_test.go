@@ -554,7 +554,7 @@ func (s *OAuth2CodeSuite) TestByDefaultEndpointsAreHeldToTheEgressPolicy() {
 	s.Require().NoError(err)
 
 	_, err = scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: resolved, RedirectURI: fakeprovider.RedirectURI})
-	s.Require().ErrorContains(err, "egress:", "the fake listens on loopback, which egress refuses")
+	s.Require().ErrorContains(err, "is not an https URL of a public host that resolves", "the fake listens on loopback, which egress refuses")
 }
 
 func (s *OAuth2CodeSuite) TestAMismatchedPathDocumentFallsBackToTheRootDocument() {
@@ -925,7 +925,7 @@ func (s *OAuth2CodeSuite) registering(srv *httptest.Server) core.ResolvedManifes
 // the endpoint, the operator's client, and the scopes list given (none when empty).
 func (s *OAuth2CodeSuite) custom(mcp, scopes string) core.ResolvedManifest {
 	yaml := "id: custom_tracker\nrevision: 1\nname: Tracker\nendpoints:\n  mcp: " + mcp +
-		"\nschemes: [oauth2_code]\nclient:\n  registration: [operator]\nsources:\n  - kind: mcp\n    endpoint: mcp\n"
+		"\nschemes: [oauth2_code]\nclient:\n  registration: [operator]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
 	if scopes != "" {
 		yaml += "scopes:\n  list: " + scopes + "\n"
 	}

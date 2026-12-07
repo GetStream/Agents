@@ -1,0 +1,11 @@
+{
+  "spec_sha256": "6ead44100d7a238e51d8e1f851054420cd58fbbea134a947f470451c5e1cd3d7",
+  "client_sha256": "041813608678ea59c6fa0a51592b8535457032a98e907b95ac758948867fe8ff",
+  "options": [
+    "access_modifier=internal",
+    "immutable_models=true",
+    "raw_representable_over_enum=true",
+    "string_coding_keys=true"
+  ],
+  "generator": "a73c9124e850cd25220bc74e2e81af8bea2cf113"
+}

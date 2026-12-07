@@ -22,8 +22,9 @@ class OptOut:
             channel (OptOutChannel): The channel a recipient opted out of, or all of them.
             created_at (datetime.datetime):
             id (str):
-            recipient (str): The number, in E.164.
-            source (str): keyword when they texted STOP, otherwise api or dashboard.
+            recipient (str): The number in E.164, or an iMessage handle's email address.
+            source (str): keyword when they texted STOP, campaign when they asked a campaign call not to call again,
+                otherwise api or dashboard.
     """
 
     channel: OptOutChannel
@@ -61,7 +62,7 @@ class OptOut:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        channel = OptOutChannel(d.pop("channel"))
+        channel = OptOutChannel._decode(d.pop("channel"))
 
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
 

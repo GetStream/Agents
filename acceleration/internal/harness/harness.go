@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	llmoptions "github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -65,6 +66,8 @@ type Options struct {
 	// Judge is a decision model the flow controller asks in place of Controller, which it
 	// then ignores. The harness takes ownership of it.
 	Judge Judge
+	// Hearer is asked before Judge or Controller, which decide the turns it can't.
+	Hearer Hearer
 	// Skills are what the fast model may hand over. They mean nothing without a subagent.
 	Skills Skills
 	// Tools are what the fast model may do rather than say. The harness offers them and
@@ -100,6 +103,9 @@ type Options struct {
 	CacheKey    string
 	OnModelCall func(llm.CallTiming)
 	Logger      *slog.Logger
+	// Call is the context of the call that the harness serves. The goroutines of the
+	// harness start under it, so a panic in one of them stops that call.
+	Call context.Context
 }
 
 // noted is something for the fast model to be told, and the skill it came from. The skill
@@ -128,9 +134,14 @@ type noted struct {
 	cutOff bool
 }
 
-// cutOffNote is added to a note whose reply was talked over before the caller heard it.
+// cutOffNote is added to a note whose reply was cut off before the caller heard it.
 const cutOffNote = "Your last reply passing this on was cut off before the caller heard " +
 	"it, so they still need to be told."
+
+// talkedOverNote is added instead to a note whose reply the caller talked over, taking the
+// floor before they heard it: they said something since, which may have moved on from it.
+const talkedOverNote = "The caller talked over your last reply passing this on, so they did " +
+	"not hear it. Tell them only if it still fits what they have said since."
 
 // writtenReply is a reply the model has finished writing that may still be playing.
 type writtenReply struct {
@@ -142,6 +153,18 @@ type writtenReply struct {
 // toolReplyEffort is how hard the model thinks before answering a tool result.
 const toolReplyEffort = "low"
 
+// raises reports whether asking for effort is a floor this model's own default sits
+// below: a model whose default already thinks harder (Claude's high) keeps it rather
+// than being turned down, and one that thinks only when asked is not switched on, since
+// that can be thinking in full. ReasoningEfforts are listed weakest first.
+func raises(model llm.Capabilities, effort string) bool {
+	want := slices.Index(model.ReasoningEfforts, effort)
+	if want < 0 || model.ThinksOnlyWhenAsked {
+		return false
+	}
+	return slices.Index(model.ReasoningEfforts, model.DefaultEffort) < want
+}
+
 type Turn struct {
 	// ID correlates the reply with the turn the agent is measuring.
 	ID string
@@ -152,6 +175,10 @@ type Turn struct {
 	Instructions string
 	// History is the conversation so far, oldest first, ending with what to reply to.
 	History []llm.Message
+	// Documents are the files the caller attached in this conversation (DocumentMessage),
+	// sent ahead of History on every reply. They are not History: compaction never sums them
+	// up, and a colleague is not handed them.
+	Documents []llm.Message
 	// Note is something true of this turn alone, such as the caller not having been
 	// heard clearly. It goes at the end of what this reply is sent and is not kept.
 	Note string
@@ -182,10 +209,14 @@ type Turn struct {
 	// reply thrown away and the answer asked for after it. A reply that may be forgotten
 	// (Forget) carries one that is not zero and unique to it; every other reply leaves it zero.
 	Generation uint64
+	// ReadOnly asks the model without claiming pending notes, overwriting history, or advancing
+	// stored continuation state. Used for over-agent second opinions that are never adopted.
+	ReadOnly bool
 }
 
-// answerNow is the note a reply that Answers is given.
-const answerNow = "No more tools this turn: answer now from what the tools returned, " +
+// AnswerNow tells the model to answer now without more tools. The cascade adds it to its last
+// reply; a speech-to-speech model gets it as the refusal of a tool call past the limit.
+const AnswerNow = "No more tools this turn: answer now from what the tools returned, " +
 	"and say plainly what you could not get."
 
 // Harness decides what the fast model is asked and what becomes of what it answers.
@@ -263,6 +294,37 @@ type Harness struct {
 	closeOnce sync.Once
 }
 
+// ErrInvalid is skills or tools a harness cannot be built with: the agent config's or the
+// request's own mistake. Its message says what to change.
+var ErrInvalid = errors.New("harness: invalid skills or tools")
+
+// invalid marks err as ErrInvalid without changing its message.
+func invalid(err error) error { return marked{err, ErrInvalid} }
+
+// ErrCorrectable is a tool call's failure that the one who can correct it reads in its own
+// words: the model, for a call it got wrong, or the caller, for its own tool's failure. Any
+// other failure of a tool is the router's, told in fixed words (ToolFailure).
+var ErrCorrectable = errors.New("harness: a tool call to correct")
+
+// Correctable marks err as ErrCorrectable without changing its message.
+func Correctable(err error) error { return marked{err, ErrCorrectable} }
+
+// ToolFailure is what the model and the caller are told of a tool call that failed with err:
+// its own words when it is ErrCorrectable, otherwise only that the tool failed. Whoever ran
+// the tool logs err itself.
+func ToolFailure(err error) string {
+	if errors.Is(err, ErrCorrectable) {
+		return err.Error()
+	}
+	return "the tool failed"
+}
+
+// marked is err that is also kind, with err's own message.
+type marked struct{ err, kind error }
+
+func (e marked) Error() string   { return e.err.Error() }
+func (e marked) Unwrap() []error { return []error{e.err, e.kind} }
+
 // New validates the options and returns a Harness. It opens nothing: the sessions it is
 // given are already started.
 func New(options Options) (*Harness, error) {
@@ -276,10 +338,10 @@ func New(options Options) (*Harness, error) {
 		options.Logger = slog.Default()
 	}
 	if err := options.Skills.Validate(); err != nil {
-		return nil, err
+		return nil, invalid(err)
 	}
 	if err := options.Tools.Validate(); err != nil {
-		return nil, err
+		return nil, invalid(err)
 	}
 
 	h := &Harness{
@@ -300,15 +362,18 @@ func New(options Options) (*Harness, error) {
 		h.tasks.publish = options.Publish
 		h.tasks.lookup = options.Lookup
 		h.tasks.search = options.Search
+		h.tasks.call = options.Call
 		if options.Subagent == nil {
 			h.tasks.open(options.OpenSubagent)
 		}
 		h.running.Add(1)
-		go h.consumeTasks()
+		goroutine.Go(options.Call, h.consumeTasks)
 	}
 	if options.Controller != nil || options.Judge != nil {
 		h.flow = newFlow(options.Controller, h.emitter, h.logger)
+		h.flow.call = options.Call
 		h.flow.judge = options.Judge
+		h.flow.hearer = options.Hearer
 		h.flow.onModelCall = options.OnModelCall
 	}
 	return h, nil
@@ -349,7 +414,7 @@ func (h *Harness) Remember(response llm.Response) []llm.Message {
 	delete(h.toolless, response.ID)
 	delete(h.generations, response.ID)
 	if response.Status == llm.StatusFailed || response.Status == llm.StatusCancelled {
-		h.release(response.ID)
+		h.release(response.ID, false)
 		carried = nil
 	} else {
 		handed := slices.DeleteFunc(slices.Clone(h.notes), func(written noted) bool { return written.turn != response.ID })
@@ -390,6 +455,33 @@ func (h *Harness) Forget(turnID string, generation uint64) {
 	for i := range h.notes {
 		if h.notes[i].turn == turnID {
 			h.notes[i].turn = ""
+		}
+	}
+}
+
+// Rekey moves a turn's in-flight state from from to to, used when a pre-EOT speculative
+// reply started before the candidate ID existed is adopted under the candidate's turn ID.
+func (h *Harness) Rekey(from, to string) {
+	if from == "" || to == "" || from == to {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if carried, ok := h.carried[from]; ok {
+		delete(h.carried, from)
+		h.carried[to] = carried
+	}
+	if toolless, ok := h.toolless[from]; ok {
+		delete(h.toolless, from)
+		h.toolless[to] = toolless
+	}
+	if gen, ok := h.generations[from]; ok {
+		delete(h.generations, from)
+		h.generations[to] = gen
+	}
+	for i := range h.notes {
+		if h.notes[i].turn == from {
+			h.notes[i].turn = to
 		}
 	}
 }
@@ -445,10 +537,12 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		h.mu.Unlock()
 		return nil, errors.New("harness: no text conversation model")
 	}
-	h.history = WithoutNotes(turn.History)
-	h.charged = chargedAs(context.Background(), ctx)
+	if !turn.ReadOnly {
+		h.history = WithoutNotes(turn.History)
+		h.charged = context.WithoutCancel(ctx)
+	}
 	model := session.Capabilities()
-	instructions, carried, transient := h.prompt(turn, working)
+	instructions, carried, transient, asking := h.prompt(turn, working)
 	// A colleague asks only for what the caller alone can say, so a reply carrying its
 	// question has nothing to look up. Left able to call a tool the model reaches for one
 	// and narrates the reaching instead, and the question never reaches the caller. The
@@ -456,12 +550,14 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 	// prompt and changing them costs the provider's cache of everything after them.
 	tools := h.options.Tools.Requests()
 	toolChoice := ""
-	offersNone := h.asking || turn.Answers || turn.NoTools
-	if offersNone {
-		h.toolless[turn.ID] = true
-	}
-	if _, taken := h.generations[turn.ID]; taken || turn.Generation != 0 {
-		h.generations[turn.ID] = turn.Generation
+	offersNone := asking || turn.Answers || turn.NoTools
+	if !turn.ReadOnly {
+		if offersNone {
+			h.toolless[turn.ID] = true
+		}
+		if _, taken := h.generations[turn.ID]; taken || turn.Generation != 0 {
+			h.generations[turn.ID] = turn.Generation
+		}
 	}
 	if offersNone && len(tools) > 0 {
 		if len(model.ToolChoices) == 0 || slices.Contains(model.ToolChoices, "none") {
@@ -470,27 +566,30 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 			tools = nil
 		}
 	}
-	input := slices.Concat(WithImages(turn.History, turn.Images), carried)
+	input := slices.Concat(turn.Documents, WithImages(turn.History, turn.Images), carried)
 	if transient != "" {
 		input = append(input, llm.Message{Role: llm.System, Content: noteHeader + "\n" + transient})
 	}
-	if len(carried) > 0 {
-		h.carried[turn.ID] = carried
+	previous := ""
+	if !turn.ReadOnly {
+		if len(carried) > 0 {
+			h.carried[turn.ID] = carried
+		}
+		input, previous = h.resume(instructions, input)
 	}
-	input, previous := h.resume(instructions, input)
 	h.mu.Unlock()
 
 	// A reply to a tool result is given a little thinking. The caller was told to wait
 	// while the tool ran, so it costs them nothing they notice, and without it a model can
 	// ask the caller to confirm a step the result already lets it take.
 	var reasoning llm.ReasoningParams
-	if turn.AfterTool && slices.Contains(model.ReasoningEfforts, toolReplyEffort) {
+	if turn.AfterTool && raises(model, toolReplyEffort) {
 		reasoning.Effort = toolReplyEffort
 	}
 
 	params := llm.ResponseParams{
 		ID:                 turn.ID,
-		Purpose:            "reply",
+		Purpose:            llm.PurposeReply,
 		Reasoning:          reasoning,
 		TurnID:             turn.ID,
 		OnTiming:           h.options.OnModelCall,
@@ -500,7 +599,7 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		MaxOutputTokens:    h.options.MaxTokens,
 		Tools:              tools,
 		ToolChoice:         toolChoice,
-		Store:              model.Store,
+		Store:              !turn.ReadOnly && model.Store,
 		PreviousResponseID: previous,
 		// Every turn of every call this agent takes opens with the same instructions, so
 		// they are written to the provider's cache once under a key the agent owns and
@@ -508,20 +607,22 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		PromptCacheKey: h.options.CacheKey,
 	}.Overwrite(overwrites).Overwrite(turn.Asked)
 
-	h.mu.Lock()
-	shape := shapeOf(params)
-	h.cold = h.shape != "" && h.shape != shape
-	h.shape = shape
-	h.mu.Unlock()
+	if !turn.ReadOnly {
+		h.mu.Lock()
+		shape := shapeOf(params)
+		h.cold = h.shape != "" && h.shape != shape
+		h.shape = shape
+		h.mu.Unlock()
+	}
 
 	stream, err := session.Create(ctx, params)
-	if err != nil {
+	if err != nil && !turn.ReadOnly {
 		// A reply that never started read nothing: what it took is owed to the next one.
 		// A speculation cancelled in Create can fail after the answer took its ID, and what
 		// is recorded under the ID is then the answer's, as in Forget.
 		h.mu.Lock()
 		if current, taken := h.generations[turn.ID]; !taken || current == turn.Generation {
-			h.release(turn.ID)
+			h.release(turn.ID, false)
 		}
 		h.mu.Unlock()
 	}
@@ -541,11 +642,22 @@ func shapeOf(params llm.ResponseParams) string {
 // cut off before it was heard.
 func (h *Harness) Release(turnID string) {
 	h.mu.Lock()
-	h.release(turnID)
+	h.release(turnID, false)
 	h.mu.Unlock()
 }
 
-func (h *Harness) release(turnID string) {
+// ReleaseTalkedOver is Release for a reply the caller cut off by taking the floor. What it
+// was handed is still theirs to hear, but it no longer earns a turn of its own: it rides
+// along with the reply to what they said (quiet), so the model passes it on there if it still
+// fits. Owed a turn of its own, it was said again over the caller as soon as the reply
+// stopped, every time they talked over it, and their words went unanswered.
+func (h *Harness) ReleaseTalkedOver(turnID string) {
+	h.mu.Lock()
+	h.release(turnID, true)
+	h.mu.Unlock()
+}
+
+func (h *Harness) release(turnID string, talkedOver bool) {
 	// A reply cut off before it was written keeps nothing of what it was sent: its notes are
 	// owed again, data and all, so carrying them into the conversation as well would send
 	// what came back twice.
@@ -563,8 +675,9 @@ func (h *Harness) release(turnID string) {
 			// A correction of the harness's own is not something the caller was being told.
 			if !carried.cutOff && carried.skill != "" {
 				carried.cutOff = true
-				carried.text += " " + cutOffNote
+				carried.text += " " + cutOff(talkedOver)
 			}
+			carried.quiet = carried.quiet || talkedOver
 			h.notes = append(h.notes, carried)
 		}
 		h.written = writtenReply{}
@@ -572,8 +685,23 @@ func (h *Harness) release(turnID string) {
 	for i := range h.notes {
 		if h.notes[i].turn == turnID {
 			h.notes[i].turn = ""
+			if talkedOver {
+				if !h.notes[i].cutOff && h.notes[i].skill != "" {
+					h.notes[i].cutOff = true
+					h.notes[i].text += " " + cutOff(true)
+				}
+				h.notes[i].quiet = true
+			}
 		}
 	}
+}
+
+// cutOff is the line a released note is told again with.
+func cutOff(talkedOver bool) string {
+	if talkedOver {
+		return talkedOverNote
+	}
+	return cutOffNote
 }
 
 // SetModel moves the conversation, and the flow controller when one is given, onto other
@@ -586,9 +714,16 @@ func (h *Harness) SetModel(model, controller *llmrouter.Session) {
 	h.stored = stored{}
 	h.mu.Unlock()
 
-	if controller != nil && h.flow != nil {
-		h.flow.setModel(controller)
+	if controller == nil {
+		return
 	}
+	if h.flow == nil {
+		// Why: a harness built without a flow (a text session) never closes a controller it
+		// did not adopt, so one handed to it would stay open for the rest of the call.
+		_ = controller.Close()
+		return
+	}
+	h.flow.setModel(controller)
 }
 
 // SetSubagent opens delegated work on another model in the background. Tasks already
@@ -597,6 +732,26 @@ func (h *Harness) SetSubagent(open func(context.Context) (*llmrouter.Session, er
 	if h.tasks != nil {
 		h.tasks.open(open)
 	}
+}
+
+// SetTools replaces what the model is offered from its next request. A call the model asked
+// for before the change is still run; one it asks for afterwards of a tool no longer offered
+// is dropped, as one it invented would be.
+func (h *Harness) SetTools(tools Tools) error {
+	if err := tools.Validate(); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	h.options.Tools = tools
+	h.mu.Unlock()
+	return nil
+}
+
+// offered is what the model is offered now, for a reader outside h.mu.
+func (h *Harness) offered() Tools {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.options.Tools
 }
 
 // SetOverwrites changes how the model answers from the next turn and the next task.
@@ -646,20 +801,23 @@ func WithImages(history []llm.Message, images []llm.ImagePart) []llm.Message {
 	return out
 }
 
-// Requested reports the tools the model asked to have run in one reply.
+// Requested reports the tools the model asked to have run in one reply, checked against
+// offered, the tools the reply was offered.
 //
-// A call for a tool that was never offered is dropped rather than passed on: models invent
-// them, and the agent should not have to know which names are real. Running the rest is the
-// agent's job, because a tool acts on the call and the harness does not know there is one.
-func (h *Harness) Requested(turnID string, calls []llm.ToolCall) {
+// A call for a tool that was never offered is not passed on and never runs, since models
+// sometimes invent tool names. Whoever records the reply must still answer such a call, or the
+// turn waits for a result that never comes. The agent runs the other calls itself, since a tool
+// such as a transfer or a hang-up acts on the phone or video call the agent is on, and the
+// harness knows nothing about that call.
+func (h *Harness) Requested(turnID string, calls []llm.ToolCall, offered Tools) {
 	for _, call := range calls {
-		tool, known := h.options.Tools.Lookup(call.Name)
+		tool, known := offered.Lookup(call.Name)
 		if !known {
 			h.logger.Debug("the model asked for a tool that does not exist", "tool", call.Name)
 			continue
 		}
 		call.Arguments = Coerce(tool.Parameters, call.Arguments)
-		h.emitter.Send(ToolRequested{TurnID: turnID, Call: call})
+		h.emitter.Send(ToolRequested{TurnID: turnID, Call: call, Tool: tool})
 	}
 }
 
@@ -679,11 +837,11 @@ func (h *Harness) DropUnoffered(turnID string, calls []llm.ToolCall) []llm.ToolC
 }
 
 // Decide asks the fast flow controller what to do with an evolving transcript.
-func (h *Harness) Decide(turn FlowTurn) error {
+func (h *Harness) Decide(ctx context.Context, turn FlowTurn) error {
 	if h.flow == nil {
 		return stack.Wrap(errors.New("harness: a flow controller is required"))
 	}
-	return h.flow.Decide(turn)
+	return h.flow.Decide(ctx, turn)
 }
 
 // CancelDecision abandons a flow decision whose transcript changed.
@@ -837,7 +995,7 @@ func (h *Harness) act(turnID string, found directive) {
 		if cancelled {
 			return
 		}
-		if _, offered := h.options.Tools.Lookup(found.skill); offered {
+		if _, offered := h.offered().Lookup(found.skill); offered {
 			h.emitter.Send(ToolDropped{Name: found.skill})
 			return
 		}
@@ -898,7 +1056,7 @@ func (h *Harness) act(turnID string, found directive) {
 		if found.frames != "" {
 			frames, err := strconv.Atoi(found.frames)
 			if err != nil || frames < 1 || frames > 8 {
-				h.reject(turnID, skill.Name, fmt.Errorf("request between 1 and 8 video frames"))
+				h.reject(turnID, skill.Name, Correctable(fmt.Errorf("request between 1 and 8 video frames")))
 				return
 			}
 			skill.VideoFrames = frames
@@ -927,7 +1085,7 @@ func (h *Harness) act(turnID string, found directive) {
 // then go quiet waiting for a colleague who is not coming. A name that is a tool is run
 // as one. Anything else is a note, so the next turn can tell the caller rather than hang.
 func (h *Harness) actUnknown(turnID string, found directive) {
-	if tool, offered := h.options.Tools.Lookup(found.skill); offered {
+	if tool, offered := h.offered().Lookup(found.skill); offered {
 		if strings.TrimSpace(found.body) == "" {
 			return
 		}
@@ -956,7 +1114,7 @@ func (h *Harness) actUnknown(turnID string, found directive) {
 // actCall runs a tool the model called in a tag rather than as a tool call, with the tag's
 // attributes as its arguments, or its body when it has none.
 func (h *Harness) actCall(turnID string, found directive) {
-	tool, offered := h.options.Tools.Lookup(found.skill)
+	tool, offered := h.offered().Lookup(found.skill)
 	if !offered {
 		h.logger.Debug("the model called a tool that does not exist", "tool", found.skill)
 		h.mu.Lock()
@@ -1093,6 +1251,9 @@ func (h *Harness) consumeTasks() {
 			})
 		}
 		h.mu.Unlock()
+		if result.State == Failed {
+			h.logger.Warn("a subagent's task failed", "skill", result.Skill, "task", result.TaskID, "turn", result.TurnID, "error", result.Err)
+		}
 		h.emitter.Send(Settled{Result: result})
 	}
 }
@@ -1107,25 +1268,32 @@ func (h *Harness) consumeTasks() {
 // A note an earlier reply was handed is taken too. Only one reply is ever on its way to
 // the caller, so one that has not finished by the time the next is asked for was dropped
 // or cut off, and what it carried was never heard.
-func (h *Harness) prompt(turn Turn, working []string) (instructions string, carried []llm.Message, transient string) {
+func (h *Harness) prompt(turn Turn, working []string) (instructions string, carried []llm.Message, transient string, asking bool) {
 	// Taking the notes is also what settles which skills this turn is reporting on, so a
 	// reply written to deliver an answer cannot ask for that answer again.
-	h.reporting = nil
-	h.asking = false
-	h.correcting = false
+	if !turn.ReadOnly {
+		h.reporting = nil
+		h.asking = false
+		h.correcting = false
+	}
 	lines := make([]string, 0, len(h.notes)+1)
 	for i, written := range h.notes {
-		h.notes[i].turn = turn.ID
+		if !turn.ReadOnly {
+			h.notes[i].turn = turn.ID
+		}
 		if written.data != "" {
 			carried = append(carried, llm.Message{Role: llm.User, Content: written.data})
 		}
 		lines = append(lines, written.text)
-		if written.skill != "" {
-			h.reporting = append(h.reporting, written.skill)
-		} else {
-			h.correcting = true
+		if !turn.ReadOnly {
+			if written.skill != "" {
+				h.reporting = append(h.reporting, written.skill)
+			} else {
+				h.correcting = true
+			}
+			h.asking = h.asking || written.asking
 		}
-		h.asking = h.asking || written.asking
+		asking = asking || written.asking
 	}
 	if turn.Tell != "" {
 		lines = append(lines, turn.Tell)
@@ -1175,7 +1343,7 @@ func (h *Harness) prompt(turn Turn, working []string) (instructions string, carr
 		now = append(now, fmt.Sprintf(stillWorking, strings.Join(working, " and "), strings.Join(drops, " or ")))
 	}
 	if turn.Answers {
-		now = append(now, answerNow)
+		now = append(now, AnswerNow)
 	}
 	if turn.Note != "" {
 		now = append(now, turn.Note)
@@ -1192,7 +1360,7 @@ func (h *Harness) prompt(turn Turn, working []string) (instructions string, carr
 	if len(lines) > 0 {
 		carried = append(carried, llm.Message{Role: llm.System, Content: noteHeader + "\n" + strings.Join(lines, "\n")})
 	}
-	return instructions, carried, transient
+	return instructions, carried, transient, asking
 }
 
 // stillWorking is the note for work the caller is still waiting on: the skills, then the
@@ -1241,7 +1409,7 @@ func note(result Result) (text, data string) {
 		return fmt.Sprintf(noteDeadline, result.Skill), ""
 	case result.State == Failed:
 		return fmt.Sprintf(noteFailed, result.Skill),
-			envelope(payload{Kind: "task_error", Skill: result.Skill, Error: errorText(result.Err)})
+			envelope(payload{Kind: "task_error", Skill: result.Skill, Error: ToolFailure(result.Err)})
 	}
 	return "", ""
 }
@@ -1295,10 +1463,10 @@ func identifiersAlreadyComplete(history []llm.Message) bool {
 func (h *Harness) Delegate(ctx context.Context, skillName, prompt, turnID string, parts []llm.ContentPart, history []llm.Message) (string, error) {
 	skill, ok := h.options.Skills.Lookup(skillName)
 	if !ok || h.tasks == nil {
-		return "", stack.Wrap(fmt.Errorf("harness: skill %q is not available", skillName))
+		return "", stack.Wrap(Correctable(fmt.Errorf("harness: skill %q is not available", skillName)))
 	}
 	if strings.TrimSpace(prompt) == "" {
-		return "", stack.Wrap(errors.New("harness: delegation needs a prompt"))
+		return "", stack.Wrap(Correctable(errors.New("harness: delegation needs a prompt")))
 	}
 	if history == nil {
 		h.mu.Lock()
@@ -1328,7 +1496,7 @@ func (h *Harness) Offers(skill string) bool {
 // CancelSkill abandons work the caller no longer needs without interrupting speech.
 func (h *Harness) CancelSkill(skill string) error {
 	if _, known := h.options.Skills.Lookup(skill); !known || h.tasks == nil {
-		return fmt.Errorf("harness: skill %q is not available", skill)
+		return Correctable(fmt.Errorf("harness: skill %q is not available", skill))
 	}
 	h.tasks.CancelSkill(skill, ReasonDropped)
 	return nil
@@ -1360,5 +1528,6 @@ func (h *Harness) reject(turnID, skill string, err error) {
 	text, data := note(result)
 	h.notes = append(h.notes, noted{skill: skill, text: text, data: data, asked: turnID})
 	h.mu.Unlock()
+	h.logger.Warn("a subagent's task failed", "skill", skill, "turn", turnID, "error", err)
 	h.emitter.Send(Settled{Result: result})
 }

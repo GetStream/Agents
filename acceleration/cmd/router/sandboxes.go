@@ -17,9 +17,11 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -79,12 +81,18 @@ func sandboxRouter(settings config.Config) string {
 
 // newSandboxes makes the sessions' sandboxes, labelled with the deployment and shard, each on
 // the Daytona target of the region its session's work is done in, in the owner's own
-// organization when keys holds their Daytona key for that region, and billed through the
-// process's writer.
+// organization when keys holds their Daytona key for that region, admitted by policies, and
+// billed through the process's writer.
 func newSandboxes(settings config.Config, writer *routing.Writer, prices pricing.Pricer,
-	keys routing.CustomerKeys, logger *slog.Logger) *metered.Sandboxes {
+	keys routing.CustomerKeys, policies *policy.Enforcer, logger *slog.Logger) *metered.Sandboxes {
+	// A nil *policy.Enforcer in the interface would not be a nil interface.
+	var gate routing.Gate
+	if policies != nil {
+		gate = policies
+	}
 	return metered.NewSandboxes(metered.SandboxesOptions{
 		Recorder:    routing.NewRecorderOn(routing.Sandbox, writer, prices, logger),
+		Gate:        gate,
 		Deployment:  settings.CodeSandbox.Deployment,
 		Environment: sandboxEnvironment(),
 		Router:      sandboxRouter(settings),
@@ -95,32 +103,62 @@ func newSandboxes(settings config.Config, writer *routing.Writer, prices pricing
 	})
 }
 
-// customerDaytonaKeys reads the keys customers keep for their own Daytona organizations, each once
-// however many apps and regions keep it, for the jobs that look after every organization a
-// sandbox may be in. A key that does not open is its error, and the others are read. Nil without
-// a database or a keyring, without which no key could have been kept.
-func customerDaytonaKeys(pgStore *store.Store, secrets *auth.Sealer) func(context.Context) ([]string, error) {
+// keptDaytonaKey is a key customers keep for their own Daytona organization, and the apps that
+// keep it.
+type keptDaytonaKey struct {
+	key  string
+	apps []string
+}
+
+// customerDaytonaKeys returns the Daytona keys customers keep for their own organizations, with
+// every app that keeps each one, for the jobs that look after every organization a sandbox may
+// be in. Each key is returned once, even when several apps or regions keep the same one. A key
+// that does not open is returned as an error, and the other keys are still read. It is nil
+// without a database or a keyring, because no key can be kept then. dataKeys opens keys sealed
+// under an app's data key, and is nil when no KMS key wraps data keys.
+func customerDaytonaKeys(pgStore *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys) func(context.Context) ([]keptDaytonaKey, error) {
 	if pgStore == nil || secrets == nil {
 		return nil
 	}
-	return func(ctx context.Context) ([]string, error) {
-		rows, err := pgStore.ProviderKeysOf(ctx, providerkeys.Daytona)
+	return func(ctx context.Context) ([]keptDaytonaKey, error) {
+		rows, err := pgStore.ProviderKeys.SelectDaytona(ctx)
 		if err != nil {
 			return nil, err
 		}
-		var keys []string
+		var keys []keptDaytonaKey
 		var failed []error
 		for _, row := range rows {
-			key, err := providerkeys.Open(secrets, row)
+			key, err := providerkeys.Open(ctx, secrets, dataKeys, row)
 			if err != nil {
 				failed = append(failed, err)
 				continue
 			}
-			if !slices.Contains(keys, key) {
-				keys = append(keys, key)
+			at := slices.IndexFunc(keys, func(kept keptDaytonaKey) bool { return kept.key == key })
+			if at < 0 {
+				keys = append(keys, keptDaytonaKey{key: key})
+				at = len(keys) - 1
+			}
+			if !slices.Contains(keys[at].apps, row.CustomerID) {
+				keys[at].apps = append(keys[at].apps, row.CustomerID)
 			}
 		}
 		return keys, errors.Join(failed...)
+	}
+}
+
+// daytonaKeysOf is the keys kept reads, without who keeps them, for what only reaches their
+// organizations. Nil when kept is.
+func daytonaKeysOf(kept func(context.Context) ([]keptDaytonaKey, error)) func(context.Context) ([]string, error) {
+	if kept == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]string, error) {
+		opened, err := kept(ctx)
+		var keys []string
+		for _, key := range opened {
+			keys = append(keys, key.key)
+		}
+		return keys, err
 	}
 }
 
@@ -174,21 +212,25 @@ func runUsageSandboxes(ctx context.Context, args []string, settings config.Confi
 	if err != nil {
 		return errors.Join(append(failed, fmt.Errorf("usage sandboxes: %w", err))...)
 	}
-	if keys := customerDaytonaKeys(pgStore, secrets); keys != nil {
+	dataKeys, closeDataKeys, err := newAppKeys(ctx, settings, pgStore)
+	if err != nil {
+		return errors.Join(append(failed, fmt.Errorf("usage sandboxes: %w", err))...)
+	}
+	defer closeDataKeys()
+	if keys := customerDaytonaKeys(pgStore, secrets, dataKeys); keys != nil {
 		opened, err := keys(ctx)
 		if err != nil {
-			logger.Error("could not open every customer's Daytona key, so their organizations are not looked after", "error", err)
 			failed = append(failed, fmt.Errorf("usage sandboxes: %w", err))
 		}
 		for _, key := range opened {
-			theirs, err := daytona.NewFleet(daytona.FleetOptions{APIKey: key, Customer: true})
+			theirs, err := daytona.NewFleet(daytona.FleetOptions{APIKey: key.key, Customer: true})
 			if err != nil {
 				failed = append(failed, fmt.Errorf("usage sandboxes: %w", err))
 				continue
 			}
 			defer theirs.Close(ctx) //nolint:errcheck // nothing is left to send
 			customer := *job
-			customer.fleet, customer.byok = theirs, true
+			customer.fleet, customer.byok, customer.apps = theirs, true, key.apps
 			failed = append(failed, customer.run(ctx, *reconcile, day)...)
 		}
 	}
@@ -227,7 +269,9 @@ type sandboxJob struct {
 	// empty, and is on each of their rows too.
 	deployment, router string
 	// byok is a customer's own organization, whose sandboxes are priced at the BYOK entries.
-	byok   bool
+	byok bool
+	// apps keep the key of the customer's organization: the only apps a gap in it is billed to.
+	apps   []string
 	logger *slog.Logger
 	out    io.Writer
 	now    time.Time
@@ -260,27 +304,28 @@ func (j *sandboxJob) heading() string {
 }
 
 // sweep deletes each of this shard's sandboxes whose session has ended, or has no session,
-// once it is old enough to judge. Its time until now was billed to the organization and app on
-// its labels: by the router metering it, whose delete failed, or by the reconciliation from
-// Daytona's records when no router was. A sandbox that could not be deleted fails the run.
+// once it is old enough to judge. Its time until now was billed by the router metering it,
+// whose delete failed, or by the reconciliation from Daytona's records when no router was
+// (see reconcile for how a customer's organization assigns ownership). A sandbox that could not
+// be deleted fails the run.
 func (j *sandboxJob) sweep(ctx context.Context) error {
 	listed, err := j.fleet.Labelled(ctx, j.labels())
 	if err != nil {
-		j.logger.Error("could not list this shard's sandboxes, so none is swept", "error", err)
 		return fmt.Errorf("usage sandboxes: %w", err)
 	}
-	var sessions, ids []string
+	var sessions []store.SessionKey
+	var ids []string
 	for _, box := range listed {
 		ids = append(ids, box.ID)
-		if session := box.Labels[metered.LabelSession]; session != "" {
+		if session := sessionOf(box.Labels); session.ID != "" {
 			sessions = append(sessions, session)
 		}
 	}
-	ends, err := j.store.SessionEnds(ctx, sessions, j.now.Add(-runtimeSilence))
+	ends, err := j.store.Sessions.Ends(ctx, sessions, j.now.Add(-runtimeSilence))
 	if err != nil {
 		return fmt.Errorf("usage sandboxes: %w", err)
 	}
-	recorded, err := j.store.SandboxUsage(ctx, j.deployment, ids, j.now.Add(-sandboxRecordsLag), j.now.Add(time.Minute))
+	recorded, err := j.store.Sandboxes.Usage(ctx, j.deployment, ids, j.now.Add(-sandboxRecordsLag), j.now.Add(time.Minute))
 	if err != nil {
 		return fmt.Errorf("usage sandboxes: %w", err)
 	}
@@ -292,12 +337,12 @@ func (j *sandboxJob) sweep(ctx context.Context) error {
 			continue
 		}
 		age := j.now.Sub(box.CreatedAt)
-		session := box.Labels[metered.LabelSession]
+		session := sessionOf(box.Labels)
 		switch {
 		case age < orphanAge:
 			young++
 			continue
-		case session != "" && !ends[session].Ended():
+		case session.ID != "" && !ends[session].Ended():
 			kept++
 			continue
 		}
@@ -306,14 +351,14 @@ func (j *sandboxJob) sweep(ctx context.Context) error {
 			reason = "delete_failed"
 		}
 		if err := j.fleet.Delete(ctx, box.ID); err != nil {
-			j.logger.Error("could not delete a sandbox its session no longer needs", "sandbox", box.ID, "session", session,
+			j.logger.Error("could not delete a sandbox its session no longer needs", "sandbox", box.ID, "session", session.ID,
 				"error", err)
 			failed = append(failed, box.ID)
 			continue
 		}
 		deleted++
 		sandboxOrphansDeleted.WithLabelValues(reason).Inc()
-		j.logger.Warn("deleted a sandbox its session no longer needs", "sandbox", box.ID, "session", session,
+		j.logger.Warn("deleted a sandbox its session no longer needs", "sandbox", box.ID, "session", session.ID,
 			"age", age.Round(time.Second), "reason", reason, "state", box.State)
 	}
 	if _, err := fmt.Fprintf(j.out, "%ssandboxes: %d orphans deleted, %d kept for open sessions, %d too new to judge, %d could not be deleted\n",
@@ -345,8 +390,9 @@ func apart(billed, recorded tally) bool {
 // reconcile checks a day of each sandbox of this shard's that Daytona's records say used
 // something against what was billed for it, and records what was billed short from Daytona's
 // figures: a whole sandbox no router metered a period at a time, a sandbox billed short by
-// the day's difference. Owned by the sandbox's labels' organization and app, under the
-// reconciliation's origin, and priced as the rest of the sandbox's life. Too far apart is a
+// the day's difference. Owned by the sandbox's labels' organization and app (in a customer's
+// organization, only an app that keeps its key, in the organization the router has for it), under
+// the reconciliation's origin, and priced as the rest of the sandbox's life. Too far apart is a
 // mismatch, logged at ERROR with both figures, counted, and alerted on once for the day as
 // sandbox_mismatch. Only this deployment's rows and labels count: a sandbox labelled by no
 // router was made by hand, one labelled by another deployment or a router without
@@ -358,7 +404,6 @@ func (j *sandboxJob) reconcile(ctx context.Context, day time.Time) error {
 	dayText := day.Format(time.DateOnly)
 	billed, err := j.fleet.Usage(ctx, from, to)
 	if err != nil {
-		j.logger.Error("could not read Daytona's records, so no sandbox is reconciled for the day", "day", dayText, "error", err)
 		alerts.SendItem(sandboxMismatch, dayText, alerts.Warn, map[string]any{"day": dayText, "reading": err.Error(),
 			"rerun": "router usage sandboxes --reconcile --day " + dayText})
 		return fmt.Errorf("usage sandboxes: read Daytona's records for %s: %w", dayText, err)
@@ -367,13 +412,13 @@ func (j *sandboxJob) reconcile(ctx context.Context, day time.Time) error {
 	for _, used := range billed {
 		ids = append(ids, used.SandboxID)
 	}
-	recorded, err := j.store.SandboxUsage(ctx, j.deployment, ids, from, to)
+	recorded, err := j.store.Sandboxes.Usage(ctx, j.deployment, ids, from, to)
 	if err != nil {
 		return fmt.Errorf("usage sandboxes: %w", err)
 	}
 
 	var matched, filled, handMade, notOurs, unknown int
-	var mismatched, unread []string
+	var mismatched, unread, keyless, keylessApps []string
 	for _, used := range billed {
 		daytonas := tally{cpu: rounded(used.CPUSeconds), memory: rounded(used.RAMGBSeconds), disk: rounded(used.DiskGBSeconds)}
 		if daytonas.zero() {
@@ -392,6 +437,10 @@ func (j *sandboxJob) reconcile(ctx context.Context, day time.Time) error {
 			continue
 		case known == ownerTheirs:
 			notOurs++
+			continue
+		case known == ownerKeyless:
+			notOurs++
+			keyless, keylessApps = append(keyless, used.SandboxID), append(keylessApps, owner.CustomerID)
 			continue
 		case known == ownerUnknown:
 			j.logger.Warn("Daytona billed a sandbox it no longer knows and this shard recorded none of: whose it was cannot "+
@@ -424,6 +473,12 @@ func (j *sandboxJob) reconcile(ctx context.Context, day time.Time) error {
 		j.heading(), dayText, matched, len(mismatched), filled, handMade, notOurs, unknown, len(unread)); err != nil {
 		return err
 	}
+	if len(keyless) > 0 {
+		// One line a run, as how many there are is the customer's to choose.
+		j.logger.Warn("sandboxes in a customer's organization are labelled with apps that do not keep its key, so they are "+
+			"not reconciled", "day", dayText, "count", len(keyless), "sandboxes", keyless[:min(len(keyless), 20)],
+			"apps", keylessApps[:min(len(keylessApps), 20)])
+	}
 	if len(mismatched) > 0 {
 		alerts.SendItem(sandboxMismatch, dayText, alerts.Warn, map[string]any{
 			"day": dayText, "mismatched": len(mismatched), "sandboxes": mismatched[:min(len(mismatched), 20)],
@@ -442,14 +497,19 @@ const (
 	ownerTheirs
 	ownerHandMade
 	ownerUnknown
+	// ownerKeyless is a sandbox in a customer's organization labelled with an app that does not
+	// keep its key.
+	ownerKeyless
 )
 
 // owner is whose a sandbox Daytona billed was, what class of sandbox and the region it ran in:
 // the organization, app, session and region on its rows, when this shard recorded some under
-// this deployment, or on its labels. A sandbox labelled by no router is made by hand; one
-// without this deployment and shard on its labels, such as one made by a router with no
-// code_sandbox.deployment, is another's. Every Daytona target of the organization is listed, so
-// a sandbox in any region is reconciled.
+// this deployment, or on its labels, in a customer's organization with the organization the
+// router has for its app instead. A sandbox labelled by no router is made by hand; one without
+// this deployment and shard on its labels, such as one made by a router with no
+// code_sandbox.deployment, is another's; one in a customer's organization labelled with an app
+// that does not keep its key is keyless, its owner naming only that app. Every Daytona target
+// of the organization is listed, so a sandbox in any region is reconciled.
 func (j *sandboxJob) owner(ctx context.Context, id string, recorded store.SandboxUsed) (owner routing.Owner, class, region string, known int, err error) {
 	owned := func(app, organization, session string) routing.Owner {
 		return routing.Owner{CustomerID: app, Attribution: routing.Attribution{
@@ -471,8 +531,19 @@ func (j *sandboxJob) owner(ctx context.Context, id string, recorded store.Sandbo
 		return routing.Owner{}, "", "", ownerTheirs, nil
 	}
 	labels := box.Labels
-	return owned(labels[metered.LabelApp], labels[metered.LabelOrganization], labels[metered.LabelSession]), box.Class,
-		labels[metered.LabelRegion], ownerOurs, nil
+	app := labels[metered.LabelApp]
+	organization := labels[metered.LabelOrganization]
+	if j.byok {
+		if !slices.Contains(j.apps, app) {
+			return routing.Owner{CustomerID: app}, "", "", ownerKeyless, nil
+		}
+		// Only the router writes the labels in the deployment's organization, but the customer
+		// can write them in its own.
+		if organization, err = j.store.AppOrganizations.OrganizationOf(ctx, app); err != nil {
+			return routing.Owner{}, "", "", ownerUnknown, err
+		}
+	}
+	return owned(app, organization, labels[metered.LabelSession]), box.Class, labels[metered.LabelRegion], ownerOurs, nil
 }
 
 // gaps records what a sandbox was billed short of Daytona's records over the day, and says how
@@ -480,7 +551,7 @@ func (j *sandboxJob) owner(ctx context.Context, id string, recorded store.Sandbo
 // short, the day's difference on each meter in one row.
 func (j *sandboxJob) gaps(ctx context.Context, id string, owner routing.Owner, class, region string, daytonas, have tally,
 	unmetered bool, from, to time.Time) (int, error) {
-	closed := j.closedAt(ctx, owner.SessionID)
+	closed := j.closedAt(ctx, store.SessionKey{CustomerID: owner.CustomerID, ID: owner.SessionID})
 	if !unmetered {
 		short := tally{cpu: max(daytonas.cpu-have.cpu, 0), memory: max(daytonas.memory-have.memory, 0), disk: max(daytonas.disk-have.disk, 0)}
 		if short.zero() {
@@ -522,17 +593,23 @@ func (j *sandboxJob) gaps(ctx context.Context, id string, owner routing.Owner, c
 }
 
 // closedAt is when a session closed, nil while it is open or when this shard cannot say.
-func (j *sandboxJob) closedAt(ctx context.Context, session string) *time.Time {
-	if session == "" {
+func (j *sandboxJob) closedAt(ctx context.Context, session store.SessionKey) *time.Time {
+	if session.ID == "" {
 		return nil
 	}
-	ends, err := j.store.SessionEnds(ctx, []string{session}, j.now)
+	ends, err := j.store.Sessions.Ends(ctx, []store.SessionKey{session}, j.now)
 	if err != nil {
 		j.logger.Warn("could not read whether a sandbox's session closed, so none of its time is marked an orphan's",
-			"session", session, "error", err)
+			"session", session.ID, "error", err)
 		return nil
 	}
 	return ends[session].ClosedAt
+}
+
+// sessionOf is the session a sandbox's labels say it was made for: its id names one only within
+// the app that made it.
+func sessionOf(labels map[string]string) store.SessionKey {
+	return store.SessionKey{CustomerID: labels[metered.LabelApp], ID: labels[metered.LabelSession]}
 }
 
 // model is what time that used is billed as: running when it held vCPUs or memory, stopped

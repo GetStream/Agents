@@ -1,4 +1,4 @@
-import { ConfigurationError } from "./errors.js";
+import { CallNotHeldError, ConfigurationError, clipped } from "./errors/index.js";
 import type { Schemas } from "./client.js";
 
 /** A JSON Schema object describing what a tool takes. */
@@ -62,9 +62,9 @@ export interface Tool<In = Readonly<Record<string, unknown>>> {
    */
   displayTitle?: string;
   /**
-   * What a person is asked before each call runs. A call that asks waits in
-   * `session.approvals` until `session.decide` answers it. On a voice call the agent asks
-   * the caller out loud instead, with each `{name}` in the title filled in from the call's
+   * What a person is asked before each call runs. A call that asks waits in the `approvals`
+   * of `session.state` until `session.decide` answers it. On a voice call the agent asks the
+   * caller out loud instead, with each `{name}` in the title filled in from the call's
    * arguments, and runs the call on a yes within 15 seconds (`toolCallContext.approved`). A
    * tool hosted through dispatch is asked about only on a voice call.
    */
@@ -80,13 +80,18 @@ export interface Tool<In = Readonly<Record<string, unknown>>> {
    */
   timeoutMs?: number;
   /**
-   * Runs it. What it returns is rendered for the model: a string is used as it is, a
-   * `ToolOutput` also shows the model its images, and anything else becomes JSON.
-   *
-   * `signal` aborts when the call is cancelled or times out. `toolCallContext` is the
-   * call being answered, and how the function tells the conversation how it is going.
+   * How many calls to it run at once. A call over the cap waits its turn, and its timeout keeps
+   * counting while it waits. Omitted, its calls are capped only by how many its `Tools` runs at
+   * once in all, 16 unless `setConcurrency` says otherwise.
    */
-  run: (input: In, signal: AbortSignal, toolCallContext: ToolCall) => unknown;
+  concurrency?: number;
+  /**
+   * Runs it, with the arguments and then the call it runs for, which a function that needs
+   * neither who asked nor how to tell them how it is going leaves out. What it returns is
+   * rendered for the model: a string is used as it is, a `ToolOutput` also shows the model its
+   * images, and anything else becomes JSON.
+   */
+  run: (input: In, toolCallContext: ToolCallContext) => unknown;
 }
 
 /** The person whose turn asked for a call. */
@@ -105,8 +110,9 @@ export interface ToolConversation {
 /** What the router said about a call. */
 export interface ToolCallFields {
   /**
-   * The id the model gave the call. A call sent again keeps it, so it is the key to make a
-   * side effect happen once.
+   * The id the model gave the call. A call the router sends again keeps it, but it is the
+   * model's, so it is only unique within a session, and a turn the model writes again calls
+   * with new ids: make a side effect happen once with `sessionId` and `id` together.
    */
   id: string;
   sessionId: string;
@@ -123,18 +129,24 @@ export interface ToolCallFields {
  * provides one; a test of a function's progress can too.
  */
 export interface ToolLine {
-  /** Says how the call is going, or with `verbatim`, words to say as written. */
-  update(id: string, text: string, verbatim: boolean): void;
   /** Asks for the call to keep going when the caller talks over the agent; resolves with whether it was still running to be held. */
-  hold(id: string): Promise<boolean>;
+  hold(id: string, signal?: AbortSignal): Promise<boolean>;
+  /** Tells the session how the call is going. */
+  update(id: string, update: ToolCallUpdate): void;
 }
 
-/** Why the signal `disallowInterruptions` returns is aborted when the call had already been stopped. */
-export class CallNotHeldError extends Error {
-  constructor(id: string) {
-    super(`the call ${id} was stopped before it could be held`);
-    this.name = "CallNotHeldError";
-  }
+/** What a running call tells the people in the conversation. */
+export interface ToolCallUpdate {
+  /**
+   * Replaces the call's display title while it runs, such as "Comparing 40 flights", and on a
+   * voice call the agent tells the caller about it in its own words. Left out, the title stays.
+   */
+  title?: string;
+  /**
+   * Replaces the call's data whole, for their app to show, such as a card under the message.
+   * It is kept once the call finishes. Left out, the data stays.
+   */
+  custom?: Record<string, unknown>;
 }
 
 /**
@@ -142,21 +154,29 @@ export class CallNotHeldError extends Error {
  *
  * Built without a line, as in a unit test of the function, its methods do nothing.
  */
-export class ToolCall implements ToolCallFields {
+export class ToolCallContext implements ToolCallFields {
   readonly id: string;
   readonly sessionId: string;
   readonly turnId: string;
   readonly user: ToolUser;
   readonly conversation: ToolConversation;
   readonly approved: boolean;
+  /**
+   * Aborts once nobody waits on the call any more: the model cancelled it (unless it was held,
+   * `disallowInterruptions`), it took longer than its timeout, its session ended, or its worker
+   * was stopped.
+   * What it returns after that is thrown away, so pass it on to whatever the function waits
+   * on, such as a `fetch`, and stop there.
+   */
+  readonly signal: AbortSignal;
   private readonly line: ToolLine | undefined;
   private readonly lasting: AbortSignal;
 
   /**
    * `lasting` is what still stops the call once it is held: its socket ending, and its
-   * timeout.
+   * timeout. `signal` is what stops it otherwise, `lasting` when left out.
    */
-  constructor(fields: Partial<ToolCallFields> = {}, line?: ToolLine, lasting?: AbortSignal) {
+  constructor(fields: Partial<ToolCallFields> = {}, line?: ToolLine, lasting?: AbortSignal, signal?: AbortSignal) {
     this.id = fields.id ?? "";
     this.sessionId = fields.sessionId ?? "";
     this.turnId = fields.turnId ?? "";
@@ -165,48 +185,47 @@ export class ToolCall implements ToolCallFields {
     this.approved = fields.approved ?? false;
     this.line = line;
     this.lasting = lasting ?? new AbortController().signal;
-  }
-
-  /**
-   * Says how the call is going. A voice agent tells the caller in its own words once nobody
-   * is talking, and a conversation shows it on the call's step until the call ends. A newer
-   * update replaces one not yet said, and the result replaces both.
-   */
-  update(text: string): void {
-    if (this.line && this.id) {
-      this.line.update(this.id, text, false);
-    }
-  }
-
-  /**
-   * Has the agent say `text` as written while the call runs, or post it in a text
-   * conversation. A speech-to-speech model is asked for these words and may paraphrase them.
-   */
-  say(text: string): void {
-    if (this.line && this.id) {
-      this.line.update(this.id, text, true);
-    }
+    this.signal = signal ?? this.lasting;
   }
 
   /**
    * Keeps the call going from now on when the caller talks over the agent, which is what a
-   * write that must not be left halfway wants. Resolves with the signal to do that write on:
-   * only the call's timeout and its socket ending abort it. When the call was stopped before
-   * it could be held, that signal is already aborted, with a `CallNotHeldError`.
+   * write that must not be left halfway wants: from then on only the call's timeout and its
+   * socket ending stop it. Rejects with a `CallNotHeldError` when the call was stopped before
+   * it could be held, so the write should not start.
    */
-  async disallowInterruptions(): Promise<AbortSignal> {
+  async disallowInterruptions(): Promise<void> {
     if (!this.line || !this.id) {
-      return this.lasting;
+      return;
     }
-    if (!(await this.line.hold(this.id))) {
-      return AbortSignal.abort(new CallNotHeldError(this.id));
+    const held = await this.line.hold(this.id, this.lasting);
+    if (!held || this.lasting.aborted) {
+      throw new CallNotHeldError(this.id);
     }
-    return this.lasting;
+  }
+
+  /**
+   * Tells the people in the conversation how the call is going. A string is a new title, such
+   * as "Comparing 40 flights"; an object can also carry `custom` data for their app to show.
+   */
+  update(update: string | ToolCallUpdate): void {
+    if (this.line && this.id) {
+      this.line.update(this.id, typeof update === "string" ? { title: update } : update);
+    }
   }
 
   /** The same call, which also stops when `signal` aborts once it is held. */
-  lastingUntil(signal: AbortSignal): ToolCall {
-    return new ToolCall(this, this.line, AbortSignal.any([this.lasting, signal]));
+  lastingUntil(signal: AbortSignal): ToolCallContext {
+    return new ToolCallContext(this, this.line, anySignal([this.lasting, signal]), anySignal([this.signal, signal]));
+  }
+
+  /**
+   * The same call, whose `signal` also aborts when `signal` does.
+   *
+   * @internal
+   */
+  stoppedBy(signal: AbortSignal): ToolCallContext {
+    return new ToolCallContext(this, this.line, this.lasting, anySignal([this.signal, signal]));
   }
 }
 
@@ -237,6 +256,26 @@ export interface ToolApproval {
   declineTitle?: string;
 }
 
+/** How a `Tools` treats its functions' calls. */
+export interface ToolsOptions {
+  /**
+   * What the model is told when one of these functions throws, in place of the error's message.
+   *
+   * Left out, the message goes to the model as it is, which is how it can say something useful
+   * about a tool that did not work, and is why a function may throw words meant for it. The model
+   * may repeat it to the person, and the conversation keeps it, and an error from a library a
+   * function calls can name an internal host, a table or a value from a record. The safe hook
+   * passes on only an error of the app's own, thrown with words meant for the model, and says
+   * something plain for anything else. Either way it is cut to 1,024 characters.
+   *
+   * ```ts
+   * class ToolError extends Error {}
+   * new Tools({ onError: (error, call) => (error instanceof ToolError ? error.message : `${call.name} failed`) });
+   * ```
+   */
+  onError?: (error: unknown, call: { readonly name: string; readonly id: string }) => string;
+}
+
 /**
  * The functions a session offers, in the order they were registered.
  *
@@ -246,6 +285,12 @@ export interface ToolApproval {
  */
 export class Tools {
   private readonly registered = new Map<string, Registered>();
+  private readonly slots = new Slots(DEFAULT_CONCURRENCY);
+  private onError: ToolsOptions["onError"];
+
+  constructor(options: ToolsOptions = {}) {
+    this.onError = options.onError;
+  }
 
   /** Adds a function. Registering one name twice is refused rather than silently winning. */
   register<In>(tool: Tool<In>): this {
@@ -263,6 +308,11 @@ export class Tools {
     if (tool.timeoutMs !== undefined && !(Number.isFinite(tool.timeoutMs) && tool.timeoutMs >= 0)) {
       throw new ConfigurationError(`${tool.name} has a timeout that is not a duration: ${tool.timeoutMs}`);
     }
+    if (tool.concurrency !== undefined && !(Number.isInteger(tool.concurrency) && tool.concurrency >= 1)) {
+      throw new ConfigurationError(
+        `${tool.name} has a concurrency that is not a number of calls: ${tool.concurrency}`,
+      );
+    }
     const parameters = parametersOf(tool.name, tool.parameters);
     if (tool.approval) {
       const properties = (parameters?.["properties"] ?? {}) as Record<string, unknown>;
@@ -278,7 +328,49 @@ export class Tools {
       tool: tool as unknown as Tool<never>,
       parameters,
       parse: isStandard(tool.parameters) ? tool.parameters["~standard"].validate : undefined,
+      slots: tool.concurrency ? new Slots(tool.concurrency) : undefined,
+      shared: this.slots,
+      owner: this,
     });
+    return this;
+  }
+
+  /**
+   * @internal The functions named, each as the `Tools` beside it registered it, in a `Tools` of
+   * their own that holds nothing else. Their calls still count against the cap of the one they
+   * were registered in.
+   */
+  static of(functions: Iterable<readonly [string, Tools]>): Tools {
+    const own = new Tools();
+    for (const [name, from] of functions) {
+      const registered = from.registered.get(name);
+      if (!registered) {
+        throw new ConfigurationError(`nothing is registered as ${name}`);
+      }
+      own.registered.set(name, registered);
+    }
+    return own;
+  }
+
+  /**
+   * Says what the model is told when one of its functions throws: see `ToolsOptions.onError`. For
+   * a `Tools` built for you, such as `client.tools`, which the app's tools are registered on.
+   */
+  setOnError(onError: NonNullable<ToolsOptions["onError"]>): this {
+    this.onError = onError;
+    return this;
+  }
+
+  /**
+   * Caps how many calls to all its functions run at once, in place of 16. A `Dispatch` hosting
+   * an agent shares its `tools` across every session it hosts, so this caps the worker's calls.
+   * Calls already waiting take a place as soon as the cap allows.
+   */
+  setConcurrency(calls: number): this {
+    if (!(Number.isInteger(calls) && calls >= 1)) {
+      throw new ConfigurationError(`a concurrency that is not a number of calls: ${calls}`);
+    }
+    this.slots.resize(calls);
     return this;
   }
 
@@ -312,23 +404,41 @@ export class Tools {
   }
 
   /**
+   * @internal What the model is told of a call of `name` that failed with `cause`: what the
+   * `onError` of the `Tools` it was registered in says, else the error's message, cut to 1,024 characters
+   * either way. A hook that throws is answered with no more than that the function failed, since
+   * the message it was there to keep back is all there would be to say otherwise.
+   */
+  failure(name: string, id: string, cause: unknown): string {
+    const hook = this.registered.get(name)?.owner.onError;
+    if (!hook) {
+      return clipped(errorText(cause));
+    }
+    try {
+      return clipped(hook(cause, { name, id }));
+    } catch {
+      return `${name} failed`;
+    }
+  }
+
+  /**
    * Runs one function and renders what it returned in words the model can use.
    *
    * Arguments are the JSON object the model wrote. Empty is treated as no arguments, since
    * a model calling a function that takes none often sends nothing at all. A function with
-   * a timeout that takes longer is aborted and fails.
+   * a timeout that takes longer is aborted and fails, its wait for a place to run included.
    */
   async call(
     name: string,
     args: string,
     signal: AbortSignal,
-    toolCallContext: ToolCall = new ToolCall(),
+    toolCallContext: ToolCallContext = new ToolCallContext(),
   ): Promise<string | ToolOutputPart[]> {
     const registered = this.registered.get(name);
     if (!registered) {
       throw new ConfigurationError(`nothing is registered as ${name}`);
     }
-    const { tool, parse } = registered;
+    const { tool, parse, slots, shared } = registered;
 
     let input: unknown = {};
     if (args.trim()) {
@@ -349,30 +459,113 @@ export class Tools {
       }
       input = parsed.value;
     }
-    if (!tool.timeoutMs) {
-      return render(await tool.run(input as never, signal, toolCallContext));
+    // The function stops only if it reads its context's signal, so a cancelled call stops being
+    // waited on either way.
+    let stop = (): void => undefined;
+    const cancelled = new Promise<never>((_, reject) => {
+      stop = () => reject(new Error(`${name} was cancelled`));
+    });
+    cancelled.catch(() => undefined);
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) {
+      stop();
     }
 
     const timeout = tool.timeoutMs;
     const late = new AbortController();
-    const timer = setTimeout(
-      () => late.abort(new Error(`${name} took longer than ${timeout} ms`)),
-      timeout,
-    );
+    const timer = timeout
+      ? setTimeout(() => late.abort(new Error(`${name} took longer than ${timeout} ms`)), timeout)
+      : undefined;
+    const timedOut = new Promise<never>((_, reject) => {
+      late.signal.addEventListener("abort", () => reject(late.signal.reason as Error), { once: true });
+    });
+    timedOut.catch(() => undefined);
+    const stopped = Promise.race([timedOut, cancelled]);
+    stopped.catch(() => undefined);
+    const held: Slots[] = [];
+    let running: Promise<unknown> | undefined;
     try {
-      const running = Promise.resolve(
-        tool.run(
-          input as never,
-          AbortSignal.any([signal, late.signal]),
-          toolCallContext.lastingUntil(late.signal),
-        ),
+      // The function's own place first, so its calls waiting their turn hold none of the
+      // places every other function needs.
+      for (const places of [slots, shared]) {
+        if (places) {
+          await places.take(stopped);
+          held.unshift(places);
+        }
+      }
+      const call = (timeout ? toolCallContext.lastingUntil(late.signal) : toolCallContext).stoppedBy(
+        anySignal([signal, late.signal]),
       );
-      const timedOut = new Promise<never>((_, reject) => {
-        late.signal.addEventListener("abort", () => reject(late.signal.reason as Error), { once: true });
-      });
-      return render(await Promise.race([running, timedOut]));
+      running = Promise.resolve(tool.run(input as never, call));
+      return render(await Promise.race([running, timedOut, cancelled]));
     } finally {
       clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+      // A call no longer waited on may still be running, and keeps its places until it returns.
+      const release = (): void => held.forEach((places) => places.give());
+      if (running) {
+        running.then(release, release);
+      } else {
+        release();
+      }
+    }
+  }
+}
+
+/** How many calls a `Tools` runs at once unless told otherwise. */
+const DEFAULT_CONCURRENCY = 16;
+
+/** Places for calls to run in, handed to the calls waiting for one in the order they came. */
+class Slots {
+  private size: number;
+  private taken = 0;
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(size: number) {
+    this.size = size;
+  }
+
+  /** Takes a place, waiting for one unless `stopped` rejects first, which leaves the queue. */
+  async take(stopped: Promise<never>): Promise<void> {
+    if (this.taken < this.size && this.waiting.length === 0) {
+      this.taken += 1;
+      return;
+    }
+    let grant = (): void => undefined;
+    const granted = new Promise<void>((resolve) => {
+      grant = resolve;
+    });
+    this.waiting.push(grant);
+    try {
+      await Promise.race([granted, stopped]);
+    } catch (reason) {
+      const at = this.waiting.indexOf(grant);
+      if (at >= 0) {
+        this.waiting.splice(at, 1);
+      } else {
+        // Handed a place just as it stopped waiting, so it passes the place on.
+        this.give();
+      }
+      throw reason;
+    }
+  }
+
+  /** Gives a place back, to the call that has waited longest. */
+  give(): void {
+    this.taken -= 1;
+    this.handOut();
+  }
+
+  /** Makes it `size` places. Calls holding more than that keep them until they give them back. */
+  resize(size: number): void {
+    this.size = size;
+    this.handOut();
+  }
+
+  private handOut(): void {
+    while (this.taken < this.size && this.waiting.length > 0) {
+      this.taken += 1;
+      this.waiting.shift()!();
     }
   }
 }
@@ -383,6 +576,12 @@ interface Registered {
   parameters: ParameterSchema | undefined;
   /** What a call's arguments are parsed by first, for a tool described by a schema library. */
   parse: StandardToolSchema["~standard"]["validate"] | undefined;
+  /** The places its calls run in, for a tool that caps them. */
+  slots: Slots | undefined;
+  /** The places every call of the `Tools` it was registered in runs in. */
+  shared: Slots;
+  /** The `Tools` it was registered in, whose `onError` says what the model is told of a failure. */
+  owner: Tools;
 }
 
 function isStandard(parameters: unknown): parameters is StandardToolSchema {
@@ -485,4 +684,33 @@ export function render(output: unknown): string | ToolOutputPart[] {
   } catch {
     return String(output);
   }
+}
+
+/** What an error says of itself: its message, or the thing thrown as text. */
+function errorText(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * A signal that aborts when any of `signals` does, as `AbortSignal.any`, which some runtimes the
+ * package runs in, such as React Native's Hermes, do not have.
+ */
+export function anySignal(signals: readonly AbortSignal[]): AbortSignal {
+  if (signals.length === 1) {
+    return signals[0]!;
+  }
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([...signals]);
+  }
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      return controller.signal;
+    }
+  }
+  for (const signal of signals) {
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
 }

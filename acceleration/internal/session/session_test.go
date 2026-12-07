@@ -31,8 +31,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -192,6 +195,8 @@ type stubLLM struct {
 	// tools, as a model told it may call none does not.
 	called bool
 	sees   bool
+	// refuses, when set, is what every request fails with, as a provider refusing its key.
+	refuses error
 }
 
 func (s *stubLLM) Start(context.Context) error { return nil }
@@ -199,6 +204,10 @@ func (s *stubLLM) Start(context.Context) error { return nil }
 func (s *stubLLM) Create(_ context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	s.mu.Lock()
 	s.asked = append(s.asked, params)
+	if s.refuses != nil {
+		s.mu.Unlock()
+		return nil, s.refuses
+	}
 	offered := len(params.Tools) > 0 && params.ToolChoice != "none"
 	reply := s.reply
 	var calls []llm.ToolCall
@@ -315,6 +324,8 @@ type stubMemory struct {
 	mu      sync.Mutex
 	scope   memory.Scope
 	learned [][]llm.Message
+	// turns is the turn each of learned was said in.
+	turns []string
 	// forgot is every session the store was asked to forget.
 	forgot []string
 }
@@ -326,10 +337,26 @@ func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recal
 	return memory.Recalled{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) Remember(_ context.Context, _ memory.Scope, messages []llm.Message) (memory.Billed, error) {
+func (m *stubMemory) Remember(_ context.Context, scope memory.Scope, messages []llm.Message) (memory.Billed, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.learned = append(m.learned, messages)
+	m.turns = append(m.turns, scope.TurnID)
+	return memory.Billed{Requests: 1}, nil
+}
+
+// ForgetTurns drops what the turns taught it, as a store finding them by their turn would.
+func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []string) (memory.Billed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var learned [][]llm.Message
+	var turns []string
+	for i, turn := range m.turns {
+		if !slices.Contains(turnIDs, turn) {
+			learned, turns = append(learned, m.learned[i]), append(turns, turn)
+		}
+	}
+	m.learned, m.turns = learned, turns
 	return memory.Billed{Requests: 1}, nil
 }
 
@@ -342,6 +369,14 @@ func (m *stubMemory) ForgetRun(_ context.Context, _, runID string) (memory.Bille
 	defer m.mu.Unlock()
 	m.forgot = append(m.forgot, runID)
 	return memory.Billed{Requests: 1}, nil
+}
+
+func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
+	return memory.Moved{}, nil
+}
+
+func (m *stubMemory) DeleteMemories(context.Context, string, []string) (memory.Billed, error) {
+	return memory.Billed{}, nil
 }
 
 func (m *stubMemory) Provider() string { return "stub" }
@@ -371,13 +406,13 @@ type stubTranscript struct {
 	mu      sync.Mutex
 	spoken  []agent.Event
 	written []string
-	// stalled, while open, holds Record back (stall).
+	// stalled, while open, holds Publish back (stall).
 	stalled chan struct{}
 }
 
 func (t *stubTranscript) Start(context.Context) error { return nil }
 
-func (t *stubTranscript) Record(event agent.Event) {
+func (t *stubTranscript) Publish(event agent.Event) {
 	t.mu.Lock()
 	stalled := t.stalled
 	t.mu.Unlock()
@@ -455,6 +490,11 @@ type SessionSuite struct {
 	// gated answers the conversation model instead of stubLLM, for a test that needs a
 	// reply it can hold open while something else happens to the session.
 	gated *gatedLLM
+	// flowGated answers the flow controller instead of a stubLLM, for a test that decides
+	// when its decision lands in a turn.
+	flowGated *gatedLLM
+	// speculates has agents start a reply before the flow controller rules on its turn.
+	speculates bool
 	// conversations persists text commands, for a test that submits one.
 	conversations *persistent.Service
 	// grace is how long a persistent text session outlives its last watcher. Zero is the
@@ -470,10 +510,88 @@ type SessionSuite struct {
 	// edges that say nobody comes or goes, as a socket does.
 	present    []stt.Participant
 	unattended bool
+	// speech opens the speech-to-speech model a native session converses with, when a test
+	// wants one. Nil routes none. speechGate is what the speech-to-speech router asks before it
+	// opens one, nil for nothing.
+	speech     func() (sts.STS, error)
+	speechGate routing.Gate
+	// opens is the edge the manager opens for the next voice session, when a test hands one
+	// in: unlike Spec.Edge, it is a call the manager opened.
+	opens agent.Edge
 }
 
 func TestSessionSuite(t *testing.T) {
-	suite.Run(t, new(SessionSuite))
+	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
+	hangupTimeout = 4 * testTimeout
+	inboundStartTimeout = 6 * testTimeout
+	outboundStartTimeout = 8 * testTimeout
+	t.Cleanup(func() {
+		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
+	})
+	parallel.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
+}
+
+func (s *SessionSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABalanceTheRouterCouldNotReadIsTheRoutersFault":                             true,
+		"TestACallNobodySpokeOnWithNoReportByTheBoundHearsTheMessage":                    true,
+		"TestACreateRefusedForACallersMistakeIsCountedAsARefusedCreate":                  true,
+		"TestACreateThatFailedForTheRoutersReasonsIsStillACreateFailed":                  true,
+		"TestAConnectionUpBeforeTheJoinReturnsIsTimedAtNoWait":                           true,
+		"TestACreateRefusedForAnAppWithNoAgentCallTypeIsOneFailedStartUpAndOneEnd":       true,
+		"TestACreateTurnedAwayIsNoFailedCreate":                                          true,
+		"TestACreateTurnedAwayIsNoStartUpFailure":                                        true,
+		"TestACreateTurnedAwayIsNotCountedSilent":                                        true,
+		"TestAFailedJoinIsAFailureOfTheJoinAndNoLatency":                                 true,
+		"TestAHeldHangUpLeavesTheMessageOnceTheCheckRunsOut":                             true,
+		"TestAPhoneSessionNobodyJoinedEndsAsAFailedStart":                                true,
+		"TestAPhoneSessionTheCallerLeftEndsAsAHangup":                                    true,
+		"TestAPhoneSessionWhoseCallerSentOnlySilenceIsCountedAsSilentInboundAudio":       true,
+		"TestAPhoneSessionsStartUpIsCountedAsPhone":                                      true,
+		"TestAPlacedCallNobodyAnsweredEndsAsUnansweredAndNoFailure":                      true,
+		"TestARefusedSpecIsNoSessionEnd":                                                 true,
+		"TestARestartedAgentThatAnsweredEndsItsSessionAsClosedNotAsTheDropBefore":        true,
+		"TestASandboxIsOnlyOpenedWhenTheDeploymentHasAKeyForIt":                          true,
+		"TestASessionCarriesItsSandboxToTheSubagent":                                     true,
+		"TestASessionClosedByItsCallerIsActiveUntilThenAndEndsOnceAsClosed":              true,
+		"TestASessionInTwoCasesIsJudgedOnce":                                             true,
+		"TestASessionItsAgentHungUpEndsAsTheAgentsHangup":                                true,
+		"TestASessionItsCustomerCannotPayForEndsAsACreateWithNoCredit":                   true,
+		"TestASessionNobodyJoinedIsNotJudged":                                            true,
+		"TestASessionOnAnEdgeItsCallerHandsInHasNoStartUp":                               true,
+		"TestASessionThatLeftAVoicemailEndsAsVoicemail":                                  true,
+		"TestASessionThatLostOneTurnAfterAnsweringEndsAsClosed":                          true,
+		"TestASessionWhoseCallRefusedTheAgentEndsOnceAsAFailedCreate":                    true,
+		"TestASessionWhoseCallRefusedTheAgentForNoVideoEndsAsACreateWithNoVideo":         true,
+		"TestASessionWhoseFlowControllerAnsweredAfterEveryReplyFailedEndsAsAFailedModel": true,
+		"TestASessionWhoseModelRefusedEveryTurnEndsAsAFailedModel":                       true,
+		"TestASessionWhoseModelWouldNotOpenFailsInTheCreate":                             true,
+		"TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel":       true,
+		"TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel":     true,
+		"TestASettingTheSpeechModelRefusedEndsAsARefusedCreate":                          true,
+		"TestASpeechModelNoVendorWouldStartEndsAsAVendorFailedCreate":                    true,
+		"TestATextSessionHasNoStartUp":                                                   true,
+		"TestAVoiceSessionsStartUpIsTimedOnceAtEachStage":                                true,
+		"TestAWebSessionACallerJoinedWithoutAudioIsCountedOnceAsNoInboundAudio":          true,
+		"TestAWebSessionWithTheCallerHeardIsNotCountedSilent":                            true,
+		"TestEveryEndReasonDeclaredIsInTheList":                                          true,
+		"TestEveryEndSeriesIsADocumentedReason":                                          true,
+		"TestEveryStartUpSeriesIsADocumentedStageKindAndCause":                           true,
+		"TestEveryVoiceRunOfASessionIsJudgedTogether":                                    true,
+		"TestMovingASessionOntoACallAndOffItEndsNothing":                                 true,
+		"TestRestartingVoiceAfterTheAgentLeftKeepsTheSession":                            true,
+		"TestShutdownEndsEverySessionAsShutdown":                                         true,
+		"TestStoppingVoiceKeepsATimeoutSetOnTheSession":                                  true,
+		"TestTheCreateStageRunsFromCreateBeingCalled":                                    true,
+		"TestTheEndOfASessionByWhoseFaultItsModelFailed":                                 true,
+		"TestTheEndOfASessionTheOtherModelsCannotChange":                                 true,
+		"TestTheEndOfASessionWhoseModelAnsweredNothing":                                  true,
+		"TestTheEndOfASessionWhoseTurnsAlsoAskedOtherModels":                             true,
+		"TestTheGreetingGivesWhoeverJoinedTimeToHearIt":                                  true,
+		"TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccessorIsCounted":            true,
+		"TestWatchAndDetachBehaviourWhileRetiring":                                       true,
+		"TestWhoseFaultAFailureIs":                                                       true,
+	}
 }
 
 func (s *SessionSuite) SetupTest() {
@@ -483,6 +601,8 @@ func (s *SessionSuite) SetupTest() {
 	s.records = nil
 	s.thinks = false
 	s.gated = nil
+	s.flowGated = nil
+	s.speculates = false
 	s.conversations = nil
 	s.apps = nil
 	s.edgeApps = nil
@@ -491,7 +611,9 @@ func (s *SessionSuite) SetupTest() {
 	s.others = nil
 	s.present = nil
 	s.unattended = false
-	s.shortensPhoneTimeouts()
+	s.speech = nil
+	s.speechGate = nil
+	s.opens = nil
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -534,6 +656,9 @@ func (s *SessionSuite) manages() {
 			}
 			return s.model, nil
 		}
+		if s.flowGated != nil && opened.Load() == 2 {
+			return s.flowGated, nil
+		}
 		other := &stubLLM{reply: "Sure.", sees: s.model.sees}
 		s.othersMu.Lock()
 		s.others = append(s.others, other)
@@ -565,19 +690,37 @@ func (s *SessionSuite) manages() {
 		storing = func(context.Context, Spec, streamapp.Bound, *slog.Logger) (Transcript, error) { return s.records, nil }
 	}
 
+	var conversing *stsrouter.Router
+	if s.speech != nil {
+		native := stsrouter.NewRegistry()
+		native.Register("stub", func(routing.Spec) (sts.STS, error) { return s.speech() })
+		// A native session asks its model to write down what was said.
+		speaking := stubConfig()
+		speaking.Providers[0].Terms = []options.Term{options.InputTranscript, options.OutputTranscript}
+		conversing, err = stsrouter.New(stsrouter.Options{Config: speaking, Registry: native, Logger: logger, Gate: s.speechGate})
+		s.Require().NoError(err)
+		s.T().Cleanup(conversing.Close)
+	}
+
 	manager, err := NewManager(ManagerOptions{
-		LLM:           reasoner,
-		STT:           transcriber,
-		TTS:           speaker,
-		Memory:        remembering,
-		Transcript:    storing,
-		Conversations: s.conversations,
-		Stream:        s.apps,
-		DetachedGrace: s.grace,
-		Directory:     s.directory,
-		Logger:        logger,
+		LLM:                reasoner,
+		STT:                transcriber,
+		TTS:                speaker,
+		STS:                conversing,
+		Memory:             remembering,
+		Transcript:         storing,
+		Conversations:      s.conversations,
+		Stream:             s.apps,
+		DetachedGrace:      s.grace,
+		Directory:          s.directory,
+		Logger:             logger,
+		SpeculativeReplies: s.speculates,
 		Edge: func(_ context.Context, _ Spec, stream streamapp.Bound, _ *slog.Logger) (agent.Edge, error) {
 			s.edgeApps = append(s.edgeApps, stream.Identity)
+			if opened := s.opens; opened != nil {
+				s.opens = nil
+				return opened, nil
+			}
 			edge := newQuietEdge(s.present...)
 			s.edges = append(s.edges, edge)
 			if s.unattended {
@@ -1165,6 +1308,8 @@ func (s *SessionSuite) TestATextSessionCannotAlsoJoinACall() {
 // them for a rewind to read back and cut.
 type recordedTurns struct {
 	exchanges []store.Exchange
+	// documents are the files kept, each under the turn it was sent with.
+	documents []store.ConversationDocument
 }
 
 func (r *recordedTurns) Exchanges(_ context.Context, _, _, upTo string) ([]store.Exchange, error) {
@@ -1177,6 +1322,20 @@ func (r *recordedTurns) Exchanges(_ context.Context, _, _, upTo string) ([]store
 		}
 	}
 	return nil, store.ErrUnknownResponse
+}
+
+func (r *recordedTurns) ConversationDocuments(_ context.Context, _ string, scope store.DocumentScope) ([]store.ConversationDocument, error) {
+	until := len(r.exchanges) - 1
+	if scope.UntilResponse != "" {
+		until = slices.IndexFunc(r.exchanges, func(exchange store.Exchange) bool { return exchange.ResponseID == scope.UntilResponse })
+	}
+	var kept []store.ConversationDocument
+	for _, document := range r.documents {
+		if at := slices.IndexFunc(r.exchanges, func(exchange store.Exchange) bool { return exchange.ResponseID == document.ResponseID }); at >= 0 && at <= until {
+			kept = append(kept, document)
+		}
+	}
+	return kept, nil
 }
 
 func (r *recordedTurns) RewindResponses(_ context.Context, _, _, kept string, _ time.Time) error {
@@ -1204,6 +1363,24 @@ func (s *SessionSuite) TestARewoundSessionCarriesOnFromTheKeptResponse() {
 		{Role: llm.Assistant, Content: "Yes."},
 	}, created.current().History())
 	s.Len(recorded.exchanges, 1, "the later turn is no longer part of the conversation")
+}
+
+func (s *SessionSuite) TestARewindTakesBackTheFilesSentAfterTheKeptResponse() {
+	s.manages()
+	s.manager.records = &heldRecorder{}
+	created := s.writes(Spec{})
+	created.current().PinDocuments(agent.Document{ID: "lease", Name: "lease.pdf", Text: "two months"},
+		agent.Document{ID: "menu", Name: "menu.pdf", Text: "margherita"})
+	recorded := &recordedTurns{
+		exchanges: []store.Exchange{{ResponseID: "first", Said: "Read this", Answer: "Done."}, {ResponseID: "second", Said: "And this", Answer: "Done."}},
+		documents: []store.ConversationDocument{{ID: "lease", ResponseID: "first", Name: "lease.pdf", Markdown: "two months"},
+			{ID: "menu", ResponseID: "second", Name: "menu.pdf", Markdown: "margherita"}},
+	}
+
+	s.Require().NoError(created.Rewind(s.ctx, recorded, "first"))
+
+	s.Equal([]agent.Document{{ID: "lease", Name: "lease.pdf", Text: "two months"}}, created.current().Documents(),
+		"the file sent with a turn taken back is no longer read")
 }
 
 func (s *SessionSuite) TestARewindPastARefusedTurnCarriesOnWithItWithheld() {
@@ -1644,6 +1821,30 @@ func (s *SessionSuite) TestReconnectedVoiceToolHostReceivesOnlyPendingRequests()
 	}
 }
 
+// A hold that comes after the call stopped running, as when an interruption cancelled it first,
+// is answered with the call's cancel under its whole id, which a provider's may make longer than
+// an id repeated back: its runner matches it to the tool_call and stops.
+func (s *SessionSuite) TestAHoldTooLateCancelsAKnownCallUnderItsWholeID() {
+	s.manages()
+	created := s.joins(Spec{Tools: []harness.Tool{{Name: "lookup_order", Description: "find an order"}}})
+	events, detach := created.Watch()
+	defer detach()
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	long := "call-" + strings.Repeat("x", 200)
+	go func() {
+		_, _ = created.tools.Run(ctx, llm.ToolCall{ID: long, TurnID: "turn-one", Name: "lookup_order", Arguments: "{}"})
+	}()
+	s.Require().NotNil(awaitToolCall(events))
+
+	s.False(created.HoldTool(long, long[:128]), "the agent runs no such call")
+
+	cancelled := awaitToolCall(events)
+	s.Require().NotNil(cancelled)
+	s.True(cancelled.Cancel)
+	s.Equal(long, cancelled.ID)
+}
+
 func (s *SessionSuite) TestCancelledAndExpiredToolsAreNotPending() {
 	for _, expired := range []bool{false, true} {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1675,6 +1876,64 @@ func (s *SessionSuite) TestAnAnswerToAToolNobodyIsWaitingOnIsDropped() {
 	created := s.joins(Spec{})
 
 	s.False(created.ResolveTool("call-nobody-asked-for", "here you go", ""))
+}
+
+// A caller's tool fails in the caller's own words, which can carry its users' data: the bridge
+// tells the agent so the tool call's line leaves them out. A call that timed out failed in the
+// router's words, and an answer is no failure.
+func (s *SessionSuite) TestACallersToolFailureIsReportedAsTheCallers() {
+	for _, test := range []struct {
+		name    string
+		failure string
+		client  bool
+	}{
+		{"failed", "no order for ana@example.com, call +1 555 010 0199", true},
+		{"answered", "", false},
+	} {
+		asked := make(chan ToolCall, 1)
+		tools := newBridge(time.Second, nil, func(call ToolCall) error { asked <- call; return nil })
+		ctx, report := agent.WithToolReport(context.Background())
+		finished := make(chan error, 1)
+		go func() {
+			_, err := tools.Run(ctx, llm.ToolCall{ID: "call-one", Name: "lookup_order", Arguments: "{}"})
+			finished <- err
+		}()
+		<-asked
+		s.True(tools.Resolve("call-one", "", llm.TextParts("shipped"), test.failure), test.name)
+
+		err := <-finished
+
+		s.Equal(test.client, report.Client, test.name)
+		s.Equal(test.failure != "", err != nil, test.name)
+	}
+
+	asked := make(chan ToolCall, 2)
+	tools := newBridge(10*time.Millisecond, nil, func(call ToolCall) error { asked <- call; return nil })
+	ctx, report := agent.WithToolReport(context.Background())
+	_, err := tools.Run(ctx, llm.ToolCall{ID: "call-two", Name: "lookup_order", Arguments: "{}"})
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.False(report.Client, "the router's words for a timeout are not the caller's")
+}
+
+// Closing the bridge answers a call in flight in the router's words, which the tool call's
+// line keeps: they are not the caller's own failure.
+func (s *SessionSuite) TestACallCutByTheCallEndingIsNotReportedAsTheCallers() {
+	asked := make(chan ToolCall, 1)
+	tools := newBridge(time.Minute, nil, func(call ToolCall) error { asked <- call; return nil })
+	ctx, report := agent.WithToolReport(context.Background())
+	finished := make(chan error, 1)
+	go func() {
+		_, err := tools.Run(ctx, llm.ToolCall{ID: "call-one", Name: "lookup_order", Arguments: "{}"})
+		finished <- err
+	}()
+	<-asked
+
+	tools.Close()
+
+	err := <-finished
+	s.EqualError(err, "the call ended before it finished")
+	s.NotErrorIs(err, harness.ErrCorrectable)
+	s.False(report.Client)
 }
 
 func (s *SessionSuite) TestEndingACallStopsAToolWaitingOnAnAnswer() {
@@ -1993,7 +2252,7 @@ func (s *SessionSuite) TestASessionIsCountedUntilItHasFinishedClosing() {
 		_, err := s.manager.Close(created.ID(), OwnerOf(created.Spec()))
 		closed <- err
 	}()
-	s.eventually(func() bool { return !s.manager.Running(created.ID()) }, "the session was never taken off")
+	s.eventually(func() bool { return !s.manager.Running(created.Spec().CustomerID, created.ID()) }, "the session was never taken off")
 	s.Equal(1, s.manager.Len(), "a session still closing was counted as gone")
 
 	edge.holdSpeech(false)
@@ -2081,7 +2340,7 @@ func (s *SessionSuite) TestAToolsPictureIsShownToAModelThatSeesWithItsReplyAlone
 func (s *SessionSuite) TestImagesAreRefusedWhenNeitherASkillNorTheModelCanSeeThem() {
 	s.manages()
 	created := s.joins(Spec{})
-	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{1, 2, 3}}}, options.LLM{})
+	_, err := created.Respond(s.ctx, "what is this", []llm.ImagePart{{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}, options.LLM{})
 	s.ErrorIs(err, agent.ErrCannotSeeImages)
 }
 

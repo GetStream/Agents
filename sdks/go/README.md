@@ -1,23 +1,102 @@
-# sdks/go
+# Vision Agents Go SDK
 
-The Go SDK for agents that run in the [acceleration backend](../../acceleration).
+The Go SDK for agents that run in Stream's [acceleration backend](https://github.com/GetStream/Vision-Agents/tree/main/acceleration).
 
-It is the Go counterpart of [plugins/stream](../../plugins/stream), not of
-[sdks/python](../python). The backend already runs the whole pipeline: it joins the
+It is the Go counterpart of [plugins/stream](https://github.com/GetStream/Vision-Agents/tree/main/plugins/stream), not of
+[sdks/python](https://github.com/GetStream/Vision-Agents/tree/main/sdks/python). The backend already runs the whole pipeline: it joins the
 call, transcribes, answers and speaks. What this does is create the session, hold the events
 socket, run your functions and configure everything.
 
+It needs Go 1.25 or newer.
+
 ```bash
-go get github.com/GetStream/Vision-Agents/sdks/go
+go get github.com/GetStream/Vision-Agents/sdks/go@latest
 ```
+
+## Quickstart
+
+The hosted router needs a Stream app's key and secret, and nothing else:
+
+```bash
+export STREAM_API_KEY=your_api_key
+export STREAM_API_SECRET=your_api_secret
+```
+
+By default requests go to the nearest healthy region. `STREAM_ACCELERATION_REGION=europe-west4`, or
+`stream.Backend{Region: "europe-west4"}`, pins them to one region.
+
+This is [examples/quickstart](examples/quickstart): an agent read from its directory,
+`agents/myagent`, with one function the model can call, asked one question in writing. Run it
+from that directory with `go run .`.
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+
+	"github.com/GetStream/Vision-Agents/sdks/go/agents"
+	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+)
+
+type LookupOrder struct {
+	OrderID string `json:"order_id" schema:"the order number, e.g. 1042"`
+}
+
+func (LookupOrder) Name() string        { return "lookup_order" }
+func (LookupOrder) Description() string { return "Look up an order by its number" }
+func (l LookupOrder) Run(ctx context.Context) (any, error) {
+	return fmt.Sprintf("Order %s shipped yesterday.", l.OrderID), nil
+}
+
+func main() {
+	ctx := context.Background()
+
+	agent, err := agents.New(agents.Options{
+		Name:  "myagent",
+		Tools: []tools.Tool{LookupOrder{}},
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := agent.Sync(ctx); err != nil {
+		log.Fatal(err)
+	}
+
+	session, err := agent.Sessions.Create(ctx, agents.SessionOptions{})
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer session.Close(ctx)
+
+	if _, err := session.Responses.Create(ctx, "Where is order 1042?"); err != nil {
+		log.Fatal(err)
+	}
+	for event := range session.Events() {
+		if event.Kind == "response_delta" {
+			fmt.Print(event.Text)
+		}
+		if event.Kind == "responded" && !event.PendingWork {
+			fmt.Println()
+			break
+		}
+	}
+}
+```
+
+`Sync` stores the directory in the backend, so the session runs on it. The model asks for
+`lookup_order` over the session's socket, and the function runs here, in your process.
+
+### Against a local router
+
+A router you run yourself is named with its URL and the customer to bill:
 
 ```bash
 export STREAM_ACCELERATION_URL=http://localhost:8080
 export STREAM_ACCELERATION_CUSTOMER_ID=acme
 ```
-
-Unset, it is Stream's hosted router in us-east4. `STREAM_ACCELERATION_REGION=europe-west4`, or
-`stream.Backend{Region: "europe-west4"}`, is the one in another region.
 
 ## In writing
 
@@ -104,13 +183,11 @@ run, whose `ID` is the same when the router sends a call again, so a function th
 something can key on it. A call sent again while it is still running joins it, and one that
 finished is answered with what it returned, without running twice.
 
-A call that takes a while can say how it is going, and protect a write from the caller
-talking over the agent:
+A call can protect a write from the caller talking over the agent:
 
 ```go
 func(ctx context.Context, args RebookFlight) (any, error) {
     toolCallContext := tools.ToolCallContextFrom(ctx)
-    toolCallContext.Update(ctx, "Checking seats on the new flight")
 
     // Read only: the caller interrupting cancels ctx, and nothing has changed.
     seat, err := airline.HoldSeat(ctx, args.NewFlightID)
@@ -120,17 +197,13 @@ func(ctx context.Context, args RebookFlight) (any, error) {
 
     // From here on, the caller interrupting no longer cancels the toolCallContext.
     ctx = toolCallContext.DisallowInterruptions(ctx)
-    toolCallContext.Say(ctx, "Got a seat, moving your booking now.")
     return airline.Rebook(ctx, args.BookingID, seat, toolCallContext.ID)
 }
 ```
 
-`toolCallContext.Update` hands the agent a status, which it tells a voice caller in its own
-words once nobody is talking, and which a conversation shows on the call's step.
-`toolCallContext.Say` has it say the words as written, or post them in text; a speech-to-speech
-model may paraphrase them. `DisallowInterruptions` returns a context only the call's timeout and
-the socket ending cancel. When the call was already stopped, that context comes back cancelled,
-so the write never starts. Outside a call, all three do nothing.
+`DisallowInterruptions` returns a context only the call's timeout and the socket ending cancel.
+When the call was already stopped, that context comes back cancelled, so the write never
+starts. Outside a call, it does nothing.
 
 Struct tags describe arguments beyond `schema`:
 
@@ -143,8 +216,8 @@ type BookFlight struct {
 ```
 
 The tags are `enum`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`,
-`multipleOf`, `minLength`, `maxLength`, `minItems`, `maxItems`, `pattern`, `format`, `default`
-and `example`. A struct already written for another Go JSON Schema library can keep its
+`multipleOf`, `minLength`, `maxLength`, `minItems`, `maxItems`, `pattern`, `format`, `title`,
+`default` and `example`. A struct already written for another Go JSON Schema library can keep its
 `jsonschema:"description=Full name,minLength=1,enum=a,enum=b"` tag, with `\,` for a comma in a
 value. A type that describes itself implements `JSONSchema() map[string]any`.
 
@@ -196,7 +269,9 @@ answer, _ := session.Responses.Create(ctx, "Is Stream better than Sendbird?")
 
 items := answer.Items.Unwind(ctx, 0)
 for item := range items.Items() {
-    fmt.Println(item.Kind, item.Text)
+    if item.Text != nil {
+        fmt.Println(item.Kind, *item.Text)
+    }
 }
 if err := items.Err(); err != nil {
     return err
@@ -228,16 +303,58 @@ for event := range session.Events() {
 `Command` is the last question `Responses.Create` asked. A call's events are not reconnected:
 the call ends with the router holding it, and `Events()` closes as before.
 
-Old conversations are listed most recently updated first, or found by phrase, best match
-first:
+Old conversations are listed by when the agent last answered, newest first, or found by
+phrase, best match first. The filter is written in the shape the router reads, as a
+`client.Filter` (a `map[string]any`), and is always narrowed to the agent asked:
 
 ```go
-recent, _ := docs.Sessions.Query(ctx, client.Query{ProjectID: "docs", Limit: 20})
-found, _ := docs.Sessions.Search(ctx, "sendbird comparison", client.Query{})
+recent, _ := docs.Sessions.Query(ctx, client.Query{
+	Filter: client.Filter{"project_id": "docs"},
+	Limit:  20,
+})
+either, _ := docs.Sessions.Query(ctx, client.Query{
+	Filter: client.Filter{"$or": []client.Filter{
+		{"project_id": "docs"},
+		{"project_id": "blog"},
+	}},
+})
+pinnedFirst, _ := docs.Sessions.Query(ctx, client.Query{
+	Sort: []client.Sort{{Field: client.SortPinned}, {Field: client.SortLastMessageAt, Direction: -1}},
+})
+poor, _ := docs.Sessions.Query(ctx, client.Query{
+	Filter: client.Filter{"user_id": "jean", "review_score": client.Filter{"$lte": 2}},
+	Sort:   []client.Sort{{Field: client.SortReviewScore, Direction: 1}},
+})
+found, _ := docs.Sessions.Search(ctx, "sendbird comparison", client.Query{
+	Filter: client.Filter{"project_id": "docs"},
+})
+if recent.HasMore {
+	next, _ := docs.Sessions.Query(ctx, client.Query{
+		Filter: client.Filter{"project_id": "docs"}, Limit: 20, Cursor: *recent.NextCursor,
+	})
+}
 ```
 
-Every text conversation is kept in a Stream Chat channel, and `session.ConversationID()` is
-the one to pass back as `ConversationID` to resume it. `Incognito: true` holds the
+The fields are `project_id` (a string, `{"$eq": s}` or `{"$in": [...]}`), `review_score` (a
+number 1 to 5, or `$eq`, `$gt`, `$gte`, `$lt`, `$lte`), `user_id`, `text`, `config_id`,
+`state` (`live` or `ended`), `created_at` (`{"$gte": t, "$lt": t}`, RFC 3339) and `custom` (a map
+of string labels the session holds), combined with `$and` and `$or`; the router refuses any other
+with a 400 that names it. `Search` writes
+`text` itself and takes no `Sort`. A sort is `client.SortLastMessageAt` either way,
+`client.SortPinned` alone or followed by `client.SortLastMessageAt`, or
+`client.SortReviewScore` either way; a cursor only continues the sort it came from.
+
+A session is pinned and unpinned by id or on the session held, and says when in `PinnedAt`:
+
+```go
+pinned, _ := docs.Sessions.Pin(ctx, id) // pinned.PinnedAt is set
+session.Unpin(ctx)
+docs.Sessions.Update(ctx, id, client.SessionUpdate{Pinned: &yes}) // with other changes
+```
+
+Every text conversation is kept in a Stream Chat channel, `session.ConversationID()`.
+`docs.Sessions.Resume(ctx, session.ID())` carries it on later, and one that ended is reopened
+with what was said in it. `Incognito: true` holds the
 conversation and keeps nothing: no row, no turns, no transcript. It cannot be listed,
 searched or forked afterwards, which is the point of it.
 
@@ -245,6 +362,7 @@ searched or forked afterwards, which is the point of it.
 of a different agent, with the parent left untouched and each writing its own transcript:
 
 ```go
+// pointer is a helper of your own: func pointer[T any](v T) *T { return &v }
 harder, _ := session.Fork(ctx, client.ForkOptions{
     Title:           "Again, with reasoning",
     ModelOverwrites: &acceleration.ModelOverwrites{Llm: pointer("openai/gpt-5")},
@@ -266,7 +384,7 @@ _, err := session.Update(ctx, client.SessionUpdate{
     Title: pointer("Pricing"),
     Llm:   pointer("openai/gpt-5"),
 })
-_, err = agent.Sessions.Update(ctx, "session-id", client.SessionUpdate{Title: pointer("Pricing")})
+_, err = docs.Sessions.Update(ctx, "session-id", client.SessionUpdate{Title: pointer("Pricing")})
 ```
 
 Somebody who has not signed up yet is a guest. `api.GuestUser` mints one with a token to
@@ -324,7 +442,7 @@ rather than queued behind. `OnCall` is the same thing for calls that arrive over
 
 A message only arrives here when no session is running on its channel. One written to an
 agent that *is* running is answered by the router from that session, because that agent is
-the one that knows what has been said. That is what `ChatOptions.AgentID` is for: a session
+the one that knows what has been said. That is what `agents.SessionOptions.AgentID` is for: a session
 opened without it joins under the agent's own user id, and the router cannot find it.
 
 The router needs to know whose channel it is. A channel a conversation has already been held
@@ -354,17 +472,30 @@ agents.NewDispatch(agents.DispatchOptions{
 })
 ```
 
-A worker can also host an agent's tools for every session opened under it, including one a
+Tools are registered once for the app, on the client, and each agent is offered the ones a
+tool group of its `agent.yaml` names. A worker runs them for every session, including one a
 browser opened, where the session's own process cannot reach what the tool needs:
 
 ```go
-agent := api.Agent("my-agent")
-agent.Tools().Add(LookupOrder{})
-dispatch.Host(agent, time.Minute)
+api.Tools().Add(LookupOrder{})
+err := api.RunDispatch(ctx)
 ```
 
-The router offers them to each session naming the agent and sends every call here. `Run`
-works with only hosted tools and no handler, and stops if the router refuses them.
+The router sends every call of them here. A worker that also answers calls or messages hosts
+them with `dispatch.Host(api, time.Minute)` before `Run`. Either stops if the router refuses
+the tools.
+
+The worker logs the tools it runs as it starts, a tool that fails, and every minute that saw
+calls, how many it has handled, their average and p99 time, its success rate and how many
+failed. It logs to `slog.Default()` unless the client was made with a logger of its own, and a
+discarding one keeps it quiet:
+
+```go
+api, err := client.New(stream.Backend{}, client.WithLogger(slog.New(slog.DiscardHandler)))
+```
+
+A worker built with `stream.NewDispatch` or `agents.NewDispatch` takes `Logger` in its options
+instead.
 
 `sdks/go/examples/dispatch` is the whole of it, and
 `examples/voice_agents/chat_support` is the Python one.
@@ -382,7 +513,6 @@ agent, _ := agents.New(agents.Options{
     // A subagent turns the built-in think, recall and explain skills on: the fast model
     // hands the hard questions over and keeps talking while the slower one reasons.
     Harness: &agents.Harness{
-        UseSkills: true,
         Subagents: map[string]string{"default": "openai/gpt-5.6-sol"},
     },
 })
@@ -435,24 +565,26 @@ A client is where the router is and who is calling it, said once. Anything route
 reads the same whether that turned out to be localhost or the hosted proxy:
 
 ```go
-client, _ := stream.NewClient(stream.Backend{})
+routers, _ := stream.NewClient(stream.Backend{})
 ```
 
 The zero `Backend` reads the environment. A hosted router authenticates a Stream app rather
 than naming a customer, which is `stream.Backend{URL: ..., Authenticate: true}` and the key
 and secret in the environment.
 
-`client.Router` then routes a modality on its own, live or from a recording, with the options
+`routers.Router` then routes a modality on its own, live or from a recording, with the options
 said once in a stored config:
 
 ```go
-router := client.Router("healthcare")
+router := routers.Router("healthcare")
 
 yes := true
 transcript, _ := router.STT().Recording(ctx,
     stream.Recorded{URL: "https://example.com/interview.mp4"},
     &acceleration.SttOptions{Diarize: &yes})
-fmt.Println(transcript.Text, transcript.Speakers)
+if transcript.Text != nil && transcript.Speakers != nil {
+    fmt.Println(*transcript.Text, *transcript.Speakers)
+}
 
 voice, _ := router.TTS().Realtime(ctx, &acceleration.TtsOptions{Voice: &id})
 defer voice.Close()
@@ -512,6 +644,12 @@ the `Type` and `Code` to branch on, the `Message` and the `DocURL` explaining it
 added, so expect one this SDK does not know, and a failure that was not the router's own, such
 as a proxy's error page, has its body as the `Message` and no type or code.
 
+A 429 or a 503 that asks to be given time says how long in `RetryAfter`. The SDK retries no
+request itself: it cannot know which of yours are safe to send twice. `Responses.Create` is,
+because every question carries a request id the router answers once, and so is a tool call,
+which the router may send again and is answered from what the first run returned. A text
+session's socket is the one thing reconnected for you.
+
 ## What it cost, and when credit runs low
 
 Every successful answer to a backend says what the request cost and what the organization has
@@ -533,7 +671,9 @@ The balance warning fires once on going `low` and once more on going on to `exha
 again until an answer has said there is credit enough, so a balance hovering near the line does
 not fire on every answer. Both callbacks run on the goroutine that made the request: they must
 not block, and requests made at once call them at once. With neither option the client logs one
-WARN per crossing. A `stream.Router` built on `api.Backend()` is heard the same way, and its
+WARN per crossing. A router from `stream.NewClient(api.Backend())` is heard the same way, and so
+is an agent whose pipeline is built on `api.Backend()` (`stream.Config{Backend: api.Backend()}`)
+or a dispatch worker given it as `DispatchOptions.Backend`. A router's
 sockets carry `CostMicros` on a final `Transcript`, a finished `Audio` and a finished `Answer`,
 and a `Balance` when credit goes down into low or exhausted while the socket is open. That
 `Balance` comes as an item of its own on the socket's channel, so a loop over the channel
@@ -541,31 +681,131 @@ should expect items whose only field set, beside the raw `Frame`, is `Balance`. 
 client is told none of it. To be told by webhook instead, add an event destination for the
 connector `stream`, which is sent `account.balance_low` and `account.balance_exhausted`.
 
+## Spend limits
+
+A backend caps what the organization, its apps, keys, end users, teams and usage categories may
+spend in each day, week, two weeks or month. Amounts are `client.USD`, written the way a
+`time.Duration` is, and exact: the router counts in millionths of a dollar, and so does `USD`.
+
+```go
+limits := api.SpendLimits()
+limits.Create(ctx, client.Limit{Subject: client.Organization, Interval: client.Monthly, Amount: 20_000 * client.Dollar})
+
+// Every key of app 1234 may spend $50 a day, and the CI key $10.
+limits.Create(ctx, client.Limit{Subject: client.APIKey, AppID: "1234", Interval: client.Daily, Amount: 50 * client.Dollar})
+limits.Create(ctx, client.Limit{Subject: client.APIKey, AppID: "1234", APIKey: "mz7kq2xa9b", Interval: client.Daily, Amount: 10 * client.Dollar, Note: "CI key"})
+keys, err := limits.List(ctx, client.LimitFilter{Subject: client.APIKey, AppID: "1234", APIKey: "mz7kq2xa9b"})
+limits.SetAmount(ctx, keys[0].Id, 25*client.Dollar)
+limits.Delete(ctx, keys[0].Id)
+
+// Every user of app 1234 may spend $20 a day, and user-42 $50.
+limits.Create(ctx, client.Limit{Subject: client.User, AppID: "1234", Interval: client.Daily, Amount: 20 * client.Dollar})
+limits.Create(ctx, client.Limit{Subject: client.User, AppID: "1234", UserID: "user-42", Interval: client.Daily, Amount: 50 * client.Dollar})
+
+// Created or changed, whichever the team needs.
+api.Teams().SetLimit(ctx, client.TeamLimit{Team: "finance", Interval: client.Monthly, Amount: 8_000 * client.Dollar})
+session, err := api.Agent("docs").Sessions.Create(ctx, client.SessionOptions{Team: "finance"})
+finance, err := client.New(stream.Backend{Team: "finance"}) // all of its work is finance's
+
+limits.Reset(ctx, client.Reset{Subject: client.User, AppID: "1234", UserID: "user-42",
+    Intervals: []acceleration.LimitInterval{client.Weekly}, Reason: "refunded a failed run"})
+
+amount, err := client.ParseUSD("12.50") // from a form or a config file
+```
+
+Work counts under a team, and so against its limits, three ways. Whichever comes first wins,
+and a session is counted under one team at most:
+
+1. The team signed into the token: the end user's, or the one a client built with
+   `stream.Backend{Team: "finance"}` signs for itself, which a router with no proxy in front
+   of it is sent in `X-Stream-Usage-Categories` instead. A session cannot be moved off it, so
+   a `Team` naming another is refused with a 400.
+2. `client.SessionOptions{Team: "finance"}`, from a backend. A device sending a team is
+   refused with a 403.
+3. The agent's tag, `tags: team: finance` in its `agent.yaml`. A tag that is no team name is
+   refused when the agent is synced.
+
+`stream.Backend.UsageCategories`, such as `project:onboarding`, are counted the same way as the
+team, up to 10 with it. Neither can be set beside a `Token` handed in, which carries its own.
+
+What the router answers is in micros too: `client.USD(limit.LimitMicros)` prints as `$20000.00`.
+Work a limit refuses is a `*stream.RouterError` of 402 `spend_limit_reached`, or 429
+`user_limit_reached` for one end user's.
+
+## A user's own accounts
+
+A connection is one account at a connector, such as a user's Linear, that an agent's tools act
+through. A backend creates one for a user, sends the user's browser to the provider's consent,
+and reads whether it connected:
+
+```go
+connections := api.Connections()
+connection, err := connections.Create(ctx, client.ConnectionRequest{Connector: "linear", UserID: "alice"})
+consent, err := connections.Authorize(ctx, *connection.Id, client.AuthorizeOptions{
+    ReturnURL: "https://app.example.com/settings", UserID: "alice",
+})
+// Open consent.LaunchUrl in a popup from a page of the return URL's origin, and post it
+// consent.HandoffToken. The attempt ends at consent.ExpiresAt.
+
+connection, err = connections.Get(ctx, *connection.Id, client.ConnectionOptions{UserID: "alice"}) // Status is pending until alice consents
+mine, err := connections.List(ctx, client.ConnectionFilter{UserID: "alice"})
+err = connections.Delete(ctx, *connection.Id, client.ConnectionOptions{UserID: "alice"})
+```
+
+Each call takes the user, and the SDK sends it as the owner and as `X-Stream-User-Id`, so the
+two never differ. Another user's connection is not found, the same as one that does not exist.
+An app's connection is reached by every call of a backend, one naming a user included, but
+`List` with a `UserID` lists only that user's. Leave the user empty for the app's own
+connection, which any of its agents may be bound to.
+
 ## Layout
 
 | Path            | What is in it                                                     |
 | --------------- | ----------------------------------------------------------------- |
 | `agents/`       | `Agent`, its lifecycle, the harness, the directory loader and function registration |
-| `client/`       | Agents by name, their sessions, responses and items, forking and guest users |
+| `client/`       | Agents by name, their sessions, responses and items, forking and guest users, spend limits and teams, connections |
 | `stream/`       | The remote pipeline, the backend it talks to, the socket and the phone endpoints |
 | `edge/`         | Creating the Stream call and minting a link to listen in on it     |
 | `tools/`        | The function registry and the JSON Schema derived from an argument struct |
 | `acceleration/` | The generated client. Do not edit it                               |
-| `examples/`     | A conversation in writing, and one out loud                        |
+| `examples/`     | Runnable programs: `quickstart`, `text`, `voice`, `dispatch`, `caregiving` |
+| `api/`          | The oapi-codegen config that generates `acceleration/`             |
+
+## Versioning
+
+Versions are tags of the form `sdks/go/vX.Y.Z`, which `go get` reads as `vX.Y.Z`. The SDK is
+developed on the repository's `main` branch, and a version is a tag on a `main` commit. While
+the version is `0.x`, a minor version may change a signature; a patch only fixes. A version found broken after release is
+retracted in `go.mod` and followed by the next patch, never replaced.
+
+## Generated types
+
+`acceleration/` is generated from the router's OpenAPI spec. Its types are this SDK's models:
+`Session`, `AgentConfig`, `SttOptions` and the rest appear in signatures, and you build and read
+them like any struct. Its operation methods (`CreateSessionWithResponse` and the rest) are not
+the SDK's API. They are regenerated as the router changes and carry no compatibility promise.
+The types follow the spec: a field the router adds is added in the next version, and one it
+renames or removes is a breaking change the changelog names.
+`stream.Backend.Client()` and `agents.Agent.Client()` hand out the generated client for an
+operation this SDK has no method for yet; prefer a method of `client`, `agents` or `stream`
+wherever one exists.
 
 ## Regenerating the client
 
 `acceleration/generated.go` comes from
-[acceleration/api/openapi.yaml](../../acceleration/api/openapi.yaml), which is the same file
+[acceleration/api/openapi.yaml](https://github.com/GetStream/Vision-Agents/blob/main/acceleration/api/openapi.yaml), which is the same file
 the Go server and the Python client come from. It is committed, so installing this module
-needs no code generation.
+needs no code generation. Generating it needs the spec beside it, so it runs in a checkout of
+this repository:
 
 ```bash
 go generate ./...
 ```
 
-The two sockets are excluded: OpenAPI stops at the upgrade, so `stream/socket.go` is written
-by hand, the way the server side of them is.
+The four socket operations are excluded: OpenAPI stops at the upgrade, so the three this SDK
+uses (a session's events, a router modality, a dispatch worker) are written by hand on
+`stream/socket.go`, the way the server side of them is. `openSocketSession` has no Go client
+yet.
 
 ## Tests
 
@@ -579,7 +819,7 @@ what they are given.
 
 `e2e_test.go` drives a running router instead of a stand-in for one, so it is behind a tag.
 Start Postgres, Redis and the router as
-[acceleration/README.md](../../acceleration/README.md) describes, then:
+[acceleration/README.md](https://github.com/GetStream/Vision-Agents/blob/main/acceleration/README.md) describes, then:
 
 ```bash
 STREAM_ACCELERATION_URL=http://localhost:8080 \
@@ -588,4 +828,6 @@ go test -tags e2e -v .
 ```
 
 Anything the deployment cannot do is skipped rather than failed: a router with no knowledge
-provider is a valid router, and so is one with no telephony.
+provider is a valid router, and so is one with no telephony. `E2E_REQUIRED=1` fails every one of
+those skips instead, which is how a release is checked. Its models are real, so a run costs
+money; `e2e_test.go`'s package comment names the release's smoke set.

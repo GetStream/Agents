@@ -1,0 +1,49 @@
+name: email-and-spellout-dictation
+description: "Letter-by-letter email spelling and alphanumeric serial number dictation with natural pauses between groups. Must hold the floor with zero premature cut-ins."
+agent:
+  instructions: "You are a helpful support agent. When the caller spells an email address or serial number, confirm it concisely in one short sentence."
+  greeting: "Hi! Go ahead whenever you're ready."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: spell_email_address
+    segments:
+      - speak: "My email address is"
+        pause_after_ms: 450
+      - speak: "alex dot rivera"
+        pause_after_ms: 500
+      - speak: "at"
+        pause_after_ms: 400
+      - speak: "northstar dot io."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_any_of: ["northstar", "rivera", "alex"]
+      responded: true
+      response_any_of: ["northstar", "alex", "rivera", "email"]
+      floor_active: true
+
+  - id: nato_serial_number
+    delay_ms: 600
+    segments:
+      - speak: "And the serial number is"
+        pause_after_ms: 450
+      - speak: "X-ray seven"
+        pause_after_ms: 500
+      - speak: "Tango two"
+        pause_after_ms: 500
+      - speak: "Zero nine."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_any_of: ["zero nine", "09", "tango", "x-ray"]
+      responded: true
+      response_any_of: ["09", "zero nine", "x7t209", "tango", "serial"]
+      floor_active: true

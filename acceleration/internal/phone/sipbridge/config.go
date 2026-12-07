@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/emiago/sipgo/sip"
@@ -23,9 +24,15 @@ type Config struct {
 	// connection stays open through NAT and the other side's BYE can still reach us.
 	KeepaliveInterval time.Duration
 	Logger            *slog.Logger
+	// OnChange is called, on any goroutine, after a re-INVITE passed from one side to the
+	// other changed what either leg last sent. Nil calls nothing.
+	OnChange func()
 	// guard checks where the customer leg's requests go. Its zero value allows only public
 	// addresses; tests on loopback set their own.
 	guard guard
+	// trunkAddr is the customer trunk's address as the guard checked it. Stream is sent RTP there when
+	// the customer's SDP names no public address.
+	trunkAddr netip.Addr
 }
 
 // CustomerTrunk is the customer's own SIP trunk, which we dial.
@@ -60,6 +67,9 @@ type CallParams struct {
 	// CallID, when set, is sent on the Stream leg's INVITE as CallIDHeader, which is how
 	// Stream tells calls on a shared trunk apart.
 	CallID string
+	// Responded, when set, is told the customer leg's post-dial delay once its INVITE has its
+	// first response that says how the call goes (statusIndicative). It may run on any goroutine.
+	Responded func(postDialDelay time.Duration)
 }
 
 // CallIDHeader carries the call id to Stream. Twilio and Telnyx deliver it from the

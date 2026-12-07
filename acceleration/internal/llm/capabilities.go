@@ -21,6 +21,10 @@ type Capabilities struct {
 	ReasoningEfforts []string
 	// DefaultEffort is what the provider uses when a request names none.
 	DefaultEffort string
+	// ThinksOnlyWhenAsked reports that the model is not thinking and a request naming an
+	// effort switches thinking on for itself. Without a ladder that is thinking in full,
+	// whatever rung was named.
+	ThinksOnlyWhenAsked bool
 	// StreamsReasoning reports whether the model emits ReasoningTextDelta events before
 	// its answer. A caller on the live path uses it to decide whether to wait for the
 	// first OutputTextDelta or to show thinking in the meantime.
@@ -79,6 +83,13 @@ func (c Capabilities) Validate(params ResponseParams) error {
 	}
 	if params.Conversation != "" && params.PreviousResponseID != "" {
 		return stack.Wrap(fmt.Errorf("llm: a response continues from a conversation or from a previous response, not both"))
+	}
+	// A provider that keeps nothing would answer from only the messages sent with the request.
+	if params.PreviousResponseID != "" && !c.Store {
+		return stack.Wrap(fmt.Errorf("llm: this model keeps no response to continue from, so send the whole conversation"))
+	}
+	if params.Conversation != "" && !c.Conversations {
+		return stack.Wrap(fmt.Errorf("llm: this model holds no conversation, so send the whole conversation"))
 	}
 	for _, message := range params.Input {
 		if message.Content != "" && len(message.Parts) > 0 {

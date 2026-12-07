@@ -102,13 +102,15 @@ def sync_detailed(
 ) -> Response[ErrorResponse | LimitGrant]:
     """Grant a subject a one-time amount past its limits
 
-     Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant
-    until the grant is used up, expires or is revoked; work that fits under every limit draws nothing.
-    It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit
-    still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at
-    most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409
-    too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others
-    within 5 s.
+     When one of the subject's own limits is spent, in any interval, the router admits its work on the
+    grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work
+    that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A
+    limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+
+    If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and
+    at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409
+    too_many_grants). A grant that has no amount left does not count. The router that made the grant
+    uses it immediately. The other routers use it within 5 s.
 
     Server-side only: one server-side credential of any app grants for any subject of its organization.
 
@@ -142,13 +144,15 @@ def sync(
 ) -> ErrorResponse | LimitGrant | None:
     """Grant a subject a one-time amount past its limits
 
-     Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant
-    until the grant is used up, expires or is revoked; work that fits under every limit draws nothing.
-    It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit
-    still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at
-    most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409
-    too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others
-    within 5 s.
+     When one of the subject's own limits is spent, in any interval, the router admits its work on the
+    grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work
+    that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A
+    limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+
+    If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and
+    at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409
+    too_many_grants). A grant that has no amount left does not count. The router that made the grant
+    uses it immediately. The other routers use it within 5 s.
 
     Server-side only: one server-side credential of any app grants for any subject of its organization.
 
@@ -177,13 +181,15 @@ async def asyncio_detailed(
 ) -> Response[ErrorResponse | LimitGrant]:
     """Grant a subject a one-time amount past its limits
 
-     Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant
-    until the grant is used up, expires or is revoked; work that fits under every limit draws nothing.
-    It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit
-    still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at
-    most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409
-    too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others
-    within 5 s.
+     When one of the subject's own limits is spent, in any interval, the router admits its work on the
+    grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work
+    that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A
+    limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+
+    If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and
+    at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409
+    too_many_grants). A grant that has no amount left does not count. The router that made the grant
+    uses it immediately. The other routers use it within 5 s.
 
     Server-side only: one server-side credential of any app grants for any subject of its organization.
 
@@ -215,13 +221,15 @@ async def asyncio(
 ) -> ErrorResponse | LimitGrant | None:
     """Grant a subject a one-time amount past its limits
 
-     Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant
-    until the grant is used up, expires or is revoked; work that fits under every limit draws nothing.
-    It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit
-    still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at
-    most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409
-    too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others
-    within 5 s.
+     When one of the subject's own limits is spent, in any interval, the router admits its work on the
+    grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work
+    that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A
+    limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+
+    If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and
+    at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409
+    too_many_grants). A grant that has no amount left does not count. The router that made the grant
+    uses it immediately. The other routers use it within 5 s.
 
     Server-side only: one server-side credential of any app grants for any subject of its organization.
 

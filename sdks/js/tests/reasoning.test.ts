@@ -36,6 +36,17 @@ describe("LiveReasoning", () => {
     assert.equal(reasoning.get("reply", "r1"), "Checking the policy, which allows 30 days");
   });
 
+  it("ignores a window whose offset counts no code point or reaches past any thinking, which any member could write", () => {
+    window("The order was ", 0);
+    // Taken, a window this far on would make every later one look old, and the thinking stop.
+    window("x", 1e300);
+    window("y", -5);
+    window("z", 2.5);
+    window("delivered unopened.", 14);
+
+    assert.equal(reasoning.get("reply", "r1"), "The order was delivered unopened.");
+  });
+
   it("leaves a paragraph break for a missed window rather than running on", () => {
     window("First thought.", 0);
 
@@ -73,6 +84,13 @@ describe("LiveReasoning", () => {
       reasoning.get("third", "r1"),
       "Checking which of the two orders arrived damaged, then the refund window.",
     );
+  });
+
+  it("reads the window under custom, as stream-chat 10 has it", () => {
+    reasoning.read({ id: "reply", custom: { reasoning: { id: "r1", offset: 0, text: "The order was " } } });
+    reasoning.read({ id: "reply", custom: { reasoning: { id: "r1", offset: 14, text: "delivered unopened." } } });
+
+    assert.equal(reasoning.get("reply", "r1"), "The order was delivered unopened.");
   });
 
   it("changes nothing for a message with no window", () => {

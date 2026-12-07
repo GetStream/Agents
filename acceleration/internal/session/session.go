@@ -23,13 +23,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/guardrail"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -38,6 +43,13 @@ import (
 // A watcher is a control channel rather than the conversation, so a slow one costs its
 // reader some detail and nobody on the call anything.
 const watcherBuffer = 256
+
+// DefaultUserID and DefaultUserName are who the agent joins a call and writes Chat as when
+// nobody names it: the only identity an end user's device may ask for by name.
+const (
+	DefaultUserID   = defaultUserID
+	DefaultUserName = defaultUserName
+)
 
 // Defaults a caller can leave out. They are the same ones cmd/agent's flags carry, so a
 // session started with an almost empty spec behaves like the demo.
@@ -57,6 +69,8 @@ const (
 	// with no skills to hand over: a small model offered skills hands over the tool calls
 	// it should be making itself.
 	noSubagent = "none"
+	// noSearch is the search an agent names to go without the search tool.
+	noSearch = "none"
 	// The model the flow controller runs on. A non-thinking fast model, since deciding who
 	// holds the floor is a small classification the caller waits through on every turn.
 	defaultControllerTarget = "llm-flow"
@@ -76,8 +90,14 @@ const finishWithin = 5 * time.Second
 type State string
 
 const (
+	// Starting means the session is being built and is not held by the manager yet.
+	Starting State = "starting"
 	// Live means the agent is in the call.
 	Live State = "live"
+	// Retiring means the session takes no new messages and closes once owed replies finish.
+	Retiring State = "retiring"
+	// Closing means the session is shutting down: it admits no new watchers and becomes Ended when teardown finishes.
+	Closing State = "closing"
 	// Ended means it has left, whether it was asked to or the call finished.
 	Ended State = "ended"
 )
@@ -143,6 +163,14 @@ type ToolApprovalIgnored struct {
 	Reason    string
 }
 
+// ToolResultIgnored is a tool_result no call took, with the ids it named and why.
+type ToolResultIgnored struct {
+	ID        string
+	CommandID string
+	TurnID    string
+	Reason    string
+}
+
 // ToolUser is who a tool call was made for.
 type ToolUser struct {
 	ID   string
@@ -158,11 +186,21 @@ type ToolConversation struct {
 
 // Session is one conversation this process is running on somebody's behalf.
 type Session struct {
-	logs    *logRecorder
+	// ctx is the context of the request that opened the session, without its cancellation:
+	// the work the session starts on its own (a hang-up, a voicemail, its close) is traced
+	// and attributed under it.
+	ctx     context.Context
 	id      string
 	spec    Spec
 	created time.Time
-	logger  *slog.Logger
+	// began is when this process made the session, with the monotonic reading created lost to
+	// UTC and Truncate: how long the session has run, whatever the wall clock does meanwhile.
+	began  time.Time
+	logger *slog.Logger
+	// events takes every event the session sends out; logOnly takes the ones only the
+	// agent log keeps (a Left from an agent the session no longer uses).
+	events  publish.Publisher[Event]
+	logOnly publish.Publisher[Event]
 
 	persisted *persistent.Conversation
 	// held is the agent holding the conversation: one on the call while voice is started,
@@ -179,13 +217,19 @@ type Session struct {
 	think func(ctx context.Context, spec *Spec)
 	// typed are the texts typed into the call by a durable command, waiting for the turn
 	// that answers them, and typedTurns those turns: the conversation writes them, so the
-	// call's transcript does not write them again. Guarded by typedMu.
+	// call's transcript does not write them again. unanswered is whether a typed turn on the
+	// call has started and no agent.Responded has come since. refused is the refusal for money
+	// the agent failed on while unanswered held (refusedUnanswered), which UnansweredRefusal
+	// reads. Guarded by typedMu.
 	typedMu    sync.Mutex
 	typed      []string
 	typedTurns map[string]struct{}
+	unanswered bool
+	refused    error
 	tools      *bridge
-	// calls records the call's row when it moves onto other models. Nil when the
-	// deployment keeps no calls.
+	toolCalls  toolCalls
+	// calls records the session's calls: the one it opened on, and one each time voice is
+	// started on it. Nil when the deployment keeps no calls.
 	calls      *callRecorder
 	transcript Transcript
 	// skills are what the fast model may hand over, resolved once when the session was
@@ -199,9 +243,6 @@ type Session struct {
 	// with (callCards.read), the only person it answers (CardsFor). Set once, before the
 	// session can be reached.
 	cardsFor string
-	// retiring is set once the session takes no new message and closes after the replies it
-	// owes (Manager.Retire).
-	retiring atomic.Bool
 	// transcribedInto is the channel a call's transcript is written into: the conversation's,
 	// else the agent id's. Empty when it is written nowhere the call may write, a device's
 	// call under a thread channel's agent id (persistent.Barred). Set once, before the
@@ -221,7 +262,12 @@ type Session struct {
 	// awaiting are the commands accepted for a dispatch worker and not yet answered, which
 	// the server may still have the model answer. Guarded by commandMu.
 	awaiting map[string]struct{}
-	mu       sync.Mutex
+	// unsettled is the switch to another branch the session began and could not finish once
+	// Chat may have rewound, which leaves it unsure what the person sees. Every turn but the
+	// retry of that switch's own request tries to finish it first, and is refused only while
+	// that fails (ErrSwitchUnfinished). Guarded by commandMu.
+	unsettled string
+	mu        sync.Mutex
 	// watchers are the connections being fanned out to, keyed so one can detach without
 	// disturbing the others.
 	watchers    map[uint64]*watcher
@@ -229,9 +275,14 @@ type Session struct {
 	// replay numbers and keeps events for resumable watchers, nil until one attaches.
 	replay *replay
 	// detachedGrace is how long a persistent text session outlives its last watcher, and
-	// unwatched is the timer counting it down, nil while somebody is watching.
+	// unwatched is the timer counting it down, nil while somebody is watching or holds it.
+	// holders counts the Hold calls not yet released, and graceOwed is set when a holder kept
+	// a grace from counting (or stopped one): the last release starts it, and one that was
+	// never owed starts none.
 	detachedGrace time.Duration
 	unwatched     *time.Timer
+	holders       int
+	graceOwed     bool
 	state         State
 	modality      string
 	// runtime bills every second the session is open, at the rate of runtimeMode: text while
@@ -244,9 +295,6 @@ type Session struct {
 	// that was moved or cleared while it was firing does not end the session.
 	timeout      *time.Timer
 	timeoutArmed uint64
-	// closing is set once close has begun, after which the timeout stays as it is: the
-	// call's last leaves still arrive while the session closes.
-	closing bool
 	// end ends this session when its timeout is reached (Manager.end).
 	end func(EndReason)
 	// ended is why the session ended, the first reason given (noteEnd).
@@ -258,6 +306,9 @@ type Session struct {
 	runs        map[*agent.Agent]*presence
 	callerSeen  atomic.Bool
 	settledOnce atomic.Bool
+	// carried is what every agent run's call carried, for the silent-session count.
+	carriedMu sync.Mutex
+	carried   agent.CallAudio
 	// caller is the number of the first phone caller to join the call, set once callerHeard
 	// closes (hearCaller). The channel is made on first use.
 	callerMu    sync.Mutex
@@ -268,9 +319,29 @@ type Session struct {
 	// connectorsUnavailable are the optional connector bindings the session opened without,
 	// fixed when it was created.
 	connectorsUnavailable []ConnectorUnavailable
+	// toolSources is where each tool the session opened with came from, by name. Set before
+	// the session is served and only read after.
+	toolSources map[string]ToolSource
+	// otherTools are what the session offers besides its caller's own tools, which go first:
+	// the workers', the router's, the connectors' and other agents'. Set before the session
+	// is served and only read after; the caller's change (AddTools, RemoveTool). Each is
+	// held whole, and offered as loading says.
+	otherTools []harness.Tool
+	// loading is how each tool is offered and how long what it was given and gave back is
+	// kept. Set before the session is served and only read after.
+	loading toolLoading
 	// connectors is the session's connector dispatcher, nil when its config binds none. A
 	// consent finished for one of its logins is handed back to it (ConnectorConsentFinished).
 	connectors *dispatcher
+	// scheduling is the session's scheduling tool runner, nil when scheduling is off or the
+	// caller may not schedule.
+	scheduling *scheduleRunner
+	// templates is the session's own send_whatsapp_template runner, nil when the session does not
+	// send WhatsApp templates (Manager.templateRunner).
+	templates *templateRunner
+	// templatesUnread is a session that would have had templates but opened without the tool,
+	// because the lookup of its line's templates failed (Manager.templateRunner).
+	templatesUnread bool
 
 	// said is the conversation as it happens, kept so a finished call can be reviewed
 	// without reading back what was written to chat. It has a lock of its own so
@@ -281,14 +352,24 @@ type Session struct {
 	// naming is how a persistent conversation gets its title from what was said. Nil when
 	// there is no channel to name.
 	naming *naming
+	// addedTools are the caller's tools added while the session ran (AddTools), which a
+	// watcher that named the tools it runs is asked to run as well. Guarded by labelMu.
+	addedTools map[string]bool
+	// declaredEver are the names of every tool the caller has declared, at open or since
+	// (AddTools), kept after one is removed: what it returned is still in the conversation.
+	declaredEver map[string]bool
 	// labelMu guards title and description, which are what naming last called the
 	// conversation, over the spec's own. It also guards the spec's fields a running session
 	// changes: its labels (Describe), connector selections (chose), models and voice
-	// (SetSettings) and the call it is held on (swap). The rest are set before the session
-	// can be reached and are read without it.
+	// (SetSettings), the call it is held on (swap) and the caller's tools (AddTools). The rest
+	// are set before the session can be reached and are read without it.
 	labelMu     sync.Mutex
 	title       string
 	description string
+	// call is the id of the session's current call row, and callStarted when it began.
+	// Guarded by labelMu.
+	call        string
+	callStarted time.Time
 	// renamed is set once somebody named the conversation, after which naming leaves it be.
 	renamed bool
 
@@ -310,6 +391,23 @@ type Session struct {
 	// turns maps a turn id to the response row it is being recorded as, so the events of
 	// one turn -- which arrive interleaved with another's -- land on the right one.
 	turns map[string]*recordedTurn
+	// leaf is the newest response on the conversation, which the next turn is answered after
+	// (its parent_response_id). Guarded by turnsMu.
+	leaf string
+	// claimed is the response the next question asked of the model is recorded as, allocated
+	// before its messages were written so they carry its id. Guarded by turnsMu.
+	claimed *persistent.Turn
+
+	// tree is where the session's responses and the copies of its hidden branches are kept,
+	// nil when nothing is. Set once, before the session can be reached.
+	tree *store.Store
+	// restoring is ctx with the session's resume_history (Manager.restoring), which a branch
+	// switch reads the conversation back with, as a reopen does. Set once, before the session
+	// can be reached.
+	restoring func(ctx context.Context) (context.Context, error)
+	// cards are the person's other episodes the model's history opens with (callCards.read).
+	// Set once, before the session can be reached.
+	cards []llm.Message
 
 	// closers undo what Create wired up, in reverse.
 	closers   []func()
@@ -318,6 +416,19 @@ type Session struct {
 	// halted is set by a router shutting down, whose ending leaves the reply being written
 	// interrupted rather than cancelled.
 	halted atomic.Bool
+	// handedOver is set on a session that must not hang up its call: another session serves
+	// it, or the router turned the session away as it shut down.
+	handedOver atomic.Bool
+	// idTaken is set once the store refused the session's row because another customer's
+	// session has its id (Manager.idTaken).
+	idTaken atomic.Bool
+	// agentLeft is set when the agent left the call by itself (see consume). modelErred is
+	// set when the model failed a turn and replied when the agent answered one (see
+	// observeTurn). failure holds the Fault of the last model failure since the last answer.
+	agentLeft  atomic.Bool
+	modelErred atomic.Bool
+	replied    atomic.Bool
+	failure    atomic.Value
 }
 
 // recordedTurn is one turn being written down as it happens.
@@ -336,6 +447,12 @@ type recordedTurn struct {
 // ID is the handle a caller holds the session by.
 func (s *Session) ID() string { return s.id }
 
+// Key is a session by its customer and id: two customers may each have a session of one id.
+type Key struct{ CustomerID, ID string }
+
+// Key is the session's customer and id, which a manager holds it by.
+func (s *Session) Key() Key { return Key{s.spec.CustomerID, s.id} }
+
 // current is the agent holding the conversation now.
 func (s *Session) current() *agent.Agent { return s.held.Load() }
 
@@ -345,7 +462,33 @@ func (s *Session) current() *agent.Agent { return s.held.Load() }
 func (s *Session) CardsFor() string { return s.cardsFor }
 
 // Retiring reports whether the session was retired (Manager.Retire).
-func (s *Session) Retiring() bool { return s.retiring.Load() }
+func (s *Session) Retiring() bool { return s.State() == Retiring }
+
+// activate moves a session from Starting to Live once the manager holds it.
+func (s *Session) activate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != Starting {
+		return false
+	}
+	s.state = Live
+	return true
+}
+
+// beginRetire moves a live session to Retiring, reporting whether it was live.
+func (s *Session) beginRetire() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != Live {
+		return false
+	}
+	s.state = Retiring
+	if s.unwatched != nil {
+		s.unwatched.Stop()
+		s.unwatched = nil
+	}
+	return true
+}
 
 // Spec is what the session was asked for.
 func (s *Session) Spec() Spec {
@@ -361,7 +504,7 @@ func (s *Session) Spec() Spec {
 // CreatedAt is when the session joined.
 func (s *Session) CreatedAt() time.Time { return s.created }
 
-// State reports whether the agent is still in the call.
+// State reports where the session is in its lifecycle.
 func (s *Session) State() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -388,7 +531,7 @@ func (s *Session) SawVideo() {
 	}
 	s.mu.Unlock()
 	if !seen && s.records != nil {
-		s.afterRow(func() { s.records.SawVideo(s.id) })
+		s.afterRow(func() { s.records.SawVideo(s.spec.CustomerID, s.id) })
 	}
 }
 
@@ -496,9 +639,10 @@ func (w *watcher) send(event Event) bool {
 
 // Watch attaches a consumer and returns it along with the way to detach.
 //
-// Every watcher sees everything from the moment it attached. Nothing is replayed: a caller
-// that connects late has missed the conversation, and a control channel that opened with a
-// backlog would have it answering tool calls that timed out before it arrived.
+// Every watcher sees everything from the moment it attached. Nothing else is replayed, but a
+// call still waiting for the person to allow it is asked again: a caller that connects late has
+// missed the conversation, and a control channel that opened with a backlog would have it
+// answering tool calls that timed out before it arrived.
 func (s *Session) Watch() (<-chan Event, func()) {
 	return s.WatchAs(Seat{Owner: OwnerOf(s.Spec())})
 }
@@ -519,9 +663,12 @@ func (s *Session) WatchAs(seat Seat) (<-chan Event, func()) {
 // (WatchFrom), sent resumed and then what it missed after cursor.
 func (s *Session) watch(seat Seat, cursor string, resumed *Resumed) (<-chan Event, func()) {
 	attached := &watcher{events: make(chan Event, watcherBuffer), seat: seat}
+	asking := s.askingPerson()
 
 	s.mu.Lock()
-	if s.state == Ended {
+	switch s.state {
+	case Starting, Live, Retiring:
+	default:
 		s.mu.Unlock()
 		attached.close()
 		return attached.events, func() {}
@@ -562,6 +709,23 @@ func (s *Session) watch(seat Seat, cursor string, resumed *Resumed) (<-chan Even
 	for _, unavailable := range s.connectorsUnavailable {
 		attached.send(unavailable)
 	}
+	// A call still waiting for the person to allow it is asked again of a watcher that comes
+	// later, such as an app reopened after the one that was asked was closed: the question is
+	// on the reply's step, and only a watcher that has the call can answer it and run it. One
+	// answered or finished since asking was read is not: the answer is recorded on the call
+	// before the conversation hears it (DecideCommandTool).
+	for _, pending := range asking {
+		if resent[pending.ID] || !s.tools.asking(pending.ID) {
+			continue
+		}
+		if resent == nil {
+			resent = map[string]bool{}
+		}
+		resent[pending.ID] = true
+		replayed := s.placed(pending)
+		replayed.Run = s.seatRuns(seat, replayed.Name)
+		attached.send(replayed)
+	}
 	if seat.ReplayPendingVoiceTools && s.Voicing() && s.tools != nil {
 		for _, pending := range s.tools.Pending() {
 			if resent[pending.ID] {
@@ -578,30 +742,71 @@ func (s *Session) watch(seat Seat, cursor string, resumed *Resumed) (<-chan Even
 		written := !s.Voicing()
 		s.mu.Lock()
 		delete(s.watchers, id)
-		// Persistent text clients own no call; a disconnected operator leaves no tool host.
-		// The session ends once nobody has watched it for detachedGrace, which is what a
-		// page left and come back to, or a login finished in another tab, has to carry on
-		// in. A reopen of the saved channel does not wait for it: Create takes the
-		// conversation over from a session nobody is watching. A call is held whoever is
-		// watching, until voice is stopped (swap).
-		if len(s.watchers) == 0 && s.persisted != nil && written && s.state != Ended {
-			if s.unwatched != nil {
-				s.unwatched.Stop()
-			}
-			s.unwatched = time.AfterFunc(s.detachedGrace, s.endUnwatched)
-		}
+		s.leaveUnwatched(written)
 		s.mu.Unlock()
 		attached.close()
 	}
 }
 
-// endUnwatched ends a persistent text session nobody came back to watch.
+// Hold keeps the session from ending unwatched until release is called, as a watcher does,
+// without being one: it is sent no events and runs no tools. A scheduled delivery holds the
+// session it carries its turn in, so the grace of a session nobody watches does not end it
+// in the middle of the turn. The last release starts the grace again only when one was owed:
+// a grace was counting when Hold stopped it, or a watcher's detach or a voice stop skipped it
+// because the session was held (see graceOwed). Otherwise release starts nothing. A second
+// call does nothing.
+func (s *Session) Hold() (release func()) {
+	s.mu.Lock()
+	s.holders++
+	if s.unwatched != nil {
+		s.unwatched.Stop()
+		s.unwatched = nil
+		s.graceOwed = true
+	}
+	s.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			written := !s.Voicing()
+			s.mu.Lock()
+			s.holders--
+			if s.holders == 0 && s.graceOwed {
+				s.graceOwed = false
+				s.leaveUnwatched(written)
+			}
+			s.mu.Unlock()
+		})
+	}
+}
+
+// leaveUnwatched starts the grace of a session written in that nobody watches or holds any
+// more. Persistent text clients own no call; a disconnected operator leaves no tool host.
+// The session ends once nobody has watched it for detachedGrace, which is what a page left
+// and come back to, or a login finished in another tab, has to carry on in. A reopen of the
+// saved channel does not wait for it: Create takes the conversation over from a session
+// nobody is watching. A call is held whoever is watching, until voice is stopped (swap).
+// Called with s.mu held.
+func (s *Session) leaveUnwatched(written bool) {
+	if len(s.watchers) > 0 || s.persisted == nil || !written || s.state != Live {
+		return
+	}
+	if s.holders > 0 {
+		s.graceOwed = true
+		return
+	}
+	if s.unwatched != nil {
+		s.unwatched.Stop()
+	}
+	s.unwatched = time.AfterFunc(s.detachedGrace, s.endUnwatched)
+}
+
+// endUnwatched ends a persistent text session nobody came back to watch or holds.
 func (s *Session) endUnwatched() {
 	voicing := s.Voicing()
 	s.mu.Lock()
-	watched := len(s.watchers) > 0
+	abandon := len(s.watchers) == 0 && s.holders == 0 && s.state == Live
 	s.mu.Unlock()
-	if watched || voicing {
+	if !abandon || voicing {
 		return
 	}
 	s.abandon()
@@ -634,6 +839,12 @@ func (s *Session) Say(ctx context.Context, text string) error {
 	return s.current().Say(ctx, text)
 }
 
+// Greet opens a conversation with greeting: verbatim via TTS on a cascade and prompted on
+// a speech-to-speech model.
+func (s *Session) Greet(ctx context.Context, greeting string) error {
+	return s.current().Greet(ctx, greeting, false)
+}
+
 // Respond answers a piece of text through the model, as though a participant had said it.
 // Images attach to that turn as content parts.
 // It returns the id the turn was recorded as, which is the handle a caller follows one
@@ -660,6 +871,9 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 	if err := s.current().CheckAsked(asked); err != nil {
 		return "", stack.Wrap(err)
 	}
+	if err := s.checkSettled(ctx, ""); err != nil {
+		return "", err
+	}
 	// What a worker hands on from a channel it answers is already there, written by the
 	// person, so only the reply is (Spec.Dispatched).
 	if s.persisted != nil && s.spec.Text && s.spec.Dispatched {
@@ -671,27 +885,31 @@ func (s *Session) Respond(ctx context.Context, text string, images []llm.ImagePa
 		if s.spec.Caller.UserID != "" {
 			return "", stack.Wrap(errPersonalNeedsCommand)
 		}
-		if err := s.persisted.Begin(text, shown...); err != nil {
+		turn := s.nextTurn(ctx)
+		if _, err := s.persisted.BeginCommandWithTurn(turn, uuid.NewString(), text, "", nil, shown...); err != nil {
 			return "", stack.Wrap(err)
 		}
+		s.claim(turn)
 	}
 	turnID, err := s.current().RespondTo(ctx, text, images, asked)
 	if err != nil {
+		s.unclaim()
 		if s.persisted != nil && s.spec.Text {
 			s.persisted.Cancel()
 		}
 		return "", stack.Wrap(err)
 	}
 	if turnID == "" {
+		s.unclaim()
 		return "", nil
 	}
 	// Opening the turn here as well as on the event is what makes the id available to whoever
 	// asked for the answer. It happens once whichever way round the two arrive.
-	return s.openTurn(turnID, text), nil
+	return s.openAskedTurn(turnID, text), nil
 }
 
 // errNothingToAnswer is a follow-up with no text and no images.
-var errNothingToAnswer = errors.New("there is nothing to answer")
+var errNothingToAnswer = invalid(errors.New("there is nothing to answer"))
 
 // nothingToAnswer is a follow-up with no text and no images, so the model has nothing to be
 // asked, as on the HTTP answer's 400: a respond a worker from before photos were read sends for
@@ -702,7 +920,7 @@ func nothingToAnswer(text string, images []llm.ImagePart) bool {
 }
 
 // errPersonalNeedsCommand is a question to a personal conversation sent without a command ID.
-var errPersonalNeedsCommand = errors.New("personal conversations require a command ID")
+var errPersonalNeedsCommand = invalid(errors.New("personal conversations require a command ID"))
 
 // CheckRespond refuses what Respond, or RespondCommand with command id, would refuse a
 // question with a voice note for before its turn starts, for a caller to learn it before work
@@ -785,20 +1003,29 @@ func (s *Session) Durable() bool { return s.persisted != nil }
 // alone. notes are voice notes sent with it, shown on the person's message; text already holds
 // what they said.
 func (s *Session) RespondCommand(ctx context.Context, id, text, clientID string, images []llm.ImagePart, asked options.LLM, notes ...persistent.VoiceNote) (persistent.CommandReceipt, string, error) {
-	return s.RespondCommandWithAction(ctx, id, text, clientID, images, asked, nil, notes...)
+	return s.RespondCommandWithAction(ctx, id, text, clientID, images, asked, nil, nil, notes...)
 }
 
 // RespondCommandWithAction is RespondCommand for a person's message that says what they did in
 // a reply's UI. Their message carries the action, and the model is told it after their words.
-func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, clientID string, images []llm.ImagePart, asked options.LLM, action map[string]any, notes ...persistent.VoiceNote) (persistent.CommandReceipt, string, error) {
+func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, clientID string, images []llm.ImagePart, asked options.LLM, action map[string]any, file *sandbox.File, notes ...persistent.VoiceNote) (persistent.CommandReceipt, string, error) {
 	// A worker's command on a channel it answers hands on what the person wrote there, photos
 	// and all, so only the reply is written, as Respond does (Spec.Dispatched).
 	handedOn := s.spec.Text && s.spec.Dispatched
+	if len(images) > 0 && s.reachesModel(id) {
+		// RespondTo would refuse them only after they were uploaded and shown on the person's
+		// message, as a question nothing answers. The retry of a command already taken is
+		// answered with its receipt and never reaches the model, so the session's model since
+		// changing to one that cannot see does not refuse it.
+		if err := s.current().CheckTurn(asked, true); err != nil {
+			return persistent.CommandReceipt{}, "", stack.Wrap(err)
+		}
+	}
 	var photos []persistent.Photo
 	if !handedOn {
 		var err error
 		sent := slices.DeleteFunc(slices.Clone(images), func(image llm.ImagePart) bool { return image.Video })
-		if photos, err = s.photos(ctx, id, sent, notes); err != nil {
+		if photos, err = s.photos(ctx, id, sent, file, notes); err != nil {
 			return persistent.CommandReceipt{}, "", err
 		}
 	}
@@ -813,6 +1040,13 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 	if err := s.persisted.CheckCaller(ctx, s.spec.Caller.UserID); err != nil {
 		return persistent.CommandReceipt{}, "", stack.Wrap(err)
 	}
+	if _, err := s.persisted.Command(id); err != nil {
+		// A retry of a command already taken is answered with its receipt, which changes
+		// nothing.
+		if err := s.checkSettled(ctx, ""); err != nil {
+			return persistent.CommandReceipt{}, "", err
+		}
+	}
 	told := text
 	if note := persistent.DescribeUIAction(action, s.persisted.ActedOn(ctx, action)); note != "" {
 		told += "\n\n" + note
@@ -820,11 +1054,12 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 	if handedOn {
 		return s.followUp(ctx, id, told, images, asked, true)
 	}
-	receipt, err := s.persisted.BeginCommandWithAction(id, text, clientID, action, photos...)
+	turn := s.nextTurn(ctx)
+	receipt, err := s.persisted.BeginCommandWithTurn(turn, id, text, clientID, action, photos...)
 	if err != nil {
 		return receipt, "", stack.Wrap(err)
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if receipt.Duplicate {
 		// A command handed to a dispatch worker was accepted without being answered, so
 		// the server asking about it again is the one time a repeat reaches the model.
@@ -832,20 +1067,41 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 			return receipt, "", nil
 		}
 		delete(s.awaiting, id)
+		// Its messages carry the response id they were first written with, not this one.
+		turn = persistent.Turn{}
 	}
 	if !s.spec.Text {
 		s.typeInto(text)
 	}
+	s.claim(turn)
 	turnID, err := s.current().RespondTo(ctx, told, images, asked)
 	if err != nil {
+		s.unclaim()
 		s.persisted.Cancel()
 		return receipt, "", stack.Wrap(err)
 	}
 	s.persisted.BindTurn(receipt.CommandID, turnID)
 	if turnID == "" {
+		s.unclaim()
 		return receipt, "", nil
 	}
-	return receipt, s.openTurn(turnID, text), nil
+	return receipt, s.openAskedTurn(turnID, text), nil
+}
+
+// reachesModel is whether the command under id would be shown to the model: one not taken
+// yet, or one a dispatch worker's server is answering now (AwaitCommand). The retry of one
+// already taken is answered with its receipt.
+func (s *Session) reachesModel(id string) bool {
+	if s.persisted == nil {
+		return true
+	}
+	s.commandMu.Lock()
+	defer s.commandMu.Unlock()
+	if _, err := s.persisted.Command(id); err != nil {
+		return true
+	}
+	_, waiting := s.awaiting[id]
+	return waiting
 }
 
 // photos uploads what a person sent with a command, photos and voice notes, to their
@@ -853,8 +1109,8 @@ func (s *Session) RespondCommandWithAction(ctx context.Context, id, text, client
 // does, and a stop waits on that lock. A caller the conversation is not theirs uploads nothing
 // into it, and a retry of a command it already took (a client resending after a lost answer)
 // uploads nothing again.
-func (s *Session) photos(ctx context.Context, id string, images []llm.ImagePart, notes []persistent.VoiceNote) ([]persistent.Photo, error) {
-	if len(images)+len(notes) == 0 || s.persisted == nil {
+func (s *Session) photos(ctx context.Context, id string, images []llm.ImagePart, file *sandbox.File, notes []persistent.VoiceNote) ([]persistent.Photo, error) {
+	if len(images)+len(notes) == 0 && file == nil || s.persisted == nil {
 		return nil, nil
 	}
 	if err := s.persisted.CheckCaller(ctx, s.spec.Caller.UserID); err != nil {
@@ -867,6 +1123,9 @@ func (s *Session) photos(ctx context.Context, id string, images []llm.ImagePart,
 		}
 		for _, note := range notes {
 			photos = append(photos, note.Sent())
+		}
+		if file != nil {
+			photos = append(photos, persistent.DocumentSent(*file))
 		}
 		return photos, nil
 	}
@@ -881,8 +1140,34 @@ func (s *Session) photos(ctx context.Context, id string, images []llm.ImagePart,
 		}
 		photos = append(photos, published)
 	}
+	if file != nil {
+		published, err := s.persisted.PublishDocument(ctx, *file)
+		if err != nil {
+			return nil, stack.Wrap(err)
+		}
+		photos = append(photos, published)
+	}
 	return photos, nil
 }
+
+// Taken reports whether the durable command id was taken already, so a request carrying it is
+// a retry that is answered with its receipt and never reaches the model.
+func (s *Session) Taken(id string) bool {
+	if s.persisted == nil || id == "" {
+		return false
+	}
+	s.commandMu.Lock()
+	defer s.commandMu.Unlock()
+	_, err := s.persisted.Command(id)
+	return err == nil
+}
+
+// DocumentRoom is how much text, in runes, one more file sent to the session may hold
+// (agent.Agent.DocumentRoom).
+func (s *Session) DocumentRoom() int { return s.current().DocumentRoom() }
+
+// Documents are the files pinned in the session's conversation, oldest first.
+func (s *Session) Documents() []agent.Document { return s.current().Documents() }
 
 // chose keeps connectionID as the session's selection for the connector binding called name,
 // once a login in its conversation opened it: in the spec, so a fork of the live session
@@ -903,12 +1188,32 @@ func (s *Session) chose(name, connectionID string) {
 	}
 }
 
+// SetToolTimeout gives a running session a new tool_timeout_ms, in milliseconds, for the tool
+// calls that start after it, and keeps it on the spec and the row, so the conversation goes on
+// with it when it is carried on after it ends. Zero is the default.
+func (s *Session) SetToolTimeout(milliseconds int) {
+	milliseconds = max(milliseconds, 0)
+	// One critical section, so two resumes at once leave the spec, the bridge and the queued
+	// row write on the same value.
+	s.labelMu.Lock()
+	defer s.labelMu.Unlock()
+	s.spec.ToolTimeoutMs = milliseconds
+	if s.tools != nil {
+		s.tools.setTimeout(time.Duration(milliseconds) * time.Millisecond)
+	}
+	if s.records != nil {
+		kind := string(s.spec.CallerKind)
+		s.afterRow(func() { s.records.ToolTimeout(s.spec.CustomerID, s.id, kind, milliseconds) })
+	}
+}
+
 // FollowUp answers text the way RespondCommand does with no message of the end user's
 // shown for it: the model is told text, and the conversation shows only the reply. The
 // id is the caller's own, so a follow-up delivered twice is started once: when the
 // conversation already holds it, nothing more is done. images go to the model with this
 // reply alone, as RespondCommand's do; none are uploaded, since the message they came on is
-// already in the channel.
+// already in the channel. The writer ctx names (agent.WithWriter) is whom the reply asks to
+// allow a call, in place of the session's user.
 func (s *Session) FollowUp(ctx context.Context, id, text string, images []llm.ImagePart) error {
 	s.commandMu.Lock()
 	defer s.commandMu.Unlock()
@@ -918,7 +1223,7 @@ func (s *Session) FollowUp(ctx context.Context, id, text string, images []llm.Im
 
 // followUp is FollowUp under commandMu, with asked changing this reply alone. It returns the
 // follow-up's receipt and the id the turn was recorded as, as RespondCommand does. accepted
-// broadcasts the receipt before the turn starts, as RespondCommand does for a command.
+// publishes the receipt before the turn starts, as RespondCommand does for a command.
 func (s *Session) followUp(ctx context.Context, id, text string, images []llm.ImagePart, asked options.LLM, accepted bool) (persistent.CommandReceipt, string, error) {
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, "", stack.Wrap(errors.New("a follow-up needs a persistent text conversation"))
@@ -926,12 +1231,15 @@ func (s *Session) followUp(ctx context.Context, id, text string, images []llm.Im
 	if nothingToAnswer(text, images) {
 		return persistent.CommandReceipt{}, "", stack.Wrap(errNothingToAnswer)
 	}
-	receipt, err := s.persisted.BeginFollowUp(id, text)
+	if err := s.checkSettled(ctx, ""); err != nil {
+		return persistent.CommandReceipt{}, "", err
+	}
+	receipt, err := s.persisted.BeginFollowUp(id, text, agent.WriterOf(ctx))
 	if err != nil {
 		return receipt, "", stack.Wrap(err)
 	}
 	if accepted {
-		s.broadcast(receipt)
+		s.events.Publish(receipt)
 	}
 	if receipt.Duplicate {
 		return receipt, "", nil
@@ -962,6 +1270,54 @@ func (s *Session) FollowUpReply(id string) (state, text string, known bool) {
 	return s.persisted.FollowUpReply(id)
 }
 
+// FollowUpFailure is the error the reply to the follow-up under id failed on
+// (persistent.Conversation.FollowUpFailure). The conversation records it before any watcher is
+// sent the agent.Error (consume), and a watcher that has fallen behind never gets that event.
+func (s *Session) FollowUpFailure(id string) error {
+	if s.persisted == nil {
+		return nil
+	}
+	return s.persisted.FollowUpFailure(id)
+}
+
+// FollowUpSentTemplate is whether the turn of the follow-up under id sent its person a WhatsApp
+// template (persistent.Conversation.FollowUpSentTemplate).
+func (s *Session) FollowUpSentTemplate(id string) bool {
+	if s.persisted == nil {
+		return false
+	}
+	// An error can end the reply while its template is still being sent, and Meta may still take
+	// that template, so this waits for the send to finish before it reads the mark.
+	if s.templates != nil {
+		s.templates.settle()
+	}
+	return s.persisted.FollowUpSentTemplate(id)
+}
+
+// FollowUpTemplateUnconfirmed is whether the turn of the follow-up under id started a WhatsApp
+// template send that Meta did not refuse (persistent.Conversation.FollowUpTemplateUnconfirmed), so
+// Meta may have sent and billed it. It waits for a send still in progress, as FollowUpSentTemplate
+// does.
+func (s *Session) FollowUpTemplateUnconfirmed(id string) bool {
+	if s.persisted == nil {
+		return false
+	}
+	if s.templates != nil {
+		s.templates.settle()
+	}
+	return s.persisted.FollowUpTemplateUnconfirmed(id)
+}
+
+// SendsTemplates is whether the session sends WhatsApp templates with the router's own
+// send_whatsapp_template. A tool the caller declared under that name does not count, since the
+// router cannot see whether it reached the person.
+func (s *Session) SendsTemplates() bool { return s.templates != nil }
+
+// TemplatesUnread is whether the session opened without send_whatsapp_template because the lookup
+// of its line's templates failed. A session opened again may get the tool once the store or Meta
+// answers.
+func (s *Session) TemplatesUnread() bool { return s.templatesUnread }
+
 // FollowUpFinished is the reply to the follow-up under id as the conversation told it once it
 // finished, with its files (persistent.Conversation.FollowUpFinished).
 func (s *Session) FollowUpFinished(id string) persistent.FinishedReply {
@@ -988,7 +1344,7 @@ func (s *Session) AwaitCommand(ctx context.Context, id, text, clientID string) (
 	if err != nil {
 		return receipt, err
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 	if !receipt.Duplicate {
 		if s.awaiting == nil {
 			s.awaiting = map[string]struct{}{}
@@ -998,18 +1354,26 @@ func (s *Session) AwaitCommand(ctx context.Context, id, text, clientID string) (
 	return receipt, nil
 }
 
-// Report publishes a failure the watcher should see, without ending the session.
+// Report publishes a failure the watcher should see, without ending the session. It logs the
+// failure, since what the turns it fails keep says only which part failed.
 func (s *Session) Report(err error, context string) {
 	if err == nil {
 		return
 	}
-	s.broadcast(agent.Error{Err: err, Context: context})
+	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
+	s.events.Publish(agent.Error{Err: err, Context: context})
 }
 
 // IgnoreApproval tells the watchers a tool_approval reached no call, naming the ids it sent so
 // its sender can tell which of its answers it is.
 func (s *Session) IgnoreApproval(id, commandID, turnID string, reason error) {
-	s.broadcast(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+	s.events.Publish(ToolApprovalIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
+}
+
+// IgnoreToolResult tells the watchers a tool_result reached no call, naming the ids it sent so
+// its sender can tell which of its results it is.
+func (s *Session) IgnoreToolResult(id, commandID, turnID string, reason error) {
+	s.events.Publish(ToolResultIgnored{ID: id, CommandID: commandID, TurnID: turnID, Reason: reason.Error()})
 }
 
 // WaitsForResult reports whether the call id waits for a watcher's tool_result.
@@ -1066,15 +1430,33 @@ var ErrCannotRewind = errors.New("session: this conversation cannot be rewound")
 type Recorded interface {
 	Exchanges(ctx context.Context, customerID, sessionID, upTo string) ([]store.Exchange, error)
 	RewindResponses(ctx context.Context, customerID, sessionID, kept string, at time.Time) error
+	ConversationDocuments(ctx context.Context, customerID string, scope store.DocumentScope) ([]store.ConversationDocument, error)
+}
+
+// RecordedIn is the conversation as written stores it.
+func RecordedIn(written *store.Store) Recorded { return storedRecord{written} }
+
+type storedRecord struct{ store *store.Store }
+
+func (r storedRecord) Exchanges(ctx context.Context, customerID, sessionID, upTo string) ([]store.Exchange, error) {
+	return r.store.Responses.Exchanges(ctx, customerID, sessionID, upTo)
+}
+
+func (r storedRecord) RewindResponses(ctx context.Context, customerID, sessionID, kept string, at time.Time) error {
+	return r.store.Responses.Rewind(ctx, customerID, sessionID, kept, at)
+}
+
+func (r storedRecord) ConversationDocuments(ctx context.Context, customerID string, scope store.DocumentScope) ([]store.ConversationDocument, error) {
+	return r.store.ConversationDocuments.Select(ctx, customerID, scope)
 }
 
 // Rewind carries the conversation on from the end of a response, as though nothing after it
 // had been said. The reply being spoken is abandoned and the model's history is rebuilt from
 // what was recorded up to that response.
 //
-// A persistent conversation is refused because its transcript lives in Chat, and reopening
-// it would bring the rewound turns back; forking it at the response is what keeps both. A
-// native model is refused because it holds its own context, which this cannot reach.
+// A conversation kept in Chat is rewound there too (rewindKept), so reopening it does not
+// bring the rewound turns back. A native model is refused because it holds its own context,
+// which this cannot reach.
 func (s *Session) Rewind(ctx context.Context, recorded Recorded, responseID string) error {
 	s.commandMu.Lock()
 	defer s.commandMu.Unlock()
@@ -1084,7 +1466,7 @@ func (s *Session) Rewind(ctx context.Context, recorded Recorded, responseID stri
 	case s.Spec().Native():
 		return stack.Wrap(fmt.Errorf("%w: a speech-to-speech model keeps its own context", ErrCannotRewind))
 	case s.persisted != nil:
-		return stack.Wrap(fmt.Errorf("%w: a persistent conversation keeps its transcript in Chat; fork it at the response instead", ErrCannotRewind))
+		return s.rewindKept(ctx, responseID)
 	}
 
 	s.current().Interrupt()
@@ -1095,10 +1477,21 @@ func (s *Session) Rewind(ctx context.Context, recorded Recorded, responseID stri
 	if err != nil {
 		return stack.Wrap(err)
 	}
+	// The files sent with the turns taken back go with them. They are read before anything
+	// is rewound, so a read that fails leaves the session as it was.
+	documents, err := recorded.ConversationDocuments(ctx, s.spec.CustomerID,
+		store.DocumentScope{ConversationID: s.spec.ConversationID, SessionID: s.id, Owner: s.spec.Caller.UserID, UntilResponse: responseID})
+	if err != nil {
+		return stack.Wrap(err)
+	}
 	if err := recorded.RewindResponses(ctx, s.spec.CustomerID, s.id, responseID, time.Now().UTC()); err != nil {
 		return stack.Wrap(err)
 	}
+	s.turnsMu.Lock()
+	s.leaf = responseID
+	s.turnsMu.Unlock()
 	s.current().RestoreHistory(HistoryOf(exchanges))
+	s.current().ReplaceDocuments(pinnable(documents)...)
 	return nil
 }
 
@@ -1137,7 +1530,7 @@ func (s *Session) Command(id string) (persistent.CommandReceipt, error) {
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, stack.Wrap(persistent.ErrCommandNotFound)
 	}
-	if err := s.persisted.CheckCaller(context.Background(), s.spec.Caller.UserID); err != nil {
+	if err := s.persisted.CheckCaller(s.ctx, s.spec.Caller.UserID); err != nil {
 		return persistent.CommandReceipt{}, err
 	}
 	return s.persisted.Command(id)
@@ -1152,7 +1545,7 @@ func (s *Session) InterruptCommand(id string) (persistent.CommandReceipt, error)
 	if s.persisted == nil {
 		return persistent.CommandReceipt{}, stack.Wrap(persistent.ErrCommandNotFound)
 	}
-	if err := s.persisted.CheckCaller(context.Background(), s.spec.Caller.UserID); err != nil {
+	if err := s.persisted.CheckCaller(s.ctx, s.spec.Caller.UserID); err != nil {
 		return persistent.CommandReceipt{}, stack.Wrap(err)
 	}
 	receipt, err := s.persisted.Command(id)
@@ -1172,7 +1565,7 @@ func (s *Session) InterruptCommand(id string) (persistent.CommandReceipt, error)
 // published: the caller holding the stop is the one that has to retry it.
 func (s *Session) stopped(receipt persistent.CommandReceipt, err error) (persistent.CommandReceipt, error) {
 	if err == nil {
-		s.broadcast(CommandStopped{CommandReceipt: receipt})
+		s.events.Publish(CommandStopped{CommandReceipt: receipt})
 	}
 	return receipt, stack.Wrap(err)
 }
@@ -1277,7 +1670,7 @@ func (s *Session) SetSettings(ctx context.Context, settings Settings) error {
 	if settings.MaxOutputTokens != nil {
 		next.ModelOverwrites.MaxOutputTokens = settings.MaxOutputTokens
 	}
-	if next.Native() && strings.TrimSpace(next.Guardrail) != "" {
+	if next.Native() && guardrail.Screens(next.Guardrail) {
 		return stack.Wrap(errors.New(
 			"session: a speech-to-speech agent answers the caller directly, so a guardrail cannot screen its turns"))
 	}
@@ -1294,6 +1687,7 @@ func (s *Session) SetSettings(ctx context.Context, settings Settings) error {
 
 	if err := s.current().SetSettings(ctx, agent.Settings{
 		LLMTarget:        next.LLMTarget,
+		LLMFallbacks:     next.LLMFallbacks,
 		ControllerTarget: next.ControllerTarget,
 		STTTarget:        next.STTTarget,
 		TTSTarget:        next.TTSTarget,
@@ -1361,7 +1755,7 @@ func (s *Session) StopVoice(ctx context.Context) error {
 
 // swap moves the conversation onto a new agent, on the call or in writing, and closes the
 // one that held it. The new agent is joined before anything changes, so a call that cannot
-// be joined leaves the session as it was.
+// be joined leaves the session as it was, as does a session that begins to close meanwhile.
 func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	moved, err := s.move(ctx)
 	if err != nil {
@@ -1399,8 +1793,20 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	}
 
 	old := s.current()
+	// Counted under s.mu, where Close marks the session closing before it waits on running:
+	// Close then waits for the agent built here, or this swap builds none.
+	s.mu.Lock()
+	closing := s.state == Closing || s.state == Ended
+	if !closing {
+		s.running.Add(1)
+	}
+	s.mu.Unlock()
+	if closing {
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
 	fresh, err := s.build(ctx, next)
 	if err != nil {
+		s.running.Done()
 		return stack.Wrap(err)
 	}
 	if voice && s.supersede != nil {
@@ -1423,7 +1829,6 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	if shouldGreet && run != nil {
 		run.holdGreeting(s.sayGreeting(ctx, fresh, next))
 	}
-	s.running.Add(1)
 	go s.consume(fresh, transcript, run)
 	if err := fresh.Join(context.WithoutCancel(ctx)); err != nil {
 		_ = fresh.Close()
@@ -1433,7 +1838,20 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.sayGreeting(ctx, fresh, next)()
 	}
 
-	s.held.Store(fresh)
+	// Stored under s.mu, where Close marks the session closing before it closes the agent
+	// that holds it: Close closes this agent, or this swap does.
+	s.mu.Lock()
+	closing = s.state == Closing || s.state == Ended
+	if !closing {
+		s.held.Store(fresh)
+	}
+	s.mu.Unlock()
+	if closing {
+		_ = fresh.Close()
+		return stack.Wrap(errors.New("session: the session has ended"))
+	}
+	// The agent that left is gone with the run it was on: the new one has not left.
+	s.agentLeft.Store(false)
 	// A run's joins and Joined arrive while it joins, before it is stored, so the old run is
 	// shut out rather than everything but the current one.
 	s.retire(old)
@@ -1463,15 +1881,23 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.unwatched.Stop()
 		s.unwatched = nil
 	}
-	if !voice && len(s.watchers) == 0 && s.persisted != nil {
-		s.unwatched = time.AfterFunc(s.detachedGrace, s.endUnwatched)
+	if !voice && len(s.watchers) == 0 && s.persisted != nil && s.state == Live {
+		if s.holders > 0 {
+			s.graceOwed = true
+		} else {
+			s.unwatched = time.AfterFunc(s.detachedGrace, s.endUnwatched)
+		}
 	}
 	s.mu.Unlock()
 	if s.records != nil && voice {
-		s.records.Voiced(s.id, next.CallID, next.CallType)
+		s.records.Voiced(s.spec.CustomerID, s.id)
 	}
+	// Each time voice is started or stopped begins a call of its own, so every moment of a
+	// session is on exactly one call.
 	if s.calls != nil {
-		s.calls.Changed(row(s))
+		now := time.Now()
+		s.calls.Ended(s.spec.CustomerID, s.nextCall(now), now.UTC())
+		s.calls.Started(row(s))
 	}
 
 	if err := old.Close(); err != nil {
@@ -1506,7 +1932,10 @@ func (s *Session) typedEvent(event Event) bool {
 			s.typedTurns = map[string]struct{}{}
 		}
 		s.typedTurns[typed.TurnID] = struct{}{}
+		s.unanswered = true
 		return true
+	case agent.Responded:
+		s.unanswered = false
 	}
 	turn := turnIDOf(event)
 	if turn == "" {
@@ -1514,6 +1943,36 @@ func (s *Session) typedEvent(event Event) bool {
 	}
 	_, ok := s.typedTurns[turn]
 	return ok
+}
+
+// refusedUnanswered reports, for the agent on a call failing on a refusal for money
+// (policy.Code), whether the agent had not answered since a turn was last typed into the call
+// (typedEvent); money is false for any other event. Such a failure names no turn
+// (agent.Error.TurnID), so typedEvent never matches it: the session keeps it
+// (UnansweredRefusal), and it ends the typed reply still open, which the conversation ends
+// failed. A refusal once the agent answered is a later turn's, and any other failure, such as
+// the transcriber's, is not the reply's.
+func (s *Session) refusedUnanswered(event Event) (refused, money bool) {
+	failed, ok := event.(agent.Error)
+	if !ok || policy.Code(failed.Err) == "" || !s.Voicing() {
+		return false, false
+	}
+	s.typedMu.Lock()
+	defer s.typedMu.Unlock()
+	if s.unanswered {
+		s.refused = failed.Err
+	}
+	return s.unanswered, true
+}
+
+// UnansweredRefusal is the refusal for money the agent on the call failed on before it answered
+// a turn typed into the call (refusedUnanswered), nil if none. The session keeps it before any
+// watcher is sent the agent.Error (consume), and a watcher that has fallen behind never gets
+// that event.
+func (s *Session) UnansweredRefusal() error {
+	s.typedMu.Lock()
+	defer s.typedMu.Unlock()
+	return s.refused
 }
 
 // typeInto notes text a durable command is about to type into the call (typedEvent).
@@ -1529,6 +1988,10 @@ func turnIDOf(event Event) string {
 	case agent.ResponseDelta:
 		return typed.TurnID
 	case agent.ReasoningDelta:
+		return typed.TurnID
+	case agent.UIDelta:
+		return typed.TurnID
+	case agent.UICompleted:
 		return typed.TurnID
 	case agent.Responded:
 		return typed.TurnID
@@ -1591,22 +2054,27 @@ func (s *Session) Describe(ctx context.Context, labels Labels) {
 
 // HoldTool keeps a call running when the caller talks over the agent, which a call to an
 // interruptible tool would not, and tells every watcher which happened first: ToolHeld, or
-// the call's cancel when it is not running any more.
-func (s *Session) HoldTool(id string) bool {
+// the call's cancel when it is not running any more. The cancel of a call the session knows
+// names it by its whole id, as its tool_call did, so its runner can match it; one it does not
+// know is named by echoed, id as the watcher's frame is repeated back.
+func (s *Session) HoldTool(id, echoed string) bool {
 	name, waiting := s.tools.nameOf(id)
 	if waiting && s.current().HoldTool(id) {
-		s.broadcast(ToolHeld{ID: id})
+		s.events.Publish(ToolHeld{ID: id})
 		return true
 	}
-	s.broadcast(ToolCall{ID: id, Name: name, Cancel: true})
+	if waiting {
+		echoed = id
+	}
+	s.events.Publish(ToolCall{ID: echoed, Name: name, Cancel: true})
 	return false
 }
 
 // ToolUpdate passes on what whoever runs a call says about it while it runs (agent
 // ToolUpdate). An update for a call this session is not waiting on is dropped.
-func (s *Session) ToolUpdate(id, text string, verbatim bool) {
+func (s *Session) ToolUpdate(id, text string, verbatim bool, custom map[string]any) {
 	if _, waiting := s.tools.nameOf(id); waiting {
-		s.current().ToolUpdate(id, text, verbatim)
+		s.current().ToolUpdate(id, text, verbatim, custom)
 	}
 }
 
@@ -1654,7 +2122,10 @@ func (s *Session) DecideCommandTool(id, commandID, turnID string, allowed bool, 
 	if !bound || expected != commandID || !s.tools.waitsOn(id, turnID) {
 		return false
 	}
-	s.persisted.Observe(agent.ToolApprovalDecided{ID: id, TurnID: turnID, Allowed: allowed, Summary: summary})
+	s.tools.decide(id, turnID)
+	decided := agent.ToolApprovalDecided{ID: id, TurnID: turnID, Allowed: allowed, Summary: summary}
+	s.persisted.Observe(decided)
+	s.trackToolCall(decided)
 	return true
 }
 
@@ -1683,8 +2154,13 @@ func (s *Session) close() error {
 	s.runtime.Stop()
 
 	s.mu.Lock()
-	s.closing = true
+	wasActive := s.state == Live || s.state == Retiring
+	s.state = Closing
 	s.stopTimeout()
+	if s.unwatched != nil {
+		s.unwatched.Stop()
+		s.unwatched = nil
+	}
 	s.mu.Unlock()
 	s.checked(false)
 	// A card waiting for the caller waits no longer (awaitCaller).
@@ -1696,7 +2172,7 @@ func (s *Session) close() error {
 
 	// Hanging up mid-sentence is rude, and leaving is what throws away the audio that has
 	// not been heard yet, so the last utterance is given a moment to land first.
-	finishing, cancel := context.WithTimeout(context.Background(), finishWithin)
+	finishing, cancel := context.WithTimeout(s.ctx, finishWithin)
 	if err := s.current().Finish(finishing); err != nil {
 		s.logger.Debug("the agent was still talking when the session ended", "error", err)
 	}
@@ -1720,15 +2196,14 @@ func (s *Session) close() error {
 	for i := len(s.closers) - 1; i >= 0; i-- {
 		s.closers[i]()
 	}
+	if wasActive {
+		s.counted()
+	}
 
 	s.mu.Lock()
 	s.state = Ended
 	watchers := s.watchers
 	s.watchers = map[uint64]*watcher{}
-	if s.unwatched != nil {
-		s.unwatched.Stop()
-		s.unwatched = nil
-	}
 	s.mu.Unlock()
 
 	for _, attached := range watchers {
@@ -1741,7 +2216,9 @@ func (s *Session) close() error {
 // that agent is closed: by the session ending, or by voice starting or stopping.
 //
 // In writing every event goes to the conversation. On a call the transcript writes what
-// was said, except a turn typed by a durable command, which the conversation writes.
+// was said, except a turn typed by a durable command, which the conversation writes. A refusal
+// for money on a call goes to the conversation, transcript or not, only while it ends a typed
+// turn (refusedUnanswered).
 func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presence) {
 	defer s.running.Done()
 	defer s.untrack(held)
@@ -1750,29 +2227,52 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 	}
 
 	transferred := false
+	lost := ""
 	for event := range held.Events() {
-		typed := transcript == nil || s.typedEvent(event)
-		if s.persisted != nil && typed {
+		typed := s.typedEvent(event) || transcript == nil
+		written := typed
+		if refused, money := s.refusedUnanswered(event); money {
+			written = refused
+		}
+		if s.persisted != nil && written {
 			s.persisted.Observe(event)
 		}
 		if transcript != nil && !typed {
-			transcript.Record(event)
+			transcript.Publish(event)
 		}
 		if _, ok := event.(agent.Transferred); ok {
 			s.noteEnd(EndTransferred)
 			transferred = true
 		}
 		s.observe(run, event)
+		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
-		s.broadcast(event)
+		// The left event of an agent the session no longer uses (after a swap, or a refused voice
+		// start) is only logged, even if it arrives after Close began, since a watcher reads a
+		// left as the conversation ending and the conversation goes on with the current agent.
+		if _, left := event.(agent.Left); left && s.current() != held {
+			s.logOnly.Publish(event)
+		} else {
+			s.events.Publish(event)
+		}
+		s.trackToolCall(event)
 		s.name(event)
 	}
+	s.heard(held)
 	// The agent leaves by itself once it has handed the caller over, after a warm transfer's
 	// summary, and nobody is left to report the caller leaving, so nothing else would end
 	// the session. A timeout of zero ends it off this goroutine, which closing waits for.
 	if transferred && s.current() == held {
 		s.SetTimeout(0, EndTransferred)
+	}
+	// An agent still the session's that closed while the session is not closing, with no
+	// hang-up, transfer or timeout noted, left by itself. Nothing is left to end the session
+	// but its caller, so it ends at the hangup timeout for the failure counted, unless voice
+	// was stopped or started again (swap) by then, which moves the session off held.
+	if s.current() == held && !s.closingNow() && s.EndReason() == "" {
+		s.agentLeft.Store(true)
+		s.setTimeout(hangupTimeout, s.failedFor(), held)
 	}
 }
 
@@ -1822,17 +2322,24 @@ func (s *Session) startRecording() {
 func (s *Session) write(event Event) {
 	switch typed := event.(type) {
 	case agent.Responding:
-		if !s.continueTurn(typed.TurnID, typed.Continues) {
+		switch {
+		case s.continueTurn(typed.TurnID, typed.Continues):
+		case typed.Continues == "":
+			s.openAskedTurn(typed.TurnID, typed.Prompt)
+		default:
 			s.openTurn(typed.TurnID, typed.Prompt)
 		}
 	case agent.ToolStarted:
-		s.item(typed.TurnID, store.ItemToolCall, "", typed.Tool, map[string]any{
-			"call_id": typed.ID, "product": typed.Product, "sdk": typed.SDK,
-		})
+		payload := map[string]any{"call_id": typed.ID, "product": typed.Product, "sdk": typed.SDK}
+		s.describeOffer(payload, typed.Tool)
+		s.item(typed.TurnID, store.ItemToolCall, "", typed.Tool, payload)
 	case agent.ToolRan:
-		payload := map[string]any{"call_id": typed.ID, "arguments": typed.Arguments}
+		payload := map[string]any{
+			"call_id": typed.ID, "arguments": typed.Arguments,
+			"tokens": llm.ToolUseTokens(typed.Tool, typed.Arguments, typed.Result),
+		}
 		if typed.Err != nil {
-			payload["error"] = typed.Err.Error()
+			payload["error"] = store.SafeLogText(typed.Err.Error())
 		}
 		s.item(typed.TurnID, store.ItemToolResult, typed.Result, typed.Tool, payload)
 	case agent.LookedUp:
@@ -1858,18 +2365,18 @@ func (s *Session) write(event Event) {
 		// a resumed conversation finds the tool calls behind it.
 		s.item(typed.TurnID, kind, typed.Text, "", map[string]any{"turn_id": typed.TurnID})
 		if !typed.PendingWork {
-			s.endTurn(typed.TurnID, store.ResponseCompleted, "")
+			s.endTurn(typed.TurnID, store.ResponseCompleted, "", "")
 		}
 	case agent.Said:
 		// A line said as written, such as the greeting, is a response of its own: the
 		// caller's answer to it reads as nothing without it.
 		s.openTurn(typed.TurnID, "")
 		s.item(typed.TurnID, store.ItemAnswer, typed.Text, "", nil)
-		s.endTurn(typed.TurnID, store.ResponseCompleted, "")
+		s.endTurn(typed.TurnID, store.ResponseCompleted, "", "")
 	case agent.Interrupted:
 		// What the agent had already said still counts, which is why an interrupted turn is
 		// cancelled rather than failed: the caller stopped it, nothing went wrong.
-		s.endTurn(typed.TurnID, store.ResponseCancelled, "")
+		s.endTurn(typed.TurnID, store.ResponseCancelled, "", "")
 	case agent.Error:
 		// An error names which part failed rather than which turn, because a transcriber or
 		// a voice falling over is not a property of one turn. So it fails whatever was in
@@ -1888,7 +2395,19 @@ func (s *Session) write(event Event) {
 // A turn can also start responding more than once without being new: work handed to a
 // subagent comes back and the agent speaks again under the same turn id. That is one response
 // with more items in it, not two.
+//
+// Every turn is answered after the newest response on the conversation, and becomes it.
 func (s *Session) openTurn(turnID, said string) string {
+	return s.openTurnAs(turnID, said, false)
+}
+
+// openAskedTurn is openTurn for a turn answering a question somebody asked: the first one
+// opened takes the response the question's messages were written with (claim).
+func (s *Session) openAskedTurn(turnID, said string) string {
+	return s.openTurnAs(turnID, said, true)
+}
+
+func (s *Session) openTurnAs(turnID, said string, asked bool) string {
 	if s.records == nil {
 		return ""
 	}
@@ -1901,18 +2420,73 @@ func (s *Session) openTurn(turnID, said string) string {
 		s.turnsMu.Unlock()
 		return held.id
 	}
-	turn := &recordedTurn{id: newID()}
+	row := store.AgentResponse{ID: newID(), ParentResponseID: s.leaf}
+	if claimed := s.claimed; asked && claimed != nil {
+		row.ID, row.ParentResponseID, row.QuestionResponseID = claimed.ResponseID, claimed.ParentResponseID, claimed.QuestionResponseID
+		s.claimed = nil
+	}
+	turn := &recordedTurn{id: row.ID}
 	s.turns[turnID] = turn
+	s.leaf = row.ID
 	s.turnsMu.Unlock()
 
-	s.records.Responding(store.AgentResponse{
-		ID: turn.id, SessionID: s.id, CustomerID: s.spec.CustomerID,
-		Said: said, CreatedAt: time.Now().UTC(),
-	})
+	row.SessionID, row.CustomerID, row.Said, row.CreatedAt = s.id, s.spec.CustomerID, said, time.Now().UTC()
+	s.records.Responding(row)
 	if said != "" {
 		s.item(turnID, store.ItemSaid, said, "", nil)
 	}
 	return turn.id
+}
+
+// nextTurn is the response the next question is recorded as, allocated now so the messages
+// the question is written with carry its id: answered after the conversation's newest
+// response, asking its own question. The zero Turn when nothing is recorded, or on a call,
+// where a turn somebody said aloud could open first and take it.
+//
+// A question asked where others were asked before, as after a rewind or once an edited branch
+// was left, stands beside them: it carries its place among them, read from the tree.
+func (s *Session) nextTurn(ctx context.Context) persistent.Turn {
+	if s.records == nil || s.Voicing() {
+		return persistent.Turn{}
+	}
+	s.turnsMu.Lock()
+	parent := s.leaf
+	s.turnsMu.Unlock()
+	var place persistent.Place
+	if s.tree != nil {
+		asked, err := s.tree.Responses.QuestionsAt(ctx, s.spec.CustomerID, s.id, parent)
+		if err != nil {
+			s.logger.Warn("could not read the questions asked before, so the next one is marked as the only one",
+				"session", s.id, "error", err)
+		}
+		place = placeOf(asked+1, asked+1)
+	}
+	s.turnsMu.Lock()
+	defer s.turnsMu.Unlock()
+	id := newID()
+	turn := persistent.Turn{ResponseID: id, ParentResponseID: s.leaf, QuestionResponseID: id}
+	if s.leaf == parent {
+		turn.Question = place
+	}
+	return turn
+}
+
+// claim has the next asked turn opened (openAskedTurn) recorded as turn. A zero turn claims
+// nothing.
+func (s *Session) claim(turn persistent.Turn) {
+	if turn.ResponseID == "" {
+		return
+	}
+	s.turnsMu.Lock()
+	defer s.turnsMu.Unlock()
+	s.claimed = &turn
+}
+
+// unclaim drops a claim no turn took, as a question the model refused leaves.
+func (s *Session) unclaim() {
+	s.turnsMu.Lock()
+	defer s.turnsMu.Unlock()
+	s.claimed = nil
 }
 
 // continueTurn records a reply delivering an earlier turn's tools or delegated work as more
@@ -1951,7 +2525,7 @@ func (s *Session) item(turnID, kind, text, tool string, payload map[string]any) 
 		Kind: kind, Text: text, ToolName: tool, Payload: payload, At: time.Now().UTC(),
 	}
 	if kind == store.ItemToolCall || kind == store.ItemToolResult {
-		switch window, kept := s.spec.ToolOutputRetention.Window(); {
+		switch window, kept := s.spec.ToolOutputRetention.Shorter(s.loading.retention(tool)).Window(); {
 		case kept && window == 0:
 			item.Redact()
 		case kept:
@@ -1993,18 +2567,30 @@ func (s *Session) abandonTurns() {
 	s.turnsMu.Unlock()
 
 	for _, turnID := range open {
-		s.endTurn(turnID, store.ResponseCancelled, "")
+		s.endTurn(turnID, store.ResponseCancelled, "", "")
 	}
 }
 
 // failTurns records a failure against every turn still in flight and closes them. The turn
 // the prompt injection screen refused, with every reply that continued it, is closed as
 // refused, so what it asked is never replayed to a model; the others failed with it.
+// Callers read the reason back, so it names the part that failed and never the cause's text,
+// which whoever reported it logged. FailureCode gives the code, so the error frame of the same
+// failure has the same code.
 func (s *Session) failTurns(where string, cause error, refusedTurn string) {
-	reason := cause.Error()
+	reason := "the turn failed"
 	if where != "" {
-		reason = where + ": " + reason
+		reason = where + " failed"
 	}
+	switch {
+	case errors.Is(cause, policy.ErrScreenUnchecked):
+		reason = policy.ErrScreenUnchecked.Error()
+	case errors.Is(cause, policy.ErrScreenImages):
+		reason = policy.ErrScreenImages.Error()
+	case errors.Is(cause, policy.ErrPromptInjection):
+		reason = policy.ErrPromptInjection.Error()
+	}
+	code := FailureCode(cause)
 
 	s.turnsMu.Lock()
 	refused := s.turns[refusedTurn]
@@ -2021,13 +2607,13 @@ func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 
 	for _, turnID := range failing {
 		s.item(turnID, store.ItemError, reason, "", nil)
-		s.endTurn(turnID, statuses[turnID], reason)
+		s.endTurn(turnID, statuses[turnID], reason, code)
 	}
 }
 
-// endTurn closes the row and forgets the turn, so a session that runs for hours does not
-// accumulate a map entry per turn it took.
-func (s *Session) endTurn(turnID, status, failure string) {
+// endTurn closes the row and stores failureCode, the code of failure. It also removes the turn
+// from the map, so a session that runs for hours does not add a map entry for each turn.
+func (s *Session) endTurn(turnID, status, failure, failureCode string) {
 	s.turnsMu.Lock()
 	turn, open := s.turns[turnID]
 	// A continued turn is held under the id of every reply that continued it.
@@ -2041,7 +2627,7 @@ func (s *Session) endTurn(turnID, status, failure string) {
 	if !open {
 		return
 	}
-	s.records.Responded(turn.id, status, failure, time.Now().UTC())
+	s.records.Responded(s.spec.CustomerID, turn.id, status, failure, failureCode, time.Now().UTC())
 }
 
 // remember keeps what was said, which is all a review needs of a call.
@@ -2100,9 +2686,20 @@ func (s *Session) conversation() []spoken {
 	return append([]spoken(nil), s.said...)
 }
 
-// broadcast sends one event to every watcher, dropping it for any that has fallen behind.
-func (s *Session) broadcast(event Event) {
-	s.recordLog(event)
+// usePublishers gives the session its publishers: its log row first, then its watchers.
+func (s *Session) usePublishers(agentLog func(*Session) publish.Publisher[Event]) {
+	s.logOnly = noLog{}
+	if agentLog != nil {
+		s.logOnly = agentLog(s)
+	}
+	s.events = publish.Fanout[Event]{s.logOnly, watcherPublisher{s}}
+}
+
+// watcherPublisher sends one event to every watcher, dropping it for any that has fallen behind.
+type watcherPublisher struct{ s *Session }
+
+func (p watcherPublisher) Publish(event Event) {
+	s := p.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -2113,6 +2710,24 @@ func (s *Session) broadcast(event Event) {
 				"session", s.id, "watcher", id)
 		}
 	}
+}
+
+// askingPerson is the calls still waiting for the person to allow them, on the step of the
+// conversation's reply, each with its command as askTool sends it. It is read without s.mu,
+// since the conversation publishes to the session under its own lock.
+func (s *Session) askingPerson() []ToolCall {
+	if s.persisted == nil || s.tools == nil {
+		return nil
+	}
+	var asking []ToolCall
+	for _, pending := range s.tools.Pending() {
+		if !s.persisted.AwaitsApproval(pending.ID) {
+			continue
+		}
+		pending.CommandID, _ = s.persisted.CommandForTurn(pending.TurnID)
+		asking = append(asking, pending)
+	}
+	return asking
 }
 
 // placed is call with what it is part of filled in: this session, its conversation, and
@@ -2227,7 +2842,7 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 	}
 	for _, skill := range named.Skills {
 		if err := harness.NeedsSandbox(skill.Name, skill.Files, spec.Sandbox != ""); err != nil {
-			return harness.Skills{}, stack.Wrap(fmt.Errorf("session: %w", err))
+			return harness.Skills{}, stack.Wrap(invalid(fmt.Errorf("session: %w", err)))
 		}
 	}
 	return named, nil
@@ -2247,7 +2862,7 @@ func (m *Manager) namedSkills(ctx context.Context, customerID, configID string, 
 
 	defined := map[string]harness.Skill{}
 	if m.options.Store != nil {
-		stored, err := m.options.Configs.SkillsNamed(ctx, customerID, configID, names)
+		stored, err := m.options.Store.Skills.GetByNames(ctx, customerID, configID, names)
 		if err != nil {
 			return harness.Skills{}, err
 		}
@@ -2268,7 +2883,7 @@ func (m *Manager) namedSkills(ctx context.Context, customerID, configID string, 
 	resolved := harness.Skills{Skills: make([]harness.Skill, 0, len(names))}
 	if m.options.Store != nil {
 		resolved.Load = func(ctx context.Context, name string) (harness.Loaded, error) {
-			found, err := m.options.Configs.SkillsNamed(ctx, customerID, configID, []string{name})
+			found, err := m.options.Store.Skills.GetByNames(ctx, customerID, configID, []string{name})
 			if err != nil {
 				return harness.Loaded{}, err
 			}
@@ -2284,7 +2899,7 @@ func (m *Manager) namedSkills(ctx context.Context, customerID, configID string, 
 			skill, known = builtin.Lookup(name)
 		}
 		if !known {
-			return harness.Skills{}, stack.Wrap(fmt.Errorf("session: there is no skill called %q", name))
+			return harness.Skills{}, stack.Wrap(invalid(fmt.Errorf("session: there is no skill called %q", name)))
 		}
 		resolved.Skills = append(resolved.Skills, skill)
 	}

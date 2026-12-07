@@ -1,13 +1,19 @@
 package scheduling
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
+	"github.com/getsentry/sentry-go"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -28,7 +34,7 @@ const inFlight = 16
 // included. One attempt can wait out a call for the API's scheduledWindow
 // (10 min) and then read the agent's answer for scheduledReplyWindow (3 min),
 // so 20 min lets a slow first attempt finish, while an occurrence whose
-// attempts fail at once still gets every DeliveryRetries wait (12.5 min in
+// attempts fail at once still gets every deliveryRetries wait (12.5 min in
 // all). Without it four slow attempts held a slot ~50-90 min, and a router
 // has inFlight slots.
 const occurrenceBudget = 20 * time.Minute
@@ -48,7 +54,7 @@ var errOutOfTime = errors.New("the occurrence ran out of time")
 // or claimed elsewhere, so another router's claims are not chased in a loop.
 const poll = time.Second
 
-// deliveryWindow is how late each kind of occurrence may be: a task that runs
+// How late each kind of occurrence may be: a task that runs
 // once is still worth delivering a day late, told that it is late; a repeating
 // one is only run at its latest due occurrence, the older ones written missed.
 const (
@@ -60,10 +66,15 @@ const (
 // task gives up, pausing itself as failed.
 const maxConsecutiveFailures = 5
 
-// DeliveryRetries are the waits before an occurrence is delivered again after
+// deliveryRetries are the waits before an occurrence is delivered again after
 // a failed attempt. A delivered task survives a router being busy or a call
 // being in progress; a task whose retries run out has failed an occurrence.
-var DeliveryRetries = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute}
+var deliveryRetries = []time.Duration{30 * time.Second, 2 * time.Minute, 10 * time.Minute}
+
+// finishRetries are the waits before an occurrence's outcome is written again after the write
+// failed, as a database that blinked fails it: a run left running is taken over by another
+// worker once it is stale, and delivered again.
+var finishRetries = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
 
 // DeliverFunc delivers one claimed occurrence: it returns where the follow-up
 // landed (conversation, call, ...) and the session it landed in. An error is
@@ -107,28 +118,33 @@ func (f *Failure) Error() string { return f.Err.Error() }
 
 // The reasons a failed run gives: short codes a device may show or act on.
 const (
-	ReasonFailed      = "delivery_failed"
-	ReasonOutOfTime   = "timed_out"
-	ReasonUnreadable  = "schedule_unreadable"
-	ReasonOnACall     = "user_on_call"
-	ReasonUnreachable = "channel_unreachable"
-	ReasonNoReply     = "no_reply"
-	ReasonReplyFailed = "reply_failed"
-	ReasonNoNumber    = "no_phone_number"
-	ReasonNoLine      = "no_agent_number"
-	ReasonNotAnswered = "not_answered"
-	ReasonRungAlready = "already_called"
+	ReasonFailed      = errcode.DeliveryFailed
+	ReasonOutOfTime   = errcode.TimedOut
+	ReasonUnreadable  = errcode.ScheduleUnreadable
+	ReasonOnACall     = errcode.UserOnCall
+	ReasonUnreachable = errcode.ChannelUnreachable
+	ReasonNoReply     = errcode.NoReply
+	ReasonReplyFailed = errcode.ReplyFailed
+	ReasonNoNumber    = errcode.NoPhoneNumber
+	ReasonNoLine      = errcode.NoAgentNumber
+	ReasonNotAnswered = errcode.NotAnswered
+	ReasonRungAlready = errcode.AlreadyCalled
 	// ReasonOutsideWindow is a thread whose person last wrote longer ago than the provider
 	// takes free text (WhatsApp's 24 h), with no template to send after it.
-	ReasonOutsideWindow = "outside_window"
+	ReasonOutsideWindow = errcode.OutsideWindow
 	// ReasonThreadGone is a task's thread that no longer exists, or is no longer its user's.
-	ReasonThreadGone = "thread_gone"
+	ReasonThreadGone = errcode.ThreadGone
 	// ReasonConnectionRemoved is a task's thread whose connection, its line, was removed.
-	ReasonConnectionRemoved = "connection_removed"
+	ReasonConnectionRemoved = errcode.ConnectionRemoved
+	// ReasonTierLimit is a call or a text its organization's tier limits refuse.
+	ReasonTierLimit = errcode.TierLimitReached
+	// ReasonNotInTeam is a task its end user made on an agent config of a team they are no
+	// longer in, in an app that keeps each team's configs to its own users.
+	ReasonNotInTeam = errcode.NotInTeam
 	// ReasonPaused is not a failure: it is on the missed run of a one-shot
 	// whose time came while the task was paused, and of an occurrence the
 	// cut-over of a move skipped whose run the source had started.
-	ReasonPaused = "task_paused"
+	ReasonPaused = errcode.TaskPaused
 )
 
 // SleptThrough is the missed run of the occurrence a paused one-shot slept
@@ -186,12 +202,17 @@ type Scheduler struct {
 	store   *store.Store
 	deliver DeliverFunc
 	logger  *slog.Logger
+	// activity counts each occurrence settled under its task's app. Nil counts none.
+	activity *activity.Recorder
+	// shard is whose tasks the worker claims. The zero ShardClaim claims every shard's.
+	shard store.ShardClaim
 
-	now        func() time.Time
-	lease      time.Duration
-	renewEvery time.Duration
-	retries    []time.Duration
-	budget     time.Duration
+	now           func() time.Time
+	lease         time.Duration
+	renewEvery    time.Duration
+	retries       []time.Duration
+	finishRetries []time.Duration
+	budget        time.Duration
 
 	kick    chan struct{}
 	slots   chan struct{}
@@ -208,19 +229,45 @@ func NewScheduler(db *store.Store, deliver DeliverFunc, logger *slog.Logger) *Sc
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
-		store:      db,
-		deliver:    deliver,
-		logger:     logger,
-		now:        time.Now,
-		lease:      scheduledLease,
-		renewEvery: renewLeaseEvery,
-		retries:    DeliveryRetries,
-		budget:     occurrenceBudget,
-		kick:       make(chan struct{}, 1),
-		slots:      make(chan struct{}, inFlight),
-		ctx:        ctx,
-		cancel:     cancel,
+		store:         db,
+		deliver:       deliver,
+		logger:        logger,
+		now:           time.Now,
+		lease:         scheduledLease,
+		renewEvery:    renewLeaseEvery,
+		retries:       deliveryRetries,
+		finishRetries: finishRetries,
+		budget:        occurrenceBudget,
+		kick:          make(chan struct{}, 1),
+		slots:         make(chan struct{}, inFlight),
+		ctx:           ctx,
+		cancel:        cancel,
 	}
+}
+
+// SetRetries has the worker wait out waits before each next attempt at a failed occurrence, in
+// place of deliveryRetries. Call it before Start. A test sets it on its own worker, never on a
+// value every worker in the process reads.
+func (s *Scheduler) SetRetries(waits []time.Duration) {
+	s.retries = waits
+}
+
+// SetFinishRetries has the worker wait out waits before each next write of an outcome that failed
+// to write, in place of finishRetries. Call it before Start.
+func (s *Scheduler) SetFinishRetries(waits []time.Duration) {
+	s.finishRetries = waits
+}
+
+// SetActivity has each occurrence the worker settles counted in record, as area scheduling. Call
+// it before Start.
+func (s *Scheduler) SetActivity(record *activity.Recorder) {
+	s.activity = record
+}
+
+// SetShard has the worker claim only shard's tasks, and any left unclaimed where they are meant
+// for. Call it before Start.
+func (s *Scheduler) SetShard(shard store.ShardClaim) {
+	s.shard = shard
 }
 
 // Start runs the worker until ctx ends or Close: it looks at start, when Kick
@@ -288,7 +335,7 @@ func (s *Scheduler) runDue(ctx context.Context) (time.Duration, bool) {
 		if free == 0 {
 			return 0, false
 		}
-		claimed, err := s.store.ClaimDueScheduledTasks(ctx, free, s.lease)
+		claimed, err := s.store.ScheduledTasks.Claim(ctx, free, s.lease, s.shard)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.logger.Error("could not claim the scheduled tasks due", "error", err)
@@ -311,7 +358,7 @@ func (s *Scheduler) runDue(ctx context.Context) (time.Duration, bool) {
 			break
 		}
 	}
-	next, due, err := s.store.NextDueScheduledTask(ctx)
+	next, due, err := s.store.ScheduledTasks.NextDue(ctx)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
@@ -328,12 +375,36 @@ func (s *Scheduler) runDue(ctx context.Context) (time.Duration, bool) {
 // it under the claim, so an update or pause that landed meanwhile wins.
 func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTask) {
 	task := claim.Task
+	// delivered is the occurrence once it landed, so a panic working out the next one does not
+	// record a delivery as failed. settled is set as an outcome is handed to the store: the
+	// recover writes nothing over it.
+	var delivered *store.ScheduledTaskOutcome
+	settled := false
+	defer func() {
+		// Unrecovered, a panic ends the process, and each router that claims
+		// the occurrence after it: record the occurrence and move the task on.
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		s.logger.Error("a scheduled task's run panicked",
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID,
+			"panic", fmt.Sprint(recovered), "stack", string(debug.Stack()))
+		sentry.CurrentHub().Recover(recovered)
+		if settled {
+			// What was written, or was being written, stands; one not written leaves the run
+			// to its lease, as a finish that failed to write does.
+			return
+		}
+		s.finish(claim, s.panickedOutcome(claim, delivered))
+	}()
 	schedule, err := FromStored(task)
 	if err != nil {
 		// A stored schedule that no longer reads can never run; say so on this
 		// occurrence and pause the task instead of retrying it forever.
 		s.logger.Error("a scheduled task's stored schedule does not read",
-			"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID, "error", err)
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "error", err)
+		settled = true
 		s.finish(claim, store.ScheduledTaskOutcome{
 			RunState: store.ScheduledTaskRunFailed,
 			Error:    ReasonUnreadable,
@@ -343,15 +414,18 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 	}
 	if claim.WorkersLost {
 		s.logger.Error("a scheduled task's occurrence failed: it was started this many times and its worker was lost each time",
-			"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID, "attempts", claim.Run.Attempts)
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "attempts", claim.Run.Attempts)
 	}
 	if claim.AlreadySettled {
 		// The occurrence was settled and only the advance was lost: settle the
 		// task from the run as it stands, without delivering again.
-		s.finish(claim, s.settledOutcome(claim, schedule))
+		outcome := s.settledOutcome(claim, schedule)
+		settled = true
+		s.finish(claim, outcome)
 		return
 	}
 	if missed := s.missed(claim, schedule); missed != nil {
+		settled = true
 		s.finish(claim, *missed)
 		return
 	}
@@ -369,13 +443,20 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 	var late *Missed
 	switch {
 	case failure != nil && errors.As(failure, &held):
+		settled = true
 		s.postpone(claim, held.Until)
 	case failure != nil && errors.As(failure, &late):
 		s.logger.Info("a scheduled task was too late to deliver",
-			"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID, "error", failure)
-		s.finish(claim, s.missedOutcome(claim, schedule))
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "error", failure)
+		outcome := s.missedOutcome(claim, schedule)
+		settled = true
+		s.finish(claim, outcome)
 	case failure == nil:
+		delivered = &store.ScheduledTaskOutcome{
+			RunState: store.ScheduledTaskRunDelivered, DeliveredTo: deliveredTo, SessionID: sessionID,
+		}
 		next, state := s.after(schedule, claim.Run.ScheduledFor, false, 0)
+		settled = true
 		s.finish(claim, store.ScheduledTaskOutcome{
 			RunState: store.ScheduledTaskRunDelivered, DeliveredTo: deliveredTo,
 			SessionID: sessionID, NextRunAt: next, State: state, ConsecutiveFailures: 0,
@@ -384,14 +465,14 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 		// The router is draining and the delivery was waiting to retry: leave
 		// the run to its lease, for another router to take up.
 		s.logger.Info("a scheduled task's retry was left to its lease: the router is draining",
-			"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID, "error", failure)
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "error", failure)
 		return
 	case owned.Err() != nil:
 		// Close cut the delivery short, or the claim was lost to a change
 		// that decides instead: leave the run to its lease.
 		if errors.Is(context.Cause(owned), errClaimLost) {
 			s.logger.Info("a scheduled task changed under its run; its delivery was stopped",
-				"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID)
+				"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID)
 		}
 		return
 	default:
@@ -399,7 +480,7 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 			failure = fmt.Errorf("%w after %s: %w", errOutOfTime, s.budget, failure)
 		}
 		s.logger.Warn("a scheduled task failed to deliver",
-			"task", task.ID, "run", claim.Run.ID, "customer", task.CustomerID, "error", failure)
+			"task", task.ID, "run", claim.Run.ID, "app_id", task.CustomerID, "error", failure)
 		reason := ReasonOf(failure)
 		failed := countsAsFailure(reason)
 		failures := task.ConsecutiveFailures
@@ -407,6 +488,7 @@ func (s *Scheduler) run(draining context.Context, claim store.ClaimedScheduledTa
 			failures++
 		}
 		next, state := s.after(schedule, claim.Run.ScheduledFor, failed, failures)
+		settled = true
 		s.finish(claim, store.ScheduledTaskOutcome{
 			RunState: store.ScheduledTaskRunFailed, Error: reason,
 			NextRunAt: next, State: state, ConsecutiveFailures: failures,
@@ -464,6 +546,11 @@ func (s *Scheduler) deliverWithRetries(ctx, draining context.Context, claim stor
 		if err == nil || errors.As(err, &held) || final(err) {
 			return deliveredTo, sessionID, err
 		}
+		// The next attempt reads the reason this one failed under as the run's, as a worker
+		// taking the run over reads how its call ended (store.ScheduledTaskRuns.TakeCall). The
+		// row keeps it too, for a worker that takes the run over during the wait.
+		reason := ReasonOf(err)
+		s.keepReason(claim, reason)
 		timer := time.NewTimer(wait)
 		select {
 		case <-draining.Done():
@@ -475,10 +562,24 @@ func (s *Scheduler) deliverWithRetries(ctx, draining context.Context, claim stor
 		case <-timer.C:
 		}
 		earlier := err
+		claim.Run.Error = &reason
 		deliveredTo, sessionID, err = s.deliver(ctx, claim)
 		err = rungEarlier(earlier, err)
 	}
 	return deliveredTo, sessionID, err
+}
+
+// keepReason records on claim's run the reason its attempt failed under, before the wait for the
+// next attempt: a router that stops or loses the lease meanwhile leaves the run to another worker,
+// which rebuilds the delivery from the row. A write that fails leaves that worker no reason, as
+// before the write was made, and this worker's next attempt reads it from memory still.
+func (s *Scheduler) keepReason(claim store.ClaimedScheduledTask, reason string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
+	defer cancel()
+	if err := s.store.ScheduledTaskRuns.SetAttemptReason(ctx, claim.Task.CustomerID, claim.Run.ID, claim.LeasedBy, reason); err != nil {
+		s.logger.Error("could not record why a scheduled task's attempt failed",
+			"task", claim.Task.ID, "run", claim.Run.ID, "app_id", claim.Task.CustomerID, "error", err)
+	}
 }
 
 // rungEarlier is a later attempt's failure, kept under the reason the earlier
@@ -500,8 +601,8 @@ func rungEarlier(earlier, later error) error {
 func (s *Scheduler) postpone(claim store.ClaimedScheduledTask, until time.Time) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
 	defer cancel()
-	held, err := s.store.PostponeScheduledTask(ctx, claim.Task.CustomerID, claim.Task.ID, claim.Run.ID, claim.ClaimID, until)
-	log := s.logger.With("task", claim.Task.ID, "run", claim.Run.ID, "customer", claim.Task.CustomerID)
+	held, err := s.store.ScheduledTasks.Postpone(ctx, claim.Task.CustomerID, claim.Task.ID, claim.Run.ID, claim.LeasedBy, until)
+	log := s.logger.With("task", claim.Task.ID, "run", claim.Run.ID, "app_id", claim.Task.CustomerID)
 	switch {
 	case err != nil:
 		log.Error("could not hold a scheduled task", "error", err)
@@ -529,7 +630,7 @@ func (s *Scheduler) renewing(ctx context.Context, lose context.CancelCauseFunc, 
 			case <-ticker.C:
 			}
 			renew, cancel := context.WithTimeout(ctx, s.renewEvery)
-			held, err := s.store.RenewScheduledTaskLease(renew, claim.Task.CustomerID, claim.Task.ID, claim.ClaimID, s.lease)
+			held, err := s.store.ScheduledTasks.Renew(renew, claim.Task.CustomerID, claim.Task.ID, claim.LeasedBy, s.lease)
 			cancel()
 			if err != nil {
 				s.logger.Error("could not renew a scheduled task's lease",
@@ -548,6 +649,14 @@ func (s *Scheduler) renewing(ctx context.Context, lose context.CancelCauseFunc, 
 // settledOutcome is the advance of a task whose run is finished already: the
 // run's own outcome, carried on from its occurrence.
 func (s *Scheduler) settledOutcome(claim store.ClaimedScheduledTask, schedule *Schedule) store.ScheduledTaskOutcome {
+	outcome, failed := settledRun(claim)
+	outcome.NextRunAt, outcome.State = s.after(schedule, claim.Run.ScheduledFor, failed, outcome.ConsecutiveFailures)
+	return outcome
+}
+
+// settledRun is what a finished run records, with the failure streak it leaves the task, and
+// whether it counts as a failure: what the task is advanced from.
+func settledRun(claim store.ClaimedScheduledTask) (store.ScheduledTaskOutcome, bool) {
 	run := claim.Run
 	outcome := store.ScheduledTaskOutcome{
 		RunState: run.State, DeliveredTo: run.DeliveredTo, SessionID: run.SessionID,
@@ -565,8 +674,67 @@ func (s *Scheduler) settledOutcome(claim store.ClaimedScheduledTask, schedule *S
 		// written.
 		outcome.ConsecutiveFailures = claim.Task.ConsecutiveFailures
 	}
-	outcome.NextRunAt, outcome.State = s.after(schedule, run.ScheduledFor, failed, outcome.ConsecutiveFailures)
+	return outcome, failed
+}
+
+// panickedOutcome is the outcome of a run that panicked before one was written: delivered when
+// the delivery landed first, the run as it stands when the claim found it settled already, and
+// failed otherwise, the panic counting as one more failure. The run is written only while it is
+// still running, so a pause that wrote it missed meanwhile, or a settled run, is left as it is.
+// The task moves on as after any other outcome, a repeat to its next occurrence; only when
+// working that out panics as well is a repeat paused, as nothing can say when it next runs, or
+// failed once its failures ran out.
+func (s *Scheduler) panickedOutcome(claim store.ClaimedScheduledTask, delivered *store.ScheduledTaskOutcome) store.ScheduledTaskOutcome {
+	task := claim.Task
+	var outcome store.ScheduledTaskOutcome
+	failed := false
+	switch {
+	case claim.AlreadySettled:
+		outcome, failed = settledRun(claim)
+	case delivered != nil:
+		outcome = *delivered
+	default:
+		outcome = store.ScheduledTaskOutcome{
+			RunState: store.ScheduledTaskRunFailed, Error: ReasonFailed,
+			ConsecutiveFailures: task.ConsecutiveFailures + 1,
+		}
+		failed = true
+	}
+	outcome.OnlyRunning = true
+	next, state, ok := s.afterUnlessPanic(claim, failed, outcome.ConsecutiveFailures)
+	switch {
+	case ok:
+		outcome.NextRunAt, outcome.State = next, state
+	case outcome.ConsecutiveFailures >= maxConsecutiveFailures:
+		outcome.State = store.ScheduledTaskFailed
+	case task.RRule != "":
+		outcome.State = store.ScheduledTaskPaused
+	case failed:
+		// A one-shot has no later occurrence to resume to: paused, it would wait forever.
+		outcome.State = store.ScheduledTaskFailed
+	default:
+		outcome.State = store.ScheduledTaskCompleted
+	}
 	return outcome
+}
+
+// afterUnlessPanic is after for the task of a run that panicked, read from its stored schedule
+// again; ok is false when that does not read, or panics, which may be what the run panicked on.
+func (s *Scheduler) afterUnlessPanic(claim store.ClaimedScheduledTask, failed bool, consecutiveFailures int) (next *time.Time, state string, ok bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			s.logger.Error("a scheduled task's next occurrence could not be worked out",
+				"task", claim.Task.ID, "run", claim.Run.ID, "app_id", claim.Task.CustomerID,
+				"panic", fmt.Sprint(recovered))
+			next, state, ok = nil, "", false
+		}
+	}()
+	schedule, err := FromStored(claim.Task)
+	if err != nil {
+		return nil, "", false
+	}
+	next, state = s.after(schedule, claim.Run.ScheduledFor, failed, consecutiveFailures)
+	return next, state, true
 }
 
 // after is a task's next run and state after the occurrence at scheduledFor:
@@ -593,14 +761,60 @@ func (s *Scheduler) after(schedule *Schedule, scheduledFor time.Time, failed boo
 // claim an update or pause fenced cannot advance the task, and that is
 // reported rather than treated as a failure.
 func (s *Scheduler) finish(claim store.ClaimedScheduledTask, outcome store.ScheduledTaskOutcome) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
-	defer cancel()
-	applied, err := s.store.FinishScheduledTaskRun(ctx, claim.Task.CustomerID, claim.Run.ID, claim.ClaimID, outcome)
-	log := s.logger.With("task", claim.Task.ID, "run", claim.Run.ID, "customer", claim.Task.CustomerID)
+	write := func() (bool, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 15*time.Second)
+		defer cancel()
+		return s.store.ScheduledTasks.Finish(ctx, claim.Task.CustomerID, claim.Run.ID, claim.LeasedBy, outcome)
+	}
+	applied, err := write()
+	for _, wait := range s.finishRetries {
+		if err == nil || !s.sleep(wait) {
+			break
+		}
+		applied, err = write()
+	}
+	log := s.logger.With("task", claim.Task.ID, "run", claim.Run.ID, "app_id", claim.Task.CustomerID)
 	switch {
 	case err != nil:
+		// The run is left running, and whoever takes it up again settles and counts it. A
+		// run this claim failed itself, its workers lost, is not running: the next claim
+		// finds it settled by somebody else, and it is never counted.
 		log.Error("could not record a scheduled task run", "error", err)
+		return
 	case !applied:
 		log.Info("a scheduled task changed under its run; the schedule was left alone")
 	}
+	s.count(claim, outcome)
+}
+
+// sleep waits for d, and reports false when Close ends the wait first.
+func (s *Scheduler) sleep(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-s.ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// count counts an occurrence settled under claim in the activity record, once and not per
+// attempt: delivered, or refused with the reason its run failed under, or missed. A run settled
+// before claim took it was counted by whoever settled it, unless the claim itself failed it, its
+// workers having been lost.
+func (s *Scheduler) count(claim store.ClaimedScheduledTask, outcome store.ScheduledTaskOutcome) {
+	if claim.AlreadySettled && !claim.WorkersLost {
+		return
+	}
+	request := activity.Request{
+		AppID:  claim.Task.CustomerID,
+		Area:   activity.AreaScheduling,
+		Client: activity.ClientRouter,
+		At:     s.now(),
+	}
+	if outcome.RunState != store.ScheduledTaskRunDelivered {
+		request.Refused, request.Code = true, cmp.Or(outcome.Error, outcome.RunState)
+	}
+	s.activity.Record(request)
 }

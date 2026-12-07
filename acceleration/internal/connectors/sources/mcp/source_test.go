@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -80,6 +81,21 @@ func (s *SourceSuite) TestDiscoverReadsEveryPage() {
 	}
 	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 	s.Equal(3, s.provider.pages(), "the server answers one tool per page")
+}
+
+// TestAToolNamedAsTheInstructionsPinIsNotListed: its pin would be the one the server's
+// instructions are kept in.
+func (s *SourceSuite) TestAToolNamedAsTheInstructionsPinIsNotListed() {
+	s.provider.addTool(&mcp.Tool{Name: core.InstructionsPin, InputSchema: map[string]any{"type": "object"}})
+
+	specs, err := s.source.Discover(s.ctx, s.binding())
+
+	s.Require().NoError(err)
+	var names []string
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, names)
 }
 
 func (s *SourceSuite) TestTheScopesAToolNeedsComeFromTheManifest() {
@@ -290,6 +306,15 @@ func (s *SourceSuite) TestAStructuredResultWithNoTextIsReadAsJSON() {
 	s.JSONEq(`{"count":3}`, llm.TextOf(result.Parts))
 }
 
+func (s *SourceSuite) TestArgumentsThatAreNotJSONAreToldToTheModelInTheirWords() {
+	set := s.open(contracttest.ToolEcho)
+
+	_, err := set.Call(s.ctx, llm.ToolCall{Name: "crm__echo", Arguments: `{"text":`})
+
+	s.Contains(harness.ToolFailure(err), "mcp: crm__echo: the arguments are not JSON")
+	s.Zero(s.provider.calls(contracttest.ToolEcho))
+}
+
 func (s *SourceSuite) TestAToolErrorCarriesTheToolsText() {
 	s.provider.addTool(&mcp.Tool{Name: "refuses", InputSchema: map[string]any{"type": "object"}})
 	set := s.open("refuses")
@@ -346,7 +371,7 @@ func (s *SourceSuite) binding() core.ResolvedBinding {
 // channels:manage, which its scopes.list never asks for.
 func (s *SourceSuite) unasked() core.ResolvedBinding {
 	binding := s.binding()
-	binding.Manifest.Sources[0].Tools = append(binding.Manifest.Sources[0].Tools,
+	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
 		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"channels:read", "channels:manage"}})
 	return binding
 }
@@ -379,7 +404,7 @@ func manifest(endpoint string) core.ResolvedManifest {
 		ConnectorID: "custom_crm",
 		Endpoints:   map[string]string{"mcp": endpoint},
 		Scopes:      core.ScopePolicy{List: []string{"channels:read"}},
-		Sources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
+		ToolSources: []core.SourceRule{{Kind: Kind, Endpoint: "mcp", Tools: []core.ToolRule{
 			{Name: contracttest.ToolEcho, NeedsScopes: []string{"channels:read"}},
 		}}},
 	}

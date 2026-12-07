@@ -2,6 +2,7 @@ package phone
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -39,6 +41,17 @@ const (
 // the leg that opens after it: far longer than any delivery is late.
 const keepParticipantsFor = 24 * time.Hour
 
+// openAttempts and openFirstPause bound how often OpenLeg writes a leg's row before leaving it
+// to the leg sweep: the first write and two more, 100 ms and then 200 ms after the one before,
+// for a dropped connection or a failover. The call is up by then, so a leg with no row is a
+// call nobody is billed for. unopenedMost bounds the legs a process keeps for the sweep until
+// it stops; one past it is logged and not billed.
+const (
+	openAttempts   = 3
+	openFirstPause = 100 * time.Millisecond
+	unopenedMost   = 1000
+)
+
 // AttributeEndedBy says what ended a leg billed by anything other than its phone leaving or
 // the call ending: the sweep.
 const AttributeEndedBy = "ended_by"
@@ -48,7 +61,8 @@ const AttributeEndedBy = "ended_by"
 // (Connect); pass started for one already connected, as a call that arrived is, from the leg's
 // DialedAt, when the event announcing it was made, or now. Its country is where it rang unless
 // the leg names its own. An inbound leg its Stream session already has is not opened again. A
-// leg that cannot be recorded is logged, since the call is already up and its minutes are lost.
+// leg whose row cannot be written is tried again, then kept for the leg sweep (SweepLegs), which
+// writes it with the join and leave its phone had meanwhile, as a leg written late is.
 func (s *Service) OpenLeg(ctx context.Context, owner routing.Owner, leg store.CallLeg, started bool) {
 	if s.store == nil {
 		return
@@ -57,11 +71,11 @@ func (s *Service) OpenLeg(ctx context.Context, owner routing.Owner, leg store.Ca
 	if owner.OrganizationID == "" {
 		// Known when the row is written, but the concurrent calls of an organization are counted
 		// from its open legs.
-		organization, err := s.store.OrganizationOf(ctx, owner.CustomerID)
+		membership, err := s.store.AppOrganizations.Get(ctx, owner.CustomerID)
 		if err != nil {
-			s.logger.Warn("could not tell whose organization a call leg is", "customer", owner.CustomerID, "error", err)
+			s.logger.Warn("could not tell whose organization a call leg is", "app_id", owner.CustomerID, "error", err)
 		}
-		owner.OrganizationID = organization
+		owner.OrganizationID = membership.OrganizationID
 	}
 	if leg.Direction == store.Outbound {
 		s.gate.Dialed(ctx, owner.CustomerID, owner.OrganizationID, leg.RemoteNumber)
@@ -77,7 +91,30 @@ func (s *Service) OpenLeg(ctx context.Context, owner routing.Owner, leg store.Ca
 	if started {
 		leg.StartedAt = &leg.DialedAt
 	}
-	opened, err := s.store.OpenCallLeg(ctx, &leg)
+	opened, err := s.store.CallLegs.Open(ctx, &leg)
+	pause := openFirstPause
+	for attempt := 1; attempt < openAttempts && err != nil && !opened && openAgain(err); attempt++ {
+		time.Sleep(pause)
+		pause *= 2
+		opened, err = s.store.CallLegs.Open(ctx, &leg)
+	}
+	if err != nil && !opened && openAgain(err) && s.unopened.add(unopenedLeg{leg: leg}) {
+		s.logger.Warn("could not record a call leg; the leg sweep records it", "call", leg.CallType+":"+leg.CallID,
+			"vendor", leg.Vendor, "direction", leg.Direction, "error", err)
+		return
+	}
+	s.recorded(ctx, leg, opened, err)
+}
+
+// openAgain says whether writing a leg's row again may pass: not when the store or Postgres
+// refused the row itself, nor for a placed leg that is gone or dialled already.
+func openAgain(err error) bool {
+	return !store.Unwritable(err) && !errors.Is(err, store.ErrNoPlacedCall)
+}
+
+// recorded follows a leg's write: a leg its phone joined, and maybe left, before it was written
+// is billed or started, and one that could not be written is logged.
+func (s *Service) recorded(ctx context.Context, leg store.CallLeg, opened bool, err error) {
 	switch {
 	case err != nil && !opened:
 		s.logger.Error("could not record a call leg; its minutes are not billed", "call", leg.CallType+":"+leg.CallID,
@@ -90,6 +127,7 @@ func (s *Service) OpenLeg(ctx context.Context, owner routing.Owner, leg store.Ca
 		s.settleLegs(ctx, []store.CallLeg{leg})
 	case leg.StartedAt != nil:
 		s.told(ctx, leg)
+		s.awaitAgent(ctx, leg)
 	}
 }
 
@@ -107,49 +145,50 @@ func (s *Service) Connect(ctx context.Context, scope store.AppScope, callType, c
 		return nil
 	}
 	at = s.eventAt(at)
-	left, err := s.store.ParticipantLeft(ctx, scope, callType, callID, participant)
+	left, err := s.store.CallParticipants.Left(ctx, scope, callType, callID, participant)
 	if err != nil {
 		return err
 	}
 	if s.connecting != nil {
 		s.connecting()
 	}
-	leg, connection, err := s.store.ConnectCallLeg(ctx, scope, callType, callID, sessionID, participant, number, at, left)
+	leg, connection, err := s.store.CallLegs.Connect(ctx, scope, callType, callID, sessionID, participant, number, at, left)
 	if err != nil || connection == store.LegKnown {
 		return err
 	}
 	if connection == store.NothingWaiting {
-		if err := s.store.RecordParticipant(ctx, scope, store.CallParticipant{
+		if err := s.store.CallParticipants.Record(ctx, scope, store.CallParticipant{
 			CallType: callType, CallID: callID, ParticipantSession: participant, Number: number, JoinedAt: &at,
 		}, s.now()); err != nil {
 			return err
 		}
 		// A leg opened between the two looks found nothing kept: it is connected here.
-		leg, connection, err = s.store.ConnectCallLeg(ctx, scope, callType, callID, sessionID, participant, number, at, left)
+		leg, connection, err = s.store.CallLegs.Connect(ctx, scope, callType, callID, sessionID, participant, number, at, left)
 		switch {
 		case err != nil || connection == store.NothingWaiting:
 			return err
 		case connection == store.LegKnown:
-			return s.store.ForgetParticipant(ctx, scope, callType, callID, participant, nil)
+			return s.store.CallParticipants.Forget(ctx, scope, callType, callID, participant, nil)
 		}
 	}
 	if leg.EndedAt != nil {
 		s.settleLegs(ctx, []store.CallLeg{leg})
 	} else {
 		s.told(ctx, leg)
-		if left, err = s.store.ParticipantLeft(ctx, scope, callType, callID, participant); err != nil {
+		s.awaitAgent(ctx, leg)
+		if left, err = s.store.CallParticipants.Left(ctx, scope, callType, callID, participant); err != nil {
 			return err
 		} else if left != nil {
 			// The phone's leave was kept between the first look and the connect, which did not
 			// see it: the leg ends at it, before the leave is forgotten.
-			ended, err := s.store.EndParticipantLeg(ctx, scope, callType, callID, participant, *left)
+			ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, *left)
 			if err != nil {
 				return err
 			}
 			s.settleLegs(ctx, ended)
 		}
 	}
-	return s.store.ForgetParticipant(ctx, scope, callType, callID, participant, left)
+	return s.store.CallParticipants.Forget(ctx, scope, callType, callID, participant, left)
 }
 
 // Left ends the leg of a phone that left a call at at (or now, when zero), and bills its
@@ -160,7 +199,7 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 		return nil
 	}
 	at = s.eventAt(at)
-	ended, err := s.store.EndParticipantLeg(ctx, scope, callType, callID, participant, at)
+	ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at)
 	if err != nil {
 		return err
 	}
@@ -168,17 +207,17 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 		s.settleLegs(ctx, ended)
 		return nil
 	}
-	known, err := s.store.ParticipantHasLeg(ctx, scope, callType, callID, participant)
+	known, err := s.store.CallLegs.HasParticipant(ctx, scope, callType, callID, participant)
 	if err != nil || known {
 		return err
 	}
-	if err := s.store.RecordParticipant(ctx, scope, store.CallParticipant{
+	if err := s.store.CallParticipants.Record(ctx, scope, store.CallParticipant{
 		CallType: callType, CallID: callID, ParticipantSession: participant, LeftAt: &at,
 	}, s.now()); err != nil {
 		return err
 	}
 	// A leg given the phone between the two looks did not see the leave: it is ended here.
-	if ended, err = s.store.EndParticipantLeg(ctx, scope, callType, callID, participant, at); err != nil {
+	if ended, err = s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at); err != nil {
 		return err
 	}
 	s.settleLegs(ctx, ended)
@@ -192,7 +231,9 @@ func (s *Service) EndLegs(ctx context.Context, scope store.AppScope, callType, c
 	if s.store == nil {
 		return nil
 	}
-	ended, err := s.store.EndCallLegs(ctx, scope, callType, callID, s.eventAt(at))
+	at = s.eventAt(at)
+	s.unopened.end(scope, callType, callID, at)
+	ended, err := s.store.CallLegs.EndCall(ctx, scope, callType, callID, at)
 	if err != nil {
 		return err
 	}
@@ -219,14 +260,14 @@ func (s *Service) Heard(ctx context.Context, scope store.AppScope, callType, cal
 	if !s.heard.first(key, now, heardRecheck) {
 		return nil
 	}
-	ringing, err := s.store.CallRinging(ctx, scope, callType, callID)
+	ringing, err := s.store.CallLegs.Ringing(ctx, scope, callType, callID)
 	if err != nil || !ringing {
 		if err != nil {
 			s.heard.forget(key)
 		}
 		return err
 	}
-	if err := s.store.HeardCall(ctx, scope, callType, callID, now); err != nil {
+	if err := s.store.CallParticipants.RecordHeard(ctx, scope, callType, callID, now); err != nil {
 		s.heard.forget(key)
 		return err
 	}
@@ -246,7 +287,7 @@ func (s *Service) checkHooked(ctx context.Context, scope store.AppScope, callTyp
 	if index < 0 {
 		return
 	}
-	heard, err := s.store.CallHeard(ctx, scope, callType, callID)
+	heard, err := s.store.CallParticipants.Heard(ctx, scope, callType, callID)
 	if err != nil {
 		s.logger.Warn("could not tell whether the call hook delivers participant events", "call", callType+":"+callID, "error", err)
 		return
@@ -256,7 +297,7 @@ func (s *Service) checkHooked(ctx context.Context, scope store.AppScope, callTyp
 		return
 	}
 	s.logger.Error("call hook does not deliver participant events; re-run cmd/phone hooks",
-		"stream_app", leg.StreamAppPK, "customer", leg.CustomerID, "call", callType+":"+callID,
+		"stream_app", leg.StreamAppPK, "app_id", leg.CustomerID, "call", callType+":"+callID,
 		"hint", "a placed call ended unanswered and no participant event of it, not even the agent's join, was delivered: "+
 			"placed calls and transfers in this app never connect, and their minutes are not billed")
 }
@@ -308,6 +349,93 @@ func (r *recently) forget(key string) {
 	delete(r.until, key)
 }
 
+// unopenedLegs are the legs whose row OpenLeg could not write, kept for the leg sweep, at most
+// unopenedMost of them, until the sweep writes them a last time (StopLegSweep).
+type unopenedLegs struct {
+	mu   sync.Mutex
+	legs []unopenedLeg
+	// stopped refuses every leg once the sweep has stopped, so none is kept that nothing writes.
+	stopped bool
+}
+
+// unopenedLeg is a leg kept for the sweep, and when its call ended, zero until this router
+// hears of it (EndLegs).
+type unopenedLeg struct {
+	leg   store.CallLeg
+	ended time.Time
+}
+
+// add keeps a leg, and reports false when unopenedMost are kept already or the sweep stopped.
+func (u *unopenedLegs) add(kept unopenedLeg) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.stopped || len(u.legs) >= unopenedMost {
+		return false
+	}
+	u.legs = append(u.legs, kept)
+	return true
+}
+
+// end says the call callType:callID of the scope's app ended at at, to the legs kept of it.
+func (u *unopenedLegs) end(scope store.AppScope, callType, callID string, at time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for i, kept := range u.legs {
+		inScope := (scope.App != 0 && kept.leg.StreamAppPK == scope.App) || (scope.Unpinned && kept.leg.StreamAppPK == 0)
+		if inScope && kept.leg.CallType == callType && kept.leg.CallID == callID && kept.ended.IsZero() {
+			u.legs[i].ended = at
+		}
+	}
+}
+
+// take hands over every leg kept, and with stop refuses any kept after.
+func (u *unopenedLegs) take(stop bool) []unopenedLeg {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	legs := u.legs
+	u.legs = nil
+	u.stopped = u.stopped || stop
+	return legs
+}
+
+// openUnopened writes the row of each leg OpenLeg could not, and follows it as OpenLeg would.
+// A leg whose call ended meanwhile ends then, as EndLegs would have ended its row: its phone's
+// leave may never come. A write that fails in a way a retry may pass leaves it and those after
+// it for the next sweep, or, once the sweep has stopped, logs them.
+func (s *Service) openUnopened(ctx context.Context, stop bool) {
+	kept := s.unopened.take(stop)
+	for i := range kept {
+		leg := kept[i].leg
+		opened, err := s.store.CallLegs.Open(ctx, &leg)
+		if err != nil && !opened && openAgain(err) {
+			for _, left := range kept[i:] {
+				if !s.unopened.add(left) {
+					s.recorded(ctx, left.leg, false, err)
+				}
+			}
+			return
+		}
+		s.recorded(ctx, leg, opened, err)
+		if opened && leg.EndedAt == nil && !kept[i].ended.IsZero() {
+			scope := store.AppScope{App: leg.StreamAppPK, Unpinned: leg.StreamAppPK == 0}
+			if err := s.EndLegs(ctx, scope, leg.CallType, leg.CallID, kept[i].ended); err != nil {
+				s.logger.Error("could not end a call leg written after its call ended; the sweep ends it at the longest a call lasts",
+					"call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor, "error", err)
+			}
+		}
+	}
+}
+
+// StopLegSweep writes the legs OpenLeg could not, a last time, and logs at ERROR each it still
+// could not, and every leg OpenLeg cannot write from then on: their minutes are not billed. A
+// router calls it once what it serves has drained, after RunLegSweep's ctx ended.
+func (s *Service) StopLegSweep(ctx context.Context) {
+	if s.store == nil {
+		return
+	}
+	s.openUnopened(ctx, true)
+}
+
 // settleLegs bills the legs that ended whose phone joined. One that never connected was not
 // answered, which a vendor does not bill: it is logged, since a call hook that does not deliver
 // call.session_participant_joined would leave every placed call looking so.
@@ -315,7 +443,7 @@ func (s *Service) settleLegs(ctx context.Context, ended []store.CallLeg) {
 	for _, leg := range ended {
 		if !leg.Connected() {
 			s.logger.Warn("a call leg ended without its phone joining the call; it is not billed",
-				"customer", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor,
+				"app_id", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor,
 				"direction", leg.Direction, "hint", "unanswered, or the call hook does not deliver call.session_participant_joined")
 			continue
 		}
@@ -329,7 +457,8 @@ func (s *Service) settleLegs(ctx context.Context, ended []store.CallLeg) {
 const outcomeTimeout = 5 * time.Second
 
 // told tells the outcome keeper when each leg's phone joined and when the leg ended. A leg the
-// keeper has no call for, a transfer's or an inbound one, changes nothing. A failure is logged:
+// keeper has no call for, a transfer's or an inbound one, is only counted when it ends
+// (outcome.Keeper.Ended). A failure is logged:
 // the leg is already billed, and its outcome is all that is lost.
 func (s *Service) told(ctx context.Context, legs ...store.CallLeg) {
 	for _, leg := range legs {
@@ -348,21 +477,66 @@ func (s *Service) tell(ctx context.Context, leg store.CallLeg) {
 	}
 	if leg.StartedAt != nil {
 		if err := s.outcomes.Answered(ctx, key, *leg.StartedAt); err != nil {
-			s.logger.Error("could not keep that a call was answered", "customer", leg.CustomerID,
+			s.logger.Error("could not keep that a call was answered", "app_id", leg.CustomerID,
 				"call", leg.CallType+":"+leg.CallID, "error", err)
 		}
 	}
 	if leg.EndedAt != nil {
-		if err := s.outcomes.Ended(ctx, key, *leg.EndedAt); err != nil {
-			s.logger.Error("could not keep that a call ended", "customer", leg.CustomerID,
+		inbound := leg.Direction == store.Inbound
+		ended := outcome.Leg{Vendor: leg.Vendor, Inbound: inbound, AnsweredAt: leg.StartedAt,
+			Refused: inbound && s.refused(ctx, leg), Revived: leg.Revived}
+		if err := s.outcomes.Ended(ctx, key, *leg.EndedAt, ended); err != nil {
+			s.logger.Error("could not keep that a call ended", "app_id", leg.CustomerID,
 				"call", leg.CallType+":"+leg.CallID, "error", err)
 		}
 	}
 }
 
-// SweepLegs ends the legs of this shard open longer than MaxCallLength, and checks the legs
-// that ended lately have their row, writing again any a process lost between ending the leg and
-// writing it. It reports how many legs it ended.
+// refusedFor is how long an arriving call the router refused stays marked: its leg ends by
+// MaxCallLength, when the leg sweep, run every LegSweepEvery, ends what nothing else did.
+const refusedFor = MaxCallLength + LegSweepEvery
+
+// Refused marks the Stream session session of the customer's arriving call in app as one the
+// router refused: no agent answers it, and it is ended at Stream. Its leg is counted failed when
+// it ends, on whichever node ends it (tell). A mark that cannot be kept is logged, and the call
+// is counted completed.
+func (s *Service) Refused(ctx context.Context, customer string, app int64, callType, callID, session string) {
+	if s.store == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outcomeTimeout)
+	defer cancel()
+	if err := s.store.CallLegs.MarkRefused(ctx, customer, app, callType, callID, session, refusedFor); err != nil {
+		s.logger.Warn("could not mark a refused arriving call; it is counted completed",
+			"app_id", customer, "call", callType+":"+callID, "error", err)
+	}
+}
+
+// refusedReadTimeout bounds reading a leg's refusal mark, so a Redis that answers nothing
+// leaves the rest of outcomeTimeout to keeping the leg's end. One read of one key is answered
+// in well under a millisecond by a Redis that is up; a second is long past that.
+const refusedReadTimeout = time.Second
+
+// refused reports whether the call of an inbound leg was marked Refused. One that cannot be
+// read in refusedReadTimeout is logged, and taken as not refused.
+func (s *Service) refused(ctx context.Context, leg store.CallLeg) bool {
+	if s.store == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, refusedReadTimeout)
+	defer cancel()
+	found, err := s.store.CallLegs.Refused(ctx, leg)
+	if err != nil {
+		s.logger.Warn("could not tell whether the router refused an arriving call; it is counted completed",
+			"app_id", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "error", err)
+		return false
+	}
+	return found
+}
+
+// SweepLegs writes the legs OpenLeg could not, ends the legs of this shard open longer than
+// MaxCallLength, and checks the legs that ended lately have their row, writing again any a
+// process lost between ending the leg and writing it. It reports how many legs it ended.
 //
 // A leg whose phone joined and that nothing ended is logged at ERROR and recorded priced and
 // given away at MaxCallLength: a call that ran four hours is rare, a lost session_ended is not,
@@ -371,19 +545,20 @@ func (s *Service) SweepLegs(ctx context.Context) (int, error) {
 	if s.store == nil {
 		return 0, nil
 	}
+	s.openUnopened(ctx, false)
 	now := s.now()
-	ended, err := s.store.SweepCallLegs(ctx, now, MaxCallLength, legSweepBatch)
+	ended, err := s.store.CallLegs.Sweep(ctx, now, MaxCallLength, legSweepBatch)
 	if err != nil {
 		return 0, err
 	}
 	for _, leg := range ended {
 		if !leg.Connected() {
 			s.logger.Warn("ended a call leg that rang for the longest a call may last without its phone joining",
-				"customer", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor)
+				"app_id", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor)
 			continue
 		}
 		s.logger.Error("ended a call leg nothing said had ended; it is recorded and not billed",
-			"customer", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor,
+			"app_id", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "vendor", leg.Vendor,
 			"direction", leg.Direction, "started_at", leg.StartedAt, "recorded", MaxCallLength)
 		s.settleLeg(ctx, leg, true)
 	}
@@ -392,7 +567,7 @@ func (s *Service) SweepLegs(ctx context.Context) (int, error) {
 		return len(ended), err
 	}
 	for {
-		deleted, err := s.store.DeleteCallParticipants(ctx, now.Add(-keepParticipantsFor), legSweepBatch)
+		deleted, err := s.store.CallParticipants.DeleteBefore(ctx, now.Add(-keepParticipantsFor), legSweepBatch)
 		if err != nil {
 			return len(ended), err
 		}
@@ -405,7 +580,7 @@ func (s *Service) SweepLegs(ctx context.Context) (int, error) {
 // rebill writes the row of each leg that ended lately and has none, under the usage id it
 // was first meant to have, so a row written meanwhile is not written twice.
 func (s *Service) rebill(ctx context.Context, now time.Time) error {
-	legs, err := s.store.EndedCallLegs(ctx, now.Add(-rebillFrom), now.Add(-rebillTo), legSweepBatch)
+	legs, err := s.store.CallLegs.SelectEnded(ctx, now.Add(-rebillFrom), now.Add(-rebillTo), legSweepBatch)
 	if err != nil || len(legs) == 0 {
 		return err
 	}
@@ -422,13 +597,14 @@ func (s *Service) rebill(ctx context.Context, now time.Time) error {
 			continue
 		}
 		s.logger.Warn("a call leg that ended had no usage row; it is recorded again",
-			"customer", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "ended_at", leg.EndedAt)
+			"app_id", leg.CustomerID, "call", leg.CallType+":"+leg.CallID, "ended_at", leg.EndedAt)
 		s.settleLeg(ctx, leg, false)
 	}
 	return nil
 }
 
-// RunLegSweep sweeps every interval until ctx ends.
+// RunLegSweep sweeps every interval until ctx ends. The legs it has not written by then get a
+// last write from StopLegSweep.
 func (s *Service) RunLegSweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -444,11 +620,51 @@ func (s *Service) RunLegSweep(ctx context.Context, every time.Duration) {
 	}
 }
 
+// RunOpenUnopened periodically retries writing legs that OpenLeg failed to persist in this
+// process's memory. Because unopened legs live only in the process that accepted the call,
+// every router runs this locally even when the shard-wide DB sweep runs via the async worker.
+func (s *Service) RunOpenUnopened(ctx context.Context, every time.Duration) {
+	if s.store == nil {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.openUnopened(ctx, false)
+		}
+	}
+}
+
+// RunOpenLegsHeal writes this shard's count of each organization's calls up, which other shards
+// place calls against (store.OpenLegs), every interval until ctx ends.
+func (s *Service) RunOpenLegsHeal(ctx context.Context, every time.Duration) {
+	if s.store == nil {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.store.OpenLegs.Heal(ctx, s.now().Add(-dlc.RingWindow)); err != nil {
+				s.logger.Error("could not write this shard's count of calls up", "error", err)
+			}
+		}
+	}
+}
+
 // settleLeg bills an ended leg's minutes to whoever it was opened for, and the first time,
-// counts them toward the 10DLC sandbox, which gives them away while it holds the app, and an
-// outbound leg's toward the organization's voice minutes a day. A leg the sweep ended is given
-// away too, and not counted: nothing says how long it really lasted, and four hours of it would
-// use up the sandbox's minutes.
+// counts an outbound leg's toward the 10DLC sandbox, which gives them away while it holds the
+// app, and toward the organization's voice minutes a day. The sandbox limits only whom an app
+// calls and for how long, not who calls it, so an inbound leg is billed whatever the sandbox
+// says. A leg the sweep ended is given away too, and not counted: nothing says how long it
+// really lasted, and four hours of it would use up the sandbox's minutes.
 func (s *Service) settleLeg(ctx context.Context, leg store.CallLeg, first bool) {
 	if first && leg.EndedAt != nil && leg.EndReason != store.LegSwept {
 		s.gate.Talked(ctx, leg.CustomerID, leg.OrganizationID, leg.Direction == store.Outbound, leg.EndedAt.Sub(*leg.StartedAt))
@@ -470,7 +686,7 @@ func (s *Service) settleLeg(ctx context.Context, leg store.CallLeg, first bool) 
 		meter.Free = true
 		meter.Attributes[AttributeEndedBy] = store.LegSwept
 	}
-	if s.sandboxed(ctx, leg.CustomerID) {
+	if leg.Direction == store.Outbound && s.sandboxed(ctx, leg.CustomerID) {
 		meter.Free = true
 		meter.Attributes[AttributeDLCSandbox] = "true"
 	}

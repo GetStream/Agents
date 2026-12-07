@@ -12,6 +12,7 @@ use GetStream\VisionAgents\Generated\SessionTool;
 use GetStream\VisionAgents\Generated\SessionToolApproval;
 use JsonException;
 use ReflectionFunction;
+use ReflectionNamedType;
 use RuntimeException;
 
 use function Amp\async;
@@ -37,8 +38,9 @@ final class Tools
 
     /**
      * @param array<string, mixed> $parameters a JSON Schema for the arguments
-     * @param callable(array<string, mixed>, ToolCall): mixed $run given the decoded arguments,
-     *     and the call it runs for when it takes a second argument; what it returns is sent
+     * @param callable(array<string, mixed>): mixed|callable(ToolCallContext, array<string, mixed>): mixed $run
+     *     given the decoded arguments, or, when it takes two parameters or its first is a
+     *     `ToolCallContext`, the call it runs for and then the arguments; what it returns is sent
      *     back as the output, JSON encoded unless it is already a string
      * @param ?string $displayTitle what the reply's tool call attachment shows, at most 80 characters
      * @param 'server'|'client'|null $executor who runs it: `server`, the router's default, or
@@ -73,7 +75,7 @@ final class Tools
             'description' => $description,
             'parameters' => $parameters,
             'run' => $run,
-            'takesCall' => $reflected->isVariadic() || $reflected->getNumberOfParameters() >= 2,
+            'takesCall' => self::takesCall($reflected),
             'displayTitle' => $displayTitle,
             'executor' => $executor,
             'interruptible' => $interruptible,
@@ -81,6 +83,26 @@ final class Tools
             'approval' => self::checkApproval($name, $approval, $parameters),
         ];
         return $this;
+    }
+
+    /**
+     * A JSON Schema for arguments that are all strings, to pass as `register`'s `$parameters`.
+     *
+     *     $tools->register('weather_lookup', 'The weather somewhere', Tools::strings(['location' => 'a city or region']), $run);
+     *
+     * @param array<string, string> $properties each argument's description, by its name
+     * @param ?list<string> $required the arguments the model must send; every one when null,
+     *     unlike the mobile SDKs' `AgentTool.strings`, which require none
+     * @return array<string, mixed>
+     */
+    public static function strings(array $properties, ?array $required = null): array
+    {
+        $schema = [];
+        foreach ($properties as $name => $description) {
+            $schema[$name] = ['type' => 'string', 'description' => $description];
+        }
+        // Some models refuse a tool whose parameters have no `properties` object.
+        return ['type' => 'object', 'properties' => Json::objectValue($schema), 'required' => $required ?? array_keys($properties)];
     }
 
     /**
@@ -116,12 +138,30 @@ final class Tools
     }
 
     /**
+     * A registry of its own, holding each tool as the registry named for it holds it now, so
+     * registering on that one later changes nothing here.
+     *
+     * @param array<string, Tools> $from the registry to copy each tool from, by the tool's name
+     * @internal for a session, which keeps the functions it was given
+     */
+    public static function copied(array $from): self
+    {
+        $copy = new self();
+        foreach ($from as $name => $tools) {
+            if (isset($tools->tools[$name])) {
+                $copy->tools[$name] = $tools->tools[$name];
+            }
+        }
+        return $copy;
+    }
+
+    /**
      * Runs one tool with the arguments the model sent, which are a JSON string on the wire.
      *
      * @throws ConfigurationException when there is no tool by that name or the arguments are not JSON
      * @throws RuntimeException when the call takes longer than the tool's timeout, which stops it
      */
-    public function call(string $name, string $arguments, ?ToolCall $toolCallContext = null): string
+    public function call(string $name, string $arguments, ?ToolCallContext $toolCallContext = null): string
     {
         $tool = $this->tools[$name] ?? null;
         if ($tool === null) {
@@ -132,10 +172,10 @@ final class Tools
         } catch (JsonException) {
             throw new ConfigurationException("the arguments to {$name} are not JSON");
         }
-        $toolCallContext ??= new ToolCall();
+        $toolCallContext ??= new ToolCallContext();
         $run = $tool['run'];
         $running = $tool['takesCall']
-            ? static fn (): mixed => $run(Json::asObject($decoded), $toolCallContext)
+            ? static fn (): mixed => $run($toolCallContext, Json::asObject($decoded))
             : static fn (): mixed => $run(Json::asObject($decoded));
         if ($tool['timeout'] === null) {
             $output = $running();
@@ -151,6 +191,19 @@ final class Tools
             }
         }
         return is_string($output) ? $output : Json::encode($output);
+    }
+
+    /**
+     * Whether a function is handed the call it runs for, ahead of the arguments.
+     */
+    private static function takesCall(ReflectionFunction $run): bool
+    {
+        if ($run->isVariadic() || $run->getNumberOfParameters() >= 2) {
+            return true;
+        }
+        $first = $run->getParameters()[0] ?? null;
+        $type = $first?->getType();
+        return $type instanceof ReflectionNamedType && is_a($type->getName(), ToolCallContext::class, true);
     }
 
     /**

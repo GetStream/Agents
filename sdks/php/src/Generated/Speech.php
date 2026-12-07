@@ -30,6 +30,8 @@ final readonly class Speech
         public ?string $url = null,
         // The voice it was spoken in, as the provider knows it, which is the provider's default when none was asked f...
         public ?string $voice = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -53,6 +55,7 @@ final readonly class Speech
             provider: array_key_exists('provider', $data) && $data['provider'] !== null ? Json::string($data, 'provider') : null,
             url: array_key_exists('url', $data) && $data['url'] !== null ? Json::string($data, 'url') : null,
             voice: array_key_exists('voice', $data) && $data['voice'] !== null ? Json::string($data, 'voice') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -97,6 +100,9 @@ final readonly class Speech
         }
         if ($this->voice !== null) {
             $out['voice'] = $this->voice;
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

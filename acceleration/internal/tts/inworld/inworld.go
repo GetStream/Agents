@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,7 +26,9 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -55,6 +58,10 @@ const reconnectDelay = time.Second
 
 // keepAlivePeriod is how often a ping is sent so an idle call does not lose its voice.
 const keepAlivePeriod = 30 * time.Second
+
+// maxCancelledIDs bounds recently interrupted context IDs remembered so late server
+// status errors replying to close_context frames on already-closed contexts are ignored.
+const maxCancelledIDs = 64
 
 // codePermissionDenied is gRPC's PERMISSION_DENIED, the code of a frame that refuses the key.
 const codePermissionDenied = 7
@@ -143,43 +150,71 @@ type serverStatus struct {
 	Message string `json:"message"`
 }
 
+// connState tracks the lifecycle of the provider's WebSocket session.
+type connState uint8
+
+const (
+	connUnstarted connState = iota
+	connConnecting
+	connConnected
+	connDisconnected
+	connShutdown
+)
+
+// utteranceState tracks one synthesis from creation through audio drain or barge-in.
+type utteranceState uint8
+
+const (
+	utteranceActive utteranceState = iota
+	// utteranceDraining means FlushCompleted has settled accounting, while the server may
+	// still be sending this context's tail audio until ContextClosed arrives.
+	utteranceDraining
+	// utteranceInterrupted means barge-in ended the utterance and any remaining audio on
+	// the wire must be dropped.
+	utteranceInterrupted
+)
+
 // utterance is one synthesis in flight.
 type utterance struct {
 	tracker *tts.Synthesis
 	voice   string
-	// interrupted stops audio still in flight from being forwarded after barge-in.
-	interrupted bool
+	state   utteranceState
 	// closed means close_context has already gone out. A second one provokes an error
 	// frame that derails the next utterance.
 	closed bool
-	// settled means the utterance has been reported complete. It is kept here rather than
-	// forgotten because the server goes on sending this context's own tail afterwards, and
-	// that tail is the end of a sentence the caller is still waiting to hear.
-	settled bool
 }
 
 // TTS is a streaming Inworld text-to-speech session.
 type TTS struct {
+	// call is the context of the call that Start got. The goroutines of the session start
+	// under it, also after a redial.
+	call    context.Context
 	options Options
 	keys    *keypool.Pool
 	logger  *slog.Logger
 	emitter *tts.Emitter
 
 	conn *websocket.Conn
-	// writeMu serialises writes: a websocket connection allows only one writer.
+	// writeMu serialises writes and dials: a websocket connection allows only one writer,
+	// and serialising dials keeps background redial from racing with on-demand reconnect.
+	// Always acquired before mu.
 	writeMu sync.Mutex
 
 	// done stops a reconnect that is waiting, so a socket is not reopened behind Close.
 	done chan struct{}
+	// ctx is Start's, without its cancellation: a reconnect is traced under the session that
+	// started the voice. Set before the first dial.
+	ctx context.Context
 
 	mu sync.Mutex
 	// active is every utterance the session still has a use for, which is not the same as
-	// every utterance still being spoken: one stays here after it has been reported complete
-	// so the tail the server is still sending is forwarded rather than dropped. lookup wants
-	// both, utteranceFor and complete only the unsettled ones.
-	active   map[string]*utterance
-	started  bool
-	shutdown bool
+	// every utterance still being spoken: a draining utterance stays here after it has been
+	// reported complete so the tail the server is still sending is forwarded rather than
+	// dropped. lookup wants active and draining, utteranceFor and complete only active.
+	active         map[string]*utterance
+	cancelled      map[string]struct{}
+	cancelledOrder []string
+	state          connState
 }
 
 // New validates the options and returns an unstarted provider.
@@ -219,36 +254,62 @@ func New(options Options) (*TTS, error) {
 	}
 
 	return &TTS{
-		options: options,
-		keys:    keys,
-		logger:  logger.With("provider", ProviderName, "model", options.Model),
-		emitter: tts.NewEmitter(64),
-		active:  map[string]*utterance{},
-		done:    make(chan struct{}),
+		options:   options,
+		keys:      keys,
+		logger:    logger.With("provider", ProviderName, "model", options.Model),
+		emitter:   tts.NewEmitter(64),
+		active:    map[string]*utterance{},
+		cancelled: map[string]struct{}{},
+		done:      make(chan struct{}),
 	}, nil
 }
 
 // Start dials the WebSocket. There is no handshake to wait for: the connection is ready
 // for a create frame as soon as it is open.
 func (t *TTS) Start(ctx context.Context) error {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
 	t.mu.Lock()
-	if t.started {
+	if t.state == connShutdown {
+		t.mu.Unlock()
+		return stack.Wrap(errors.New("inworld: session closed"))
+	}
+	if t.state != connUnstarted {
 		t.mu.Unlock()
 		return stack.Wrap(errors.New("inworld: already started"))
 	}
-	t.started = true
+	t.state = connConnecting
+	t.ctx = context.WithoutCancel(ctx)
+	t.call = ctx
 	t.mu.Unlock()
 
-	if err := t.dial(ctx); err != nil {
+	if err := t.dialLocked(ctx, connUnstarted); err != nil {
 		return err
 	}
 
 	t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
-	go t.keepAlive()
+	goroutine.Go(ctx, t.keepAlive)
 	return nil
 }
 
-func (t *TTS) dial(ctx context.Context) error {
+// dialLocked opens a connection and installs it as the active socket. Callers must hold
+// writeMu so concurrent redials cannot race and leak a live socket. On dial failure the
+// connection transitions to failState (connUnstarted for initial Start, connDisconnected
+// for subsequent reconnects).
+func (t *TTS) dialLocked(ctx context.Context, failState connState) error {
+	t.mu.Lock()
+	if t.state == connShutdown {
+		t.mu.Unlock()
+		return stack.Wrap(errors.New("inworld: closed"))
+	}
+	if t.state == connConnected && t.conn != nil {
+		t.mu.Unlock()
+		return nil
+	}
+	t.state = connConnecting
+	t.mu.Unlock()
+
 	dialer := &websocket.Dialer{HandshakeTimeout: t.options.HandshakeTimeout}
 	conn, response, _, err := t.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
 		return t.url(), http.Header{
@@ -257,6 +318,11 @@ func (t *TTS) dial(ctx context.Context) error {
 		}
 	})
 	if err != nil {
+		t.mu.Lock()
+		if t.state == connConnecting {
+			t.state = failState
+		}
+		t.mu.Unlock()
 		if response != nil {
 			return stack.Wrap(fmt.Errorf("inworld: dial: %w (http %d)", err, response.StatusCode))
 		}
@@ -264,15 +330,16 @@ func (t *TTS) dial(ctx context.Context) error {
 	}
 
 	t.mu.Lock()
-	if t.shutdown {
+	if t.state == connShutdown {
 		t.mu.Unlock()
 		conn.Close()
 		return stack.Wrap(errors.New("inworld: closed"))
 	}
 	t.conn = conn
+	t.state = connConnected
 	t.mu.Unlock()
 
-	go t.readLoop(conn)
+	goroutine.Go(t.call, func() { t.readLoop(conn) })
 	return nil
 }
 
@@ -283,7 +350,17 @@ func (t *TTS) redial() {
 	case <-time.After(t.options.reconnect):
 	}
 
-	if err := t.dial(context.Background()); err != nil {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
+	t.mu.Lock()
+	if t.state != connDisconnected {
+		t.mu.Unlock()
+		return
+	}
+	t.mu.Unlock()
+
+	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
 		t.logger.Debug("could not reopen the voice, leaving it to the next utterance",
 			"error", err)
 		return
@@ -325,6 +402,7 @@ func (t *TTS) Synthesize(request tts.Request) error {
 				TimestampType: "TIMESTAMP_TYPE_UNSPECIFIED",
 			},
 		}); err != nil {
+			t.forget(current.tracker.ID, current)
 			return stack.Wrap(fmt.Errorf("inworld: create context: %w", err))
 		}
 	}
@@ -339,6 +417,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			ContextID: current.tracker.ID,
 			SendText:  &sendText{Text: request.Text},
 		}); err != nil {
+			if opened {
+				t.forget(current.tracker.ID, current)
+			}
 			return stack.Wrap(fmt.Errorf("inworld: send text: %w", err))
 		}
 	}
@@ -348,6 +429,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			ContextID:    current.tracker.ID,
 			FlushContext: &emptyAction{},
 		}); err != nil {
+			if opened {
+				t.forget(current.tracker.ID, current)
+			}
 			return stack.Wrap(fmt.Errorf("inworld: flush: %w", err))
 		}
 	}
@@ -359,10 +443,17 @@ func (t *TTS) Synthesize(request tts.Request) error {
 func (t *TTS) Interrupt() error {
 	t.mu.Lock()
 	interrupting := make([]*utterance, 0, len(t.active))
-	for _, current := range t.active {
-		if !current.interrupted {
-			current.interrupted = true
+	for id, current := range t.active {
+		switch current.state {
+		case utteranceActive:
+			current.state = utteranceInterrupted
+			t.markCancelledLocked(id)
 			interrupting = append(interrupting, current)
+		case utteranceDraining:
+			// Already settled for accounting; drop any remaining tail and remove from active.
+			current.state = utteranceInterrupted
+			t.markCancelledLocked(id)
+			delete(t.active, id)
 		}
 	}
 	t.mu.Unlock()
@@ -373,6 +464,7 @@ func (t *TTS) Interrupt() error {
 			failures = append(failures, err)
 		}
 		t.complete(current.tracker.ID)
+		t.forget(current.tracker.ID, current)
 	}
 
 	if len(failures) > 0 {
@@ -388,12 +480,13 @@ func (t *TTS) Events() <-chan tts.Event { return t.emitter.Events() }
 // no work goes unaccounted for.
 func (t *TTS) Close() error {
 	t.mu.Lock()
-	if t.shutdown {
+	if t.state == connShutdown {
 		t.mu.Unlock()
 		return nil
 	}
-	t.shutdown = true
+	t.state = connShutdown
 	conn := t.conn
+	t.conn = nil
 	t.mu.Unlock()
 
 	close(t.done)
@@ -428,7 +521,11 @@ func (t *TTS) Prompt() string { return "" }
 
 func (t *TTS) SampleRate() int { return t.options.SampleRate }
 
-func (t *TTS) Client() *websocket.Conn { return t.conn }
+func (t *TTS) Client() *websocket.Conn {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.conn
+}
 
 func (t *TTS) url() string {
 	return strings.TrimSuffix(t.options.BaseURL, "/") + streamPath
@@ -438,15 +535,15 @@ func (t *TTS) utteranceFor(request tts.Request) (*utterance, bool, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	if t.shutdown {
+	switch t.state {
+	case connShutdown:
 		return nil, false, stack.Wrap(errors.New("inworld: session closed"))
-	}
-	if !t.started || t.conn == nil {
+	case connUnstarted:
 		return nil, false, stack.Wrap(errors.New("inworld: not started"))
 	}
 
 	if request.ID != "" {
-		if existing, ok := t.active[request.ID]; ok && !existing.settled {
+		if existing, ok := t.active[request.ID]; ok && existing.state != utteranceDraining {
 			if request.Voice != "" && request.Voice != existing.voice {
 				return nil, false, stack.Wrap(fmt.Errorf(
 					"inworld: utterance %s is being said in voice %s, not %s",
@@ -460,7 +557,8 @@ func (t *TTS) utteranceFor(request tts.Request) (*utterance, bool, error) {
 	if speaker == "" {
 		speaker = t.options.VoiceID
 	}
-	current := &utterance{tracker: tts.NewSynthesis(request.ID), voice: speaker}
+	current := &utterance{tracker: tts.NewSynthesis(request.ID), voice: speaker, state: utteranceActive}
+	t.clearCancelledLocked(current.tracker.ID)
 	t.active[current.tracker.ID] = current
 	return current, true, nil
 }
@@ -475,19 +573,26 @@ func (t *TTS) send(message clientFrame) error {
 	defer t.writeMu.Unlock()
 
 	t.mu.Lock()
-	conn, shutdown := t.conn, t.shutdown
+	conn, state := t.conn, t.state
 	t.mu.Unlock()
-	if shutdown {
+	if state == connShutdown || state == connUnstarted {
 		return stack.Wrap(errors.New("not connected"))
 	}
-	if conn != nil {
+	if state == connConnected && conn != nil {
 		if err := conn.WriteMessage(websocket.TextMessage, payload); err == nil {
 			return nil
 		}
+		_ = conn.Close()
+		t.mu.Lock()
+		if t.conn == conn && t.state != connShutdown {
+			t.conn = nil
+			t.state = connDisconnected
+		}
+		t.mu.Unlock()
 	}
 
 	t.logger.Debug("reconnecting to speak")
-	if err := t.dial(context.Background()); err != nil {
+	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
 		return stack.Wrap(err)
 	}
 
@@ -539,7 +644,7 @@ func (t *TTS) readLoop(conn *websocket.Conn) {
 		}
 		if refusesKey(message.Error) && !refused {
 			refused = true
-			t.keys.InvalidKey()
+			t.keys.InvalidKey(t.call)
 		}
 		t.handleMessage(message)
 	}
@@ -566,10 +671,10 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 	defer t.writeMu.Unlock()
 
 	t.mu.Lock()
-	shutdown, superseded := t.shutdown, t.conn != conn
+	superseded := t.state == connShutdown || (t.conn != nil && t.conn != conn)
 	idle := len(t.active) == 0
 	t.mu.Unlock()
-	if shutdown || superseded {
+	if superseded {
 		return
 	}
 
@@ -577,7 +682,13 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 		// An EOF between utterances lost no speech. Reconnect before reporting
 		// success; an EOF with any context still active remains a real failure.
 		_ = conn.Close()
-		if reconnectErr := t.dial(context.Background()); reconnectErr == nil {
+		t.mu.Lock()
+		if t.conn == conn && t.state != connShutdown {
+			t.conn = nil
+			t.state = connDisconnected
+		}
+		t.mu.Unlock()
+		if reconnectErr := t.dialLocked(t.ctx, connDisconnected); reconnectErr == nil {
 			t.logger.Warn("reopened the voice after an idle connection failure", "error", err)
 			t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
 			return
@@ -585,6 +696,14 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 			err = fmt.Errorf("inworld: reopen after %v: %w", err, reconnectErr)
 		}
 	}
+
+	t.mu.Lock()
+	if t.conn == conn && t.state != connShutdown {
+		t.conn = nil
+		t.state = connDisconnected
+	}
+	t.mu.Unlock()
+	_ = conn.Close()
 
 	t.settleOutstanding()
 
@@ -595,13 +714,13 @@ func (t *TTS) handleReadError(conn *websocket.Conn, err error) {
 			Clean:    true,
 			At:       time.Now(),
 		})
-		go t.redial()
+		goroutine.Go(t.call, t.redial)
 		return
 	}
 	t.emitter.Send(tts.Error{
 		Provider: ProviderName,
 		Model:    t.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -612,7 +731,7 @@ func (t *TTS) handleMessage(message serverFrame) {
 		t.emitter.Send(tts.Error{
 			Provider: ProviderName,
 			Model:    t.options.Model,
-			Err:      fmt.Errorf("inworld: %v", message.Error),
+			Err:      providerfailure.Wrap(fmt.Errorf("inworld: %v", message.Error)),
 			Context:  "server",
 			Fatal:    false,
 		})
@@ -654,7 +773,7 @@ func (t *TTS) handleMessage(message serverFrame) {
 			t.markClosed(result.ContextID)
 			t.complete(result.ContextID)
 			// The server has closed the context, so nothing more of it is coming.
-			t.forget(result.ContextID)
+			t.forget(result.ContextID, nil)
 			return
 		}
 		// A flush says the text is in, not that the audio for it has all been sent. The
@@ -667,20 +786,26 @@ func (t *TTS) handleMessage(message serverFrame) {
 }
 
 func (t *TTS) handleStatus(result *serverResult) {
-	err := errors.New(result.Status.Message)
-	if result.Status.Message == "" {
-		err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
+	if result.ContextID != "" && t.isCancelled(result.ContextID) {
+		t.logger.Debug("ignoring server status for cancelled context",
+			"context_id", result.ContextID, "code", result.Status.Code, "message", result.Status.Message)
+	} else {
+		err := errors.New(result.Status.Message)
+		if result.Status.Message == "" {
+			err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
+		}
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: result.ContextID,
+			Err:         providerfailure.Wrap(err),
+			Context:     "server",
+			Fatal:       false,
+		})
 	}
-	t.emitter.Send(tts.Error{
-		Provider:    ProviderName,
-		Model:       t.options.Model,
-		SynthesisID: result.ContextID,
-		Err:         err,
-		Context:     "server",
-		Fatal:       false,
-	})
 	if result.ContextID != "" {
 		t.complete(result.ContextID)
+		t.forget(result.ContextID, nil)
 	}
 	if strings.Contains(strings.ToLower(result.Status.Message), "max contexts limit reached") {
 		t.resetConnection()
@@ -694,7 +819,7 @@ func (t *TTS) handleAudio(result *serverResult) {
 			Provider:    ProviderName,
 			Model:       t.options.Model,
 			SynthesisID: result.ContextID,
-			Err:         fmt.Errorf("decode audio: %w", err),
+			Err:         providerfailure.Wrap(fmt.Errorf("decode audio: %w", err)),
 			Context:     "audio",
 		})
 		return
@@ -707,18 +832,23 @@ func (t *TTS) handleAudio(result *serverResult) {
 	t.emitter.Send(current.tracker.Chunk(audio.FromBytes(raw, t.options.SampleRate, 1)))
 }
 
-// complete reports an utterance finished, once. The utterance is left in the session rather
-// than forgotten: flushing a context only says the text is in, and the audio for it goes on
-// arriving afterwards. forget is what removes it, once the server has closed the context.
+// complete reports an utterance finished, once. A normally flushed utterance transitions to
+// utteranceDraining rather than being forgotten: flushing a context only says the text is
+// in, and the audio for it goes on arriving afterwards. An interrupted utterance is removed
+// immediately because its audio is dropped.
 func (t *TTS) complete(id string) {
 	t.mu.Lock()
 	current, ok := t.active[id]
-	if !ok || current.settled {
+	if !ok || current.state == utteranceDraining {
 		t.mu.Unlock()
 		return
 	}
-	current.settled = true
-	interrupted := current.interrupted
+	interrupted := current.state == utteranceInterrupted
+	if interrupted {
+		delete(t.active, id)
+	} else {
+		current.state = utteranceDraining
+	}
 	t.mu.Unlock()
 
 	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
@@ -728,7 +858,7 @@ func (t *TTS) settleOutstanding() {
 	t.mu.Lock()
 	outstanding := make([]*utterance, 0, len(t.active))
 	for _, current := range t.active {
-		if !current.settled {
+		if current.state == utteranceActive {
 			outstanding = append(outstanding, current)
 		}
 	}
@@ -745,18 +875,56 @@ func (t *TTS) lookup(id string) (*utterance, bool) {
 	defer t.mu.Unlock()
 
 	current, ok := t.active[id]
-	if !ok || current.interrupted {
+	if !ok || current.state == utteranceInterrupted {
 		return nil, false
 	}
 	return current, true
 }
 
-// forget takes an utterance out of the session for good, once the server has acknowledged
-// the close and there is no more of it to come.
-func (t *TTS) forget(id string) {
+func (t *TTS) markCancelledLocked(id string) {
+	if id == "" {
+		return
+	}
+	if _, exists := t.cancelled[id]; exists {
+		return
+	}
+	if len(t.cancelledOrder) >= maxCancelledIDs {
+		delete(t.cancelled, t.cancelledOrder[0])
+		copy(t.cancelledOrder, t.cancelledOrder[1:])
+		t.cancelledOrder[len(t.cancelledOrder)-1] = id
+	} else {
+		t.cancelledOrder = append(t.cancelledOrder, id)
+	}
+	t.cancelled[id] = struct{}{}
+}
+
+func (t *TTS) clearCancelledLocked(id string) {
+	if _, exists := t.cancelled[id]; !exists {
+		return
+	}
+	delete(t.cancelled, id)
+	t.cancelledOrder = slices.DeleteFunc(t.cancelledOrder, func(existing string) bool { return existing == id })
+}
+
+func (t *TTS) isCancelled(id string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.active, id)
+	if current, ok := t.active[id]; ok && current.state != utteranceInterrupted {
+		return false
+	}
+	_, ok := t.cancelled[id]
+	return ok
+}
+
+// forget takes an utterance out of the session for good, once the server has acknowledged
+// the close or the utterance failed. When target is non-nil it only deletes if the map
+// still points at that utterance, avoiding clobbering a reused ID.
+func (t *TTS) forget(id string, target *utterance) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if target == nil || t.active[id] == target {
+		delete(t.active, id)
+	}
 }
 
 func (t *TTS) markClosed(id string) {
@@ -791,13 +959,17 @@ func (t *TTS) closeContext(current *utterance) error {
 }
 
 func (t *TTS) resetConnection() {
+	t.writeMu.Lock()
+	defer t.writeMu.Unlock()
+
 	t.mu.Lock()
-	if t.shutdown {
+	if t.state == connShutdown {
 		t.mu.Unlock()
 		return
 	}
 	conn := t.conn
 	t.conn = nil
+	t.state = connDisconnected
 	t.mu.Unlock()
 
 	if conn != nil {
@@ -805,7 +977,7 @@ func (t *TTS) resetConnection() {
 	}
 	t.settleOutstanding()
 
-	if err := t.dial(context.Background()); err != nil {
+	if err := t.dialLocked(t.ctx, connDisconnected); err != nil {
 		t.logger.Debug("could not reopen after a context limit", "error", err)
 		return
 	}

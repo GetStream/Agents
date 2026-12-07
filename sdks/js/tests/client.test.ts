@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, RouterError } from "../src/index.js";
+import { Client, ConfigurationError, RouterError, SocketClosedError, StreamAgentsError } from "../src/index.js";
 import { TestRouter } from "./router.js";
 
 describe("Client", () => {
@@ -44,10 +44,54 @@ describe("Client", () => {
     assert.equal(router.last.path, "/v1/agents/sessions/..%2Fconfigs");
   });
 
+  it("refuses a path parameter that would lose or climb a segment, which encoding leaves alone", async () => {
+    for (const id of ["", ".", ".."]) {
+      await assert.rejects(
+        () => api.delete("/v1/agents/sessions/{id}/tools/{name}", { path: { id: "sess_1", name: id } }),
+        ConfigurationError,
+      );
+    }
+    assert.equal(router.received.length, 0, "a tool named .. never became a delete of the session");
+  });
+
+  it("says which of its failures are worth trying again, under one class every one of them extends", () => {
+    const failures = [
+      new RouterError(0, "GET /x", "no answer"),
+      new RouterError(503, "GET /x", "down"),
+      new RouterError(429, "GET /x", "slow down"),
+      new RouterError(400, "GET /x", "invalid"),
+      new SocketClosedError(),
+      new ConfigurationError("missing"),
+    ];
+
+    assert.ok(failures.every((failure) => failure instanceof StreamAgentsError));
+    assert.deepEqual(
+      failures.map((failure) => failure.retryable),
+      [true, true, true, false, true, false],
+    );
+  });
+
+  it("says a POST that may have done its work is not worth sending again, unless it was idempotent", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 500, body: { error: { message: "boom" } } });
+    const failed = await api.post("/v1/agents/sessions", { body: {} }).catch((error: unknown) => error);
+    assert.ok(failed instanceof RouterError && failed.status === 500);
+    assert.equal(failed.retryable, false, "a session that may have been created is not created again");
+    router.serve("GET", "/v1/agents/sessions/sess_1", { status: 500, body: { error: { message: "boom" } } });
+    const read = await api.get("/v1/agents/sessions/{id}", { path: { id: "sess_1" } }).catch((error: unknown) => error);
+    assert.ok(read instanceof RouterError && read.retryable, "reading it again repeats nothing");
+
+    assert.equal(new RouterError(429, "POST /x", "slow down").retryable, true, "refused before any work");
+    assert.equal(new RouterError(0, "POST /x", "no answer", { idempotent: true }).retryable, true);
+    assert.equal(new RouterError(0, "DELETE /x", "no answer").retryable, true);
+  });
+
   it("refuses to send a template with a parameter missing", async () => {
     await assert.rejects(
       () => api.get("/v1/agents/sessions/{id}", { path: {} as { id: string } }),
-      (raised: RouterError) => {
+      (raised: unknown) => {
+        // A mistake in the call rather than a router that could not be reached, so nothing
+        // retrying on status 0 sends it again.
+        assert.ok(raised instanceof ConfigurationError);
         assert.match(raised.message, /needs a id/);
         return true;
       },
@@ -139,8 +183,8 @@ describe("Client", () => {
         error: {
           message: "no agent config called john",
           type: "not_found",
-          code: "agent_config_not_found",
-          doc_url: "https://getstream.io/agents/docs/api/errors/#agent_config_not_found",
+          code: "not_found",
+          doc_url: "https://getstream.io/agents/docs/api/errors/#not_found",
         },
       },
     });
@@ -151,11 +195,11 @@ describe("Client", () => {
         assert.ok(raised instanceof RouterError);
         assert.equal(raised.status, 404);
         assert.equal(raised.type, "not_found");
-        assert.equal(raised.code, "agent_config_not_found");
+        assert.equal(raised.code, "not_found");
         assert.equal(raised.message, "no agent config called john");
         assert.equal(
           raised.docUrl,
-          "https://getstream.io/agents/docs/api/errors/#agent_config_not_found",
+          "https://getstream.io/agents/docs/api/errors/#not_found",
         );
         assert.equal(raised.requestId, "req_8f2c");
         return true;
@@ -180,6 +224,20 @@ describe("Client", () => {
         assert.equal(raised.code, undefined);
         assert.equal(raised.docUrl, undefined);
         assert.equal(raised.requestId, "req_edge");
+        return true;
+      },
+    );
+  });
+
+  it("keeps only the start of a long page as the message, since apps log and show it", async () => {
+    const page = `<html><body>${"<p>Upstream error, request headers follow.</p>".repeat(200)}</body></html>`;
+    router.serve("GET", "/v1/agents/calls", { status: 500, headers: { "Content-Type": "text/html" }, text: page });
+
+    await assert.rejects(
+      () => api.get("/v1/agents/calls"),
+      (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.message, `${page.slice(0, 1024)}…`);
         return true;
       },
     );
@@ -233,23 +291,177 @@ describe("Client", () => {
     );
   });
 
-  it("reports a router it could not reach as no status at all", async () => {
-    const unreachable = new Client({ url: "http://127.0.0.1:1", customerId: "local" });
+  it("reports a router it could not reach as no status at all, with what failed underneath", async () => {
+    const unreachable = new Client({ url: "http://127.0.0.1:1", customerId: "local", maxRetries: 0 });
 
     await assert.rejects(
       () => unreachable.get("/health"),
-      (raised: RouterError) => {
+      (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
         assert.equal(raised.status, 0);
         assert.match(raised.message, /could not reach the router/);
+        assert.ok(raised.cause instanceof Error, "the network error is kept as the cause");
         return true;
       },
     );
   });
 
-  it("stops a request when the caller aborts it", async () => {
+  it("stops a request when the caller aborts it, and says it was aborted rather than unreachable", async () => {
     const stop = new AbortController();
     stop.abort();
 
-    await assert.rejects(() => api.get("/health", { signal: stop.signal }));
+    await assert.rejects(
+      () => api.get("/health", { signal: stop.signal }),
+      (raised: unknown) => {
+        assert.ok(!(raised instanceof RouterError), "an abort is not a router that could not be reached");
+        assert.equal((raised as Error).name, "AbortError");
+        return true;
+      },
+    );
+  });
+
+  describe("a transient failure", () => {
+    it("sends a GET again once the router is back", async () => {
+      router.serve("GET", "/v1/agents/configs", (_, calls) =>
+        calls === 0 ? { status: 503 } : { body: [{ id: "cfg_1", name: "john" }] },
+      );
+
+      const configs = await api.get("/v1/agents/configs");
+
+      assert.equal(configs[0]?.name, "john");
+      assert.equal(router.requestsTo("GET", "/v1/agents/configs").length, 2);
+    });
+
+    it("waits as long as Retry-After asks before sending again", async () => {
+      router.serve("GET", "/v1/agents/configs", (_, calls) =>
+        calls === 0 ? { status: 429, headers: { "Retry-After": "1" } } : { body: [] },
+      );
+
+      const started = Date.now();
+      await api.get("/v1/agents/configs");
+
+      assert.ok(Date.now() - started >= 950, "sent again before the router said it could take it");
+      assert.equal(router.requestsTo("GET", "/v1/agents/configs").length, 2);
+    });
+
+    it("is reported after the retries run out, as the last answer", async () => {
+      const once = new Client({ url: router.url, customerId: "local", maxRetries: 1 });
+      router.serve("GET", "/v1/agents/calls", { status: 502 });
+
+      await assert.rejects(() => once.get("/v1/agents/calls"), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.status, 502);
+        return true;
+      });
+      assert.equal(router.requestsTo("GET", "/v1/agents/calls").length, 2);
+    });
+
+    it("says how long the router asked to be left, so a caller backs off as long as it should", async () => {
+      // A 429 for minting too many guests asks for most of an hour, past anything waited out here.
+      router.serve("POST", "/v1/agents/guests", {
+        status: 429,
+        headers: { "Retry-After": " 1800 " },
+        body: { error: { message: "too many guests from this address", type: "rate_limited", code: "rate_limited" } },
+      });
+      router.serve("GET", "/v1/agents/calls", { status: 502 });
+
+      await assert.rejects(() => api.post("/v1/agents/guests", { body: {} }), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.retryAfterMs, 1_800_000);
+        return true;
+      });
+      const once = new Client({ url: router.url, customerId: "local", maxRetries: 0 });
+      await assert.rejects(() => once.get("/v1/agents/calls"), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.retryAfterMs, undefined, "no wait was named");
+        return true;
+      });
+    });
+
+    it("is not retried for a POST, which may already have done what it asked", async () => {
+      router.serve("POST", "/v1/agents/sessions", { status: 503 });
+
+      await assert.rejects(() => api.post("/v1/agents/sessions", { body: {} }), RouterError);
+
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 1);
+    });
+
+    it("is not retried when it is the router saying the request is wrong", async () => {
+      router.serve("GET", "/v1/agents/calls", { status: 500 });
+
+      await assert.rejects(() => api.get("/v1/agents/calls"), RouterError);
+
+      assert.equal(router.requestsTo("GET", "/v1/agents/calls").length, 1);
+    });
+
+    it("stops waiting to retry when the caller aborts", async () => {
+      router.serve("GET", "/v1/agents/calls", { status: 429, headers: { "Retry-After": "20" } });
+      const stop = new AbortController();
+
+      const asking = api.get("/v1/agents/calls", { signal: stop.signal });
+      setTimeout(() => stop.abort(), 50);
+
+      await assert.rejects(asking, (raised: unknown) => (raised as Error).name === "AbortError");
+      assert.equal(router.requestsTo("GET", "/v1/agents/calls").length, 1);
+    });
+
+    it("gives up on a router that does not start answering, and sends a GET again", async () => {
+      const impatient = new Client({ url: router.url, customerId: "local", maxRetries: 1, timeoutMs: 200 });
+      router.serve("GET", "/v1/agents/calls", async (_, calls) => {
+        if (calls === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 1_000));
+        }
+        return { body: { calls: [] } };
+      });
+
+      const started = Date.now();
+      assert.deepEqual(await impatient.get("/v1/agents/calls"), { calls: [] });
+
+      assert.ok(Date.now() - started < 900, "waited out the router that went quiet");
+      assert.equal(router.requestsTo("GET", "/v1/agents/calls").length, 2);
+    });
+
+    it("reports a POST the router did not start answering as one that never arrived, without sending it again", async () => {
+      const impatient = new Client({ url: router.url, customerId: "local", timeoutMs: 200 });
+      router.serve("POST", "/v1/agents/sessions", async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        return { body: {} };
+      });
+
+      await assert.rejects(() => impatient.post("/v1/agents/sessions", { body: {} }), (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.status, 0);
+        assert.match(raised.message, /did not start answering within 200 ms/);
+        return true;
+      });
+      assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 1);
+    });
+  });
+
+  it("refuses a retry count that is not one", () => {
+    assert.throws(() => new Client({ url: router.url, customerId: "local", maxRetries: -1 }), ConfigurationError);
+  });
+
+  it("refuses a timeout that is not one", () => {
+    assert.throws(() => new Client({ url: router.url, customerId: "local", timeoutMs: -1 }), ConfigurationError);
+  });
+
+  it("refuses a timeout too long for a timer, which would fire at once and fail every request", () => {
+    assert.throws(() => new Client({ url: router.url, customerId: "local", timeoutMs: 3_000_000_000 }), ConfigurationError);
+    assert.doesNotThrow(() => new Client({ url: router.url, customerId: "local", timeoutMs: 2_147_483_647 }));
+  });
+
+  it("cuts a long page between characters, never through the middle of an emoji", async () => {
+    const page = `${"x".repeat(1023)}${"😀".repeat(10)}`;
+    router.serve("GET", "/v1/agents/calls", { status: 500, headers: { "Content-Type": "text/plain" }, text: page });
+
+    await assert.rejects(
+      () => api.get("/v1/agents/calls"),
+      (raised: unknown) => {
+        assert.ok(raised instanceof RouterError);
+        assert.equal(raised.message, `${"x".repeat(1023)}…`, "no half of the emoji's surrogate pair is left");
+        return true;
+      },
+    );
   });
 });

@@ -98,11 +98,6 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
-
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -154,7 +149,8 @@ def sync_detailed(
     Args:
         limit (int | Unset):  Default: 10.
         vendor (str | Unset): One vendor to search. Absent searches every usable vendor.
-        country (str): ISO 3166-1 alpha-2 country code.
+        country (str): ISO 3166-1 alpha-2 country code. Numbers are sold only in the US (US) and
+            Canada (CA); any other country is refused.
         area_code (str | Unset):
         contains (str | Unset): Digits the number must contain, anywhere in it.
         prefix (str | Unset): Digits the number must start with, matched after the country dial
@@ -219,7 +215,8 @@ def sync(
     Args:
         limit (int | Unset):  Default: 10.
         vendor (str | Unset): One vendor to search. Absent searches every usable vendor.
-        country (str): ISO 3166-1 alpha-2 country code.
+        country (str): ISO 3166-1 alpha-2 country code. Numbers are sold only in the US (US) and
+            Canada (CA); any other country is refused.
         area_code (str | Unset):
         contains (str | Unset): Digits the number must contain, anywhere in it.
         prefix (str | Unset): Digits the number must start with, matched after the country dial
@@ -279,7 +276,8 @@ async def asyncio_detailed(
     Args:
         limit (int | Unset):  Default: 10.
         vendor (str | Unset): One vendor to search. Absent searches every usable vendor.
-        country (str): ISO 3166-1 alpha-2 country code.
+        country (str): ISO 3166-1 alpha-2 country code. Numbers are sold only in the US (US) and
+            Canada (CA); any other country is refused.
         area_code (str | Unset):
         contains (str | Unset): Digits the number must contain, anywhere in it.
         prefix (str | Unset): Digits the number must start with, matched after the country dial
@@ -342,7 +340,8 @@ async def asyncio(
     Args:
         limit (int | Unset):  Default: 10.
         vendor (str | Unset): One vendor to search. Absent searches every usable vendor.
-        country (str): ISO 3166-1 alpha-2 country code.
+        country (str): ISO 3166-1 alpha-2 country code. Numbers are sold only in the US (US) and
+            Canada (CA); any other country is refused.
         area_code (str | Unset):
         contains (str | Unset): Digits the number must contain, anywhere in it.
         prefix (str | Unset): Digits the number must start with, matched after the country dial

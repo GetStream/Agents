@@ -14,12 +14,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// maxClassifiedBody caps what of a 401's or a 403's body is read for Scheme.Classify, which
-// looks for an error member in it (RFC 6749 section 5.2, RFC 6750 section 3). It is the cap
+// MaxAnswerBytes caps what of a provider's answer the router reads to look at it: a 401's or a
+// 403's body for Scheme.Classify, which looks for an error member in it (RFC 6749 section 5.2,
+// RFC 6750 section 3), and the answer to a reply or a Graph request. It is the cap
 // oauth2code reads any token response with (maxResponseBytes in schemes/oauth2code/discovery.go), the
 // prototype's limit (internal/mcp/oauth.go:124 on codex/connector-support at cf62af0d). The
-// cap is a choice, not a measurement. The rest of the body stays readable for the caller.
-const maxClassifiedBody = 1 << 20
+// cap is a choice, not a measurement. Classify puts back what it read, so the caller still reads
+// the whole body.
+const MaxAnswerBytes = 1 << 20
 
 // maxDrainedBody is how much of a refused answer is read away before the request goes again,
 // so its connection can be reused. It is net/http's own limit for the body it drains before
@@ -29,7 +31,7 @@ const maxDrainedBody = 2 << 10
 
 // maxErrorExcerpt caps what of a 4xx's or a 5xx's body an Exchange keeps for the dispatcher's
 // log line: 1 KiB, the ticket's choice (AI-1243), the cap of provider_message on that line
-// (session.providerMessageBytes). The body stays readable for the caller.
+// (MessageBytes). The body stays readable for the caller.
 const maxErrorExcerpt = 1 << 10
 
 // closeReadWait caps how long a Close of a 4xx's or a 5xx's body that was read short of
@@ -213,11 +215,12 @@ func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) 
 		// What of this request and its credential an error must not keep, for its body
 		// (recordBody) and for Redact. Only for a request whose context carries an Exchange,
 		// as the body below: no other caller reads it.
-		var redact redaction
+		var redact, secret redaction
 		if exchange != nil {
 			redact = redactionOf(request, credential)
+			secret = redactionFrom(secretValues(c.scheme, credential))
 		}
-		exchange.sending(request.URL.Host, redact)
+		exchange.sending(request.URL.Host, redact, secret)
 		response, err := c.scheme.Wrap(c.base, credential).RoundTrip(request)
 		if err != nil {
 			exchange.answered(0, err)
@@ -296,10 +299,16 @@ func unjudged(ctx context.Context) bool {
 	return marked
 }
 
-// resolve asks the Resolver for the request's credential, renewed past refused when it is set.
+// resolve asks the Resolver for the request's credential. When refused is set, the provider rejected
+// that credential, so the Resolver must return a newer one. A key fault is returned without its cause,
+// because the error goes back to whoever sent the request. Any error is a ResolveError.
 func (c *credentialed) resolve(request *http.Request, refused *AccessCredential) (AccessCredential, error) {
 	deadline, _ := request.Context().Deadline()
-	return c.resolver.Resolve(request.Context(), c.ref, CredentialRequest{Deadline: deadline, Refused: refused})
+	credential, err := c.resolver.Resolve(request.Context(), c.ref, CredentialRequest{Deadline: deadline, Refused: refused})
+	if err != nil {
+		return credential, &ResolveError{Err: KeyFault(err)}
+	}
+	return credential, nil
 }
 
 // invalidate tells the Resolver the provider refused credential, and answers with response.
@@ -311,10 +320,10 @@ func (c *credentialed) invalidate(request *http.Request, response *http.Response
 	return response, nil
 }
 
-// classify is the scheme's outcome for a 401 or a 403. It reads at most maxClassifiedBody of the
+// classify is the scheme's outcome for a 401 or a 403. It reads at most MaxAnswerBytes of the
 // body and puts what it read back in front of the rest, so the caller reads the whole body.
 func (c *credentialed) classify(response *http.Response) Outcome {
-	read, err := io.ReadAll(io.LimitReader(response.Body, maxClassifiedBody))
+	read, err := io.ReadAll(io.LimitReader(response.Body, MaxAnswerBytes))
 	response.Body = struct {
 		io.Reader
 		io.Closer

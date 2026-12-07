@@ -1,16 +1,21 @@
 /**
- * semantic-release for @stream-io/calypso, run by .github/workflows/release-sdk-js.yml.
+ * semantic-release for @stream-io/stream-agents, run by .github/workflows/release-sdk-js.yml.
  *
  * The repository holds every SDK, the router and the Python packages, so a release reads
  * only commits scoped `sdk-js`: a `feat(router)!:` that happens to touch this directory
  * must not move this package. Tags are `sdk-js-v<version>`, clear of the Python `v*` and
  * the router's `accelerate-v*`.
+ *
+ * semantic-release and the preset are devDependencies of the workspace root (../../package.json),
+ * run with `yarn release:sdk-js`. The preset stays on 9: semantic-release 25's notes generator
+ * ships conventional-changelog-writer 8, which cannot render preset 10. semantic-release 26
+ * brings writer 9, but it needs Node 26.13+ and, so far, beta plugins.
  */
 
 const scope = "sdk-js";
 
 export default {
-  branches: ["accelerate"],
+  branches: ["main"],
   tagFormat: "sdk-js-v${version}",
   plugins: [
     [
@@ -40,9 +45,9 @@ export default {
       "@semantic-release/github",
       {
         // A draft, published by the workflow with `--latest=false`, so the repository's
-        // latest release stays the Python one.
+        // latest release stays the repository's vX.Y.Z release.
         draftRelease: true,
-        releaseNameTemplate: "@stream-io/calypso v<%= nextRelease.version %>",
+        releaseNameTemplate: "@stream-io/stream-agents v<%= nextRelease.version %>",
         // Every commit since the last tag is in context, router ones included, so a comment
         // or label per resolved pull request would land on work that is not in this package.
         successComment: false,

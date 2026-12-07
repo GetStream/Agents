@@ -4,13 +4,29 @@ from .account import Account
 from .account_balance_state import AccountBalanceState
 from .account_balance_warning_source import AccountBalanceWarningSource
 from .account_status import AccountStatus
+from .activated_branch import ActivatedBranch
+from .activity_area import ActivityArea
 from .activity_bucket import ActivityBucket
+from .activity_day import ActivityDay
+from .activity_ending import ActivityEnding
 from .activity_granularity import ActivityGranularity
+from .activity_latency import ActivityLatency
+from .activity_meter import ActivityMeter
+from .activity_page import ActivityPage
+from .activity_session import ActivitySession
+from .activity_sessions import ActivitySessions
+from .activity_step import ActivityStep
+from .activity_step_day import ActivityStepDay
+from .activity_step_day_step import ActivityStepDayStep
+from .add_contacts_request import AddContactsRequest
+from .add_contacts_response import AddContactsResponse
+from .add_session_tools_request import AddSessionToolsRequest
 from .add_trunk_number_request import AddTrunkNumberRequest
 from .add_trunk_number_request_tags import AddTrunkNumberRequestTags
 from .agent_calls import AgentCalls
 from .agent_changes import AgentChanges
 from .agent_channels import AgentChannels
+from .agent_chat_channel import AgentChatChannel
 from .agent_config import AgentConfig
 from .agent_config_patch import AgentConfigPatch
 from .agent_config_patch_mcp_servers_item import AgentConfigPatchMcpServersItem
@@ -27,6 +43,7 @@ from .agent_connector_binding import AgentConnectorBinding
 from .agent_connector_selection import AgentConnectorSelection
 from .agent_connector_selection_type import AgentConnectorSelectionType
 from .agent_dispatch import AgentDispatch
+from .agent_identity import AgentIdentity
 from .agent_log import AgentLog
 from .agent_log_details import AgentLogDetails
 from .agent_log_page import AgentLogPage
@@ -44,7 +61,6 @@ from .agent_review import AgentReview
 from .agent_role import AgentRole
 from .agent_scheduling import AgentScheduling
 from .agent_stats import AgentStats
-from .agent_tools import AgentTools
 from .agent_user import AgentUser
 from .agent_user_request import AgentUserRequest
 from .analyze_reviews_request import AnalyzeReviewsRequest
@@ -66,6 +82,10 @@ from .authorization import Authorization
 from .authorization_kind import AuthorizationKind
 from .authorization_request import AuthorizationRequest
 from .available_number import AvailableNumber
+from .branch_message import BranchMessage
+from .branch_message_attachments_item import BranchMessageAttachmentsItem
+from .branch_message_custom import BranchMessageCustom
+from .branch_message_page import BranchMessagePage
 from .business_profile import BusinessProfile
 from .business_profile_legal_entity_type import BusinessProfileLegalEntityType
 from .business_profile_organization_type import BusinessProfileOrganizationType
@@ -87,11 +107,31 @@ from .call_token import CallToken
 from .call_token_request import CallTokenRequest
 from .call_tokens import CallTokens
 from .call_usage import CallUsage
+from .calling_hours import CallingHours
+from .calling_hours_windows import CallingHoursWindows
+from .calling_window import CallingWindow
 from .campaign import Campaign
+from .campaign_analytics import CampaignAnalytics
+from .campaign_analytics_call_outcomes import CampaignAnalyticsCallOutcomes
+from .campaign_analytics_outcomes import CampaignAnalyticsOutcomes
+from .campaign_attempt import CampaignAttempt
+from .campaign_dial_day import CampaignDialDay
+from .campaign_next import CampaignNext
+from .campaign_next_end import CampaignNextEnd
+from .campaign_outcome import CampaignOutcome
+from .campaign_page import CampaignPage
 from .campaign_request import CampaignRequest
 from .campaign_request_tags import CampaignRequestTags
+from .campaign_route import CampaignRoute
+from .campaign_sequence import CampaignSequence
 from .campaign_state import CampaignState
+from .campaign_step import CampaignStep
 from .campaign_tags import CampaignTags
+from .campaign_time_zone import CampaignTimeZone
+from .campaign_time_zone_mode import CampaignTimeZoneMode
+from .campaign_type import CampaignType
+from .campaign_voicemail import CampaignVoicemail
+from .campaign_voicemail_action import CampaignVoicemailAction
 from .cancel_price_change_input import CancelPriceChangeInput
 from .candidate import Candidate
 from .channel_account import ChannelAccount
@@ -100,8 +140,10 @@ from .channel_kind import ChannelKind
 from .channel_limits import ChannelLimits
 from .channel_line_request import ChannelLineRequest
 from .channel_link import ChannelLink
+from .chat_channel_answer import ChatChannelAnswer
 from .chat_token import ChatToken
 from .chat_token_request import ChatTokenRequest
+from .child_agent import ChildAgent
 from .claim_guest_request import ClaimGuestRequest
 from .claim_guest_result import ClaimGuestResult
 from .classify_answer import ClassifyAnswer
@@ -124,6 +166,7 @@ from .connection_credentials import ConnectionCredentials
 from .connection_credentials_values import ConnectionCredentialsValues
 from .connection_definition_status import ConnectionDefinitionStatus
 from .connection_inputs import ConnectionInputs
+from .connection_instructions import ConnectionInstructions
 from .connection_invocation import ConnectionInvocation
 from .connection_invocation_page import ConnectionInvocationPage
 from .connection_last_validation import ConnectionLastValidation
@@ -173,11 +216,19 @@ from .connector_provider_app_request import ConnectorProviderAppRequest
 from .connector_sandbox import ConnectorSandbox
 from .connector_setup import ConnectorSetup
 from .connector_setup_step import ConnectorSetupStep
+from .connector_source import ConnectorSource
+from .connector_source_kind import ConnectorSourceKind
 from .connector_tool_grant import ConnectorToolGrant
 from .contact import Contact
-from .contact_state import ContactState
-from .contacts_request import ContactsRequest
-from .contacts_request_contacts_item import ContactsRequestContactsItem
+from .contact_attempt import ContactAttempt
+from .contact_counts import ContactCounts
+from .contact_input import ContactInput
+from .contact_input_variables import ContactInputVariables
+from .contact_page import ContactPage
+from .contact_stage import ContactStage
+from .contact_update_request import ContactUpdateRequest
+from .contact_update_request_variables import ContactUpdateRequestVariables
+from .contact_variables import ContactVariables
 from .cost_source import CostSource
 from .create_opt_out_request import CreateOptOutRequest
 from .create_opt_out_request_source import CreateOptOutRequestSource
@@ -195,6 +246,12 @@ from .credit_entry import CreditEntry
 from .credit_entry_kind import CreditEntryKind
 from .credit_page import CreditPage
 from .custom_connector_request import CustomConnectorRequest
+from .custom_http_parameter import CustomHTTPParameter
+from .custom_http_parameter_type import CustomHTTPParameterType
+from .custom_http_tool import CustomHTTPTool
+from .custom_http_tool_method import CustomHTTPToolMethod
+from .custom_http_tool_parameters import CustomHTTPToolParameters
+from .custom_httpapi import CustomHTTPAPI
 from .custom_model import CustomModel
 from .custom_model_page import CustomModelPage
 from .custom_model_request import CustomModelRequest
@@ -218,14 +275,23 @@ from .detection_request_tags import DetectionRequestTags
 from .detection_result import DetectionResult
 from .detection_status import DetectionStatus
 from .dispatch_setting import DispatchSetting
+from .duplicate_campaign_request import DuplicateCampaignRequest
+from .duplicate_campaign_request_contacts import DuplicateCampaignRequestContacts
 from .effective_quota import EffectiveQuota
 from .end_call_settings import EndCallSettings
 from .endpointing import Endpointing
 from .episode_cards_mode import EpisodeCardsMode
+from .equals_or_in_type_1 import EqualsOrInType1
 from .equals_type_1 import EqualsType1
 from .error_detail import ErrorDetail
 from .error_response import ErrorResponse
 from .error_type import ErrorType
+from .file_source import FileSource
+from .floor_check import FloorCheck
+from .floor_check_kind import FloorCheckKind
+from .floor_control import FloorControl
+from .floor_option import FloorOption
+from .floor_ruling import FloorRuling
 from .fork_session_request import ForkSessionRequest
 from .fork_session_request_custom import ForkSessionRequestCustom
 from .generated_image import GeneratedImage
@@ -237,6 +303,9 @@ from .get_conversation_messages_response_200 import GetConversationMessagesRespo
 from .granularity import Granularity
 from .greeting import Greeting
 from .greeting_mode import GreetingMode
+from .guardrail_check import GuardrailCheck
+from .guardrail_check_kind import GuardrailCheckKind
+from .guardrail_check_mode import GuardrailCheckMode
 from .guest_user import GuestUser
 from .guest_user_custom import GuestUserCustom
 from .guest_user_request import GuestUserRequest
@@ -273,6 +342,7 @@ from .knowledge_url import KnowledgeUrl
 from .knowledge_url_declaration import KnowledgeUrlDeclaration
 from .knowledge_url_request import KnowledgeUrlRequest
 from .knowledge_url_state import KnowledgeUrlState
+from .launch_campaign_request import LaunchCampaignRequest
 from .left_out_connector import LeftOutConnector
 from .library_voice import LibraryVoice
 from .library_voices import LibraryVoices
@@ -296,6 +366,7 @@ from .limits import Limits
 from .limits_channels import LimitsChannels
 from .link_channel_request import LinkChannelRequest
 from .list_agent_logs_severity import ListAgentLogsSeverity
+from .list_response_siblings_of import ListResponseSiblingsOf
 from .list_scheduled_tasks_state import ListScheduledTasksState
 from .list_simulation_runs_state import ListSimulationRunsState
 from .llm_options import LlmOptions
@@ -313,6 +384,7 @@ from .model_overwrites import ModelOverwrites
 from .model_overwrites_thinking import ModelOverwritesThinking
 from .model_overwrites_verbosity import ModelOverwritesVerbosity
 from .model_tokens import ModelTokens
+from .model_voice import ModelVoice
 from .number_search_result import NumberSearchResult
 from .ocr_error_code import OcrErrorCode
 from .ocr_options import OcrOptions
@@ -322,10 +394,13 @@ from .ocr_result import OcrResult
 from .ocr_status import OcrStatus
 from .offered_tool import OfferedTool
 from .offered_tool_parameters import OfferedToolParameters
+from .offered_tool_source import OfferedToolSource
 from .offered_tools import OfferedTools
 from .opt_out import OptOut
 from .opt_out_channel import OptOutChannel
 from .opt_out_page import OptOutPage
+from .organization_activity import OrganizationActivity
+from .organization_progress import OrganizationProgress
 from .phone_capability import PhoneCapability
 from .phone_number import PhoneNumber
 from .phone_number_tags import PhoneNumberTags
@@ -380,6 +455,7 @@ from .priced_entry import PricedEntry
 from .priced_entry_prices import PricedEntryPrices
 from .priced_entry_rates import PricedEntryRates
 from .prices import Prices
+from .prompt_cache_ttl import PromptCacheTtl
 from .provider import Provider
 from .provider_benchmark import ProviderBenchmark
 from .provider_health import ProviderHealth
@@ -392,22 +468,33 @@ from .quota_level import QuotaLevel
 from .rcs_profile import RCSProfile
 from .recording_source import RecordingSource
 from .recording_status import RecordingStatus
+from .refused_contact import RefusedContact
+from .refused_reason import RefusedReason
 from .respond_request import RespondRequest
+from .response_branch import ResponseBranch
+from .response_branch_of import ResponseBranchOf
+from .response_sibling import ResponseSibling
+from .response_sibling_page import ResponseSiblingPage
 from .resume_history import ResumeHistory
+from .resume_session_request import ResumeSessionRequest
 from .review_actor import ReviewActor
 from .review_analysis import ReviewAnalysis
 from .review_cause import ReviewCause
 from .review_decision import ReviewDecision
 from .review_page import ReviewPage
 from .review_queue import ReviewQueue
+from .review_score_match_type_1 import ReviewScoreMatchType1
 from .review_use_case_request import ReviewUseCaseRequest
 from .rewind_session_request import RewindSessionRequest
+from .rewound_to import RewoundTo
 from .rollup_request import RollupRequest
 from .rollup_result import RollupResult
 from .route import Route
 from .router_config import RouterConfig
 from .router_config_request import RouterConfigRequest
+from .routing_policy import RoutingPolicy
 from .run import Run
+from .run_children import RunChildren
 from .sandbox import Sandbox
 from .sandbox_limits import SandboxLimits
 from .sandbox_limits_network import SandboxLimitsNetwork
@@ -438,7 +525,9 @@ from .session_call import SessionCall
 from .session_call_outcome import SessionCallOutcome
 from .session_connector_binding import SessionConnectorBinding
 from .session_custom import SessionCustom
+from .session_end_fault import SessionEndFault
 from .session_end_reason import SessionEndReason
+from .session_end_stage import SessionEndStage
 from .session_filter import SessionFilter
 from .session_filter_custom import SessionFilterCustom
 from .session_memory import SessionMemory
@@ -457,6 +546,7 @@ from .session_sort import SessionSort
 from .session_sort_direction import SessionSortDirection
 from .session_sort_field import SessionSortField
 from .session_state import SessionState
+from .session_state_equals_type_1 import SessionStateEqualsType1
 from .session_tool import SessionTool
 from .session_tool_approval import SessionToolApproval
 from .session_tool_executor import SessionToolExecutor
@@ -515,6 +605,9 @@ from .sync_agent_request_plugin_events_item import SyncAgentRequestPluginEventsI
 from .sync_agent_request_plugins_item_type_1 import SyncAgentRequestPluginsItemType1
 from .sync_agent_request_tags import SyncAgentRequestTags
 from .sync_agent_result import SyncAgentResult
+from .sync_change import SyncChange
+from .sync_change_action import SyncChangeAction
+from .sync_change_kind import SyncChangeKind
 from .tag_key_summary import TagKeySummary
 from .tag_stats_bucket import TagStatsBucket
 from .tag_value_summary import TagValueSummary
@@ -524,10 +617,17 @@ from .text_content_part import TextContentPart
 from .text_content_part_type import TextContentPartType
 from .text_match import TextMatch
 from .tier import Tier
-from .time_range import TimeRange
+from .time_window import TimeWindow
 from .timeline_entry import TimelineEntry
+from .tool_approval_answer import ToolApprovalAnswer
 from .tool_approval_command import ToolApprovalCommand
 from .tool_approval_command_type import ToolApprovalCommandType
+from .tool_call_frame_type import ToolCallFrameType
+from .tool_call_state import ToolCallState
+from .tool_call_state_custom import ToolCallStateCustom
+from .tool_call_status import ToolCallStatus
+from .tool_group import ToolGroup
+from .tool_loading import ToolLoading
 from .tool_result_command import ToolResultCommand
 from .tool_result_command_type import ToolResultCommandType
 from .tool_stats import ToolStats
@@ -552,6 +652,7 @@ from .upcoming_price_entry import UpcomingPriceEntry
 from .upcoming_price_entry_prices import UpcomingPriceEntryPrices
 from .upcoming_price_entry_rates import UpcomingPriceEntryRates
 from .upcoming_price_entry_when import UpcomingPriceEntryWhen
+from .update_app_settings import UpdateAppSettings
 from .update_scheduled_task_request import UpdateScheduledTaskRequest
 from .update_session_request import UpdateSessionRequest
 from .update_session_request_custom import UpdateSessionRequestCustom
@@ -589,6 +690,7 @@ from .voice_sample import VoiceSample
 from .voice_sample_request import VoiceSampleRequest
 from .voicemail_action import VoicemailAction
 from .whats_app_profile import WhatsAppProfile
+from .whats_app_template import WhatsAppTemplate
 from .window_spend import WindowSpend
 
 __all__ = (
@@ -596,13 +698,29 @@ __all__ = (
     "AccountBalanceState",
     "AccountBalanceWarningSource",
     "AccountStatus",
+    "ActivatedBranch",
+    "ActivityArea",
     "ActivityBucket",
+    "ActivityDay",
+    "ActivityEnding",
     "ActivityGranularity",
+    "ActivityLatency",
+    "ActivityMeter",
+    "ActivityPage",
+    "ActivitySession",
+    "ActivitySessions",
+    "ActivityStep",
+    "ActivityStepDay",
+    "ActivityStepDayStep",
+    "AddContactsRequest",
+    "AddContactsResponse",
+    "AddSessionToolsRequest",
     "AddTrunkNumberRequest",
     "AddTrunkNumberRequestTags",
     "AgentCalls",
     "AgentChanges",
     "AgentChannels",
+    "AgentChatChannel",
     "AgentConfig",
     "AgentConfigPatch",
     "AgentConfigPatchMcpServersItem",
@@ -619,6 +737,7 @@ __all__ = (
     "AgentConnectorSelection",
     "AgentConnectorSelectionType",
     "AgentDispatch",
+    "AgentIdentity",
     "AgentLog",
     "AgentLogDetails",
     "AgentLogPage",
@@ -636,7 +755,6 @@ __all__ = (
     "AgentRole",
     "AgentScheduling",
     "AgentStats",
-    "AgentTools",
     "AgentUser",
     "AgentUserRequest",
     "AnalyzeReviewsRequest",
@@ -658,6 +776,10 @@ __all__ = (
     "AuthorizationKind",
     "AuthorizationRequest",
     "AvailableNumber",
+    "BranchMessage",
+    "BranchMessageAttachmentsItem",
+    "BranchMessageCustom",
+    "BranchMessagePage",
     "BusinessProfile",
     "BusinessProfileLegalEntityType",
     "BusinessProfileOrganizationType",
@@ -675,11 +797,31 @@ __all__ = (
     "CallTokenRequest",
     "CallTokens",
     "CallUsage",
+    "CallingHours",
+    "CallingHoursWindows",
+    "CallingWindow",
     "Campaign",
+    "CampaignAnalytics",
+    "CampaignAnalyticsCallOutcomes",
+    "CampaignAnalyticsOutcomes",
+    "CampaignAttempt",
+    "CampaignDialDay",
+    "CampaignNext",
+    "CampaignNextEnd",
+    "CampaignOutcome",
+    "CampaignPage",
     "CampaignRequest",
     "CampaignRequestTags",
+    "CampaignRoute",
+    "CampaignSequence",
     "CampaignState",
+    "CampaignStep",
     "CampaignTags",
+    "CampaignTimeZone",
+    "CampaignTimeZoneMode",
+    "CampaignType",
+    "CampaignVoicemail",
+    "CampaignVoicemailAction",
     "CancelPriceChangeInput",
     "Candidate",
     "ChannelAccount",
@@ -688,8 +830,10 @@ __all__ = (
     "ChannelLimits",
     "ChannelLineRequest",
     "ChannelLink",
+    "ChatChannelAnswer",
     "ChatToken",
     "ChatTokenRequest",
+    "ChildAgent",
     "ClaimGuestRequest",
     "ClaimGuestResult",
     "ClassifyAnswer",
@@ -712,6 +856,7 @@ __all__ = (
     "ConnectionCredentialsValues",
     "ConnectionDefinitionStatus",
     "ConnectionInputs",
+    "ConnectionInstructions",
     "ConnectionInvocation",
     "ConnectionInvocationPage",
     "ConnectionLastValidation",
@@ -761,11 +906,19 @@ __all__ = (
     "ConnectorSandbox",
     "ConnectorSetup",
     "ConnectorSetupStep",
+    "ConnectorSource",
+    "ConnectorSourceKind",
     "ConnectorToolGrant",
     "Contact",
-    "ContactState",
-    "ContactsRequest",
-    "ContactsRequestContactsItem",
+    "ContactAttempt",
+    "ContactCounts",
+    "ContactInput",
+    "ContactInputVariables",
+    "ContactPage",
+    "ContactStage",
+    "ContactUpdateRequest",
+    "ContactUpdateRequestVariables",
+    "ContactVariables",
     "CostSource",
     "CreateOptOutRequest",
     "CreateOptOutRequestSource",
@@ -783,6 +936,12 @@ __all__ = (
     "CreditEntryKind",
     "CreditPage",
     "CustomConnectorRequest",
+    "CustomHTTPAPI",
+    "CustomHTTPParameter",
+    "CustomHTTPParameterType",
+    "CustomHTTPTool",
+    "CustomHTTPToolMethod",
+    "CustomHTTPToolParameters",
     "CustomModel",
     "CustomModelPage",
     "CustomModelRequest",
@@ -806,14 +965,23 @@ __all__ = (
     "DetectionResult",
     "DetectionStatus",
     "DispatchSetting",
+    "DuplicateCampaignRequest",
+    "DuplicateCampaignRequestContacts",
     "EffectiveQuota",
     "EndCallSettings",
     "Endpointing",
     "EpisodeCardsMode",
+    "EqualsOrInType1",
     "EqualsType1",
     "ErrorDetail",
     "ErrorResponse",
     "ErrorType",
+    "FileSource",
+    "FloorCheck",
+    "FloorCheckKind",
+    "FloorControl",
+    "FloorOption",
+    "FloorRuling",
     "ForkSessionRequest",
     "ForkSessionRequestCustom",
     "GeneratedImage",
@@ -823,6 +991,9 @@ __all__ = (
     "Granularity",
     "Greeting",
     "GreetingMode",
+    "GuardrailCheck",
+    "GuardrailCheckKind",
+    "GuardrailCheckMode",
     "GuestUser",
     "GuestUserCustom",
     "GuestUserRequest",
@@ -859,6 +1030,7 @@ __all__ = (
     "KnowledgeUrlDeclaration",
     "KnowledgeUrlRequest",
     "KnowledgeUrlState",
+    "LaunchCampaignRequest",
     "LeftOutConnector",
     "LibraryVoice",
     "LibraryVoices",
@@ -882,6 +1054,7 @@ __all__ = (
     "LimitsChannels",
     "LinkChannelRequest",
     "ListAgentLogsSeverity",
+    "ListResponseSiblingsOf",
     "ListScheduledTasksState",
     "ListSimulationRunsState",
     "LlmOptions",
@@ -899,6 +1072,7 @@ __all__ = (
     "ModelOverwritesThinking",
     "ModelOverwritesVerbosity",
     "ModelTokens",
+    "ModelVoice",
     "NumberSearchResult",
     "OcrErrorCode",
     "OcrOptions",
@@ -908,10 +1082,13 @@ __all__ = (
     "OcrStatus",
     "OfferedTool",
     "OfferedToolParameters",
+    "OfferedToolSource",
     "OfferedTools",
     "OptOut",
     "OptOutChannel",
     "OptOutPage",
+    "OrganizationActivity",
+    "OrganizationProgress",
     "PhoneCapability",
     "PhoneNumber",
     "PhoneNumberTags",
@@ -966,6 +1143,7 @@ __all__ = (
     "PricedEntryPrices",
     "PricedEntryRates",
     "Prices",
+    "PromptCacheTtl",
     "Provider",
     "ProviderBenchmark",
     "ProviderHealth",
@@ -978,22 +1156,33 @@ __all__ = (
     "RCSProfile",
     "RecordingSource",
     "RecordingStatus",
+    "RefusedContact",
+    "RefusedReason",
     "RespondRequest",
+    "ResponseBranch",
+    "ResponseBranchOf",
+    "ResponseSibling",
+    "ResponseSiblingPage",
     "ResumeHistory",
+    "ResumeSessionRequest",
     "ReviewActor",
     "ReviewAnalysis",
     "ReviewCause",
     "ReviewDecision",
     "ReviewPage",
     "ReviewQueue",
+    "ReviewScoreMatchType1",
     "ReviewUseCaseRequest",
     "RewindSessionRequest",
+    "RewoundTo",
     "RollupRequest",
     "RollupResult",
     "Route",
     "RouterConfig",
     "RouterConfigRequest",
+    "RoutingPolicy",
     "Run",
+    "RunChildren",
     "Sandbox",
     "SandboxLimits",
     "SandboxLimitsNetwork",
@@ -1024,7 +1213,9 @@ __all__ = (
     "SessionCallOutcome",
     "SessionConnectorBinding",
     "SessionCustom",
+    "SessionEndFault",
     "SessionEndReason",
+    "SessionEndStage",
     "SessionFilter",
     "SessionFilterCustom",
     "SessionMemory",
@@ -1043,6 +1234,7 @@ __all__ = (
     "SessionSortDirection",
     "SessionSortField",
     "SessionState",
+    "SessionStateEqualsType1",
     "SessionTool",
     "SessionToolApproval",
     "SessionToolExecutor",
@@ -1101,6 +1293,9 @@ __all__ = (
     "SyncAgentRequestPluginsItemType1",
     "SyncAgentRequestTags",
     "SyncAgentResult",
+    "SyncChange",
+    "SyncChangeAction",
+    "SyncChangeKind",
     "TagKeySummary",
     "TagStatsBucket",
     "TagValueSummary",
@@ -1110,10 +1305,17 @@ __all__ = (
     "TextContentPartType",
     "TextMatch",
     "Tier",
-    "TimeRange",
+    "TimeWindow",
     "TimelineEntry",
+    "ToolApprovalAnswer",
     "ToolApprovalCommand",
     "ToolApprovalCommandType",
+    "ToolCallFrameType",
+    "ToolCallState",
+    "ToolCallStateCustom",
+    "ToolCallStatus",
+    "ToolGroup",
+    "ToolLoading",
     "ToolResultCommand",
     "ToolResultCommandType",
     "ToolStats",
@@ -1138,6 +1340,7 @@ __all__ = (
     "UpcomingPriceEntryPrices",
     "UpcomingPriceEntryRates",
     "UpcomingPriceEntryWhen",
+    "UpdateAppSettings",
     "UpdateScheduledTaskRequest",
     "UpdateSessionRequest",
     "UpdateSessionRequestCustom",
@@ -1175,5 +1378,6 @@ __all__ = (
     "VoiceSampleRequest",
     "VoicemailAction",
     "WhatsAppProfile",
+    "WhatsAppTemplate",
     "WindowSpend",
 )

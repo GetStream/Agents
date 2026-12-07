@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -81,7 +82,7 @@ func partsFromWire(wires []wirePart) ([]llm.ContentPart, error) {
 			}
 			parts = append(parts, llm.ContentPart{Image: &image})
 		default:
-			return nil, fmt.Errorf("unknown content part type %q", wire.Type)
+			return nil, fmt.Errorf("unknown content part type %q", echoedID(wire.Type))
 		}
 	}
 	return parts, nil
@@ -109,5 +110,16 @@ func imageFromURL(url, detail string) (llm.ImagePart, error) {
 		image = parsed
 		image.Detail = detail
 	}
-	return image, image.Validate()
+	if err := image.Validate(); err != nil {
+		return llm.ImagePart{}, err
+	}
+	return image, nil
+}
+
+// invalidContent is the answer to content the caller sent that no model can be given.
+func invalidContent(err error) APIError {
+	if errors.Is(err, llm.ErrInvalidImage) {
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidImage, Message: err.Error()}
+	}
+	return invalidRequest(err.Error())
 }

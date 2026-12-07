@@ -21,6 +21,11 @@ type InboundAudio struct {
 // up mid-reply ends the reply, which is no failure of the agent's.
 var ErrCallLeft = errors.New("the call has been left")
 
+// ErrNoVideo is an edge's Join that the call refused because the customer's Stream account has
+// Video off, or the Stream server their app is on runs none. Every call in that app is refused
+// the same way, which is the app's setup and no failure of the router's.
+var ErrNoVideo = errors.New("agent: the call's Stream app has no video")
+
 // Edge is where the conversation happens. It is deliberately four methods wide, so the
 // agent's flow can be exercised in-process against a loopback rather than only against a
 // real call.
@@ -61,6 +66,14 @@ type MarkedPlayout interface {
 	PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error
 }
 
+// GatedPlayout is a MarkedPlayout that checks an abandoned predicate under its own queue
+// lock before enqueuing frames, so a chunk already in flight when DropSpeech ran cannot be
+// queued after an interruption. The predicate must be lock-free (e.g. an atomic load) so it
+// never inverts lock order with callers that inspect playout state under Agent.mu.
+type GatedPlayout interface {
+	PublishAudioGated(pcm audio.PcmData, marks PlayoutMarks, abandoned func() bool) error
+}
+
 // Attendance is somebody arriving in or leaving the call.
 type Attendance struct {
 	Participant stt.Participant
@@ -86,6 +99,19 @@ type Playout interface {
 	// DropSpeech throws away audio published but not heard yet, so an interruption stops the
 	// agent within a frame rather than at the end of what is already queued.
 	DropSpeech()
+}
+
+// PausablePlayout is a Playout that can mute outgoing speech without throwing away queued
+// frames, so playback resumes seamlessly on backchannels and drops cleanly if the caller
+// takes the floor.
+//
+// Separate from Playout so edges without a paced playout buffer do not have to implement it.
+type PausablePlayout interface {
+	Playout
+	// PauseSpeech silences outgoing audio immediately while preserving queued speech.
+	PauseSpeech()
+	// ResumeSpeech lifts a pause so preserved queued speech continues playing.
+	ResumeSpeech()
 }
 
 // PlayoutStats is what an edge's outgoing queue has done with the agent's speech since the

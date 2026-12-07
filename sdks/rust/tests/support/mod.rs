@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
-use vision_agents::{Client, ClientOptions, StreamApp};
+use vision_agents::{Client, ClientOptions, Logging, StreamApp};
 
 /// One request as it arrived.
 #[derive(Debug, Clone)]
@@ -150,7 +150,8 @@ impl Server {
 
     /// Answers `method path` with `status` and `body`. A path ending in `*` answers every
     /// path it prefixes. Registering the same route again queues the answers in order; the
-    /// last one keeps being given.
+    /// last one keeps being given. A `status` of 0 drops the connection unanswered, and one of
+    /// 1 never answers, as a router waiting for a turn to end does.
     pub fn route(&self, method: Method, path: &str, status: u16, body: Value) -> &Self {
         if body.is_null() {
             return self.route_raw(method, path, status, &[], "");
@@ -221,22 +222,24 @@ impl Server {
             .expect("the server stopped")
     }
 
-    /// A client for a router with nothing in front of it.
+    /// A client for a router with nothing in front of it, logging nothing.
     pub fn client(&self) -> Client {
         Client::new(ClientOptions {
             url: Some(self.url.clone()),
             customer_id: Some("examples".into()),
+            logging: Logging::Off,
             ..Default::default()
         })
         .unwrap()
     }
 
-    /// A client holding a key and secret, as a backend does.
+    /// A client holding a key and secret, as a backend does, logging nothing.
     pub fn backend(&self) -> Client {
         Client::new(ClientOptions {
             url: Some(self.url.clone()),
             api_key: Some("key".into()),
             api_secret: Some(SECRET.into()),
+            logging: Logging::Off,
             ..Default::default()
         })
         .unwrap()
@@ -316,6 +319,12 @@ async fn handle(
         })
     };
     match answer {
+        // The connection breaks before an answer is read, as when a router goes away.
+        Some((0, _, _)) => Body::from_stream(futures_util::stream::once(async {
+            Err::<Bytes, _>(std::io::Error::other("the connection dropped"))
+        }))
+        .into_response(),
+        Some((1, _, _)) => std::future::pending().await,
         Some((status, headers, body)) => {
             let mut response = (StatusCode::from_u16(status).unwrap(), body).into_response();
             for (name, value) in headers {

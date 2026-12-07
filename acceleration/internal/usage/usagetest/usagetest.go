@@ -30,14 +30,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
 )
 
-// RedisDB is the Redis database the suites mirror to, so their keys never meet a local
-// router's, which reads database 0: USAGE_TEST_REDIS_DB, or 9. Runs side by side each set
-// their own.
+// RedisDB is the Redis database the suites mirror to: USAGE_TEST_REDIS_DB, or 0. Each test
+// isolates its keys by a random organization ID (usage:{<org>}:*), so database 0 works safely
+// beside every other suite and on Redis Cluster.
 var RedisDB = func() int {
 	if db, err := strconv.Atoi(os.Getenv("USAGE_TEST_REDIS_DB")); err == nil {
 		return db
 	}
-	return 9
+	return 0
 }()
 
 // Database is an empty, migrated database of the caller's own, named after name, so a suite
@@ -48,8 +48,10 @@ func Database(t testing.TB, name string) string {
 	own := EmptyDatabase(t, name)
 	opened, err := ledger.Open(ledger.Options{DSN: own})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(2)
+	opened.DB().SetMaxIdleConns(2)
 	defer opened.Close() //nolint:errcheck // closing a pool the test is done with
-	require.NoError(t, opened.Migrate(context.Background()))
+	require.NoError(t, opened.Migrate(t.Context()))
 	return own
 }
 
@@ -64,8 +66,10 @@ func EmptyDatabase(t testing.TB, name string) string {
 	own := testenv.Database(dsn, name)
 	opened, err := ledger.Open(ledger.Options{DSN: own})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(2)
+	opened.DB().SetMaxIdleConns(2)
 	defer opened.Close() //nolint:errcheck // closing a pool the test is done with
-	ctx := context.Background()
+	ctx := t.Context()
 	var database string
 	require.NoError(t, opened.DB().QueryRowContext(ctx, "SELECT current_database()").Scan(&database))
 	require.True(t, strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
@@ -77,7 +81,7 @@ func EmptyDatabase(t testing.TB, name string) string {
 // Empty truncates every table of the service's database, for a suite's next test.
 func Empty(t testing.TB, opened *ledger.Ledger) {
 	t.Helper()
-	_, err := opened.DB().ExecContext(context.Background(),
+	_, err := opened.DB().ExecContext(t.Context(),
 		"TRUNCATE usage_events, usage_windows, tiers, credit_entries, accounts, manage_audit, manage_requests")
 	require.NoError(t, err)
 }
@@ -115,7 +119,7 @@ func Organization() string {
 // Forget deletes the mirror's keys of the organizations, and nothing else.
 func Forget(t testing.TB, client rueidis.Client, organizations ...string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	for _, organization := range organizations {
 		var cursor uint64
 		for {
@@ -195,7 +199,7 @@ func (s *Service) Manage(t testing.TB, method, path string, body any) int {
 		require.NoError(t, err)
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(context.Background(), method, s.URL+usage.PathManage+path, payload)
+	request, err := http.NewRequestWithContext(t.Context(), method, s.URL+usage.PathManage+path, payload)
 	require.NoError(t, err)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Manage-Key", s.ManageKey)
@@ -216,6 +220,14 @@ func (s *Service) Credit(t testing.TB, organization string, micros int64) {
 		kind = usage.CreditAdjustment
 	}
 	status := s.Manage(t, http.MethodPost, "/accounts/"+organization+"/credits", map[string]any{"kind": kind, "amount_micros": micros})
+	require.Equal(t, http.StatusCreated, status)
+}
+
+// Trial gives the organization micros of trial credit, which it spends like any other but which
+// leaves it unfunded.
+func (s *Service) Trial(t testing.TB, organization string, micros int64) {
+	t.Helper()
+	status := s.Manage(t, http.MethodPost, "/accounts/"+organization+"/credits", map[string]any{"kind": usage.CreditTrial, "amount_micros": micros})
 	require.Equal(t, http.StatusCreated, status)
 }
 
@@ -248,7 +260,7 @@ func (s *Service) Spend(t testing.TB, organization string, micros int64, change 
 	event := Event(organization, append([]func(*usage.Event){func(event *usage.Event) {
 		event.CostMicros, event.BaseCostMicros = micros, micros
 	}}, change...)...)
-	ack, err := s.Client.Ship(context.Background(), []usage.Event{event})
+	ack, err := s.Client.Ship(t.Context(), []usage.Event{event})
 	require.NoError(t, err)
 	require.Empty(t, ack.Rejected)
 	return event
@@ -279,6 +291,8 @@ func Start(t testing.TB, options Options) *Service {
 	}
 	opened, err := ledger.Open(ledger.Options{DSN: options.DSN, Mirror: service.Mirror, Now: options.Now})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(4)
+	opened.DB().SetMaxIdleConns(4)
 	service.Ledger = opened
 	t.Cleanup(func() { _ = opened.Close() })
 

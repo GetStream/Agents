@@ -99,7 +99,7 @@ func (s *QueueRedisSuite) queuesThroughTheService(address string) {
 	s.Require().NotNil(pages)
 	s.T().Cleanup(func() { s.Require().NoError(pages.Close()) })
 
-	_, err = pages.Add(s.ctx, "queueredis-"+uuid.NewString(), urls.Subscription{Namespace: "ns", URL: "https://example.com/pricing"})
+	_, err = pages.Add(s.ctx, "queueredis-"+uuid.NewString(), urls.Subscription{Namespace: "ns", URL: "https://8.8.8.8/pricing"})
 	s.Require().NoError(err)
 }
 

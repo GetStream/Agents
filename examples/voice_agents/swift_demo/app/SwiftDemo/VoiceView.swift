@@ -3,7 +3,7 @@ import StreamChatAI
 import StreamVideo
 import StreamWebRTC
 import SwiftUI
-import VisionAgentsCore
+import StreamAgents
 
 /// A spoken conversation, with the agent shown as Stream's voice glow and what is said captioned
 /// underneath.
@@ -34,7 +34,6 @@ struct VoiceView: View {
                         .padding(.horizontal)
                 }
                 CallControls(voice: voice)
-                    .task { await voice.session.start() }
                     .padding(.bottom)
             } else {
                 if let failure {
@@ -55,9 +54,12 @@ struct VoiceView: View {
             }
         }
         .onChange(of: voice?.session.state) { _, state in
-            // The agent leaving is the call being over, so let go of it and offer to start
-            // another rather than leaving dead controls on screen.
-            if state == .ended { current.session = nil }
+            // The agent leaving, or the socket stopping, is the call being over, so leave it and
+            // offer to start another rather than leaving dead controls on screen.
+            guard state == .ended else { return }
+            let leaving = voice
+            current.session = nil
+            Task { await leaving?.leave() }
         }
         .onDisappear {
             let leaving = voice

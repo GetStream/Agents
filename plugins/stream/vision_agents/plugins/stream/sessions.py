@@ -6,24 +6,33 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Optional, Union
+from typing import Any, AsyncIterator, Iterable, Mapping, Optional, Sequence, Union
 
 from vision_agents.core.llm.function_registry import FunctionRegistry, ToolPolicy
 
-from ._backend import API_KEY_ENV, API_SECRET_ENV, Backend
+from ._backend import API_KEY_ENV, API_SECRET_ENV, Backend, check_team
+from ._errors import RouterError
 from ._generated.api.default import (
+    add_session_tools,
     create_session,
     delete_session,
     delete_session_memories,
     fork_session,
+    get_call_events,
+    get_call_timeline,
+    get_session_tokens,
     get_session,
     query_sessions,
+    remove_session_tool,
     start_session_voice,
     stop_session,
     stop_session_voice,
     update_session,
 )
 from ._generated.models import (
+    AddSessionToolsRequest,
+    CallEvent,
+    CallTokens,
     CreateSessionRequest,
     CreateSessionRequestCustom,
     ForkSessionRequest,
@@ -32,14 +41,13 @@ from ._generated.models import (
     ModelOverwrites,
     Session as SessionRow,
     SessionConnectorBinding,
-    SessionFilter,
     SessionPage,
     SessionPhone,
     SessionQuery,
     SessionTool,
     SessionToolApproval,
     SessionToolParameters,
-    TextMatch,
+    TimelineEntry,
     UpdateSessionRequest,
     UpdateSessionRequestCustom,
     UpdateSessionRequestThinking,
@@ -53,7 +61,7 @@ from ._tool_line import (
     cancel,
     run_with_tool_call_context,
 )
-from .responses import Responses, _deleted, _unwrapped
+from .responses import Responses, _asked, _deleted, _unwrapped
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +69,9 @@ logger = logging.getLogger(__name__)
 # same ceiling the pipeline uses, for the same reason: a model that has asked for sixteen
 # things is not waiting on the seventeenth.
 RUNNING_TOOLS = 16
+
+# _NO_FUNCTIONS runs nothing, for a tool withdrawn from the session.
+_NO_FUNCTIONS = FunctionRegistry()
 
 
 @dataclass
@@ -124,6 +135,10 @@ class SessionOptions:
             records none of it. Up to 100 messages. Server side only.
         user_id: Who the conversation belongs to, for a backend opening one on somebody's
             behalf. A client acting for a user leaves it empty: the token already says who.
+        team: The team the conversation's work is counted under, its team spend limits
+            included, for a backend opening one for a team: 1 to 59 of ``A-Za-z0-9_.-``.
+            Empty is the team the caller's token names, else the agent's ``tags: team``.
+            A token signed for another team is refused. Server side only.
         connector_bindings: The connection to use for each of the agent's connector
             bindings chosen per session, by alias. Each must be the caller's own connection;
             a binding with the agent's fixed connection cannot be given one.
@@ -138,6 +153,9 @@ class SessionOptions:
         interim: Also report what the caller is part way through saying.
         decisions: Report the router's own routing decisions. Off here by default, because it
             is the router explaining itself several times a second.
+        tools: The caller's own functions for this conversation only, run in this process.
+            The app's tools (``Client.tools``) reach a conversation through
+            ``Client.run_dispatch`` instead.
     """
 
     id: str = ""
@@ -153,9 +171,11 @@ class SessionOptions:
     phone: Optional[SessionPhone] = None
     history: Optional[list[HistoryMessage]] = None
     user_id: str = ""
+    team: str = ""
     connector_bindings: Optional[dict[str, str]] = None
     return_url: str = ""
     timezone: str = ""
+    tools: Optional[FunctionRegistry] = None
 
     interim: bool = False
     decisions: bool = False
@@ -187,38 +207,29 @@ class ForkOptions:
     decisions: bool = False
 
 
-@dataclass
-class Query:
-    """Which of an agent's conversations to list.
+class _WireQuery(SessionQuery):
+    """A session query sent exactly as it was built here.
 
-    Attributes:
-        project_id: Only this project's. A search covers every project, so it refuses one.
-        user_id: Only this user's, which only a server-side caller may ask for: anybody else
-            is narrowed to their own whatever they send.
-        modality: How the user took part: ``text``, ``voice`` or ``video``.
-        state: ``live`` or ``ended``. Empty is both.
-        agent_id: Only the sessions created with this agent id.
-        limit: Up to 200. Zero is 25.
-        cursor: The ``next_cursor`` of the page before, with the same filters. Empty is the
-            first page.
+    The generated ``SessionFilter`` reads a filter into typed fields and would quietly drop a
+    key it does not list, so a misspelt condition would widen a listing instead of being
+    refused. This carries the caller's filter to the router untouched, through the generated
+    call, and the router is what says no.
     """
 
-    project_id: str = ""
-    user_id: str = ""
-    modality: str = ""
-    state: str = ""
-    agent_id: str = ""
-    limit: int = 0
-    cursor: str = ""
+    def __init__(self, wire: dict[str, Any]):
+        super().__init__()
+        self._wire = wire
+
+    def to_dict(self) -> dict[str, Any]:
+        return self._wire
 
 
 class Sessions:
     """One agent's conversations: the ones being held and the ones that were."""
 
-    def __init__(self, backend: Backend, agent: str, functions: FunctionRegistry):
+    def __init__(self, backend: Backend, agent: str):
         self._backend = backend
         self._agent = agent
-        self._functions = functions
 
     async def create(self, options: Optional[SessionOptions] = None) -> "Session":
         """Open a conversation and start watching it.
@@ -234,7 +245,9 @@ class Sessions:
             ),
             f"opening a session with {self._agent}",
         )
-        return await Session.watching(self._backend, row, self._functions, options)
+        return await Session.watching(
+            self._backend, row, options.tools or FunctionRegistry(), options
+        )
 
     async def resume(
         self, id: str, options: Optional[SessionOptions] = None
@@ -242,34 +255,75 @@ class Sessions:
         """Carry on a conversation held in writing, by the id of the session it was held
         in, and start watching it. One that ended is reopened with what was said in it."""
         row = await self.get(id)
+        options = options or SessionOptions()
         return await Session.watching(
-            self._backend, row, self._functions, options or SessionOptions()
+            self._backend, row, options.tools or FunctionRegistry(), options
         )
 
-    async def query(self, query: Optional[Query] = None) -> SessionPage:
-        """A page of the agent's conversations, most recently updated first, the ones that
-        ended included. Pass the page's ``next_cursor`` as ``Query.cursor`` for the next one.
+    async def query(
+        self,
+        filter: Optional[Mapping[str, Any]] = None,
+        sort: Optional[Sequence[Mapping[str, Any]]] = None,
+        limit: int = 0,
+        cursor: str = "",
+    ) -> SessionPage:
+        """A page of the agent's conversations, the ones that ended included.
 
         What comes back are the rows rather than live handles: reading a conversation back is
         not the same as holding one, and most of these are over.
+
+        Args:
+            filter: Which ones, as the router reads it, keys and operators spelt as on the
+                wire. The keys of one dict are ANDed, and ``$and`` and ``$or`` each take 1
+                to 10 filters, nested up to 3 deep. The fields are ``project_id`` (a value,
+                ``{"$eq": value}`` or ``{"$in": [values]}``), ``text`` (``{"$q": "words"}``,
+                once, at the top level or in the top-level ``$and``), ``review_score`` (1 to
+                5, or ``$eq``, ``$gt``, ``$gte``, ``$lt`` and ``$lte``) and ``user_id`` (a
+                value or ``{"$eq": value}``, placed as ``text`` is). The last two are a
+                server-side caller's only. Anything else is refused by the router. The
+                top-level ``agent`` is always this agent, whatever is passed.
+            sort: A list of ``{"field": ..., "direction": ...}``, direction -1 (the default,
+                descending) or 1. One of ``last_message_at``; ``pinned``, alone or followed
+                by ``last_message_at``, which lists the pinned ones first; ``review_score``,
+                server side only; ``relevance``, with a ``text`` filter only. None is
+                ``last_message_at`` descending, or relevance when there is a ``text`` filter.
+            limit: Up to 200. Zero is 25.
+            cursor: The ``next_cursor`` of the page before, with the same filter and sort.
+                Empty is the first page.
         """
         return await _unwrapped(
             query_sessions.asyncio(
-                client=self._backend.client(), body=self._query("", query or Query())
+                client=self._backend.client(),
+                body=self._query(filter, sort, limit, cursor),
             ),
             f"listing the sessions of {self._agent}",
         )
 
-    async def search(self, text: str, query: Optional[Query] = None) -> SessionPage:
+    async def search(
+        self,
+        text: str,
+        filter: Optional[Mapping[str, Any]] = None,
+        limit: int = 0,
+        cursor: str = "",
+    ) -> SessionPage:
         """Find a conversation by what it was called, best match first.
 
-        It reads the title, the description and the opening question, which is what a person
-        remembers a conversation by. An incognito conversation is never found: nothing about
-        it was written down to search. It pages the same way ``query`` does.
+        It reads the title, the description, the project and the agent name. An incognito
+        conversation is never found: nothing about it was written down to search. It takes
+        the filter ``query`` does, which may not hold a ``text`` of its own, and pages the
+        same way. There is no sort: a search is in order of relevance.
         """
+        if filter is not None and "text" in filter:
+            raise ValueError(
+                "the filter already has a text condition, and a search sets its own: "
+                "pass the words as text, or call query with the filter"
+            )
         return await _unwrapped(
             query_sessions.asyncio(
-                client=self._backend.client(), body=self._query(text, query or Query())
+                client=self._backend.client(),
+                body=self._query(
+                    {**(filter or {}), "text": {"$q": text}}, None, limit, cursor
+                ),
             ),
             f"searching the sessions of {self._agent}",
         )
@@ -288,6 +342,7 @@ class Sessions:
         title: Optional[str] = None,
         description: Optional[str] = None,
         custom: Optional[dict[str, Any]] = None,
+        pinned: Optional[bool] = None,
         llm: Optional[str] = None,
         stt: Optional[str] = None,
         tts: Optional[str] = None,
@@ -300,13 +355,15 @@ class Sessions:
     ) -> SessionRow:
         """Change one conversation, whether or not it is still being held.
 
-        Server side only. A field left as None is left as it is; an empty ``sts`` makes the
-        session a cascade again, and an empty ``voice`` returns to the provider's default.
-        One that ended can still be renamed and relabelled; models and voice need it
-        running, and take over from its next turn. The agent config it started from is
-        untouched.
+        Server side only, except ``pinned``, which a user may set on their own. A field left
+        as None is left as it is; an empty ``sts`` makes the session a cascade again, and an
+        empty ``voice`` returns to the provider's default. One that ended can still be
+        renamed, relabelled and pinned; models and voice need it running, and take over from
+        its next turn. The agent config it started from is untouched.
 
         Args:
+            pinned: True pins it and False unpins it. The row's ``pinned_at`` says when it
+                was pinned, and a pin does not move it in a ``last_message_at`` sort.
             thinking: ``none``, ``minimal``, ``low``, ``medium`` or ``high``.
             verbosity: ``low``, ``medium`` or ``high``.
         """
@@ -314,6 +371,7 @@ class Sessions:
         for name, value in (
             ("title", title),
             ("description", description),
+            ("pinned", pinned),
             ("llm", llm),
             ("stt", stt),
             ("tts", tts),
@@ -336,6 +394,15 @@ class Sessions:
             f"updating the session {id}",
         )
 
+    async def pin(self, id: str) -> SessionRow:
+        """Pin a conversation, so a query sorted by ``pinned`` lists it first. Pinning one
+        that is already pinned keeps the time it was first pinned."""
+        return await self.update(id, pinned=True)
+
+    async def unpin(self, id: str) -> SessionRow:
+        """Unpin a conversation. Its row no longer carries a ``pinned_at``."""
+        return await self.update(id, pinned=False)
+
     async def delete(self, id: str) -> None:
         """Delete a conversation, running or ended: it is stopped, and its turns and what it
         remembered are deleted with it. The user's other memories are kept."""
@@ -350,6 +417,33 @@ class Sessions:
         await _deleted(
             delete_session_memories.asyncio_detailed(id, client=self._backend.client()),
             f"deleting the memories of {id}",
+        )
+
+    async def tokens(self, id: str) -> CallTokens:
+        """What one conversation's models read and wrote, per model, with the prompt split
+        into instructions, messages, tool definitions, tool use, images and video. Unlike the
+        session's usage it is answered while the conversation runs. Server side only."""
+        return await _unwrapped(
+            get_session_tokens.asyncio(id, client=self._backend.client()),
+            f"reading the tokens of {id}",
+        )
+
+    async def timeline(self, id: str) -> list[TimelineEntry]:
+        """One conversation's exchanges, with what was said in each and how long the answer
+        took to start, its transcription, model and voice timings kept apart. The timings
+        are kept for an hour. Server side only."""
+        return await _unwrapped(
+            get_call_timeline.asyncio(id, client=self._backend.client()),
+            f"reading the timeline of {id}",
+        )
+
+    async def decisions(self, id: str) -> list[CallEvent]:
+        """What one conversation decided, oldest first: why the agent waited rather than
+        answering, why it read something as not meant for it, why it stopped mid-sentence.
+        They are kept for an hour. Server side only."""
+        return await _unwrapped(
+            get_call_events.asyncio(id, client=self._backend.client()),
+            f"reading the decisions of {id}",
         )
 
     def responses(self, id: str) -> Responses:
@@ -381,6 +475,8 @@ class Sessions:
             request.history = options.history
         if options.user_id:
             request.user_id = options.user_id
+        if options.team:
+            request.team = check_team(options.team)
         if options.connector_bindings:
             request.connector_bindings = [
                 SessionConnectorBinding(name=name, connection_id=connection_id)
@@ -398,32 +494,37 @@ class Sessions:
         if options.incognito:
             request.incognito = True
 
-        declared = _tools(self._functions)
+        declared = _tools(options.tools or FunctionRegistry())
         if declared:
             request.tools = declared
         return request
 
-    def _query(self, text: str, query: Query) -> SessionQuery:
-        """The query the listing and the search share, narrowed to this agent. Text makes
-        it a search.
+    def _query(
+        self,
+        filter: Optional[Mapping[str, Any]],
+        sort: Optional[Sequence[Mapping[str, Any]]],
+        limit: int,
+        cursor: str,
+    ) -> SessionQuery:
+        """The query the listing and the search share, narrowed to this agent.
 
-        One function rather than two, so the two cannot drift apart in what they honour: a
-        filter respected by one and forgotten by the other would be a surprise at best, and at
-        worst a list somebody reads another user's conversations out of.
+        One function rather than two, so the two cannot drift apart in what they honour. The
+        agent is set as a top-level key of the caller's filter rather than by wrapping it in
+        an ``$and``: ``text`` and ``user_id`` are only accepted at the top, and a wrapper
+        would push them a level down.
         """
-        narrowed = SessionFilter(agent=self._agent)
-        for name in ("project_id", "user_id", "modality", "state", "agent_id"):
-            if getattr(query, name):
-                setattr(narrowed, name, getattr(query, name))
-        if text:
-            narrowed.text = TextMatch(q=text)
-
-        body = SessionQuery(filter_=narrowed)
-        if query.limit:
-            body.limit = query.limit
-        if query.cursor:
-            body.cursor = query.cursor
-        return body
+        if filter is not None and not isinstance(filter, Mapping):
+            raise TypeError(
+                f"a filter is a dict of the router's filter fields, not {type(filter).__name__}"
+            )
+        body: dict[str, Any] = {"filter": {**(filter or {}), "agent": self._agent}}
+        if sort:
+            body["sort"] = [dict(order) for order in sort]
+        if limit:
+            body["limit"] = limit
+        if cursor:
+            body["cursor"] = cursor
+        return _WireQuery(body)
 
 
 class Voice:
@@ -480,6 +581,7 @@ class Session:
         created: SessionRow,
         functions: FunctionRegistry,
         socket: Socket,
+        unsettled: Iterable[str] = (),
     ):
         self.created = created
         self.responses = Responses(backend, created.id)
@@ -487,6 +589,7 @@ class Session:
 
         self._backend = backend
         self._functions = functions
+        self._session_tools = _SessionTools(backend, functions, unsettled)
         self._socket = socket
         self._events: asyncio.Queue[Optional[SessionEvent]] = asyncio.Queue()
         self._running: dict[str, asyncio.Task] = {}
@@ -501,11 +604,14 @@ class Session:
         created: SessionRow,
         functions: FunctionRegistry,
         options: Union[SessionOptions, ForkOptions],
+        unsettled: Iterable[str] = (),
     ) -> "Session":
         """Start watching a session the router has already created.
 
         A classmethod because a fork is created by a different request and is otherwise the
         same thing afterwards: one socket, one tool runner, one way of being closed.
+        ``unsettled`` are the names among ``functions`` the router may or may not offer, a
+        fork's parent having had neither a success nor a refusal for their last change.
         """
         query = []
         if options.interim:
@@ -525,7 +631,7 @@ class Session:
             with contextlib.suppress(Exception):
                 await stop_session.asyncio_detailed(created.id, client=backend.client())
             raise
-        return cls(backend, created, functions, socket)
+        return cls(backend, created, functions, socket, unsettled)
 
     @property
     def id(self) -> str:
@@ -568,6 +674,43 @@ class Session:
         """Abandon the reply being spoken."""
         await self._command({"type": "interrupt"})
 
+    async def add_tools(self, more: FunctionRegistry) -> None:
+        """Give this conversation the functions in ``more`` while it runs, and run their calls
+        here.
+
+        They are this conversation's alone, not its agent's, and the model is offered them
+        from the next turn. The router first waits for the turn in progress and every tool
+        call in flight, so never call this from inside one of this conversation's functions.
+        A name the conversation already has is refused: to change a tool, ``remove_tool`` it
+        first, so that no call of it runs half under each.
+
+        Raises:
+            ValueError: ``more`` holds no functions.
+            RouterError: The router refused, with a 4xx: 409 for a name the conversation
+                already has or offers from elsewhere, 403 for a session another kind of
+                caller opened, 404 for one that is not running, 400 for a speech-to-speech
+                model whose tools are fixed. Or it answered with something else, such as a
+                503 for a speech-to-speech session that dropped while the change waited, to
+                ask again, or a gateway's 502 for a change the router made: their calls are
+                then still run here until the next change of the name settles it.
+        """
+        await self._session_tools.add(self.id, more)
+
+    async def remove_tool(self, name: str) -> None:
+        """Withdraw one of this conversation's tools, declared when it opened or added since.
+
+        The router waits as it does for ``add_tools``, so once this returns no call of the
+        tool is in flight and none can arrive. Never call this from inside one of this
+        conversation's functions. A name withdrawn can be added again, with another function.
+
+        Raises:
+            RouterError: The router refused, with a 4xx: 404 for a name the conversation has
+                no tool by, or a session that is not running. Or it answered with something
+                else, such as a gateway's 502: the tool's calls are then still run here until
+                the next change of the name settles it.
+        """
+        await self._session_tools.remove(self.id, name)
+
     async def fork(self, options: Optional[ForkOptions] = None) -> "Session":
         """Continue this conversation as a new one.
 
@@ -578,8 +721,16 @@ class Session:
         both halves interleaved. An incognito conversation cannot be forked, because there is
         nothing to fork from.
 
-        The fork inherits this session's functions: they are here in this process, and a
-        conversation continued without them would offer the model tools nothing can run.
+        The fork inherits the functions this session runs now: they are here in this process,
+        and a conversation continued without them would offer the model tools nothing can run.
+        The router gives the fork the tools this session has when it is asked, so those are
+        the ones ``add_tools`` gave it and not the ones ``remove_tool`` took back, and a
+        change in progress is waited for. The router finishes a change only once the turn in
+        progress and every tool call in flight end, so never call this from inside one of
+        this conversation's functions while ``add_tools`` or ``remove_tool`` may be waiting.
+        They are the fork's own from then on: changing this session's tools later does not
+        change the fork's, and a name whose last change here got neither a success nor a
+        refusal is settled by the fork's own next change of it.
         """
         options = options or ForkOptions()
         request = ForkSessionRequest()
@@ -602,11 +753,16 @@ class Session:
         # rather than left out: an absent field and a true one mean the same thing.
         request.messages = options.messages
 
-        row = await _unwrapped(
-            fork_session.asyncio(self.id, client=self._backend.client(), body=request),
-            f"forking the session {self.id}",
-        )
-        return await Session.watching(self._backend, row, self._functions, options)
+        # Asked while no change can come between the functions copied here and the tools the
+        # router copies there.
+        async with self._session_tools.current() as (functions, unsettled):
+            row = await _unwrapped(
+                fork_session.asyncio(
+                    self.id, client=self._backend.client(), body=request
+                ),
+                f"forking the session {self.id}",
+            )
+        return await Session.watching(self._backend, row, functions, options, unsettled)
 
     async def update(
         self,
@@ -614,6 +770,7 @@ class Session:
         title: Optional[str] = None,
         description: Optional[str] = None,
         custom: Optional[dict[str, Any]] = None,
+        pinned: Optional[bool] = None,
         llm: Optional[str] = None,
         stt: Optional[str] = None,
         tts: Optional[str] = None,
@@ -624,13 +781,14 @@ class Session:
         max_output_tokens: Optional[int] = None,
         verbosity: Optional[str] = None,
     ) -> SessionRow:
-        """Change this conversation: its title, description, custom labels, models or
+        """Change this conversation: its title, description, custom labels, pin, models or
         voice. See ``Sessions.update``."""
         return await self._sessions().update(
             self.id,
             title=title,
             description=description,
             custom=custom,
+            pinned=pinned,
             llm=llm,
             stt=stt,
             tts=tts,
@@ -641,6 +799,14 @@ class Session:
             max_output_tokens=max_output_tokens,
             verbosity=verbosity,
         )
+
+    async def pin(self) -> SessionRow:
+        """Pin this conversation. See ``Sessions.pin``."""
+        return await self._sessions().pin(self.id)
+
+    async def unpin(self) -> SessionRow:
+        """Unpin this conversation. See ``Sessions.unpin``."""
+        return await self._sessions().unpin(self.id)
 
     async def delete(self) -> None:
         """Delete this conversation. See ``Sessions.delete``."""
@@ -728,7 +894,7 @@ class Session:
 
     def _sessions(self) -> Sessions:
         """The resource methods that act on a session by id, which never need its agent."""
-        return Sessions(self._backend, "", self._functions)
+        return Sessions(self._backend, "")
 
     async def _command(self, frame: dict[str, Any]) -> None:
         """Act on the session over the socket it is being watched on."""
@@ -761,12 +927,13 @@ class Session:
         if kind == "tool_held":
             self._holds.answer(call_id, True)
         if kind == "tool_call":
+            name = str(frame.get("name", ""))
             # Every watcher is sent every call, and the router says which are to run it. One
             # from before it said holds the same rule: answering a tool held elsewhere would
             # beat whoever runs it, with an error.
             if (
                 frame.get("run") is False
-                or str(frame.get("name", "")) not in self._functions.functions
+                or name not in self._session_tools.functions_for(name).functions
             ):
                 return
             if len(self._running) >= RUNNING_TOOLS:
@@ -807,7 +974,11 @@ class Session:
         try:
             arguments = json.loads(frame.get("arguments") or "{}")
             output = await run_with_tool_call_context(
-                self._functions, name, arguments, tool_call_context, self._holds
+                self._session_tools.functions_for(name),
+                name,
+                arguments,
+                tool_call_context,
+                self._holds,
             )
             result["output"] = output if isinstance(output, str) else json.dumps(output)
         except asyncio.CancelledError:
@@ -818,6 +989,152 @@ class Session:
 
         if self._socket.open:
             await self._socket.send(result)
+
+
+class _SessionTools:
+    """The functions that run one session's tool calls here, as its caller changes them.
+
+    The ones it opened with are its agent's, which other sessions share. What ``add`` gives
+    it and ``remove`` takes back are this session's alone.
+    """
+
+    def __init__(
+        self,
+        backend: Backend,
+        functions: FunctionRegistry,
+        unsettled: Iterable[str] = (),
+    ):
+        self._backend = backend
+        self._functions = functions
+        # added are the functions add gave the session, by name, each in a copy of the registry
+        # it was added in, so registering into that one later changes nothing here; they run
+        # before the session's own of the same name. withdrawn are the names remove took from
+        # the session, which its own no longer run, and unsettled the ones whose adding or
+        # removing got neither a success nor a refusal, which the router may or may not offer.
+        self._added: dict[str, FunctionRegistry] = {}
+        self._withdrawn: set[str] = set()
+        self._unsettled: set[str] = set(unsettled)
+        # One change at a time: a function is put in place before the router is asked and
+        # taken back when it refuses, so two changes across their requests could take back
+        # what the other put in place.
+        self._changing = asyncio.Lock()
+
+    def functions_for(self, name: str) -> FunctionRegistry:
+        """The registry that runs the tool called ``name``: the one ``add`` added it in, none
+        once ``remove`` withdrew it, else the session's own."""
+        added = self._added.get(name)
+        if added is not None:
+            return added
+        if name in self._withdrawn:
+            return _NO_FUNCTIONS
+        return self._functions
+
+    @contextlib.asynccontextmanager
+    async def current(self) -> AsyncIterator[tuple[FunctionRegistry, set[str]]]:
+        """The functions that run the session's tools now, which no change replaces until
+        the block ends: the ones it opened with less those withdrawn, and those added,
+        unsettled ones included. With them, a copy of the names that are unsettled."""
+        async with self._changing:
+            current = FunctionRegistry()
+            for name, function in self._functions.functions.items():
+                if name not in self._withdrawn:
+                    current.functions[name] = function
+            for name, added in self._added.items():
+                current.functions[name] = added.functions[name]
+            yield current, set(self._unsettled)
+
+    async def add(self, session_id: str, more: FunctionRegistry) -> None:
+        """Give the session the functions in ``more``. See ``Session.add_tools``."""
+        added = FunctionRegistry()
+        added.functions.update(more.functions)
+        declared = _tools(added)
+        if not declared:
+            raise ValueError("there are no tools to add")
+        async with self._changing:
+            # A name whose last change was never answered may or may not be the router's: it
+            # is withdrawn first, so the router and this process agree on which function it is.
+            for tool in declared:
+                if tool.name in self._unsettled:
+                    await self._withdraw(session_id, tool.name, absent_is_fine=True)
+
+            # Run from before the router answers: the next turn can call one before the
+            # answer is here. A name already run here keeps its function, since the router
+            # refuses to add it again.
+            fresh = [
+                tool.name
+                for tool in declared
+                if tool.name not in self.functions_for(tool.name).functions
+            ]
+            for name in fresh:
+                self._added[name] = added
+            try:
+                await _asked(
+                    add_session_tools.asyncio_detailed(
+                        session_id,
+                        client=self._backend.client(),
+                        body=AddSessionToolsRequest(tools=declared),
+                    ),
+                    f"adding tools to the session {session_id}",
+                )
+            except RouterError as failed:
+                if _refused(failed):
+                    # Refused, so the router offers none of them.
+                    for name in fresh:
+                        del self._added[name]
+                else:
+                    # Not refused, so as unsure as an answer lost.
+                    self._unsettled.update(fresh)
+                raise
+            except BaseException:
+                # The answer was lost and the router may have added them, so their calls are
+                # still run here until a later change of the name settles it.
+                self._unsettled.update(fresh)
+                raise
+
+    async def remove(self, session_id: str, name: str) -> None:
+        """Withdraw the tool called ``name``. See ``Session.remove_tool``."""
+        async with self._changing:
+            await self._withdraw(
+                session_id, name, absent_is_fine=name in self._unsettled
+            )
+
+    async def _withdraw(self, session_id: str, name: str, absent_is_fine: bool) -> None:
+        """Take the tool called ``name`` from the session and from what runs here.
+
+        ``absent_is_fine`` settles a name whose adding or removing is unsettled: the router
+        having no tool by it is as good as withdrawing it.
+        """
+        try:
+            await _asked(
+                remove_session_tool.asyncio_detailed(
+                    session_id, name, client=self._backend.client()
+                ),
+                f"removing the tool {name} from the session {session_id}",
+            )
+        except RouterError as failed:
+            if not _refused(failed):
+                # Not refused, so as unsure as an answer lost.
+                self._unsettled.add(name)
+                raise
+            if not (absent_is_fine and failed.status == 404):
+                raise
+        except BaseException:
+            # The answer was lost and the router may have withdrawn it, so its calls are
+            # still run here until a later change of the name settles it.
+            self._unsettled.add(name)
+            raise
+        self._added.pop(name, None)
+        self._unsettled.discard(name)
+        self._withdrawn.add(name)
+
+
+def _refused(failed: RouterError) -> bool:
+    """Whether the router said no to a change of a session's tools, which only a 4xx says.
+
+    Any other answer, such as a gateway's 502 for a change the router made, says no more of
+    whether the change was made than no answer does.
+    """
+    return failed.status is not None and 400 <= failed.status < 500
 
 
 def _tools(functions: FunctionRegistry) -> list[SessionTool]:
@@ -842,6 +1159,8 @@ def _with_policy(tool: SessionTool, policy: ToolPolicy) -> SessionTool:
         tool.timeout_ms = max(1, int(policy.timeout * 1000))
     if policy.approval:
         tool.approval = SessionToolApproval(title=policy.approval)
+    if policy.display_title:
+        tool.display_title = policy.display_title
     return tool
 
 

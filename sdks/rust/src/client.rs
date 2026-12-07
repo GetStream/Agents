@@ -5,13 +5,20 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::Method;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
-use crate::backend::{Backend, ClientOptions};
+use crate::backend::{Backend, ClientOptions, checked_categories, sign_for, with_usage};
+use crate::connections::Connections;
+use crate::dispatch::Dispatch;
 use crate::error::{Error, Result};
+use crate::limits::SpendLimits;
+use crate::logging::Logging;
 use crate::router::Router;
 use crate::sessions::{AgentRef, Memories};
 use crate::simulations::Simulations;
 use crate::socket::Socket;
+use crate::teams::Teams;
+use crate::tools::Tools;
 use crate::types;
 
 /// The router, held once: where it is and who is calling it.
@@ -28,10 +35,17 @@ pub struct Client {
 struct Inner {
     backend: Backend,
     http: reqwest::Client,
+    tools: Tools,
+    logging: Logging,
 }
 
 impl Client {
     pub fn new(options: ClientOptions) -> Result<Self> {
+        Client::with_tools(options, Tools::new())
+    }
+
+    fn with_tools(options: ClientOptions, tools: Tools) -> Result<Self> {
+        let logging = options.logging.clone();
         let backend = Backend::new(&options)?;
         let http = match options.http {
             Some(http) => http,
@@ -45,8 +59,41 @@ impl Client {
                 })?,
         };
         Ok(Client {
-            inner: Arc::new(Inner { backend, http }),
+            inner: Arc::new(Inner {
+                backend,
+                http,
+                tools,
+                logging,
+            }),
         })
+    }
+
+    /// This client logging its workers' lines to `logging` instead, its tools and connection
+    /// pool shared. [`Logging::Off`] keeps it quiet:
+    ///
+    /// ```no_run
+    /// # fn example() -> vision_agents::Result<()> {
+    /// use vision_agents::{Client, Logging};
+    ///
+    /// let client = Client::from_env()?.with_logging(Logging::Off);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_logging(self, logging: Logging) -> Client {
+        Client {
+            inner: Arc::new(Inner {
+                backend: self.inner.backend.clone(),
+                http: self.inner.http.clone(),
+                tools: self.inner.tools.clone(),
+                logging,
+            }),
+        }
+    }
+
+    /// Where this client logs what its workers do, as [`ClientOptions::logging`] or
+    /// [`Client::with_logging`] said.
+    pub fn logging(&self) -> &Logging {
+        &self.inner.logging
     }
 
     /// A client configured entirely from the environment.
@@ -82,18 +129,76 @@ impl Client {
             )));
         }
         let backend = &self.inner.backend;
-        Client::new(ClientOptions {
-            url: Some(backend.url.clone()),
-            region: None,
-            customer_id: Some(backend.customer_id.clone()),
-            api_key: Some(backend.api_key.clone()),
-            // A token is the whole credential, so holding one stops this being a backend.
-            api_secret: Some(String::new()),
-            token: Some(token.to_string()),
-            user_id: Some(user_id.to_string()),
-            authenticate: Some(backend.authenticate),
-            http: Some(self.inner.http.clone()),
-        })
+        Client::with_tools(
+            ClientOptions {
+                url: Some(backend.url.clone()),
+                region: None,
+                customer_id: Some(backend.customer_id.clone()),
+                api_key: Some(backend.api_key.clone()),
+                // A token is the whole credential, so holding one stops this being a backend.
+                api_secret: Some(String::new()),
+                token: Some(token.to_string()),
+                user_id: Some(user_id.to_string()),
+                authenticate: Some(backend.authenticate),
+                team: None,
+                usage_categories: Vec::new(),
+                http: Some(self.inner.http.clone()),
+                logging: self.inner.logging.clone(),
+            },
+            self.inner.tools.clone(),
+        )
+    }
+
+    /// A token for one end user to hold, naming their team and usage categories, valid for
+    /// `validity_seconds`. Needs the secret.
+    ///
+    /// The claims are fixed when it is signed, so a device holding it cannot move its own
+    /// work to another team or category. A team has no members list anywhere: a user is in
+    /// the team their token names.
+    pub fn user_token(
+        &self,
+        user_id: &str,
+        team: Option<&str>,
+        usage_categories: &[&str],
+        validity_seconds: u64,
+    ) -> Result<String> {
+        let backend = &self.inner.backend;
+        if backend.api_secret.is_empty() {
+            return Err(Error::configuration(
+                "a user token is signed with the app's secret, which only a backend holds",
+            ));
+        }
+        if user_id.is_empty() {
+            return Err(Error::configuration("a user token needs the user's id"));
+        }
+        if validity_seconds == 0 {
+            return Err(Error::configuration(
+                "a user token has to be valid for some seconds",
+            ));
+        }
+        let team = team.filter(|team| !team.is_empty());
+        let categories = checked_categories(team, usage_categories)?;
+        sign_for(
+            with_usage(json!({"user_id": user_id}), team, &categories),
+            &backend.api_secret,
+            validity_seconds,
+        )
+    }
+
+    /// The customer's spend limits: on the organization, its apps, keys, end users, teams
+    /// and usage categories. Server side only.
+    pub fn spend_limits(&self) -> SpendLimits {
+        SpendLimits::new(self.clone())
+    }
+
+    /// The organization's teams and their spend limits. Server side only.
+    pub fn teams(&self) -> Teams {
+        Teams::new(self.spend_limits())
+    }
+
+    /// The app's and its users' connections to connectors. Server side only.
+    pub fn connections(&self) -> Connections {
+        Connections::new(self.clone())
     }
 
     /// This client's own credential, speaking for `user_id` without minting a token for them.
@@ -105,6 +210,8 @@ impl Client {
             inner: Arc::new(Inner {
                 backend,
                 http: self.inner.http.clone(),
+                tools: self.inner.tools.clone(),
+                logging: self.inner.logging.clone(),
             }),
         }
     }
@@ -120,6 +227,39 @@ impl Client {
     /// opened rather than here.
     pub fn agent(&self, name: &str) -> AgentRef {
         AgentRef::new(self.clone(), name)
+    }
+
+    /// The app's tools, registered once for every agent and run by
+    /// [`run_dispatch`](Client::run_dispatch). An agent is offered one only where a tool group
+    /// of its agent.yaml names it.
+    pub fn tools(&self) -> &Tools {
+        &self.inner.tools
+    }
+
+    /// Runs the app's [`tools`](Client::tools) for every session they are offered to, whoever
+    /// opened it, until the router closes the connection. A tool's own timeout is how long the
+    /// router waits for one of its calls; without one it waits 30 seconds. A worker that also
+    /// answers calls or messages hosts the tools with [`Dispatch::host`] instead.
+    ///
+    /// It logs the tools it runs as it starts, a tool that fails, and every minute that saw
+    /// calls, how many it has handled, how long they took and how many failed, to wherever the
+    /// client's [`logging`](Client::with_logging) goes: standard error unless told otherwise.
+    ///
+    /// ```no_run
+    /// # async fn example(client: vision_agents::Client) -> vision_agents::Result<()> {
+    /// client.tools().register(
+    ///     "get_weather",
+    ///     "The weather in a city",
+    ///     serde_json::json!({"type": "object", "properties": {"city": {"type": "string"}}}),
+    ///     async |arguments| Ok::<_, String>(format!("sunny in {}", arguments["city"])),
+    /// );
+    /// client.run_dispatch().await
+    /// # }
+    /// ```
+    pub async fn run_dispatch(&self) -> Result<()> {
+        let dispatch = Dispatch::new(self.clone());
+        dispatch.host(self, None);
+        dispatch.run().await
     }
 
     /// The router, routing through the stored router config named `config` (by name or id),

@@ -19,7 +19,7 @@ class CreateOptOutRequest:
     """
     Attributes:
         channel (OptOutChannel): The channel a recipient opted out of, or all of them.
-        recipient (str): The number, in E.164.
+        recipient (str): The number in E.164, or an iMessage handle's email address, for channel imessage or all.
         source (CreateOptOutRequestSource | Unset): Omitted is api.
     """
 
@@ -53,7 +53,7 @@ class CreateOptOutRequest:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        channel = OptOutChannel(d.pop("channel"))
+        channel = OptOutChannel._decode(d.pop("channel"))
 
         recipient = d.pop("recipient")
 
@@ -62,7 +62,7 @@ class CreateOptOutRequest:
         if isinstance(_source, Unset):
             source = UNSET
         else:
-            source = CreateOptOutRequestSource(_source)
+            source = CreateOptOutRequestSource._decode(_source)
 
         create_opt_out_request = cls(
             channel=channel,

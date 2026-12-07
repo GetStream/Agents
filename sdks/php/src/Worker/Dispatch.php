@@ -11,7 +11,6 @@ use Amp\TimeoutCancellation;
 use Amp\CancelledException;
 use Closure;
 use GetStream\VisionAgents\Agent;
-use GetStream\VisionAgents\AgentHandle;
 use GetStream\VisionAgents\AgentResponse;
 use GetStream\VisionAgents\Client;
 use GetStream\VisionAgents\Exception\ConfigurationException;
@@ -24,7 +23,7 @@ use GetStream\VisionAgents\Inbound\InboundMessage;
 use GetStream\VisionAgents\Json;
 use GetStream\VisionAgents\Responses;
 use GetStream\VisionAgents\Session;
-use GetStream\VisionAgents\ToolCall;
+use GetStream\VisionAgents\ToolCallContext;
 use GetStream\VisionAgents\Tools;
 use Revolt\EventLoop;
 use Throwable;
@@ -54,14 +53,14 @@ final class Dispatch
     public readonly Client $client;
     /** What the router calls this connection, for matching a log line here against one there. */
     public string $workerId = '';
-    /** @var list<string> the agent ids the router has said it sends this worker's tools for */
-    public array $hosting = [];
+    /** Whether the router has said it sends this worker the calls of the tools it hosts. */
+    public bool $hosting = false;
 
-    /** @var list<array{agentId: string, tools: Tools, toolTimeoutMs: int}> */
+    /** @var list<array{tools: Tools, toolTimeoutMs: int}> */
     private array $hosted = [];
     /** @var array<int, Future<mixed>> */
     private array $running = [];
-    /** @var array<string, ToolCall> hosted calls running, by what `tool_cancel` names them by */
+    /** @var array<string, ToolCallContext> hosted calls running, by what `tool_cancel` names them by */
     private array $hostedCalls = [];
     private Holds $holds;
     private int $nextJob = 0;
@@ -79,15 +78,19 @@ final class Dispatch
     private ?DeferredFuture $pong = null;
     /** The last round trip measured, from this side, because this is the side audio crosses. */
     private float $latencyMs = 0.0;
+    private readonly ToolCallStats $toolCalls;
 
     /**
      * @param int $capacity how many calls this worker takes at once
      * @param float $reportEvery seconds between load reports
+     * @param float $logEvery seconds between the summaries of the hosted calls handled, logged
+     *     to the client's logger whenever calls arrived since the last
      */
     public function __construct(
         public readonly int $capacity = self::DEFAULT_CAPACITY,
         private readonly float $reportEvery = 15.0,
         ?Client $client = null,
+        private readonly float $logEvery = 60.0,
     ) {
         if ($capacity < 1) {
             throw new ConfigurationException('a worker that can hold no calls cannot answer any');
@@ -95,6 +98,7 @@ final class Dispatch
         $this->client = $client ?? new Client();
         $this->channels = new LocalKeyedMutex();
         $this->holds = new Holds();
+        $this->toolCalls = new ToolCallStats();
     }
 
     /**
@@ -127,23 +131,24 @@ final class Dispatch
     }
 
     /**
-     * Runs the agent's tools for every session opened under it, whoever opened it.
+     * Runs the app's tools, `$client->tools`, for every session they are offered to, whoever
+     * opened it.
      *
-     * A session's own tools run in the process that opened it, which is no use to a conversation
-     * opened from a browser. The router offers `$agent->tools` to each session naming the agent
-     * and sends every call here. Call before `run()`.
+     * The tools are registered once on the client, for every agent: the router offers one to a
+     * session only where a tool group of its agent's agent.yaml names it, and sends every call
+     * here. `Client::runDispatch()` does this alone, for a worker with no calls or messages to
+     * answer. Call before `run()`.
      *
-     *     $agent = $client->agent('my-agent');
-     *     $agent->tools->register('lookup', 'Look up an order', $schema, $run);
-     *     (new Dispatch())->host($agent)->run();
+     *     $client->tools->register('lookup', 'Look up an order', $schema, $run);
+     *     (new Dispatch(client: $client))->host($client)->run();
      *
      * @param int $toolTimeoutMs how long the router waits for one tool call to be answered before
      *                           telling the model it failed, not how long the worker runs; 0 takes
      *                           the router's default of 30 seconds
      */
-    public function host(AgentHandle $agent, int $toolTimeoutMs = 0): self
+    public function host(Client $client, int $toolTimeoutMs = 0): self
     {
-        $this->hosted[] = ['agentId' => $agent->name, 'tools' => $agent->tools, 'toolTimeoutMs' => $toolTimeoutMs];
+        $this->hosted[] = ['tools' => $client->tools, 'toolTimeoutMs' => $toolTimeoutMs];
         return $this;
     }
 
@@ -190,7 +195,7 @@ final class Dispatch
         if ($message->sessionId === '') {
             throw new ConfigurationException('no session is holding this message; open one with getOrCreateAgent');
         }
-        $client = $this->client->withBackend($this->client->backend->onBehalfOf($message->userId));
+        $client = $this->client->withBackend($this->client->backend->writingFor($message->userId));
         $images = array_map(static fn (InboundImage $image): ImageSource => new ImageSource(url: $image->url), $message->images);
         return (new Responses($client, $message->sessionId))->createAnswering($message->text, $images, $message->requestId);
     }
@@ -209,12 +214,24 @@ final class Dispatch
         if ($this->onCall === null && $this->onMessage === null && $this->hosted === []) {
             throw new ConfigurationException('register a handler with waitForCall or waitForMessage, or host tools, before running');
         }
+        $hostedNames = [];
+        foreach ($this->hosted as $offer) {
+            foreach ($offer['tools']->declared() as $tool) {
+                $hostedNames[] = $tool->name;
+            }
+        }
+        if ($hostedNames !== []) {
+            $this->client->logger->info('running tool dispatch for tools: [' . implode(', ', $hostedNames) . ']');
+        }
         $socket = Socket::open($this->client, '/v1/dispatch', $this->waiting());
         $this->socket = $socket;
-        $this->hosting = [];
+        $this->hosting = false;
         $this->holds = new Holds();
 
         $watchers = [EventLoop::repeat($this->reportEvery, fn () => $this->report())];
+        if ($hostedNames !== []) {
+            $watchers[] = EventLoop::repeat($this->logEvery, fn () => $this->logToolCalls());
+        }
         if (\extension_loaded('pcntl')) {
             foreach ([\SIGINT, \SIGTERM] as $signal) {
                 $watchers[] = EventLoop::onSignal($signal, fn () => $this->stop());
@@ -232,9 +249,9 @@ final class Dispatch
                     'tool_call' => $this->runHosted($frame),
                     'tool_held' => $this->holds->answer(self::hostedKey($frame), true),
                     'tool_cancel' => $this->cancelHosted(self::hostedKey($frame)),
-                    'hosting' => $this->hosting[] = Json::string($frame, 'agent_id'),
+                    'hosting' => $this->hosting = true,
                     // A worker whose tools were refused is one nobody will call.
-                    'hosting_refused' => throw new HostingRefusedException(Json::string($frame, 'agent_id'), Json::string($frame, 'reason')),
+                    'hosting_refused' => throw new HostingRefusedException(Json::string($frame, 'reason')),
                     'pong' => $this->pong?->isComplete() === false ? $this->pong->complete(Json::float($frame, 'at')) : null,
                     default => null,
                 };
@@ -246,6 +263,7 @@ final class Dispatch
             }
             $this->holds->release();
             Future\awaitAll($this->running);
+            $this->logToolCalls();
             $this->hostedCalls = [];
             $this->answering = [];
             $socket->close();
@@ -296,7 +314,7 @@ final class Dispatch
         foreach ($this->hosted as $offer) {
             $this->tell([
                 'type' => 'host_tools',
-                'agent_id' => $offer['agentId'],
+                'every_agent' => true,
                 'tools' => array_map(static fn (SessionTool $tool): array => $tool->toArray(), $offer['tools']->declared()),
                 'timeout_ms' => $offer['toolTimeoutMs'],
             ]);
@@ -326,15 +344,18 @@ final class Dispatch
             }
         }
         if ($tools === null) {
+            $this->client->logger->warning("the router sent a call of {$name}, which this worker does not run");
             $this->tell(['type' => 'tool_result', 'tool_call_id' => $id, 'id' => $id, 'error' => "this worker does not run {$name}"]);
             return;
         }
         $arguments = $frame['arguments'] ?? '';
         $key = self::hostedKey($frame);
-        $toolCallContext = ToolCall::fromFrame($frame, '', $this->tell(...), $this->holds, $key);
+        $toolCallContext = ToolCallContext::fromFrame($frame, '', $this->tell(...), $this->holds, $key);
         $this->hostedCalls[$key] = $toolCallContext;
         $this->track(function () use ($tools, $id, $name, $arguments, $key, $toolCallContext): void {
             $result = ['type' => 'tool_result', 'tool_call_id' => $id, 'id' => $id];
+            $started = hrtime(true);
+            $failed = null;
             try {
                 $result['output'] = $tools->call($name, is_string($arguments) ? $arguments : Json::encode($arguments), $toolCallContext);
             } catch (Throwable $failed) {
@@ -344,6 +365,10 @@ final class Dispatch
             // Gone from the table means cancelled: the model has moved on without it.
             if (($this->hostedCalls[$key] ?? null) === $toolCallContext) {
                 unset($this->hostedCalls[$key]);
+                if ($failed !== null) {
+                    $this->client->logger->warning("tool {$name} failed: {$failed->getMessage()}");
+                }
+                $this->toolCalls->add((hrtime(true) - $started) / 1e6, $failed !== null);
                 $this->tell($result);
             }
         });
@@ -463,6 +488,17 @@ final class Dispatch
         } catch (CancelledException) {
         } finally {
             $this->pong = null;
+        }
+    }
+
+    /**
+     * Sums up the hosted calls handled so far, unless none arrived since the last summary.
+     */
+    private function logToolCalls(): void
+    {
+        $summary = $this->toolCalls->summary();
+        if ($summary !== null) {
+            $this->client->logger->info($summary);
         }
     }
 

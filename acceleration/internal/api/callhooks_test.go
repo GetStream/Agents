@@ -10,13 +10,17 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -37,12 +41,16 @@ type CallHooksSuite struct {
 	// unique, because a number is held by one customer at a time.
 	e164   string
 	callID string
-	// numberTags are the cost labels hold records the number with.
-	numberTags map[string]string
+	// numberTags are the cost labels hold records the number with, and numberVendor the
+	// vendor it is bought from.
+	numberTags   map[string]string
+	numberVendor string
 	// stats stands in for Stream's call stats, so no test in the suite reaches Stream.
 	stats *recordedStats
 	// logged is what the router logged, at debug and up.
 	logged *lockedLog
+	// since is how much of logged had been written when the current test started.
+	since int
 }
 
 func TestCallHooksSuite(t *testing.T) {
@@ -59,10 +67,12 @@ func (s *CallHooksSuite) SetupSuite() {
 }
 
 func (s *CallHooksSuite) SetupTest() {
+	s.since = len(s.logged.String())
 	s.useApp(s.data.createApp())
 	s.e164 = s.utils.number()
 	s.callID = "phone-" + s.e164
 	s.numberTags = nil
+	s.numberVendor = "telnyx"
 	s.stats = &recordedStats{asked: make(chan string, 8), answer: &getstream.QueryCallSessionParticipantStatsResponse{}}
 	s.router.readCallStats = s.stats.read
 	s.router.callStatsWaits = []time.Duration{0}
@@ -86,6 +96,15 @@ func (s *CallHooksSuite) TestAnArrivingCallReachesTheWorkerOfWhoeverHoldsTheNumb
 	case <-time.After(settleFor):
 		s.Fail("the call never reached the worker")
 	}
+}
+
+func (s *CallHooksSuite) TestACallEventOnARouterWithNoHookSecretIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
+
+	status, body := s.unauthenticatedClient.on(node).call(http.MethodPost, "/v1/phone/hooks/stream", s.arriving("default:"+s.callID))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *CallHooksSuite) TestACallerWrittenWith00ReachesTheWorkerInE164() {
@@ -118,7 +137,7 @@ func (s *CallHooksSuite) TestACallDeliveredTwiceIsActedOnTwice() {
 
 func (s *CallHooksSuite) TestACallToASuspendedAppIsNotAnsweredAndIsEnded() {
 	s.hold("default", s.callID)
-	s.Require().NoError(s.store.SuspendTelephony(context.Background(), &store.TelephonySuspension{
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(context.Background(), &store.TelephonySuspension{
 		CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@getstream.io",
 	}))
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
@@ -127,9 +146,493 @@ func (s *CallHooksSuite) TestACallToASuspendedAppIsNotAnsweredAndIsEnded() {
 	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
 
 	s.nothingReaches(worker.Calls(), "a suspended app's agent answered a call")
-	s.Contains(s.logged.String(), "refused an arriving call to a suspended app; ending it")
-	s.Eventually(func() bool { return strings.Contains(s.logged.String(), "could not end a refused arriving call") },
+	s.Contains(s.thisTest(), "refused an arriving call to a suspended app; ending it")
+	s.Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
 		5*time.Second, 20*time.Millisecond, "ended at Stream, which the suite's phone service has no credentials for")
+}
+
+func (s *CallHooksSuite) TestACallNoWorkerCanTakeIsEnded() {
+	s.hold("default", s.callID)
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+
+	s.True(s.refused(), "a caller nobody answers is left listening to silence")
+	s.Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
+		5*time.Second, 20*time.Millisecond, "ended at Stream, which the suite's phone service has no credentials for")
+}
+
+func (s *CallHooksSuite) TestNoLogLineOfAnArrivingCallHoldsANumber() {
+	s.hold("default", s.callID)
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+
+	select {
+	case <-worker.Calls():
+	case <-time.After(settleFor):
+		s.FailNow("the call never reached the worker")
+	}
+	masked := "+1•••" + s.e164[len(s.e164)-2:]
+	s.Eventually(func() bool {
+		return s.loggedLine("handed an arriving call to a worker", "caller=+1•••11", "number="+masked, "session_id=session-1")
+	}, settleFor, 20*time.Millisecond, "no line tied the handed call to its session without a number")
+	s.holdsNoNumber()
+}
+
+func (s *CallHooksSuite) TestNoLogLineOfACallNobodyAnswersHoldsANumber() {
+	s.hold("default", s.callID)
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+
+	masked := "+1•••" + s.e164[len(s.e164)-2:]
+	s.Eventually(func() bool {
+		return s.loggedLine("nobody could answer an arriving call", "number="+masked, "session_id=session-1")
+	}, settleFor, 20*time.Millisecond, "no line tied the unanswered call to its session without a number")
+	s.holdsNoNumber()
+}
+
+// holdsNoNumber fails when the log names the caller's or the called number in any form.
+func (s *CallHooksSuite) holdsNoNumber() {
+	logged := s.logged.String()
+	s.NotContains(logged, strings.TrimPrefix(s.e164, "+"))
+	s.NotContains(logged, "5550001111")
+	s.NotContains(logged, "sip-")
+}
+
+// loggedAs is id as the log spells it: a call named for the suite's number holds it masked.
+func (s *CallHooksSuite) loggedAs(id string) string {
+	return strings.Replace(id, s.e164, "+1•••"+s.e164[len(s.e164)-2:], 1)
+}
+
+// Defect (AI-3349): the access line of a call Stream signed naming no customer, as no
+// credential names one, though the number rung says whose call it is; or a call with a bad
+// signature naming the number's customer.
+func (s *CallHooksSuite) TestTheAccessLineOfASignedCallNamesTheNumbersCustomer() {
+	s.hold("default", s.callID)
+	served := func(parts ...string) bool {
+		return s.loggedLine(append([]string{`msg="served a request"`, " path=" + phone.CallHookPath + " "}, parts...)...)
+	}
+
+	forged, _ := s.deliver(phone.CallHookPath, s.arriving("default:"+s.callID), sign(s.arriving("default:"+s.callID), "not the secret"))
+	s.Require().Equal(http.StatusUnauthorized, forged)
+	s.Require().Eventually(func() bool { return served(" status=401 ") }, settleFor, 10*time.Millisecond)
+	s.False(served(" status=401 ", "app_id="), "a call nobody signed names no app")
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+	s.Require().Eventually(func() bool { return served(" status=200 ") }, settleFor, 10*time.Millisecond)
+	// No worker takes it, so it is refused in a 200, with the code it is counted under.
+	s.True(served(" status=200 ", " app_id="+s.customerID()+" ", " error_code=unavailable "))
+}
+
+// thisTest is what the current test logged, so a line another test logged for a number
+// that masks the same way is not read as this test's.
+func (s *CallHooksSuite) thisTest() string { return s.logged.String()[s.since:] }
+
+// loggedLine reports whether one line of the log holds every part.
+func (s *CallHooksSuite) loggedLine(parts ...string) bool {
+	for line := range strings.Lines(s.thisTest()) {
+		found := true
+		for _, part := range parts {
+			found = found && strings.Contains(line, part)
+		}
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *CallHooksSuite) TestACallEveryWorkerIsTooBusyForIsEnded() {
+	s.hold("default", s.callID)
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1, Active: 1, Tracking: true})
+	defer release()
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+
+	s.nothingReaches(worker.Calls(), "a full worker was given another call")
+	s.True(s.refused(), "a caller nobody answers is left listening to silence")
+}
+
+// TestAnArrivingCallTheRouterRefusedIsCountedFailedWhenItsLegEnds catches a refused call, which
+// no agent answered, counted completed when Stream's end of it arrives, and checks the refusal
+// still bills the leg as base did: from the caller's arrival to the call's end.
+func (s *CallHooksSuite) TestAnArrivingCallTheRouterRefusedIsCountedFailedWhenItsLegEnds() {
+	// No other test of the package holds a number at this vendor, so its inbound series move
+	// only here.
+	s.numberVendor = "vonage"
+	s.hold("default", s.callID)
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(context.Background(), &store.TelephonySuspension{
+		CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@getstream.io",
+	}))
+	failed, completed := s.inboundCalls("vonage", "failed"), s.inboundCalls("vonage", "completed")
+	// Recent, so the legs are timed by the events, not by when they were delivered.
+	arrived := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	ended := arrived.Add(30 * time.Second)
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", arrivingCallAt("default:"+s.callID, arrived)))
+	s.Require().True(s.refused())
+	s.Require().Eventually(func() bool {
+		keys, err := s.live.Redis().Do(context.Background(), s.live.Redis().B().Keys().Pattern("phone:refused:*:"+s.callID+":session-1").Build()).AsStrSlice()
+		return err == nil && len(keys) == 1
+	}, settleFor, 10*time.Millisecond, "the refusal was never marked")
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", fmt.Sprintf(
+		`{"type":"call.session_ended","call_cid":"default:%s","session_id":"session-1","created_at":%q,`+
+			`"call":{"cid":"default:%s","id":"%s","type":"default","custom":{}}}`,
+		s.callID, ended.Format(time.RFC3339), s.callID, s.callID)))
+
+	s.Equal(1.0, s.inboundCalls("vonage", "failed")-failed)
+	s.Zero(s.inboundCalls("vonage", "completed") - completed)
+	var legs []store.CallLeg
+	s.Require().NoError(s.store.ShardDB().NewSelect().Model(&legs).Where("call_id = ?", s.callID).Scan(context.Background()))
+	s.Require().Len(legs, 1)
+	s.Equal(arrived, legs[0].StartedAt.UTC())
+	s.Equal(ended, legs[0].EndedAt.UTC())
+	s.Equal(store.LegEnded, legs[0].EndReason)
+}
+
+// TestALaterCallerInTheSameCallIsNotCountedRefused catches the refusal marked for the whole
+// call: a number attached before per-caller calls puts every caller in the number's own call, each
+// caller a Stream session with a leg of its own, so one refused caller made every later caller
+// of the number count failed, answered or not.
+func (s *CallHooksSuite) TestALaterCallerInTheSameCallIsNotCountedRefused() {
+	s.numberVendor = "vonage"
+	s.hold("default", s.callID)
+	ctx := context.Background()
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(ctx, &store.TelephonySuspension{
+		CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@getstream.io",
+	}))
+	arrived := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Second)
+	end := func(session string, at time.Time) {
+		s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", fmt.Sprintf(
+			`{"type":"call.session_ended","call_cid":"default:%s","session_id":%q,"created_at":%q,`+
+				`"call":{"cid":"default:%s","id":"%s","type":"default","custom":{}}}`,
+			s.callID, session, at.Format(time.RFC3339), s.callID, s.callID)))
+	}
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", arrivingCallAt("default:"+s.callID, arrived)))
+	s.Require().True(s.refused())
+	s.Require().Eventually(func() bool {
+		keys, err := s.live.Redis().Do(ctx, s.live.Redis().B().Keys().Pattern("phone:refused:*:"+s.callID+"*").Build()).AsStrSlice()
+		return err == nil && len(keys) == 1
+	}, settleFor, 10*time.Millisecond, "the refusal was never marked")
+	end("session-1", arrived.Add(10*time.Second))
+	s.Require().NoError(s.store.TelephonySuspensions.Delete(ctx, s.customerID()))
+
+	// A worker takes the second caller: with none, the call is refused (no worker could take it)
+	// and counted failed, which is not what this test is about.
+	_, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+
+	failed, completed := s.inboundCalls("vonage", "failed"), s.inboundCalls("vonage", "completed")
+	second := arrived.Add(time.Minute)
+	body := strings.ReplaceAll(arrivingCallAt("default:"+s.callID, second), "session-1", "session-2")
+	body = strings.ReplaceAll(body, `"s1"`, `"s2"`)
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", body))
+	end("session-2", second.Add(20*time.Second))
+
+	var legs []store.CallLeg
+	s.Require().NoError(s.store.ShardDB().NewSelect().Model(&legs).Where("call_id = ?", s.callID).Scan(ctx))
+	s.Require().Len(legs, 2, "the second caller opened a leg of its own")
+	s.Equal(1.0, s.inboundCalls("vonage", "completed")-completed, "the second caller counted completed")
+	s.Zero(s.inboundCalls("vonage", "failed")-failed, "the second caller counted failed by the first caller's mark")
+}
+
+// Defect (AI-2906): a call to a number with no agent on a router that runs no dispatch, which
+// nobody answers, was let through unrefused: left ringing, and counted completed when its leg
+// ended. Defect (AI-2907): the refusal mark kept for another time than the longest a leg stays
+// open, or for ever.
+func (s *CallHooksSuite) TestACallToANumberWithNoAgentOnARouterWithNoDispatchIsRefusedAndCountedFailed() {
+	s.numberVendor = "vonage"
+	s.hold("default", s.callID)
+	pool := s.router.dispatch
+	s.router.dispatch = nil
+	defer func() { s.router.dispatch = pool }()
+	ctx := context.Background()
+	failed, completed := s.inboundCalls("vonage", "failed"), s.inboundCalls("vonage", "completed")
+	arrived := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	start := time.Now()
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", arrivingCallAt("default:"+s.callID, arrived)))
+
+	s.Require().True(s.refused(), "a call nobody can answer is left ringing")
+	s.Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
+		settleFor, 20*time.Millisecond, "ended at Stream, which the suite's phone service has no credentials for")
+	var keys []string
+	s.Require().Eventually(func() bool {
+		var err error
+		keys, err = s.live.Redis().Do(ctx, s.live.Redis().B().Keys().Pattern("phone:refused:*:"+s.callID+":session-1").Build()).AsStrSlice()
+		return err == nil && len(keys) == 1
+	}, settleFor, 10*time.Millisecond, "the refusal was never marked")
+	ttl, err := s.live.Redis().Do(ctx, s.live.Redis().B().Pttl().Key(keys[0]).Build()).AsInt64()
+	s.Require().NoError(err)
+	// phone.Refused keeps the mark until the leg sweep has ended the longest leg (legs.go
+	// refusedFor). It was written since the test started, well under a minute ago, and a mark
+	// with no expiry reads -1.
+	keptFor := phone.MaxCallLength + phone.LegSweepEvery
+	s.LessOrEqual(time.Duration(ttl)*time.Millisecond, keptFor)
+	// The mark was written after start, so at most time.Since(start) of it has run down (PTTL
+	// truncates to the millisecond).
+	s.GreaterOrEqual(time.Duration(ttl+1)*time.Millisecond, keptFor-time.Since(start))
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/phone/hooks/stream", fmt.Sprintf(
+		`{"type":"call.session_ended","call_cid":"default:%s","session_id":"session-1","created_at":%q,`+
+			`"call":{"cid":"default:%s","id":"%s","type":"default","custom":{}}}`,
+		s.callID, arrived.Add(30*time.Second).Format(time.RFC3339), s.callID, s.callID)))
+
+	s.Equal(1.0, s.inboundCalls("vonage", "failed")-failed)
+	s.Zero(s.inboundCalls("vonage", "completed") - completed)
+}
+
+// Defect (AI-2907): the refusal answer waited on writing the refusal mark, so a Redis that
+// answers nothing kept Stream's hook, and the caller, waiting.
+func (s *CallHooksSuite) TestARefusalIsAnsweredWhileRedisHoldsItsMark() {
+	s.hold("default", s.callID)
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(context.Background(), &store.TelephonySuspension{
+		CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@example.test",
+	}))
+	held := s.holdingRedis("phone:refused:")
+	s.useTelephonyOn(held.store)
+	marked := func() bool {
+		keys, err := s.live.Redis().Do(context.Background(), s.live.Redis().B().Keys().Pattern("phone:refused:*:"+s.callID+":*").Build()).AsStrSlice()
+		s.Require().NoError(err)
+		return len(keys) > 0
+	}
+
+	start := time.Now()
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+	answeredIn := time.Since(start)
+
+	s.Require().True(s.refused())
+	// Writing the mark before answering would hold the answer for phone's outcomeTimeout
+	// (legs.go, 5 s); the hook answers in milliseconds when it does not wait.
+	s.Less(answeredIn, 2*time.Second, "the refusal waited on Redis")
+	s.False(marked(), "the mark reached Redis, so Redis held nothing")
+	close(held.release)
+	s.Eventually(marked, settleFor, 10*time.Millisecond, "the held mark never reached Redis")
+	// The end at Stream reads the router's phone service, which the test's cleanup puts back.
+	s.Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
+		settleFor, 20*time.Millisecond, "ended at Stream, which the test's phone service has no credentials for")
+}
+
+// Defect (AI-2907): a refused call was ended at Stream on the request, so a slow Stream held
+// Stream's hook, and the caller, waiting.
+func (s *CallHooksSuite) TestARefusalIsAnsweredWhileStreamHoldsTheEnd() {
+	s.hold("default", s.callID)
+	s.suspended()
+	held := s.holdingEnd()
+
+	answered := make(chan int, 1)
+	go func() { answered <- s.arrive("default:" + s.callID) }()
+
+	select {
+	case status := <-answered:
+		s.Equal(http.StatusOK, status)
+	case <-time.After(settleFor):
+		s.Fail("the refusal waited on ending the call at Stream")
+	}
+	s.True(s.refused())
+	close(held.release)
+	s.Require().Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
+		settleFor, 20*time.Millisecond, "the end was never tried")
+}
+
+// Defect (AI-2907): the end of a refused call used the request's context, which is cancelled
+// once the hook has answered, so the end failed whenever Stream took longer than the answer.
+func (s *CallHooksSuite) TestARefusedCallIsEndedAfterTheHookHasAnswered() {
+	s.hold("default", s.callID)
+	s.suspended()
+	held := s.holdingEnd()
+
+	s.Require().Equal(http.StatusOK, s.arrive("default:"+s.callID))
+	close(held.release)
+
+	select {
+	case err := <-held.endContext:
+		s.NoError(err, "the end ran under the request's context, cancelled by the answer")
+	case <-time.After(settleFor):
+		s.Fail("the end was never tried")
+	}
+	s.Require().Eventually(func() bool { return strings.Contains(s.thisTest(), "could not end a refused arriving call") },
+		settleFor, 20*time.Millisecond, "the end was not logged")
+}
+
+// suspended has the router refuse the suite's customer's calls.
+func (s *CallHooksSuite) suspended() {
+	s.Require().NoError(s.store.TelephonySuspensions.Upsert(context.Background(), &store.TelephonySuspension{
+		CustomerID: s.customerID(), Reason: "fraud", SuspendedBy: "ops@example.test",
+	}))
+}
+
+// heldEnd is the apps of a phone service whose Stream answers nothing until release is closed,
+// as a slow Stream does. endContext gets the context error the end saw when it was let go.
+type heldEnd struct {
+	release    chan struct{}
+	endContext chan error
+}
+
+func (h *heldEnd) For(context.Context, string) (*phone.Stream, int64, error) {
+	return nil, 0, phone.ErrNoStream
+}
+
+func (h *heldEnd) ForApp(ctx context.Context, _ string, _ int64) (*phone.Stream, error) {
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+	}
+	h.endContext <- ctx.Err()
+	return nil, phone.ErrNoStream
+}
+
+func (h *heldEnd) ForAppRemoving(context.Context, string, int64) (*phone.Stream, error) {
+	return nil, phone.ErrNoStream
+}
+
+func (h *heldEnd) Placed(context.Context, string) (int64, error) { return 0, phone.ErrNoStream }
+
+// DeploymentApp is zero, as it is while the deployment's own app is not known: ending a call does not read it.
+func (h *heldEnd) DeploymentApp() int64 { return 0 }
+
+// holdingEnd has the router's phone service end a call at a Stream that holds the end until
+// release is closed, which the test's cleanup does if it has not been, and then puts the service back.
+func (s *CallHooksSuite) holdingEnd() *heldEnd {
+	held := &heldEnd{release: make(chan struct{}), endContext: make(chan error, 1)}
+	config, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	service, err := phone.NewService(phone.ServiceOptions{
+		Registry: vendors.Registry(config),
+		Store:    s.store,
+		Gate:     s.gate,
+		Apps:     held,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	kept := s.router.phone
+	s.router.phone = service
+	s.T().Cleanup(func() {
+		select {
+		case <-held.release:
+		default:
+			close(held.release)
+		}
+		s.router.phone = kept
+	})
+	return held
+}
+
+// heldRedis is a relay in front of the suite's Redis. It holds what a connection sends, from the
+// first command naming a key under its prefix on, until release is closed. store is a store whose
+// Redis is the relay.
+type heldRedis struct {
+	release chan struct{}
+	store   *store.Store
+}
+
+// holdingRedis starts a heldRedis holding commands that name prefix. It is stopped, and what it
+// held let through, when the test ends.
+func (s *CallHooksSuite) holdingRedis(prefix string) *heldRedis {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	s.Require().NoError(err)
+	held := &heldRedis{release: make(chan struct{})}
+	stopped := make(chan struct{})
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go relayHolding(client, s.redisAddr, prefix, held.release, stopped)
+		}
+	}()
+	options := s.storeOptions
+	options.Redis = store.Redis{Address: listener.Addr().String()}
+	held.store, err = store.OpenShards(options)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(held.store.Close()) })
+	// Runs before the store closes, so its client is not left waiting on what is held.
+	s.T().Cleanup(func() {
+		select {
+		case <-held.release:
+		default:
+			close(held.release)
+		}
+		close(stopped)
+		s.Require().NoError(listener.Close())
+	})
+	return held
+}
+
+// relayHolding relays client to the Redis at address, holding what client sends from the first
+// read naming prefix until release is closed. Both ends close once stopped is.
+func relayHolding(client net.Conn, address, prefix string, release, stopped chan struct{}) {
+	defer client.Close()
+	server, err := net.Dial("tcp", address)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	go func() {
+		<-stopped
+		client.Close()
+		server.Close()
+	}()
+	go func() { _, _ = io.Copy(client, server) }()
+	buffer := make([]byte, 64*1024)
+	// tail is the end of the last read, so a prefix split over two reads is still seen.
+	var tail []byte
+	for {
+		n, err := client.Read(buffer)
+		if n > 0 {
+			read := append(tail, buffer[:n]...)
+			if bytes.Contains(read, []byte(prefix)) {
+				<-release
+			}
+			if _, err := server.Write(buffer[:n]); err != nil {
+				return
+			}
+			tail = append([]byte(nil), read[max(0, len(read)-len(prefix)):]...)
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+// useTelephonyOn has the router's phone service work on st for the rest of the test.
+func (s *CallHooksSuite) useTelephonyOn(st *store.Store) {
+	config, err := phone.DefaultConfig()
+	s.Require().NoError(err)
+	service, err := phone.NewService(phone.ServiceOptions{
+		Registry: vendors.Registry(config),
+		Store:    st,
+		Gate:     s.gate,
+		Logger:   slog.New(slog.DiscardHandler),
+	})
+	s.Require().NoError(err)
+	kept := s.router.phone
+	s.router.phone = service
+	s.T().Cleanup(func() { s.router.phone = kept })
+}
+
+// inboundCalls is how many arriving calls at vendor were counted under outcome, read off the
+// registry /metrics serves.
+func (s *CallHooksSuite) inboundCalls(vendor, outcome string) float64 {
+	families, err := prometheus.DefaultGatherer.Gather()
+	s.Require().NoError(err)
+	want := map[string]string{"vendor": vendor, "direction": "inbound", "outcome": outcome}
+	for _, family := range families {
+		if family.GetName() != "router_phone_call_outcomes_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
+			}
+			if maps.Equal(labels, want) {
+				return metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return 0
 }
 
 func (s *CallHooksSuite) TestACallOnACustomNamedLineStillFindsItsOwner() {
@@ -177,8 +680,10 @@ func (s *CallHooksSuite) TestACallOnANumberNobodyHoldsIsAcceptedAndDropped() {
 func (s *CallHooksSuite) TestACallOnAReleasedNumberIsNotAnswered() {
 	// The number is gone, so whoever holds it now is not this customer.
 	s.hold("default", s.callID)
-	s.Require().NoError(s.store.ReleaseNumber(
-		context.Background(), s.customerID(), s.e164, time.Now().UTC()))
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		return tx.ReleaseNumber(s.e164, time.Now().UTC())
+	}))
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
 	defer release()
 
@@ -211,11 +716,11 @@ func (s *CallHooksSuite) refused() bool {
 	return s.refusedCall(s.callID)
 }
 
-// refusedCall is refused for one call. It reads no field a later test sets, so a check still
-// running when its test ends cannot race with the next one.
+// refusedCall is refused for one call. It reads since and e164, which the next test's SetupTest
+// resets, so a check still running when its test ends would read the next test's values.
 func (s *CallHooksSuite) refusedCall(callID string) bool {
-	for _, line := range strings.Split(s.logged.String(), "\n") {
-		if strings.Contains(line, "refused an arriving call") && strings.Contains(line, callID) {
+	for _, line := range strings.Split(s.thisTest(), "\n") {
+		if strings.Contains(line, "refused an arriving call") && strings.Contains(line, s.loggedAs(callID)) {
 			return true
 		}
 	}
@@ -286,7 +791,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 		Tags: &map[string]string{"product": "voice", "team": "config"},
 	}, &created))
 	config := created.Id
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
 
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("default"))
 
@@ -294,6 +799,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsAnsweredByIt() 
 	spec := found.Spec()
 	s.Equal("default", spec.CallType, "the agent joins the call the caller is in")
 	s.Equal(s.callID, spec.CallID)
+	s.True(spec.MintedID, "nobody chose the caller's call")
 	s.Equal(config, spec.ConfigID)
 	s.True(spec.PersistConversation, "the conversation is kept, as a worker's session keeps it")
 	s.Empty(spec.Caller.UserID, "a caller id is easy to fake, so it names no user")
@@ -314,7 +820,7 @@ func (s *CallHooksSuite) answeredWithCalls(calls *AgentCalls) []llm.Tool {
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
 		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("echo/local-model"), Calls: calls,
 	}, &created))
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, created.Id))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("default"))
 	return s.answered().ToolDefinitions()
 }
@@ -368,7 +874,7 @@ func (s *CallHooksSuite) answeredOn(llm string, calls *AgentCalls) *session.Sess
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
 		Name: "agent-" + s.utils.uuid(), Llm: pointerTo(llm), Calls: calls,
 	}, &created))
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, created.Id))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, created.Id))
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("default"))
 	return s.answered()
 }
@@ -416,13 +922,36 @@ func (s *CallHooksSuite) TestASessionShowsWhyItEnded() {
 	s.Require().True(s.router.sessions.EndUnanswered(s.customerID(), found.ID()))
 
 	s.endedFor(found.ID(), "unanswered")
+	shown := s.shown(found.ID())
+	s.Require().NotNil(shown.EndFault)
+	s.Require().NotNil(shown.EndStage)
+	s.Equal(SessionEndFault("caller"), *shown.EndFault)
+	s.Equal(SessionEndStage("ringing"), *shown.EndStage)
+}
+
+func (s *CallHooksSuite) TestASessionStoppedThroughTheAPIShowsItWasClosedByNobodyInConversation() {
+	// Catches a session the API stopped kept with no reason, as before reasons said whose
+	// fault an end was, or shown with another reason's fault or stage.
+	found := s.answeredOn("echo/local-model", nil)
+	running := s.shown(found.ID())
+	s.Nil(running.EndFault, "a running session gave whose fault its end was")
+	s.Nil(running.EndStage, "a running session gave the stage it ended at")
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+found.ID()+"/stop", nil, nil))
+
+	s.endedFor(found.ID(), "closed")
+	shown := s.shown(found.ID())
+	s.Require().NotNil(shown.EndFault)
+	s.Require().NotNil(shown.EndStage)
+	s.Equal(SessionEndFault("none"), *shown.EndFault)
+	s.Equal(SessionEndStage("conversation"), *shown.EndStage)
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallDeliveredTwiceKeepsItsAgentOnTheLine() {
 	s.answerable()
 	s.hold("agent", s.callID)
 	config := s.config("echo/local-model")
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
 
 	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("agent"))
 	s.answered()
@@ -439,7 +968,7 @@ func (s *CallHooksSuite) TestACallToANumberWithAnAgentOnARouterWithNoSessionsIsR
 	s.answerable()
 	s.hold("agent", s.callID)
 	config := s.config("echo/local-model")
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
 	sessions := s.router.sessions
 	s.router.sessions = nil
 	defer func() { s.router.sessions = sessions }()
@@ -453,7 +982,7 @@ func (s *CallHooksSuite) TestARouterWithNoDispatchPoolStillAnswersWithTheAgent()
 	s.answerable()
 	s.hold("agent", s.callID)
 	config := s.config("echo/local-model")
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
 	pool := s.router.dispatch
 	s.router.dispatch = nil
 	defer func() { s.router.dispatch = pool }()
@@ -467,7 +996,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWithAnAgentIsNotGivenToAWait
 	s.answerable()
 	s.hold("agent", s.callID)
 	config := s.config("echo/local-model")
-	s.Require().NoError(s.store.SetNumberAgent(context.Background(), s.customerID(), s.e164, config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
 	defer release()
 
@@ -481,8 +1010,12 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWhoseAgentIsGoneIsRefused() 
 	s.hold("agent", s.callID)
 	config := s.config("echo/local-model")
 	ctx := context.Background()
-	s.Require().NoError(s.store.SetNumberAgent(ctx, s.customerID(), s.e164, config))
-	s.Require().NoError(s.store.DeleteAgentConfig(ctx, s.customerID(), config))
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(ctx, s.customerID(), s.e164, config))
+	// A delete refuses a config a number answers with, so the row is marked deleted as a
+	// router from before that refusal left it.
+	_, err := s.store.GlobalDB().NewUpdate().Table("agent_configs").Set("deleted_at = now()").
+		Where("id = ?", config).Exec(ctx)
+	s.Require().NoError(err)
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
 	defer release()
 
@@ -490,10 +1023,23 @@ func (s *CallHooksSuite) TestAnArrivingCallToANumberWhoseAgentIsGoneIsRefused() 
 
 	s.nothingReaches(worker.Calls(), "a number whose agent is gone fell back to a worker")
 	s.Eventually(func() bool {
-		return strings.Contains(s.logged.String(), "refused an arriving call to a number whose agent is gone")
+		return strings.Contains(s.thisTest(), "refused an arriving call to a number whose agent is gone")
 	}, settleFor, 10*time.Millisecond)
 	_, live := s.router.sessions.Get(s.callID, session.Owner{CustomerID: s.customerID()})
 	s.False(live)
+}
+
+func (s *CallHooksSuite) TestAnArrivingCallWhoseAgentCannotOpenASessionIsEnded() {
+	// The suite's own call name is no session id, so the agent's session fails to open.
+	s.hold("agent", s.callID)
+	config := s.config("echo/local-model")
+	s.Require().NoError(s.store.PhoneNumbers.SetAgent(context.Background(), s.customerID(), s.e164, config))
+
+	s.Require().Equal(http.StatusOK, s.arriveRingingNumberOn("agent"))
+
+	s.Eventually(func() bool {
+		return strings.Contains(s.thisTest(), "refused an arriving call its agent could not answer")
+	}, settleFor, 10*time.Millisecond, "a caller whose agent never joined is left listening to silence")
 }
 
 func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
@@ -501,7 +1047,7 @@ func (s *CallHooksSuite) TestAnArrivingCallToADetachedNumberIsNotDispatched() {
 	// Stream until the vendor stops sending them.
 	s.hold("default", s.callID)
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "telnyx"}
-	s.Require().NoError(s.store.InTrunkGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+	s.Require().NoError(s.store.StreamTrunks.InGroup(context.Background(), group, func(_ context.Context, tx *store.TrunkGroupTx) error {
 		return tx.Detach(s.e164)
 	}))
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
@@ -583,9 +1129,21 @@ func (s *CallHooksSuite) TestAnEndedPlacedCallGetsACallSitesRow() {
 	s.Equal("session-1", row.Details["stream_session_id"])
 	s.NotContains(row.Details, "stream_sip_host", "a placed call's SIP host is on its call_placed row")
 	s.Equal("session-1", <-s.stats.asked)
-	left, err := s.store.CallResourcesInApp(context.Background(), store.AppScope{Unpinned: true}, "default", s.callID)
+	left, err := s.store.CallResources.Select(context.Background(), store.AppScope{Unpinned: true}, "default", s.callID)
 	s.Require().NoError(err)
 	s.Empty(left, "the call's resources are still released")
+}
+
+func (s *CallHooksSuite) TestACallSitesRowSaysNothingOfAStatsReadThatFailed() {
+	s.placed()
+	_, s.stats.failure = net.Dial("tcp", "stats.invalid:443")
+	s.Require().Error(s.stats.failure)
+
+	s.Require().Equal(http.StatusOK, s.end(`{}`))
+
+	row := s.callSitesRow()
+	s.Equal(callSitesUnread, row.Details["error_message"])
+	s.Contains(s.thisTest(), "stats.invalid", "the log keeps what the row does not say")
 }
 
 func (s *CallHooksSuite) TestAnEndedInboundCallsRowNamesTheNumbersSIPHost() {
@@ -599,8 +1157,8 @@ func (s *CallHooksSuite) TestAnEndedInboundCallsRowNamesTheNumbersSIPHost() {
 func (s *CallHooksSuite) TestAnEndedCallRingingANumberNobodyHoldsIsWarnedAbout() {
 	s.Require().Equal(http.StatusOK, s.end(fmt.Sprintf(`{"phone_number":%q}`, s.e164)))
 
-	s.Contains(s.logged.String(), "could not tell whose number an ended call rang")
-	s.NotContains(s.logged.String(), "no number "+s.e164+" is attached")
+	s.Contains(s.thisTest(), "could not tell whose number an ended call rang")
+	s.NotContains(s.thisTest(), "no number +1•••"+s.e164[len(s.e164)-2:]+" is attached")
 }
 
 func (s *CallHooksSuite) TestAnEndedVideoCallGetsNoCallSitesRow() {
@@ -632,8 +1190,8 @@ func (s *CallHooksSuite) TestTheWebhookIsAnsweredBeforeTheStatsAreRead() {
 // sitesLine is the router's "phone call sites" line for the suite's call.
 func (s *CallHooksSuite) sitesLine() string {
 	var found []string
-	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, `msg="phone call sites"`) && strings.Contains(line, "session_id="+s.callID+" ") {
+	for line := range strings.Lines(s.thisTest()) {
+		if strings.Contains(line, `msg="phone call sites"`) && strings.Contains(line, "session_id="+s.loggedAs(s.callID)+" ") {
 			found = append(found, line)
 		}
 	}
@@ -642,11 +1200,13 @@ func (s *CallHooksSuite) sitesLine() string {
 }
 
 // recordedStats answers every stats read with one answer, and says which session it was
-// asked for once that answer is given. hold, when set, keeps the answer back until closed.
+// asked for once that answer is given. hold, when set, keeps the answer back until closed;
+// failure, when set, is answered instead.
 type recordedStats struct {
-	asked  chan string
-	answer *getstream.QueryCallSessionParticipantStatsResponse
-	hold   chan struct{}
+	asked   chan string
+	answer  *getstream.QueryCallSessionParticipantStatsResponse
+	hold    chan struct{}
+	failure error
 }
 
 func (r *recordedStats) read(ctx context.Context, _ *getstream.Stream, _, _, session string) (*getstream.QueryCallSessionParticipantStatsResponse, error) {
@@ -658,6 +1218,9 @@ func (r *recordedStats) read(ctx context.Context, _ *getstream.Stream, _, _, ses
 		}
 	}
 	r.asked <- session
+	if r.failure != nil {
+		return nil, r.failure
+	}
 	return r.answer, nil
 }
 
@@ -683,7 +1246,7 @@ func (s *CallHooksSuite) releasing() {
 
 // placed records the trunk an outbound call to the suite's call was given.
 func (s *CallHooksSuite) placed() {
-	s.Require().NoError(s.store.RecordCallResource(context.Background(), &store.CallResource{
+	s.Require().NoError(s.store.CallResources.Insert(context.Background(), &store.CallResource{
 		TrunkID: "trunk-" + s.utils.uuid(), RouteID: "route-" + s.utils.uuid(),
 		CallType: "default", CallID: s.callID, CustomerID: s.customerID(),
 	}))
@@ -703,9 +1266,7 @@ func (s *CallHooksSuite) callSitesRow() *store.AgentLog {
 	ctx := context.Background()
 	var id int64
 	s.Require().Eventually(func() bool {
-		rows, err := s.store.AgentLogs(ctx, store.LogFilter{
-			CustomerID: s.customerID(), SessionID: s.callID, Limit: 250,
-		})
+		rows, err := s.store.AgentLogs.Select(ctx, s.customerID(), store.AgentLogFilter{SessionID: s.callID, Limit: 250})
 		s.Require().NoError(err)
 		for _, row := range rows {
 			if row.EventType == "call_sites" {
@@ -715,9 +1276,9 @@ func (s *CallHooksSuite) callSitesRow() *store.AgentLog {
 		}
 		return false
 	}, settleFor, 50*time.Millisecond, "the ended call got no call_sites row")
-	row, err := s.store.AgentLog(ctx, s.customerID(), id)
+	row, err := s.store.AgentLogs.Get(ctx, s.customerID(), id)
 	s.Require().NoError(err)
-	return row
+	return &row
 }
 
 // hold records the number for the suite's app and attaches it to a call.
@@ -728,18 +1289,22 @@ func (s *CallHooksSuite) hold(callType, callID string) {
 // holdBridged is hold, with the Stream trunk the number's calls go to.
 func (s *CallHooksSuite) holdBridged(callType, callID, bridgeURI string) {
 	ctx := context.Background()
-	s.Require().NoError(s.store.RecordNumber(ctx, &store.PhoneNumber{
+	s.Require().NoError(s.store.PhoneNumbers.Insert(ctx, &store.PhoneNumber{
 		E164:        s.e164,
-		Vendor:      "telnyx",
+		Vendor:      s.numberVendor,
 		Country:     "US",
 		CustomerID:  s.customerID(),
 		PurchasedAt: time.Now().UTC(),
 		Tags:        s.numberTags,
 	}))
-	s.Require().NoError(s.store.AttachNumber(
-		ctx, s.customerID(), s.e164, store.NumberAttachment{
-			TrunkID: "trunk-" + s.utils.uuid(), CallType: callType, CallID: callID, BridgeURI: bridgeURI,
-		}))
+	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: callType, CallID: callID}
+	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
+	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
+		if err := tx.SaveTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
+			return err
+		}
+		return tx.Attach(s.e164, attachment)
+	}))
 }
 
 // arrive delivers a signed call.session_started for one call, as Stream would.

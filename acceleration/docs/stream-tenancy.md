@@ -22,7 +22,7 @@ The router holds no customer's secret. The gateway in front (`stream-accelerate`
 | `chat.inbound_keys` | `ROUTER_CHAT_INBOUND_KEYS` | empty | The ed25519 public keys (standard base64 of 32 bytes, comma-separated, at most two while Stream rotates) that Stream Chat signs its delivery of agent-channel messages to `POST /v1/chat/internal/messages` with. Empty answers that endpoint 404. It queues each message in Postgres; without Postgres it answers 503 |
 | `auth.proxy_declares_kind` | `ROUTER_AUTH_PROXY_DECLARES_KIND` | false | Proxy mode: trust `Stream-Auth-Type` from the proxy, and read its absence as client-side (fail closed) |
 
-App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK`, or `ROUTER_AUTH_KEK_V<n>` with `ROUTER_AUTH_KEK_VERSION`), `auth.mode=proxy` with `auth.proxy_declares_kind`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
+App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED` with `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_VERSION`, or `ROUTER_DEV_KEK` on a laptop), `auth.mode=proxy` with `auth.proxy_declares_kind`, and the mint endpoint. It refuses `STREAM_USER_TOKEN`. The deployment's own customer keeps the env pair's identity in both modes.
 
 ## How it works
 
@@ -34,6 +34,7 @@ App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK`, or `ROUTER_AUTH_KEK_V<n>`
 - **What the gateway sends.** Only in proxy mode with `auth.proxy_declares_kind`, which is what lets the router believe it:
   - `X-Stream-Server-Token` and `X-Stream-Server-Token-Key` on every request it vouches for;
   - `X-Stream-Hook-App` on a hook whose signature it checked with the app's secret.
+  - `X-Stream-Organization-KYC` (`verified` or `not-verified`) on every request. Without it the organization is taken as not verified, and every phone number purchase gets 403 `verification_required`.
 - **Pins.** Sessions, calls, phone numbers and call resources record the app they were made in (`stream_app_pk`): NULL is the deployment's app, `-1` an imported row this deployment cannot place, anything else a customer's own app. Reads and later writes follow the pin, never the caller's current app. A pin that can no longer be written parks, and is never delivered elsewhere.
 - **Conversations.** Held in memory by customer and channel id, since a channel id is unique only within one app. One nobody holds finds its app from its session's pin.
 - **Status.** `GET /v1/settings/app` reports the mode, where the app's work is written, its `stream_app_id`, and whether the `agent` channel and call types exist and are safe. The router creates neither.
@@ -41,7 +42,7 @@ App mode needs Postgres, a keyring (`ROUTER_AUTH_KEK`, or `ROUTER_AUTH_KEK_V<n>`
 - **Floor.** An organisation can require its apps' own Stream app (`router stream-apps require`).
 - **Operator CLI:** `router stream-apps require|legacy|fallbacks|backfill-pins`.
 
-Apps that registered their keys before forwarded tokens were given a placeholder token row by migration `20261022120000`, so their background work asks the gateway for a token rather than waiting for their next request. Migration `20261023120000` then dropped the old `stream_apps` and `stream_app_keys` tables.
+Apps that registered their keys before forwarded tokens were given a placeholder token row, so their background work asks the gateway for a token rather than waiting for their next request. The old `stream_apps` and `stream_app_keys` tables were then dropped.
 
 ## Testing
 

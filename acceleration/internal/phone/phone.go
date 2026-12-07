@@ -63,9 +63,34 @@ var ErrDestinationRefused = errors.New("phone: calls to this number are refused"
 // ErrSuspended is an app Stream staff stopped from using the phone. Why stays with Stream.
 var ErrSuspended = errors.New("phone: this app's telephony is suspended; contact Stream support")
 
+// ErrVerificationRequired is a number asked for by an organization Stream has not verified (KYC).
+var ErrVerificationRequired = errors.New("phone: the organization must be verified to buy a number")
+
 // ErrNotDialable is a number no call may be placed to: not a full E.164 number, or one refused
 // as a destination. A caller that holds a list of numbers can tell it from a failed call.
 var ErrNotDialable = errors.New("phone: not dialable")
+
+// ErrInvalid is a request that cannot be carried out as it was asked, such as a search filter
+// a vendor cannot apply, a ring timeout it does not allow, or a vendor this deployment holds
+// no credentials for. Its message says what to change. A failure of the router's own, such as
+// a database that failed, is never one.
+var ErrInvalid = errors.New("phone: invalid request")
+
+// Invalid marks err as ErrInvalid without changing its message.
+func Invalid(err error) error { return marked{err, ErrInvalid} }
+
+// ErrNotConfigured is a vendor, or every vendor, this deployment has no credentials for, or a
+// setting a vendor needs that the deployment lacks: the operator's to fix, not the request's.
+var ErrNotConfigured = errors.New("phone: not configured")
+
+// NotConfigured marks err as ErrNotConfigured without changing its message.
+func NotConfigured(err error) error { return marked{err, ErrNotConfigured} }
+
+// marked is err that is also kind, with err's own message.
+type marked struct{ err, kind error }
+
+func (e marked) Error() string        { return e.err.Error() }
+func (e marked) Is(target error) bool { return target == e.kind }
 
 // premiumPrefixes are the North American codes billed to the caller at a premium rate, which
 // is how toll fraud turns a stolen account into money.
@@ -360,6 +385,9 @@ type Inbound struct {
 	E164 string
 	// Bridge is where the vendor should send the call.
 	Bridge Bridge
+	// PublicURL is where the router is reachable from the internet. A vendor whose numbers ask
+	// a webhook of the router's where each call goes (CallHooked) points them there.
+	PublicURL string
 }
 
 // CallFeature names one of the terms a call can be placed on.
@@ -416,6 +444,22 @@ type Outbound struct {
 	// Ended is told how a call through a customer's own SIP trunk ended, which only the
 	// router's own bridge sees. Nil tells nobody.
 	Ended func(CallStatus)
+	// Resume is what another node needs to continue a call through a customer's own SIP
+	// trunk if this one stops. Set only for a call on a shared line; nil, the call cannot move.
+	Resume *TrunkCallRef
+}
+
+// TrunkCallRef names what a node taking over a call through a customer's own SIP trunk
+// reads fresh from the service. It holds no secret.
+type TrunkCallRef struct {
+	CustomerID string
+	SIPTrunkID string
+	// StreamTrunkID is the shared line's Stream trunk. Only a call on a shared line moves.
+	StreamTrunkID string
+	From          string
+	CallID        string
+	// Token is the call's outcome token, which Ended reports with.
+	Token string
 }
 
 // Features are the terms this call is placed on, which is what a vendor has to be able to
@@ -443,6 +487,31 @@ type DigitsPlayer interface {
 // otherwise. A vendor that asks the router on every call needs no such step.
 type InboundStopper interface {
 	StopInbound(ctx context.Context, e164 string) error
+}
+
+// CallHooked is a vendor whose numbers are pointed at a webhook of the router's, which answers
+// each of their calls. Attach asks it first, so a number is not pointed at a webhook that
+// would refuse its calls.
+type CallHooked interface {
+	// CallHookReady reports which setting the router lacks to answer the vendor's call webhook
+	// at publicURL, or nil when it lacks none.
+	CallHookReady(publicURL string) error
+	// OnCallHook reports whether the number already asks the router's call webhook at
+	// publicURL, and so needs no moving.
+	OnCallHook(ctx context.Context, e164, publicURL string) (bool, error)
+}
+
+// NumberFinder is a vendor that can say whether its account holds a number, which settles a
+// purchase or a release whose outcome was not recorded (Service.SweepOrders).
+type NumberFinder interface {
+	// HoldsNumber reports whether the account holds e164, and the id its purchase is recorded
+	// by (Number.VendorID), empty when the vendor's listing cannot name it.
+	HoldsNumber(ctx context.Context, e164 string) (string, bool, error)
+}
+
+// Hanger is a vendor that can hang up a call it placed, ringing or answered.
+type Hanger interface {
+	HangUp(ctx context.Context, vendorCallID string) error
 }
 
 // StreamLeg is how a vendor's leg to Stream is set up.
@@ -473,10 +542,18 @@ const (
 )
 
 // CallStatus is one report a vendor sent on a placed call. Word is the vendor's own, kept for
-// debugging.
+// debugging. The rest is what the report says of the carrier, zero when it says nothing
+// (internal/phone/outcome/AGENTS.md lists what each vendor reports).
 type CallStatus struct {
 	Result CallResult
 	Word   string
+	// SIPCode is the final SIP response to the call's INVITE, from a final report.
+	SIPCode int
+	// Ringing is a report that the person's phone has started ringing.
+	Ringing bool
+	// PostDialDelay is how long the INVITE waited for its first response other than 100
+	// Trying or a challenge (RFC 6076 §4.3), as the router's own bridge measured it.
+	PostDialDelay time.Duration
 }
 
 // StatusReader is a provider whose vendor posts a placed call's status to the URL it was given.
@@ -550,7 +627,7 @@ func (o Outbound) Unsupported(provider Provider) []CallFeature {
 // Validate reports whether the call can be placed as described.
 func (o Outbound) Validate() error {
 	if o.From == "" || o.To == "" {
-		return stack.Wrap(errors.New("phone: a call needs a from and a to"))
+		return stack.Wrap(Invalid(errors.New("phone: a call needs a from and a to")))
 	}
 	if err := Dialable(o.To); err != nil {
 		return err
@@ -559,15 +636,15 @@ func (o Outbound) Validate() error {
 		return err
 	}
 	if o.RingTimeout < 0 {
-		return stack.Wrap(errors.New("phone: a call cannot ring for less than no time"))
+		return stack.Wrap(Invalid(errors.New("phone: a call cannot ring for less than no time")))
 	}
 	if o.InitialDigits != "" {
 		if err := ValidateDigits(o.InitialDigits); err != nil {
 			return err
 		}
 		if len(o.InitialDigits) > maxInitialDigits {
-			return stack.Wrap(fmt.Errorf("phone: %d digits is more than the %d every vendor takes on answer",
-				len(o.InitialDigits), maxInitialDigits))
+			return stack.Wrap(Invalid(fmt.Errorf("phone: %d digits is more than the %d every vendor takes on answer",
+				len(o.InitialDigits), maxInitialDigits)))
 		}
 	}
 	return nil
@@ -691,14 +768,14 @@ func (n *notImplemented) err() error {
 // silent no-op on the call.
 func ValidateDigits(digits string) error {
 	if digits == "" {
-		return stack.Wrap(errors.New("phone: pressing needs digits to press"))
+		return stack.Wrap(Invalid(errors.New("phone: pressing needs digits to press")))
 	}
 	for _, key := range digits {
 		switch {
 		case key >= '0' && key <= '9', key >= 'A' && key <= 'D',
 			key == '*', key == '#', key == 'w', key == 'W':
 		default:
-			return stack.Wrap(fmt.Errorf("phone: %q is not something a keypad can press", string(key)))
+			return stack.Wrap(Invalid(fmt.Errorf("phone: %q is not something a keypad can press", string(key))))
 		}
 	}
 	return nil

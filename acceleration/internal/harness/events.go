@@ -36,7 +36,12 @@ func (Delegated) isHarnessEvent() {}
 type ToolRequested struct {
 	// TurnID is the reply the call was made in.
 	TurnID string
-	Call   llm.ToolCall
+	// Round is the batch of calls a speech-to-speech model made this one in (sts.ToolCall).
+	Round string
+	Call  llm.ToolCall
+	// Tool is the tool as the reply was offered it: what the call is checked against, its
+	// approval included, until it settles, whatever the tools are changed to meanwhile.
+	Tool Tool
 }
 
 func (ToolRequested) isHarnessEvent() {}
@@ -70,6 +75,12 @@ type Decided struct {
 	// Ruler is whose answer the decision is, or Deadline or Unusable. Empty when no model's
 	// answer was read for another reason.
 	Ruler Ruler
+	// Again is how long a Hearer that waited would have the caller given before it is asked
+	// again: its model is fitted to be asked that often. Zero keeps the cadence's own.
+	Again time.Duration
+	// SecondOpinion reports that this ruling came from the reply model's second opinion on a
+	// Hearer ignore, so the agent does not run a second opinion on it again.
+	SecondOpinion bool
 }
 
 // Ruler is which model a decision came from.
@@ -86,6 +97,8 @@ const (
 	// Unusable is no model either: the controller's answer could not be read, and the
 	// decision is the default for it.
 	Unusable Ruler = "unusable"
+	// Heard is the Hearer, a model that heard the caller's audio.
+	Heard Ruler = "heard"
 )
 
 func (d Decided) Valid() bool {

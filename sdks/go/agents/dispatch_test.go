@@ -1,12 +1,14 @@
 package agents
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -104,7 +106,7 @@ func newWorked(t *testing.T, hand func(*websocket.Conn)) *worked {
 			return
 		}
 		defer connection.Close()
-		router.answer(t, connection, r.PathValue("id"))
+		router.answer(connection, r.PathValue("id"))
 	})
 
 	mux.HandleFunc("GET /v1/dispatch", func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +146,7 @@ func (s *socket) WriteJSON(frame any) error {
 }
 
 // answer holds one session's socket, collecting the tool results sent back on it.
-func (w *worked) answer(t *testing.T, connection *websocket.Conn, id string) {
+func (w *worked) answer(connection *websocket.Conn, id string) {
 	replies := make(chan stream.Frame, 8)
 	w.mu.Lock()
 	w.sessions[id] = replies
@@ -689,9 +691,9 @@ func TestAMessageARunningSessionHoldsIsNotGivenASecondAgent(t *testing.T) {
 	}
 }
 
-func TestAClientAgentsToolsAreHostedUnderItsName(t *testing.T) {
-	// The router matches a hosted tool on a session's agent id or its agent's name, and the
-	// name is what a caller holding the handle knows the agent as.
+func TestTheClientsToolsAreHostedForEveryAgent(t *testing.T) {
+	// Registered once for the app, the router offers each to the agents whose tool groups
+	// name it, so the worker names no agent.
 	told := make(chan stream.Frame, 2)
 	router := newWorked(t, func(connection *websocket.Conn) {
 		for {
@@ -714,25 +716,68 @@ func TestAClientAgentsToolsAreHostedUnderItsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := api.Agent("stream-support")
 	var ran atomic.Bool
-	if err := agent.Tools().Add(count{ran: &ran}); err != nil {
+	if err := api.Tools().Add(count{ran: &ran}); err != nil {
 		t.Fatal(err)
 	}
 	dispatch, err := NewDispatch(DispatchOptions{Backend: backend, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatch.Host(agent, time.Minute)
+	dispatch.Host(api, time.Minute)
 	stop := waited(t, dispatch)
 	defer stop()
 
 	declared, answered := <-told, <-told
-	if declared.String("agent_id") != "stream-support" || declared.Int("timeout_ms") != 60000 {
+	if declared["every_agent"] != true || declared.Int("timeout_ms") != 60000 {
 		t.Errorf("the router was told %v", declared)
 	}
 	if answered.String("output") != "42" || !ran.Load() {
 		t.Errorf("the hosted tool was answered %v", answered)
+	}
+}
+
+func TestRunDispatchRunsTheClientsToolsUntilItsContextEnds(t *testing.T) {
+	told := make(chan stream.Frame, 2)
+	router := newWorked(t, func(connection *websocket.Conn) {
+		for {
+			var frame stream.Frame
+			if err := connection.ReadJSON(&frame); err != nil {
+				return
+			}
+			switch frame.Type() {
+			case "host_tools":
+				told <- frame
+				_ = connection.WriteJSON(stream.Frame{"type": "tool_call", "id": "call-1", "name": "count", "arguments": `{}`})
+			case "tool_result":
+				told <- frame
+			}
+		}
+	})
+	api, err := client.New(stream.Backend{URL: router.URL, CustomerID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran atomic.Bool
+	if err := api.Tools().Add(count{ran: &ran}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan error, 1)
+	go func() { stopped <- api.RunDispatch(ctx) }()
+
+	declared, answered := <-told, <-told
+	if declared["every_agent"] != true {
+		t.Errorf("the router was told %v", declared)
+	}
+	if answered.String("output") != "42" || !ran.Load() {
+		t.Errorf("the hosted tool was answered %v", answered)
+	}
+	cancel()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunDispatch kept running after its context ended")
 	}
 }
 
@@ -755,4 +800,53 @@ func (count) Description() string { return "count things" }
 func (c count) Run(context.Context) (any, error) {
 	c.ran.Store(true)
 	return 42, nil
+}
+
+func TestWhatAWorkersAnswerCostReachesTheClientItsBackendCameFrom(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(client.CostMicrosHeader, "3")
+		w.Header().Set(client.BalanceMicrosHeader, "4000000")
+		w.Header().Set(client.BalanceWarningHeader, client.BalanceLow)
+		reply(w, http.StatusAccepted, acceleration.AgentResponse{
+			Id: "response-1", SessionId: "session-9", Status: "running", CreatedAt: time.Now(),
+		})
+	}))
+	t.Cleanup(server.Close)
+	var mu sync.Mutex
+	var seen []client.Usage
+	var warned []client.BalanceWarning
+	api, err := client.New(stream.Backend{URL: server.URL, CustomerID: "acme"},
+		client.WithUsage(func(usage client.Usage) { mu.Lock(); seen = append(seen, usage); mu.Unlock() }),
+		client.WithBalanceWarning(func(warning client.BalanceWarning) { mu.Lock(); warned = append(warned, warning); mu.Unlock() }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged bytes.Buffer
+	// The default logger is the process's; no test in this module runs in parallel.
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	dispatch, err := NewDispatch(DispatchOptions{Backend: api.Backend(), Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = dispatch.Answer(t.Context(), InboundMessage{
+		AgentID: "support-42", SessionID: "session-9", RequestID: "request-1", Text: "Where is my order?", UserID: "sam",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 1 || seen[0].CostMicros != 3 || seen[0].Operation != "POST /v1/agents/sessions/session-9/responses" {
+		t.Errorf("the usage callback heard %+v", seen)
+	}
+	if len(warned) != 1 || warned[0].Warning != client.BalanceLow {
+		t.Errorf("the balance warning heard %+v", warned)
+	}
+	if strings.Contains(logged.String(), "level=WARN") {
+		t.Errorf("a warning the callback was handed was logged as well:\n%s", logged.String())
+	}
 }

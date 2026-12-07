@@ -32,7 +32,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -72,8 +74,13 @@ const (
 // and settled about 300 ms later, still well inside what a conversation puts up with.
 const DefaultMode = ModeMaxAccuracy
 
-// Client frame types.
-const clientTypeTerminate = "Terminate"
+// Client frame types. ForceEndpoint ends the turn in progress at once: the server answers with
+// its Turn carrying end_of_turn, without waiting for silence, and the session goes on
+// (assemblyai.com/docs/streaming/message-sequence, read 2026-11-07).
+const (
+	clientTypeTerminate     = "Terminate"
+	clientTypeForceEndpoint = "ForceEndpoint"
+)
 
 // Server frame types.
 const (
@@ -253,13 +260,13 @@ func (s *STT) Start(ctx context.Context) error {
 	}
 	s.conn = conn
 
-	if err := s.handshake(); err != nil {
+	if err := s.handshake(ctx); err != nil {
 		conn.Close()
 		return err
 	}
 
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	go s.readLoop()
+	goroutine.Go(ctx, s.readLoop)
 	return nil
 }
 
@@ -291,6 +298,32 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 
 // Events returns transcript revisions.
 func (s *STT) Events() <-chan stt.Event { return s.emitter.Events() }
+
+// Finalize asks the server to end the turn in progress now (stt.Finalizer), after the audio
+// still waiting to fill a frame, padded with silence to the shortest the server takes, as
+// terminate sends it: the turn's final comes as any does.
+func (s *STT) Finalize() error {
+	s.mu.Lock()
+	closed, started := s.closed, s.started
+	s.mu.Unlock()
+	if closed || !started || s.conn == nil {
+		return errors.New("assemblyai: session not open")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if len(s.pending) > 0 {
+		tail := make([]byte, max(len(s.pending), chunkBytes(minChunkMs)))
+		copy(tail, s.pending)
+		s.pending = s.pending[:0]
+		if err := s.conn.WriteMessage(websocket.BinaryMessage, tail); err != nil {
+			return fmt.Errorf("assemblyai: write audio: %w", err)
+		}
+	}
+	if err := s.conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"`+clientTypeForceEndpoint+`"}`)); err != nil {
+		return fmt.Errorf("assemblyai: force endpoint: %w", err)
+	}
+	return nil
+}
 
 // Close sends what audio is left, asks the server to settle the turn in progress, waits
 // for it to finish, then tears the connection down.
@@ -359,7 +392,7 @@ func (s *STT) endpoint() string {
 // handshake waits for the server to open the session and checks it opened the one that
 // was asked for. A rejected key or an invalid parameter arrives here as an Error frame
 // rather than as a refused upgrade.
-func (s *STT) handshake() error {
+func (s *STT) handshake(ctx context.Context) error {
 	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
@@ -380,9 +413,9 @@ func (s *STT) handshake() error {
 	case eventError:
 		switch {
 		case message.refusesKey():
-			s.keys.InvalidKey()
+			s.keys.InvalidKey(ctx)
 		case message.outOfFunds():
-			s.keys.OutOfFunds()
+			s.keys.OutOfFunds(ctx)
 		}
 		return stack.Wrap(fmt.Errorf("assemblyai: session refused: %s", message.failure()))
 	default:
@@ -488,7 +521,7 @@ func (s *STT) handleReadError(err error) {
 	s.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    s.options.Model,
-		Err:      err,
+		Err:      providerfailure.Wrap(err),
 		Context:  "read",
 		Fatal:    true,
 	})
@@ -509,7 +542,7 @@ func (s *STT) handleMessage(message serverMessage) {
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
 			Model:    s.options.Model,
-			Err:      errors.New(message.failure()),
+			Err:      providerfailure.Wrap(errors.New(message.failure())),
 			Context:  eventError,
 			Fatal:    true,
 		})

@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -37,7 +38,7 @@ func (s *UsageIdentitySuite) SetupTest() {
 }
 
 func (s *UsageIdentitySuite) TestARequestRecordsAllSixFields() {
-	s.Require().NoError(s.store.SetOrganizationTier(context.Background(), s.app.organization.ID, "tier-a", time.Now()))
+	s.Require().NoError(s.store.OrganizationTiers.Upsert(context.Background(), &store.OrganizationTier{OrganizationID: s.app.organization.ID, Tier: "tier-a", SeenAt: time.Now()}))
 	asking := s.userWith([]string{"project:onboarding"}, "finance")
 
 	row := s.searched(asking)
@@ -131,9 +132,11 @@ func (s *UsageIdentitySuite) TestAChatCarriedOnInAnotherProcessKeepsItsKeyAndCat
 	opener.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
 	// What the request carrying it on there says: its own key and categories.
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: opener.userID})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: opener.userID},
+		Kind:   auth.KindAuthenticated,
+	})
 	ctx = routing.WithAttribution(ctx, routing.Attribution{
 		APIKey: "key-of-whoever-carries-it-on", UserID: opener.userID, UsageCategories: []string{"project:elsewhere"},
 	})
@@ -242,6 +245,89 @@ func (s *UsageIdentitySuite) TestASpendFilterNamingTwoTeamsIsRefused() {
 	s.Equal(codeInvalidUsageCategories, answered.Error.Code)
 }
 
+// An agent tagged with a team counts the sessions of a caller who names none under it, as a
+// token naming that team would.
+func (s *UsageIdentitySuite) TestAnAgentsTeamTagCountsItsSessionsUnderTheTeam() {
+	config := s.taggedConfig(map[string]string{"team": "support"})
+	opener := s.userWith([]string{"project:onboarding"}, "")
+	request := textSession(nil)
+	request.ConfigId = &config
+	opened := opener.createSession(request)
+
+	s.respond(opener, opened.Id, "hello")
+
+	for _, row := range s.sessionRows(opened.Id, 1) {
+		s.Equal([]string{"project:onboarding", "team:support"}, row.UsageCategories)
+	}
+	s.Equal(int64(1), s.spentCount("team=support"))
+}
+
+// The team a token was signed for is the session's, whatever the agent is tagged with.
+func (s *UsageIdentitySuite) TestATokensTeamIsNotMovedByTheAgentsTeamTag() {
+	config := s.taggedConfig(map[string]string{"team": "support"})
+	opener := s.userWith(nil, "finance")
+	request := textSession(nil)
+	request.ConfigId = &config
+	opened := opener.createSession(request)
+
+	s.respond(opener, opened.Id, "hello")
+
+	for _, row := range s.sessionRows(opened.Id, 1) {
+		s.Equal([]string{"team:finance"}, row.UsageCategories)
+	}
+}
+
+// A backend names the session's team over the agent's tag, and the session keeps it for the
+// turns a device asks afterwards.
+func (s *UsageIdentitySuite) TestABackendNamesTheTeamASessionIsCountedUnder() {
+	config := s.taggedConfig(map[string]string{"team": "support"})
+	owner := s.data.createUser()
+	request := textSession(nil)
+	request.ConfigId, request.Team = &config, pointerTo("finance")
+	opened := s.serverClient.actingFor(owner).createSession(request)
+
+	s.respond(s.serverClient.actingFor(owner), opened.Id, "hello")
+
+	for _, row := range s.sessionRows(opened.Id, 1) {
+		s.Equal([]string{"team:finance"}, row.UsageCategories)
+	}
+}
+
+func (s *UsageIdentitySuite) TestATeamASessionCannotBeCountedUnderIsRefused() {
+	request := textSession(nil)
+	request.Team = pointerTo("finance")
+	status, message := s.userWith(nil, "").failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusForbidden, status, message)
+	s.Contains(message, "field team can only be sent using server-side authentication")
+
+	signed := s.signedIn(jwt.MapClaims{"server": true, "team": "sales"}, auth.AuthTypeServer, server, "")
+	status, message = signed.failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, `the team "sales" the token was signed for`)
+
+	request.Team = pointerTo("fin:ance")
+	status, message = s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusBadRequest, status, message)
+}
+
+func (s *UsageIdentitySuite) TestAConfigWhoseTeamTagIsNoTeamIsRefused() {
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("en-low-latency"), Tags: &map[string]string{"team": "customer support"},
+	})
+
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, `tags.team "customer support" is not a team`)
+}
+
+// taggedConfig is the id of an agent config of the suite's app with tags.
+func (s *UsageIdentitySuite) taggedConfig(tags map[string]string) string {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Llm: pointerTo("en-low-latency"), Tags: &tags,
+	}, &created))
+	return created.Id
+}
+
 // userWith is a new user of the app whose token names usage categories and a team.
 func (s *UsageIdentitySuite) userWith(categories []string, team string) *testClient {
 	id := s.utils.uuid()
@@ -263,7 +349,7 @@ func (s *UsageIdentitySuite) searched(client *testClient) store.Request {
 // hookRow records a row of work a chat hook started, which names the origin hook:chat in
 // place of a key.
 func (s *UsageIdentitySuite) hookRow() {
-	s.Require().NoError(s.store.RecordRequest(context.Background(), &store.Request{
+	s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
 		Modality: "stt", CustomerID: s.customerID(), OrganizationID: s.app.organization.ID, APIKey: "hook:chat",
 		Provider: "stub", Model: "stub-stt", StartedAt: time.Now(), CostMicros: 1_000, Billable: true, Success: true,
 	}))

@@ -3,7 +3,9 @@
 package api
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -172,7 +174,7 @@ func (s *ResponsesAskedSuite) TestAVideoSentWithAPhotoWithoutTextShowsOnlyThePho
 // question, and the person's message shows the text they typed, no frame.
 func (s *ResponsesAskedSuite) TestAVideoSentWithARequestIDToAPersonalConversationIsShownToTheModel() {
 	clip := s.clip()
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 	command, text := s.utils.uuid(), "What happens in this clip "+s.utils.uuid()+"?"
 	frames := 2
 	before := len(s.chat.Uploads())
@@ -205,7 +207,7 @@ func (s *ResponsesAskedSuite) TestAVideoSentWithARequestIDToAPersonalConversatio
 // question as "video: reading the frame at 812.5ms".
 func (s *ResponsesAskedSuite) TestAVideoNamingNoFrameCountShowsTheFramesAShortClipHas() {
 	clip := s.clip()
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 	command, text := s.utils.uuid(), "What happens in this clip "+s.utils.uuid()+"?"
 
 	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost,
@@ -224,12 +226,47 @@ func (s *ResponsesAskedSuite) TestAVideoNamingNoFrameCountShowsTheFramesAShortCl
 	}, settleFor, 10*time.Millisecond, "the model was never shown the clip's four frames with the question")
 }
 
+func (s *ResponsesAskedSuite) TestAVideoThatCannotBeFetchedIsRefusedInTheSameWords() {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		s.T().Skip("ffmpeg is not installed")
+	}
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	for _, source := range []string{"https://clips.invalid/clip.mp4", "http://localhost:1/clip.mp4", "http://127.0.0.1:1/clip.mp4",
+		"http://10.0.0.1/clip.mp4", "http://169.254.169.254/clip.mp4"} {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+			CreateResponseRequest{Text: "What is this?", Videos: &[]VideoSource{{Url: source}}})
+		s.Equal(http.StatusBadRequest, status, source)
+		var failure struct{ Error APIError }
+		s.Require().NoError(json.Unmarshal(body, &failure))
+		s.Equal("invalid_request", failure.Error.Code, source)
+		s.Equal("video 1 could not be fetched", failure.Error.Message, source)
+	}
+}
+
+func (s *ResponsesAskedSuite) TestAVideoFrameThatFfmpegCannotDecodeGetsAFixedMessage() {
+	clip := s.clip()
+	boxType := bytes.Index(clip, []byte("mdat"))
+	s.Require().Greater(boxType, 3, "the clip has no mdat box")
+	boxEnd := boxType - 4 + int(binary.BigEndian.Uint32(clip[boxType-4:boxType]))
+	clear(clip[boxType+4 : boxEnd])
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+		CreateResponseRequest{Text: "What is this?", Videos: &[]VideoSource{{Url: "data:video/mp4;base64," + base64.StdEncoding.EncodeToString(clip)}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	var failure struct{ Error APIError }
+	s.Require().NoError(json.Unmarshal(body, &failure))
+	s.Equal("invalid_request", failure.Error.Code)
+	s.Equal("video 1 could not be read", failure.Error.Message)
+	s.NotContains(string(body), "frame at")
+}
+
 // The retry of a video question already taken is answered from its command: its videos are not
 // fetched again, so a clip that could not be sampled now is not refused, and the model is not
 // asked twice.
 func (s *ResponsesAskedSuite) TestARetryOfAVideoQuestionDoesNotSampleItsVideosAgain() {
 	clip := s.clip()
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 	command, text := s.utils.uuid(), "What happens in this clip "+s.utils.uuid()+"?"
 	path := "/v1/agents/sessions/" + opened.Id + "/responses"
 	asked := func() int {
@@ -259,7 +296,7 @@ func (s *ResponsesAskedSuite) TestARetryOfAVideoQuestionDoesNotSampleItsVideosAg
 // What a personal conversation refuses a question without a request id for is refused before
 // its video is sampled, and the limits on a response's videos hold for a command.
 func (s *ResponsesAskedSuite) TestAPersonalConversationsVideoQuestionIsRefusedBeforeItsVideoIsSampled() {
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 	path := "/v1/agents/sessions/" + opened.Id + "/responses"
 	broken := VideoSource{Url: "data:video/mp4;base64,bm90IGEgY2xpcA=="}
 
@@ -297,7 +334,7 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWhileAnAnswerRunsIsRefusedBefore
 	}{
 		"a command of a personal conversation": {
 			session: func() Session {
-				return s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+				return s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 			},
 			client: s.client,
 			first: func(text string) CreateResponseRequest {
@@ -328,7 +365,7 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWhileAnAnswerRunsIsRefusedBefore
 			status, body = kept.client.call(http.MethodPost, path, kept.second("What is in this clip?"))
 			s.Equal(http.StatusBadRequest, status)
 			s.Contains(string(body), "a response is already running", "refused for the answer running, not for the clip it never read")
-			s.NotContains(string(body), "video:")
+			s.NotContains(string(body), "could not be fetched")
 
 			s.vision.answers()
 			s.Require().Eventually(func() bool {
@@ -336,7 +373,7 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWhileAnAnswerRunsIsRefusedBefore
 				return !strings.Contains(string(body), "a response is already running")
 			}, settleFor, 50*time.Millisecond, "the session never took the second question")
 			s.Equal(http.StatusBadRequest, status)
-			s.Contains(string(body), "video:", "once it takes the question its video is fetched, and refused for being on loopback")
+			s.Contains(string(body), "video 1 could not be fetched", "once it takes the question its video is fetched, and refused for being on loopback")
 		})
 	}
 }
@@ -346,7 +383,7 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWhileAnAnswerRunsIsRefusedBefore
 // the agent's, which no retry cures: not_configured, as the check before the note is heard answers it. A
 // retry told "running" would otherwise pay for the video fetch before meeting the 501.
 func (s *ResponsesAskedSuite) TestAVideoQuestionWithAVoiceNoteToAnAgentThatCannotSeeIsRefusedForThatFirst() {
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("noted/noted-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("noted/noted-model"))})
 	path := "/v1/agents/sessions/" + opened.Id + "/responses"
 	s.notedMu.Lock()
 	model := s.noted[len(s.noted)-1]
@@ -361,14 +398,14 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWithAVoiceNoteToAnAgentThatCanno
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), `"code":"not_configured"`)
 	s.NotContains(string(body), "a response is already running")
-	s.NotContains(string(body), "video:", "refused before the clip is read")
+	s.NotContains(string(body), "could not be fetched", "refused before the clip is read")
 }
 
 // Without a voice note the agent that cannot see images is not asked first: a question with
 // videos and an answer still running is refused for the answer, as the question is without a
 // note, whose check for the agent's refusal comes only with a note.
 func (s *ResponsesAskedSuite) TestAVideoQuestionWithoutAVoiceNoteToAnAgentThatCannotSeeIsRefusedForTheAnswerRunning() {
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("noted/noted-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("noted/noted-model"))})
 	path := "/v1/agents/sessions/" + opened.Id + "/responses"
 	s.notedMu.Lock()
 	model := s.noted[len(s.noted)-1]
@@ -383,13 +420,13 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWithoutAVoiceNoteToAnAgentThatCa
 	s.Equal(http.StatusBadRequest, status, string(body))
 	s.Contains(string(body), "a response is already running")
 	s.NotContains(string(body), `"code":"not_configured"`)
-	s.NotContains(string(body), "video:", "refused before the clip is read")
+	s.NotContains(string(body), "could not be fetched", "refused before the clip is read")
 }
 
 // A text past the limit of a command is refused before the video sent with it is fetched. Only
 // a question with a voice note may be that big, as the body is held to 1 MiB without one.
 func (s *ResponsesAskedSuite) TestAVideoQuestionWithATextPastTheLimitOfACommandIsRefusedBeforeItsVideoIsFetched() {
-	opened := s.client.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	opened := s.client.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("vision/vision-model"))})
 	path := "/v1/agents/sessions/" + opened.Id + "/responses"
 	command := s.utils.uuid()
 	question := func(text string) CreateResponseRequest {
@@ -400,10 +437,10 @@ func (s *ResponsesAskedSuite) TestAVideoQuestionWithATextPastTheLimitOfACommandI
 	status, body := s.client.call(http.MethodPost, path, question(strings.Repeat("a", 1<<20+1)))
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), "invalid command ID or text")
-	s.NotContains(string(body), "video:", "refused for its text, not for the clip it never read")
+	s.NotContains(string(body), "could not be fetched", "refused for its text, not for the clip it never read")
 
 	_, body = s.client.call(http.MethodPost, path, question(strings.Repeat("a", 1<<20)))
-	s.Contains(string(body), "video:", "a text of the limit is begun, so its video is fetched")
+	s.Contains(string(body), "video 1 could not be fetched", "a text of the limit is begun, so its video is fetched")
 }
 
 // The session socket's respond takes a photo with no text and no request id the same way.
@@ -442,6 +479,133 @@ func (s *ResponsesAskedSuite) TestAPhotoSentWithoutTextOrRequestIDIsHeldToAComma
 	s.Equal(http.StatusBadRequest, status, "more photos than a message shows")
 	s.Contains(string(body), "at most 8 photos")
 	s.Len(s.chat.Uploads()[before:], 0, "nothing refused is uploaded")
+}
+
+// A server sending a person's command on respond sends their photos with it: the model sees them
+// with the question, the person's message shows them, and the install the command came from is
+// kept, which is what addresses a client tool called while answering.
+func (s *ResponsesAskedSuite) TestAPhotoSentOnRespondWithARequestIDIsShownToTheModelAndOnThePersonsMessage() {
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	command, install := s.utils.uuid(), "iphone-"+s.utils.uuid()
+	text := "What is wrong with this fryer " + command + "?"
+	data := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + command)
+	before := len(s.chat.Uploads())
+
+	var receipt CommandReceipt
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/respond",
+		RespondRequest{RequestId: &command, ClientId: &install, Text: text,
+			Images: &[]ImageSource{{Url: "data:image/png;base64," + base64.StdEncoding.EncodeToString(data)}}}, &receipt))
+
+	s.NotEmpty(receipt.UserMessageId)
+	s.NotEmpty(receipt.AssistantMessageId)
+	s.Require().Eventually(func() bool {
+		for _, request := range s.vision.requests() {
+			if request.HasImage() && strings.Contains(fmt.Sprint(request.Input), text) {
+				return true
+			}
+		}
+		return false
+	}, settleFor, 10*time.Millisecond, "the model was never shown the photo with the question")
+	message := s.personsMessage(opened, command)
+	s.Equal(text, message["text"])
+	attachments, _ := json.Marshal(message["attachments"])
+	s.Contains(string(attachments), `"type":"image"`)
+	custom, _ := message["custom"].(map[string]any)
+	s.Equal(install, custom["client_id"])
+	uploads := s.chat.Uploads()[before:]
+	s.Require().Len(uploads, 1)
+	s.Equal(data, uploads[0].Data, "the photo uploaded is the one sent")
+}
+
+// Photos on respond are held to a command's rules, and an agent with nothing that can see them
+// refuses the question as createResponse does, uploading nothing.
+func (s *ResponsesAskedSuite) TestAPhotoSentOnRespondIsRefusedWhereCreateResponseRefusesIt() {
+	photo := ImageSource{Url: "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))}
+	nine := []ImageSource{photo, photo, photo, photo, photo, photo, photo, photo, photo}
+	seeing := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	blind := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("noted/noted-model")})
+	before := len(s.chat.Uploads())
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+seeing.Id+"/respond",
+		RespondRequest{RequestId: pointerTo(s.utils.uuid()), Text: "What is this?", Images: &[]ImageSource{{Url: "https://example.com/a.png"}}})
+	s.Equal(http.StatusBadRequest, status, "a photo linked from elsewhere")
+	s.Contains(string(body), "takes photos as data URIs")
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+seeing.Id+"/respond",
+		RespondRequest{RequestId: pointerTo(s.utils.uuid()), Text: "What are these?", Images: &nine})
+	s.Equal(http.StatusBadRequest, status, "more photos than a message shows")
+	s.Contains(string(body), "at most 8 photos")
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+blind.Id+"/respond",
+		RespondRequest{RequestId: pointerTo(s.utils.uuid()), Text: "What is this?", Images: &[]ImageSource{photo}})
+	s.Equal(http.StatusBadRequest, status, "an agent that cannot see")
+	s.Contains(string(body), `"code":"not_configured"`)
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+blind.Id+"/responses",
+		CreateResponseRequest{RequestId: pointerTo(s.utils.uuid()), Text: "What is this?", Images: &[]ImageSource{photo}})
+	s.Equal(http.StatusBadRequest, status, "an agent that cannot see, on createResponse")
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Len(s.chat.Uploads()[before:], 0, "nothing refused is uploaded")
+	s.Empty(s.chat.Stored(strings.TrimPrefix(value(blind.ConversationId), "agent:")), "nothing refused is written")
+}
+
+// The retry of a photo question already taken is answered with its receipt after the session's
+// model changed to one that cannot see: it starts no turn, so nothing has to see its photo.
+func (s *ResponsesAskedSuite) TestARetryOfAPhotoQuestionIsAnsweredAfterTheModelChangedToOneThatCannotSee() {
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	photo := &[]ImageSource{{Url: "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))}}
+	responded, created := s.utils.uuid(), s.utils.uuid()
+	respond := RespondRequest{RequestId: &responded, Text: "What is wrong with this fryer " + responded + "?", Images: photo}
+	create := CreateResponseRequest{RequestId: &created, Text: "What is wrong with this grill " + created + "?", Images: photo}
+	shown := func() int {
+		count := 0
+		for _, request := range s.vision.requests() {
+			if input := fmt.Sprint(request.Input); request.HasImage() && (strings.Contains(input, responded) || strings.Contains(input, created)) {
+				count++
+			}
+		}
+		return count
+	}
+	var receipt CommandReceipt
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/respond", respond, &receipt))
+	s.repliesCompleted(opened, 1)
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", create)
+	s.Require().Equal(http.StatusAccepted, status, string(body))
+	s.repliesCompleted(opened, 2)
+	s.Require().Equal(2, shown(), "each question was shown its photo")
+	uploads := len(s.chat.Uploads())
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/sessions/"+opened.Id+"/settings",
+		SessionSettingsRequest{Llm: pointerTo("noted/noted-model")}, nil))
+
+	var retried CommandReceipt
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/respond", respond, &retried))
+	s.True(retried.Duplicate, "a retry starts no second turn")
+	s.Equal(receipt.UserMessageId, retried.UserMessageId)
+	s.Equal(receipt.AssistantMessageId, retried.AssistantMessageId)
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", create)
+	s.Require().Equal(http.StatusAccepted, status, string(body))
+	var again AgentResponse
+	s.Require().NoError(json.Unmarshal(body, &again))
+	s.Empty(again.Id, "a retry on createResponse starts no second turn")
+	status, body = s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/respond",
+		RespondRequest{RequestId: pointerTo(s.utils.uuid()), Text: "And this one?", Images: photo})
+	s.Equal(http.StatusBadRequest, status, "a new photo question is refused by the model that cannot see")
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Len(s.chat.Uploads()[uploads:], 0, "nothing is uploaded again")
+	s.Never(func() bool { return shown() > 2 }, 200*time.Millisecond, 10*time.Millisecond, "no question is shown its photo again")
+}
+
+// repliesCompleted waits until n replies in the session's channel have finished.
+func (s *ResponsesAskedSuite) repliesCompleted(opened Session, n int) {
+	channel := strings.TrimPrefix(value(opened.ConversationId), "agent:")
+	s.Require().Eventually(func() bool {
+		completed := 0
+		for _, stored := range s.chat.Stored(channel) {
+			custom, _ := stored["custom"].(map[string]any)
+			if written, _ := custom["support_message"].(map[string]any); written["role"] == "assistant" && written["state"] == "completed" {
+				completed++
+			}
+		}
+		return completed >= n
+	}, settleFor, 10*time.Millisecond, "fewer than %d replies finished", n)
 }
 
 // Controls, each answered the same on the base (49fa88bde): a question without a request id
@@ -552,4 +716,48 @@ func (s *RouterSuite) lastAsked(said string) string {
 		return false
 	}, settleFor, 10*time.Millisecond, "no turn asked %q", said)
 	return asked
+}
+
+// A page saved under a photo's name is refused before the model is asked: the provider would
+// refuse it in its own words, naming its own URL.
+func (s *ResponsesAskedSuite) TestBytesThatAreNotAnImageAreRefusedAsAnInvalidImageBeforeTheModelIsAsked() {
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+	asked := len(s.vision.requests())
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+		CreateResponseRequest{Text: "What is this?", Images: &[]ImageSource{{Url: page}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	var failure struct{ Error APIError }
+	s.Require().NoError(json.Unmarshal(body, &failure))
+	s.Equal("invalid_image", failure.Error.Code)
+	s.Equal("llm: invalid image: the image bytes are not a JPEG, PNG, WebP or GIF. Send the image in one of those formats", failure.Error.Message)
+	s.Len(s.vision.requests(), asked, "the model was asked")
+}
+
+func (s *ResponsesAskedSuite) TestAPhotoUnderTheWrongLabelIsShownToTheModelAsItsRealFormat() {
+	opened := s.serverClient.createSession(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+	data := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + s.utils.uuid())
+	asked := len(s.vision.requests())
+
+	s.Require().Equal(http.StatusAccepted, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/responses",
+		CreateResponseRequest{Text: "What is this?", Images: &[]ImageSource{{Url: "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data)}}}, nil))
+
+	var shown *llm.ImagePart
+	s.Require().Eventually(func() bool {
+		for _, request := range s.vision.requests()[asked:] {
+			for _, message := range request.Input {
+				for _, part := range message.Parts {
+					if part.Image != nil && string(part.Image.Data) == string(data) {
+						shown = part.Image
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}, settleFor, 10*time.Millisecond, "the model was never shown the photo")
+	s.Equal("image/png", shown.MIME)
 }

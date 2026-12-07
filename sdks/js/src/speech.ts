@@ -1,3 +1,6 @@
+import { reportListenerError } from "./errors/index.js";
+import { agentsLoggerSystem } from "./logger.js";
+import { messageField } from "./message-field.js";
 import { flag, number, text, type Frame } from "./socket.js";
 
 /**
@@ -13,6 +16,8 @@ export const DEFAULT_CHARS_PER_MS = 0.015;
  * text as it is.
  */
 export const SPEECH_GRACE_MS = 5_000;
+
+const logger = agentsLoggerSystem.getLogger("agents:session");
 
 /** How many turns are remembered. A page reveals the last few replies, not the whole call. */
 const KEPT_TURNS = 20;
@@ -69,7 +74,7 @@ export interface SpeechOptions {
   clock?: () => number;
   /**
    * Whether the agent is on the call, so a reply written now will be said. The session
-   * answers with `session.voice.started`. Without it, a reply is only held for its voice once
+   * answers with the `isOnCall` of its state. Without it, a reply is only held for its voice once
    * this store has heard the voice say something, or when it is a line said as written.
    */
   voice?: () => boolean;
@@ -107,20 +112,23 @@ interface Utterance {
   };
 }
 
+/**
+ * Where a turn is. Holding: known to be coming and held at nothing heard, while it has no
+ * utterance yet, `until` its grace runs out, when `timer` lets go of it so listeners hear
+ * about it. Playing: heard. Cut: cut off, `at` what was heard. Released: let go of without
+ * being heard, because its voice did not start in time or it said nothing; a page has shown
+ * it in full by then, so speech that comes after does not take it back.
+ */
+type TurnState =
+  | { readonly kind: "holding"; readonly until: number; readonly timer: ReturnType<typeof setTimeout> }
+  | { readonly kind: "playing" }
+  | { readonly kind: "cut"; readonly at: number }
+  | { readonly kind: "released" };
+
 interface Turn {
+  /** Kept once it is let go of: what is still playing of it holds up the next turn's speech. */
   readonly utterances: Utterance[];
-  /** What was heard when it was cut off. */
-  cut?: number | undefined;
-  /** Until when it is held at nothing heard, while it has no utterance yet. */
-  pendingUntil?: number | undefined;
-  /** What lets go of it then, so listeners hear about it. */
-  timer?: ReturnType<typeof setTimeout> | undefined;
-  /**
-   * It was let go of without being heard: its voice did not start in time, or it said
-   * nothing. A page has shown it in full by then, so speech that comes after does not take
-   * it back.
-   */
-  released?: boolean;
+  state: TurnState;
 }
 
 /** The clock a page animates by: requestAnimationFrame's timestamps are on it too. */
@@ -151,8 +159,11 @@ function monotonic(): number {
  * if no `speaking` has come `SPEECH_GRACE_MS` after it was first known to be coming. Speech
  * for a turn let go of does not take it back: the page has shown the text in full by then.
  *
- * The agent leaving the call (`left`), the voice being stopped, or the session ending
- * forgets that it was on the call, so a reply in writing afterwards is not held.
+ * The voice being stopped, here or by another process (a `joined` whose `on_call` is false),
+ * or the session ending forgets that it was on the call, so a reply in writing afterwards is
+ * not held. An agent leaving the call (`left`) lets go of what waits for its voice; whether a
+ * later reply is held is then the session's to say, which knows whether the agent is on the
+ * call.
  *
  * The session feeds it from the frames it reads, beside `events()` rather than through it,
  * so reading events is unaffected. Times are on the store's clock, `performance.now()`, and
@@ -169,7 +180,7 @@ export class Speech {
   private measured = false;
   /** Whether the voice has said anything on this call: a router that sends `speaking`. */
   private heardAny = false;
-  /** Cleared when the agent leaves the call, and set again when it joins or is heard. */
+  /** Cleared when the agent leaves the call or voice stops, and set again when it joins one or is heard. */
   private onCall = true;
   /** A notification asked for from inside `heard`, waiting for it to return. */
   private later = false;
@@ -186,14 +197,15 @@ export class Speech {
    * an utterance starts, is measured or is cut off, a reply starts or stops being held for
    * its voice. It returns what stops it. Between those, `heard` moves with the clock alone,
    * so a page animating a reply reads it each frame rather than waiting to be told. `get`
-   * describes the voice only, so it does not change with a reply being held.
+   * describes the voice only, so it does not change with a reply being held. Bound, as `get`
+   * is, so a page can hand both to `useSyncExternalStore` as they are.
    */
-  subscribe(listener: () => void): () => void {
+  readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
-  }
+  };
 
   /**
    * Whether a reply is known to be coming on the call and its voice has not started: one
@@ -202,7 +214,7 @@ export class Speech {
    */
   get awaiting(): boolean {
     for (const turn of this.turns.values()) {
-      if (this.holding(turn) && turn.pendingUntil !== undefined) {
+      if (turn.state.kind === "holding") {
         return true;
       }
     }
@@ -210,9 +222,7 @@ export class Speech {
   }
 
   /** Where the voice last was, undefined until it has said anything. The same object until it changes. */
-  get(): SpeechSnapshot | undefined {
-    return this.snapshot;
-  }
+  readonly get = (): SpeechSnapshot | undefined => this.snapshot;
 
   /**
    * How much of a turn has been heard by `now`, or undefined for a turn the voice has not
@@ -233,16 +243,17 @@ export class Speech {
       return undefined;
     }
     const held = this.turns.get(turnId) ?? this.awaited(turn, turnId, now);
-    if (!held || held.released) {
-      return undefined;
+    switch (held?.state.kind) {
+      case undefined:
+      case "released":
+        return undefined;
+      case "cut":
+        return { chars: held.state.at, done: true };
+      case "holding":
+        return now < held.state.until ? NOTHING_YET : undefined;
+      case "playing":
+        return { chars: Math.floor(this.charsOf(held, now)), done: playedOut(held, now) };
     }
-    if (held.cut !== undefined) {
-      return { chars: held.cut, done: true };
-    }
-    if (held.utterances.length === 0) {
-      return held.pendingUntil !== undefined && now < held.pendingUntil ? NOTHING_YET : undefined;
-    }
-    return { chars: Math.floor(this.charsOf(held, now)), done: playedOut(held, now) };
   }
 
   /**
@@ -283,10 +294,20 @@ export class Speech {
         this.interrupted(frame);
         return;
       case "joined":
-        this.voiceChanged(true);
+        // Sent each time voice starts or stops, `on_call` saying which: an agent holding the
+        // conversation in writing joins too. An older router sends no `on_call`, and says
+        // nothing then that the session does not already know.
+        if (typeof frame["on_call"] === "boolean") {
+          this.voiceChanged(frame["on_call"]);
+        }
         return;
       case "left":
-        this.voiceChanged(false);
+        // An agent left the call: what waits for its voice is let go of. Whether the next reply
+        // is held is the session's to say (`voice`), not this frame's: switching to voice, the
+        // agent taking over joins before the one it took over from leaves, so `left` arrives
+        // with an agent on the call, and `joined` arrives for an agent in writing too.
+        this.heardAny = false;
+        this.release();
         return;
     }
   }
@@ -294,8 +315,8 @@ export class Speech {
   /**
    * Says the agent joined or left the call. Off, nothing is held for a voice any more: what
    * is waiting is let go of, and a reply in writing after is shown as it is. The session
-   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` and `left`
-   * say the same.
+   * calls this from `voice.start()` and `voice.stop()`, and the socket's `joined` (on the call
+   * as its `on_call` says) and `left` say the same, for voice started or stopped elsewhere.
    */
   voiceChanged(on: boolean): void {
     this.onCall = on;
@@ -303,9 +324,17 @@ export class Speech {
       return;
     }
     this.heardAny = false;
+    this.release();
+  }
+
+  /**
+   * @internal Lets go of every reply held for its voice, as after a socket that came back without
+   * all it missed: the `speaking` that would have let one go may be what was lost.
+   */
+  release(): void {
     let changed = false;
     for (const turn of this.turns.values()) {
-      if (this.holding(turn)) {
+      if (turn.state.kind === "holding") {
         this.letGo(turn);
         changed = true;
       }
@@ -315,22 +344,17 @@ export class Speech {
     }
   }
 
-  /** Stops the timers holding replies for their voice. The session calls this when it ends. */
+  /**
+   * Stops the timers holding replies for their voice, by letting go of every reply held. The
+   * session calls this when it ends.
+   */
   close(): void {
     this.voiceChanged(false);
-    for (const turn of this.turns.values()) {
-      this.release(turn);
-    }
   }
 
   /** Whether a reply written now is going to be said. */
   private spoken(): boolean {
     return this.onCall && (this.heardAny || this.voice());
-  }
-
-  /** Whether a turn is held at nothing heard: known to be coming, and not heard yet. */
-  private holding(turn: Turn): boolean {
-    return turn.utterances.length === 0 && turn.cut === undefined && !turn.released;
   }
 
   /** A turn's text began on the socket. */
@@ -349,16 +373,15 @@ export class Speech {
     if (!turnId || this.turns.has(turnId) || !(said || this.spoken())) {
       return undefined;
     }
-    const turn: Turn = { utterances: [], pendingUntil: now + SPEECH_GRACE_MS };
-    turn.timer = setTimeout(() => {
-      turn.timer = undefined;
-      if (this.holding(turn)) {
+    const timer = setTimeout(() => {
+      if (turn.state.kind === "holding") {
         this.letGo(turn);
         this.notify();
       }
     }, SPEECH_GRACE_MS);
     // A page or a process should not stay up for this.
-    (turn.timer as { unref?: () => void }).unref?.();
+    (timer as { unref?: () => void }).unref?.();
+    const turn: Turn = { utterances: [], state: { kind: "holding", until: now + SPEECH_GRACE_MS, timer } };
     this.add(turnId, turn);
     return turn;
   }
@@ -386,26 +409,27 @@ export class Speech {
   /** Lets go of a turn held for its voice that turned out to say nothing. */
   private unsaid(turnId: string): void {
     const turn = this.turns.get(turnId);
-    if (!turn || !this.holding(turn)) {
+    if (turn?.state.kind !== "holding") {
       return;
     }
     this.letGo(turn);
     this.notify();
   }
 
-  /** Lets go of a turn without it having been heard, for good. */
+  /**
+   * Lets go of a turn without it having been heard, for good. Whoever calls it tells
+   * listeners, since `awaiting` may have changed with it.
+   */
   private letGo(turn: Turn): void {
-    this.release(turn);
-    turn.released = true;
+    this.move(turn, { kind: "released" });
   }
 
-  /** Stops holding a turn: it is heard, cut off, let go of, or forgotten. */
-  private release(turn: Turn): void {
-    turn.pendingUntil = undefined;
-    if (turn.timer !== undefined) {
-      clearTimeout(turn.timer);
-      turn.timer = undefined;
+  /** Moves a turn on, stopping the timer that held it for its voice, if one did. */
+  private move(turn: Turn, state: TurnState): void {
+    if (turn.state.kind === "holding") {
+      clearTimeout(turn.state.timer);
     }
+    turn.state = state;
   }
 
   private add(turnId: string, turn: Turn): void {
@@ -414,7 +438,9 @@ export class Speech {
       if (this.turns.size <= KEPT_TURNS) {
         break;
       }
-      this.release(forgotten);
+      if (forgotten.state.kind === "holding") {
+        this.letGo(forgotten);
+      }
       this.turns.delete(oldest);
     }
   }
@@ -427,17 +453,17 @@ export class Speech {
     }
     const now = this.clock();
     let turn = this.turns.get(turnId);
-    if (turn?.cut !== undefined || turn?.utterances.some((u) => u.synthesisId === synthesisId)) {
+    if (turn?.state.kind === "cut" || turn?.utterances.some((u) => u.synthesisId === synthesisId)) {
       return;
     }
     if (!turn) {
-      turn = { utterances: [] };
+      turn = { utterances: [], state: { kind: "playing" } };
       this.add(turnId, turn);
-    } else if (this.holding(turn) && turn.pendingUntil !== undefined && now >= turn.pendingUntil) {
-      // Its grace ran out before the timer said so: it was let go of all the same.
-      this.letGo(turn);
+    } else if (turn.state.kind === "holding") {
+      // Heard, unless its grace ran out before the timer said so: then it was let go of all the
+      // same. Either way listeners hear of it below, with the utterance.
+      this.move(turn, now >= turn.state.until ? { kind: "released" } : { kind: "playing" });
     }
-    this.release(turn);
     this.heardAny = true;
     this.onCall = true;
 
@@ -446,7 +472,7 @@ export class Speech {
     // sooner than the one before it ends, if that is known.
     let startedAt = now + Math.max(0, number(frame, "delay_ms"));
     const before = this.last;
-    if (before?.turn.cut === undefined && before?.utterance.measured) {
+    if (before?.turn.state.kind !== "cut" && before?.utterance.measured) {
       startedAt = Math.max(startedAt, before.utterance.startedAt + before.utterance.measured.durationMs);
     }
     const sentence = synthesisId !== turnId;
@@ -497,11 +523,13 @@ export class Speech {
     const turn = this.turns.get(turnId);
     const now = this.clock();
     // A turn let go of stays let go of: the page has shown it in full.
-    if (!turn || turn.cut !== undefined || turn.released) {
+    if (!turn || turn.state.kind === "cut" || turn.state.kind === "released") {
       return;
     }
-    if (this.holding(turn) && (turn.pendingUntil === undefined || now >= turn.pendingUntil)) {
+    if (turn.state.kind === "holding" && now >= turn.state.until) {
+      // Its grace ran out before the timer said so, which would have told listeners.
       this.letGo(turn);
+      this.notify();
       return;
     }
     const cutId = text(frame, "synthesis_id");
@@ -511,14 +539,16 @@ export class Speech {
     if (cut) {
       cut.message = spanOf(frame, true, cut.textChars, cut.message) ?? cut.message;
     }
-    turn.cut = Math.floor(
-      typeof heardMs === "number" && cut
-        ? spanned(turn)
-          ? this.inMessage(cut, this.heardOf(cut, heardMs))
-          : this.charsBefore(turn, index) + this.heardOf(cut, heardMs)
-        : this.charsOf(turn, now),
-    );
-    this.release(turn);
+    this.move(turn, {
+      kind: "cut",
+      at: Math.floor(
+        typeof heardMs === "number" && cut
+          ? spanned(turn)
+            ? this.inMessage(cut, this.heardOf(cut, heardMs))
+            : this.charsBefore(turn, index) + this.heardOf(cut, heardMs)
+          : this.charsOf(turn, now),
+      ),
+    });
     if (this.snapshot?.turnId === turnId) {
       this.changed({ ...this.snapshot, interrupted: true });
     } else {
@@ -646,9 +676,7 @@ export class Speech {
       } catch (cause) {
         // The session's socket is read on this call, and one listener's mistake must not
         // stop it. Reported the way a DOM event listener's is, without the others missing out.
-        queueMicrotask(() => {
-          throw cause;
-        });
+        reportListenerError(cause, logger, "speech changes");
       }
     }
   }
@@ -662,8 +690,7 @@ function turnIdOf(turn: unknown): string {
   if (typeof turn !== "object" || turn === null) {
     return "";
   }
-  const message = turn as { turn_id?: unknown; custom?: { turn_id?: unknown } };
-  const named = message.turn_id ?? message.custom?.turn_id;
+  const named = messageField(turn, "turn_id");
   return typeof named === "string" ? named : "";
 }
 
@@ -672,9 +699,10 @@ function turnIdOf(turn: unknown): string {
  * `source: "agent"` or `ai_generated`, each top level in stream-chat 9 or under `custom` in 10.
  */
 function agentWriting(message: object): boolean {
-  const fields = message as Record<string, unknown> & { custom?: Record<string, unknown> };
-  const field = (key: string): unknown => fields[key] ?? fields.custom?.[key];
-  return field("generating") === true && (field("source") === "agent" || field("ai_generated") === true);
+  return (
+    messageField(message, "generating") === true &&
+    (messageField(message, "source") === "agent" || messageField(message, "ai_generated") === true)
+  );
 }
 
 /**

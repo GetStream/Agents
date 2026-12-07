@@ -6,18 +6,8 @@ on:
         description: 'pytest -m expression (e.g., `not integration` or `integration`)'
         required: true
         type: string
-      pytest-params:
-        description: 'additional pytest params'
-        required: false
-        default: ""
-        type: string
-      notify-on-failure:
-        description: 'Post to Slack on test failure'
-        required: false
-        default: false
-        type: boolean
-      ref:
-        description: 'Branch to check out; empty checks out the commit that triggered the run'
+      environment:
+        description: 'Environment the test job runs in, for its provider keys; empty runs it in none'
         required: false
         default: ""
         type: string
@@ -37,14 +27,21 @@ jobs:
     permissions:
       contents: read
     steps:
+      # Anonymous checkout: the org IP allow list refuses only signed-in requests, and this job
+      # makes no other GitHub call, so it runs on a free standard runner.
       - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref }}
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
       - name: Install dependencies
         uses: ./.github/actions/python-uv-setup
         with:
           python-version: "3.12.13"
+          cpu-torch: "true"
       # Run ruff
       - name: Run Ruff linter
         run: uv run ruff check .
@@ -60,8 +57,8 @@ jobs:
           uv run plugins/stream/generate.py
           changed=$(git status --porcelain -- plugins/stream/vision_agents/plugins/stream/_generated)
           if [ -n "$changed" ]; then echo "$changed"; git diff; exit 1; fi
-      # Run mypy. A cache key is written once and never updated, so each push to main or
-      # accelerate saves its own, and every other run starts from the newest one.
+      # Run mypy. A cache key is written once and never updated, so each push to main
+      # saves its own, and every other run starts from the newest one.
       - name: Restore mypy cache
         uses: actions/cache/restore@v5
         with:
@@ -84,6 +81,8 @@ jobs:
   test:
     name: Test "${{ inputs.marker }}"
     runs-on: ubuntu-latest
+    # The provider keys live in this environment, which only the branches that need them may enter.
+    environment: ${{ inputs.environment }}
     env:
       ASSEMBLYAI_API_KEY: ${{ secrets.ASSEMBLYAI_API_KEY }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -114,9 +113,13 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref }}
+        run: |
+          git init -q .
+          git fetch -q --depth=1 --no-tags "https://github.com/$REPOSITORY" "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
       # Ubuntu 26.04's PortAudio (19.7) has a PulseAudio backend, and `import sounddevice`
       # fails without a server to connect to, so the job runs one.
       - name: Install system dependencies
@@ -127,6 +130,7 @@ jobs:
         uses: ./.github/actions/python-uv-setup
         with:
           python-version: "3.12.13"
+          cpu-torch: "true"
       # The VAD and turn models land in the temp dir by default and are otherwise fetched
       # from GitHub and Hugging Face on every run.
       - name: Cache ONNX models
@@ -136,17 +140,14 @@ jobs:
             /tmp/silero_vad.onnx
             /tmp/smart-turn-v3.0.onnx
           key: onnx-models-${{ hashFiles('sdks/python/vision_agents/core/vad/silero.py', 'plugins/smart_turn/vision_agents/plugins/smart_turn/smart_turn_detection.py') }}
+      # The two test steps below are separate sessions, so a module name shared by a core and a plugin
+      # test shows only when both are collected together. The root conftest.py fails a test file that
+      # gets another file's module.
+      - name: Collect core and plugin tests together
+        run: uv run --no-sync pytest --collect-only -qqq tests/ plugins/*/tests/*.py
       # Unit tests spread over every core; integration tests stay serial so the providers'
       # rate limits see one caller.
       - name: Run core tests
-        run: uv run --no-sync pytest -m "${{ inputs.marker }}" ${{ inputs.marker != 'integration' && '-n auto --dist worksteal' || '' }} tests/ ${{ inputs.pytest-params }}
+        run: uv run --no-sync pytest -m "${{ inputs.marker }}" ${{ inputs.marker != 'integration' && '-n auto --dist worksteal' || '' }} tests/
       - name: Run plugin tests
-        run: uv run --no-sync pytest -m "${{ inputs.marker }}" ${{ inputs.marker != 'integration' && '-n auto --dist worksteal' || '' }} plugins/*/tests/*.py ${{ inputs.pytest-params }}
-      - name: Notify Slack on failure
-        if: failure() && inputs.notify-on-failure
-        uses: ./.github/actions/notify-slack
-        with:
-          workflow-name: ${{ github.workflow }}
-          report-file: .report.json
-          summary: "${{ github.workflow }} failed"
-          slack-webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: uv run --no-sync pytest -m "${{ inputs.marker }}" ${{ inputs.marker != 'integration' && '-n auto --dist worksteal' || '' }} plugins/*/tests/*.py

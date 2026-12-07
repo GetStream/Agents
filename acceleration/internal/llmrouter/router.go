@@ -77,6 +77,8 @@ type Options struct {
 	// FlowHedge is the same for the flow controller's decisions. Zero hedges none.
 	FlowHedge time.Duration
 	Writer    *routing.Writer
+	// SafetyKey is the secret the router hashes end-user ids with before sending them to a vendor; see routing.Options.SafetyKey.
+	SafetyKey []byte
 	Logger    *slog.Logger
 }
 
@@ -133,17 +135,18 @@ func New(options Options) (*Router, error) {
 			}
 			return nil
 		},
-		Modality: routing.LLM,
-		Config:   options.Config,
-		Registry: options.Registry,
-		Store:    options.Store,
-		Live:     options.Live,
-		Models:   options.Models,
-		Keys:     options.Keys,
-		Gate:     options.Gate,
-		Writer:   options.Writer,
-		Pricer:   options.Pricer,
-		Logger:   options.Logger,
+		Modality:  routing.LLM,
+		Config:    options.Config,
+		Registry:  options.Registry,
+		Store:     options.Store,
+		Live:      options.Live,
+		Models:    options.Models,
+		Keys:      options.Keys,
+		Gate:      options.Gate,
+		Writer:    options.Writer,
+		Pricer:    options.Pricer,
+		SafetyKey: options.SafetyKey,
+		Logger:    options.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -202,6 +205,9 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 			return nil, err
 		}
 		var failures []error
+		// failed are the candidates that failed this response, each beside its failure in
+		// failures: failovers once a later one answers.
+		var failed []routing.ProviderConfig
 		for _, candidate := range calling(candidates, params) {
 			if ctx.Err() != nil {
 				return nil, stack.Wrap(ctx.Err())
@@ -217,13 +223,18 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 			}
 			if err != nil {
 				failures = append(failures, err)
+				failed = append(failed, candidate.Config)
 				continue
 			}
 			stream, err := child.create(ctx, params)
 			if err != nil {
 				session.releaseChild(child)
 				failures = append(failures, err)
+				failed = append(failed, candidate.Config)
 				continue
+			}
+			for i, config := range failed {
+				routing.CountHandover(routing.LLM, config, failures[i])
 			}
 			return stream.Observe(func(event llm.Event) {
 				if _, done := event.(llm.ResponseCompleted); done {
@@ -231,7 +242,9 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				}
 			}), nil
 		}
-		return nil, stack.Wrap(errors.Join(append(failures, errors.New("llmrouter: no fallback provider available"))...))
+		// The last line is no candidate's error, so it stays out of the join that decides
+		// whether the candidates refused the request or failed it.
+		return nil, stack.Wrap(errors.Join(routing.Join(failures...), errors.New("llmrouter: no fallback provider available")))
 	}
 	return session, nil
 }

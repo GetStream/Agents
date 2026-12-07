@@ -26,6 +26,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
 )
@@ -55,6 +57,10 @@ var (
 	// connection Prometheus is about to reuse. 10 min is twice that, as the router's
 	// idleTimeout (cmd/router/main.go).
 	metricsIdleTimeout = 10 * time.Minute
+	// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It is nginx's
+	// send_timeout default (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), as the router's
+	// (cmd/router/main.go).
+	sendTimeout = 60 * time.Second
 )
 
 const (
@@ -97,7 +103,7 @@ The service reads its settings from the environment:
 `
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{ReplaceAttr: store.RedactLogAttr}))
 	slog.SetDefault(logger)
 	command, args := "serve", os.Args[1:]
 	if len(args) > 0 {
@@ -115,13 +121,13 @@ func main() {
 		return
 	case "healthcheck":
 		if err := healthcheck(os.Getenv("USAGE_ADDR")); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, store.RedactLogText(fmt.Sprint(err)))
 			os.Exit(1)
 		}
 		return
 	case "tiers":
 		if err := tiers(context.Background(), args, os.Environ, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(os.Stderr, store.RedactLogText(fmt.Sprint(err)))
 			os.Exit(1)
 		}
 		return
@@ -132,7 +138,7 @@ func main() {
 	}
 
 	// The SDK reads SENTRY_DSN and SENTRY_ENVIRONMENT itself; none disables reporting.
-	if err := sentry.Init(sentry.ClientOptions{Release: release, ServerName: "acceleration-usage", AttachStacktrace: true}); err != nil {
+	if err := sentry.Init(sentryOptions()); err != nil {
 		logger.Error("sentry is disabled", "error", err)
 	}
 	settings, err := load(os.Environ)
@@ -148,6 +154,12 @@ func main() {
 		os.Exit(1)
 	}
 	sentry.Flush(sentryFlushTimeout)
+}
+
+// sentryOptions are the service's Sentry options. An event carries an error's text, which can
+// hold a key, so it is redacted as the log is.
+func sentryOptions() sentry.ClientOptions {
+	return sentry.ClientOptions{Release: release, ServerName: "acceleration-usage", AttachStacktrace: true, BeforeSend: store.RedactSentryEvent}
 }
 
 // writeSpec renders the service's OpenAPI document from its operations.
@@ -239,12 +251,8 @@ func tiers(ctx context.Context, args []string, environ func() []string, out io.W
 			return err
 		}
 		defer opened.Close() //nolint:errcheck // the process is ending
-		added, migrated, err := opened.PlanTierSync(ctx, file)
+		added, err := opened.PlanTierSync(ctx, file)
 		if err != nil {
-			return err
-		}
-		if !migrated {
-			_, err = fmt.Fprintf(out, "the database has no tiers table yet: the next start migrates it, then adds: %s\n", strings.Join(added, ", "))
 			return err
 		}
 		if len(added) == 0 {
@@ -299,6 +307,8 @@ func seedTiers(ctx context.Context, opened *ledger.Ledger, file *ledger.TierFile
 
 // serve runs the service until ctx is done, then drains it.
 func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
+	// Read here, since a test shortens it while the goroutines below may still be running.
+	send := sendTimeout
 	var tierFile *ledger.TierFile
 	if settings.TiersFile != "" {
 		var err error
@@ -340,18 +350,21 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 		alerts.New(alerts.Options{Logger: logger, Source: "usage/" + host}, server.Conditions()...).Run(background)
 	})
 	wg.Go(func() { prune(background, opened, logger) })
+	// An unread request body waits readTimeout, the same 30 s the API server allows a whole request, since a client
+	// still sending after that would have been cut off by ReadTimeout had the handler read the body.
 	if settings.MetricsAddr != "" {
-		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: metricsHandler(), ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
-		wg.Go(func() { listen(metrics, "metrics", logger) })
+		metrics := &http.Server{Addr: settings.MetricsAddr, Handler: slowclient.UnreadBodies(metricsHandler(), readTimeout),
+			ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: metricsIdleTimeout}
+		wg.Go(func() { listen(metrics, "metrics", send, logger) })
 		defer metrics.Close() //nolint:errcheck // the process is ending
 	}
 
 	httpServer := &http.Server{
-		Addr: settings.Addr, Handler: api.Handler(),
+		Addr: settings.Addr, Handler: slowclient.UnreadBodies(api.Handler(), readTimeout),
 		ReadHeaderTimeout: readHeaderTimeout, ReadTimeout: readTimeout, IdleTimeout: idleTimeout,
 	}
 	failed := make(chan error, 1)
-	go func() { failed <- httpServer.ListenAndServe() }()
+	go func() { failed <- listenAndServe(httpServer, send) }()
 	logger.Info("usage service serving", "address", settings.Addr, "metrics", settings.MetricsAddr, "mirror", mirror != nil,
 		"management", settings.ManageKey != "", "tiers_file", settings.TiersFile)
 
@@ -376,9 +389,18 @@ func metricsHandler() http.Handler {
 	return mux
 }
 
+// listenAndServe is server.ListenAndServe with the send timeout on each connection the server takes.
+func listenAndServe(server *http.Server, send time.Duration) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(slowclient.Listener(listener, send))
+}
+
 // listen serves server until it is closed.
-func listen(server *http.Server, name string, logger *slog.Logger) {
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+func listen(server *http.Server, name string, send time.Duration, logger *slog.Logger) {
+	if err := listenAndServe(server, send); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		logger.Error("a listener stopped", "listener", name, "address", server.Addr, "error", err)
 	}
 }

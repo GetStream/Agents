@@ -355,7 +355,7 @@ func TestAFollowUpsFilesAreReadBackLiveAndAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.fake/image/teapot.png", Size: 3}
 	c.Observe(agent.ToolStarted{ID: "run-1", Tool: sandbox.ToolName, StartedAt: time.Now().UTC()})
@@ -385,10 +385,10 @@ func TestARetriedFollowUpsFilesAreReadBackAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	c.AbandonFollowUp("st_run")
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.fake/image/teapot.png", Size: 3}
 	c.Observe(agent.ToolStarted{ID: "run-1", Tool: sandbox.ToolName, StartedAt: time.Now().UTC()})
@@ -416,7 +416,7 @@ func TestAFollowUpNobodyReadsBackKeepsNoCopyOfItsReply(t *testing.T) {
 			service := NewForChat(client)
 			c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 			require.NoError(t, err)
-			_, err = c.BeginFollowUp(id, "carry on")
+			_, err = c.BeginFollowUp(id, "carry on", "")
 			require.NoError(t, err)
 			render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.fake/image/teapot.png", Size: 3}
 			c.Observe(agent.ToolStarted{ID: "run-1", Tool: sandbox.ToolName, StartedAt: time.Now().UTC()})
@@ -452,10 +452,10 @@ func TestARetriedFollowUpNobodyReadsBackKeepsNoCopyAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("thread_message", "carry on")
+	_, err = c.BeginFollowUp("thread_message", "carry on", "")
 	require.NoError(t, err)
 	c.AbandonFollowUp("thread_message")
-	_, err = c.BeginFollowUp("thread_message", "carry on")
+	_, err = c.BeginFollowUp("thread_message", "carry on", "")
 	require.NoError(t, err)
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.fake/image/teapot.png", Size: 3}
 	c.Observe(agent.ToolStarted{ID: "run-1", Tool: sandbox.ToolName, StartedAt: time.Now().UTC()})
@@ -474,4 +474,24 @@ func TestARetriedFollowUpNobodyReadsBackKeepsNoCopyAcrossRestart(t *testing.T) {
 	require.Equal(t, []any{"", 0}, []any{finished.Text, len(finished.Files)})
 	_, text, known := c.FollowUpReply("thread_message")
 	require.Equal(t, []any{"", true}, []any{text, known})
+}
+
+func TestAFileNamedByDotsAloneIsRefusedForItsName(t *testing.T) {
+	db, client := newChat(t)
+	s := NewForChat(client)
+	defer s.Close()
+	c, _, _, err := s.Open(context.Background(), "customer", "artist", "")
+	require.NoError(t, err)
+
+	for _, name := range []string{".", "..", "/tmp/.."} {
+		_, err = c.Publish(context.Background(), sandbox.File{Name: name, MIME: "text/plain", Data: []byte("x")})
+
+		require.ErrorContains(t, err, "needs a name", name)
+	}
+
+	_, err = c.Publish(context.Background(), sandbox.File{Name: "..txt", MIME: "text/plain", Data: []byte("x")})
+	require.NoError(t, err)
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	require.Len(t, db.uploads, 1)
 }

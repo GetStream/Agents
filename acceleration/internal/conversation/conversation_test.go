@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -18,9 +19,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -41,6 +44,8 @@ type chatStore struct {
 	liveAttempts int
 	// uploads are the files stored on a channel, by the endpoint that took them.
 	uploads []upload
+	// asked are the methods and paths of every request, in the order they came.
+	asked []string
 }
 
 // upload is one file a channel was sent.
@@ -61,6 +66,7 @@ func newChat(t *testing.T) (*chatStore, *getstream.Stream) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		db.mu.Lock()
 		defer db.mu.Unlock()
+		db.asked = append(db.asked, r.Method+" "+r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		if db.fail {
 			w.WriteHeader(503)
@@ -210,6 +216,78 @@ func saved(t *testing.T, c *Conversation) {
 	require.Eventually(t, func() bool { return current(c).Saved }, 8*time.Second, 20*time.Millisecond)
 }
 
+// Every request about a conversation's channel names the type its cid does: a channel id is
+// unique only within its type, so one asked under another type reads or writes another channel.
+func TestEveryRequestAboutAConversationNamesItsChannelType(t *testing.T) {
+	db, client := newChat(t)
+	s := NewForChat(client)
+	defer s.Close()
+	c, _, _, err := s.Open(t.Context(), "customer", "artist", "")
+	require.NoError(t, err)
+	channelType, id, _ := strings.Cut(c.CID(), ":")
+	require.Equal(t, "agent", channelType)
+	require.NoError(t, c.Begin("render a teapot"))
+	// The live loop sends the AI indicator on its own.
+	require.Eventually(t, func() bool {
+		db.mu.Lock()
+		defer db.mu.Unlock()
+		return len(db.events) > 0
+	}, 3*time.Second, 20*time.Millisecond)
+	c.Observe(agent.Responded{Text: "Here it is."})
+	saved(t, c)
+	_, err = c.Publish(t.Context(), sandbox.File{Name: "teapot.png", MIME: "image/png", Data: []byte("png")})
+	require.NoError(t, err)
+	require.NoError(t, s.Describe(t.Context(), "customer", c.CID(), "Teapots", ""))
+	db.mu.Lock()
+	before := len(db.asked)
+	db.mu.Unlock()
+	_, err = s.CommandForCaller(t.Context(), "customer", "artist", c.CID(), "", "no-such-command")
+	require.ErrorIs(t, err, ErrCommandNotFound)
+
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	require.Greater(t, len(db.asked), before, "a command is looked up in its channel")
+	asked := map[string]bool{}
+	for _, request := range db.asked {
+		method, path, _ := strings.Cut(request, " ")
+		if _, channel, ok := strings.Cut(path, "/chat/channels/"); ok {
+			named, step, _ := strings.Cut(strings.TrimPrefix(channel, "agent/"+id), "/")
+			require.Empty(t, named, request)
+			asked[method+" "+step] = true
+		}
+	}
+	require.Equal(t, map[string]bool{"POST query": true, "POST message": true, "POST event": true, "POST image": true, "PATCH ": true}, asked)
+}
+
+// A conversation is held only on an agent channel: the same channel id under another type is
+// another channel, which nothing here may open, name, look a command up in or take for a
+// session's commands.
+func TestAConversationIsHeldOnlyOnAnAgentChannel(t *testing.T) {
+	_, client := newChat(t)
+	s := NewForChat(client)
+	defer s.Close()
+	c, _, _, err := s.Open(t.Context(), "customer", "artist", "")
+	require.NoError(t, err)
+	_, err = c.BeginCommand("teapot-command", "render a teapot", "")
+	require.NoError(t, err)
+	c.Observe(agent.Responded{Text: "Here it is."})
+	saved(t, c)
+	_, id, _ := strings.Cut(c.CID(), ":")
+	_, err = s.CommandForCaller(t.Context(), "customer", "artist", c.CID(), "", "teapot-command")
+	require.NoError(t, err, "the control: the command is found in its own channel")
+	require.True(t, Openable(t.Context(), c.CID()))
+	require.True(t, SessionCommandChannel("agent", id, map[string]any{TriggerField: SessionCommandTrigger}))
+
+	for _, cid := range []string{"messaging:" + id, "agentx:" + id, ":" + id, id} {
+		require.False(t, Openable(t.Context(), cid), cid)
+		require.Error(t, s.Describe(t.Context(), "customer", cid, "Teapots", ""), cid)
+		_, err = s.CommandForCaller(t.Context(), "customer", "artist", cid, "", "teapot-command")
+		require.ErrorIs(t, err, ErrCommandNotFound, cid)
+		channelType, _, _ := strings.Cut(cid, ":")
+		require.False(t, SessionCommandChannel(channelType, id, map[string]any{TriggerField: SessionCommandTrigger}), cid)
+	}
+}
+
 // TestAConversationIsResumedWithoutKnowingWhichAgentOpenedIt covers the resume a page does.
 //
 // A text session is given a fresh agent id on every open, so somebody coming back to a
@@ -320,6 +398,17 @@ func TestActivityPersistsAndRestores(t *testing.T) {
 	require.Error(t, err)
 	_, err = s.History(context.Background(), "customer", "support-agent", strings.TrimPrefix(c.CID(), "agent:"), "")
 	require.Error(t, err)
+}
+
+// A kept line with a name reaches the model as an envelope of its author and time, not as the
+// bare text, the way a typed message does.
+func TestASuppliedNamedLineIsQuotedAsItsAuthorAndTime(t *testing.T) {
+	at := time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC)
+
+	got := Supplied([]HistoryLine{{Role: "user", Name: "Anya", At: at, Text: "I'm sick"}, {Role: "assistant", Text: "ok"}})
+
+	require.Len(t, got, 3)
+	require.Equal(t, `{"author":{"display_name":"Anya"},"sent_at":"2026-11-19T10:00:00Z","text":"I'm sick"}`, got[1].Content)
 }
 
 func TestContextForCallerSeedsCompletedTurnsWithoutOpeningTheConversation(t *testing.T) {
@@ -610,10 +699,11 @@ func TestPersonalConversationBindsMembershipMessagesAndHistoryToCaller(t *testin
 }
 
 func TestSharedMembersResumeContextWithTheirOwnCommandsAndLoseAccessOnRemoval(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 	db, client := newChat(t)
 	s := NewForChat(client)
 	t.Cleanup(s.Close)
-	alice, _, _, err := s.OpenForCaller(t.Context(), "customer", "agent", "", "alice")
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
 	require.NoError(t, err)
 	cid := alice.CID()
 	aliceReceipt, err := alice.BeginCommand("alice-command", "Remember TEAM_CANVAS_42", "")
@@ -627,35 +717,35 @@ func TestSharedMembersResumeContextWithTheirOwnCommandsAndLoseAccessOnRemoval(t 
 	channel["members"] = append(channel["members"].([]any), map[string]any{"user_id": "bob"})
 	db.mu.Unlock()
 	// Membership alone must never expose a private or legacy conversation.
-	_, err = s.HistoryForCaller(t.Context(), "customer", "agent", cid, "", "bob")
+	_, err = s.HistoryForCaller(ctx, "customer", "agent", cid, "", "bob")
 	require.ErrorContains(t, err, "another user")
 	db.mu.Lock()
 	channel["custom"].(map[string]any)["support_access"] = "members"
 	db.messages[aliceReceipt.UserMessageID]["user"] = map[string]any{"id": "alice", "name": "Alice"}
 	db.mu.Unlock()
-	page, err := s.HistoryForCaller(t.Context(), "customer", "agent", cid, "", "bob")
+	page, err := s.HistoryForCaller(ctx, "customer", "agent", cid, "", "bob")
 	require.NoError(t, err)
 	require.Len(t, page.Messages, 2)
 	for _, caller := range []string{"outsider", ""} {
-		_, err := s.HistoryForCaller(t.Context(), "customer", "agent", cid, "", caller)
+		_, err := s.HistoryForCaller(ctx, "customer", "agent", cid, "", caller)
 		require.Error(t, err)
 	}
-	_, _, _, err = s.OpenForCaller(t.Context(), "customer", "agent", cid, "bob")
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "bob")
 	require.ErrorContains(t, err, "already open", "a second session cannot steal an active conversation")
 	alice.Release()
-	bob, previous, _, err := s.OpenForCaller(t.Context(), "customer", "agent", cid, "bob")
+	bob, previous, _, err := s.OpenForCaller(ctx, "customer", "agent", cid, "bob")
 	require.NoError(t, err)
 	require.Len(t, previous, 3)
 	require.Contains(t, previous[1].Content, "TEAM_CANVAS_42")
 	require.Contains(t, previous[1].Content, `"user_id":"alice","display_name":"Alice"`)
-	require.NoError(t, bob.CheckCaller(t.Context(), "bob"))
+	require.NoError(t, bob.CheckCaller(ctx, "bob"))
 	_, err = bob.BeginCommand("alice-command", "Remember TEAM_CANVAS_42", "")
 	require.ErrorIs(t, err, ErrCommandNotFound)
 	_, err = bob.Command("alice-command")
 	require.ErrorIs(t, err, ErrCommandNotFound)
 	_, err = bob.CancelCommand("alice-command")
 	require.ErrorIs(t, err, ErrCommandNotFound)
-	_, err = s.CommandForCaller(t.Context(), "customer", "agent", cid, "bob", "alice-command")
+	_, err = s.CommandForCaller(ctx, "customer", "agent", cid, "bob", "alice-command")
 	require.ErrorIs(t, err, ErrCommandNotFound)
 	bobReceipt, err := bob.BeginCommand("bob-command", "What is the codeword?", "")
 	require.NoError(t, err)
@@ -667,7 +757,7 @@ func TestSharedMembersResumeContextWithTheirOwnCommandsAndLoseAccessOnRemoval(t 
 
 	restarted := NewForChat(client)
 	defer restarted.Close()
-	bob, previous, _, err = restarted.OpenForCaller(t.Context(), "customer", "agent", cid, "bob")
+	bob, previous, _, err = restarted.OpenForCaller(ctx, "customer", "agent", cid, "bob")
 	require.NoError(t, err)
 	require.Len(t, previous, 5)
 	duplicate, err := bob.BeginCommand("bob-command", "What is the codeword?", "")
@@ -676,7 +766,7 @@ func TestSharedMembersResumeContextWithTheirOwnCommandsAndLoseAccessOnRemoval(t 
 	require.Equal(t, bobReceipt.UserMessageID, duplicate.UserMessageID)
 	_, err = bob.BeginCommand("alice-command", "Remember TEAM_CANVAS_42", "")
 	require.ErrorIs(t, err, ErrCommandNotFound)
-	reconciled, err := restarted.CommandForCaller(t.Context(), "customer", "agent", cid, "alice", "alice-command")
+	reconciled, err := restarted.CommandForCaller(ctx, "customer", "agent", cid, "alice", "alice-command")
 	require.NoError(t, err)
 	require.Equal(t, aliceReceipt.UserMessageID, reconciled.UserMessageID)
 	db.mu.Lock()
@@ -686,16 +776,43 @@ func TestSharedMembersResumeContextWithTheirOwnCommandsAndLoseAccessOnRemoval(t 
 	require.Equal(t, "alice", channel["custom"].(map[string]any)["support_owner_id"])
 	channel["members"] = []any{map[string]any{"user_id": "alice"}, map[string]any{"user_id": "agent"}}
 	db.mu.Unlock()
-	require.ErrorIs(t, bob.CheckCaller(t.Context(), "bob"), ErrCommandNotFound)
-	_, err = restarted.HistoryForCaller(t.Context(), "customer", "agent", cid, "", "bob")
+	require.ErrorIs(t, bob.CheckCaller(ctx, "bob"), ErrCommandNotFound)
+	_, err = restarted.HistoryForCaller(ctx, "customer", "agent", cid, "", "bob")
 	require.Error(t, err)
-	_, err = restarted.CommandForCaller(t.Context(), "customer", "agent", cid, "bob", "bob-command")
+	_, err = restarted.CommandForCaller(ctx, "customer", "agent", cid, "bob", "bob-command")
 	require.ErrorIs(t, err, ErrCommandNotFound)
 	bob.Release()
-	_, _, _, err = restarted.OpenForCaller(t.Context(), "customer", "agent", cid, "bob")
+	_, _, _, err = restarted.OpenForCaller(ctx, "customer", "agent", cid, "bob")
 	require.Error(t, err)
-	_, _, _, err = restarted.OpenForCaller(t.Context(), "other-customer", "agent", cid, "alice")
+	_, _, _, err = restarted.OpenForCaller(ctx, "other-customer", "agent", cid, "alice")
 	require.Error(t, err)
+}
+
+// Stream failing the read is no answer about whose the conversation is: told it is not found,
+// the caller would drop a command that was theirs, and nobody would see the outage.
+func TestASharedConversationStreamFailsToReadIsNoMissingCommand(t *testing.T) {
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(t.Context(), "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	alice.Release()
+	db.mu.Lock()
+	db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)["support_access"] = "members"
+	db.mu.Unlock()
+	alice, _, _, err = s.OpenForCaller(t.Context(), "customer", "agent", cid, "alice")
+	require.NoError(t, err)
+	t.Cleanup(alice.Release)
+	require.NoError(t, alice.CheckCaller(t.Context(), "alice"))
+
+	db.mu.Lock()
+	db.fail = true
+	db.mu.Unlock()
+	err = alice.CheckCaller(t.Context(), "alice")
+
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrCommandNotFound)
 }
 
 func TestMalformedSharedMetadataDoesNotRelaxOwnership(t *testing.T) {
@@ -703,14 +820,14 @@ func TestMalformedSharedMetadataDoesNotRelaxOwnership(t *testing.T) {
 		err := ownedBy(map[string]any{
 			"support_customer_id": "customer", "support_agent_id": "agent",
 			"support_owner_id": "alice", "support_access": mode,
-		}, "customer", "agent", "bob")
+		}, "customer", "agent", "bob", auth.KindAuthenticated)
 		require.Error(t, err)
 	}
 	for _, owner := range []any{nil, "", true} {
 		err := ownedBy(map[string]any{
 			"support_customer_id": "customer", "support_agent_id": "agent",
 			"support_owner_id": owner, "support_access": "members",
-		}, "customer", "agent", "bob")
+		}, "customer", "agent", "bob", auth.KindAuthenticated)
 		require.Error(t, err)
 	}
 }
@@ -828,7 +945,7 @@ func TestAFollowUpIsDuplicateSafeAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	first, err := c.BeginFollowUp("st_0123456789abcdef0123456789abcdef", "the task is due")
+	first, err := c.BeginFollowUp("st_0123456789abcdef0123456789abcdef", "the task is due", "")
 	require.NoError(t, err)
 	require.False(t, first.Duplicate)
 	c.Observe(agent.ResponseDelta{Text: "done"})
@@ -843,7 +960,7 @@ func TestAFollowUpIsDuplicateSafeAcrossRestart(t *testing.T) {
 	t.Cleanup(recovered.Close)
 	c, _, _, err = recovered.OpenForCaller(t.Context(), "customer", "agent", c.CID(), "employee")
 	require.NoError(t, err)
-	replay, err := c.BeginFollowUp("st_0123456789abcdef0123456789abcdef", "the task is due")
+	replay, err := c.BeginFollowUp("st_0123456789abcdef0123456789abcdef", "the task is due", "")
 	require.NoError(t, err)
 	require.True(t, replay.Duplicate)
 	require.Equal(t, first.AssistantMessageID, replay.AssistantMessageID)
@@ -857,7 +974,7 @@ func TestAFollowUpsReplyIsReadBackLiveAndAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	state, text, known := c.FollowUpReply("st_run")
 	require.True(t, known)
@@ -916,10 +1033,10 @@ func TestARetriedFollowUpsReplyIsReadBackAcrossRestart(t *testing.T) {
 	service := NewForChat(client)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	c.AbandonFollowUp("st_run")
-	_, err = c.BeginFollowUp("st_run", "the task is due")
+	_, err = c.BeginFollowUp("st_run", "the task is due", "")
 	require.NoError(t, err)
 	c.Observe(agent.ResponseDelta{Text: "time for standup"})
 	c.Observe(agent.Responded{})
@@ -943,12 +1060,12 @@ func TestAnAbandonedFollowUpStartsWhenDeliveredAgain(t *testing.T) {
 	t.Cleanup(service.Close)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	first, err := c.BeginFollowUp("thread_message", "a message")
+	first, err := c.BeginFollowUp("thread_message", "a message", "")
 	require.NoError(t, err)
 	c.AbandonFollowUp("thread_message")
 	require.Equal(t, "cancelled", current(c).State)
 
-	again, err := c.BeginFollowUp("thread_message", "a message")
+	again, err := c.BeginFollowUp("thread_message", "a message", "")
 	require.NoError(t, err)
 	require.False(t, again.Duplicate, "the turn never started, so the retry starts it")
 	require.NotEqual(t, first.AssistantMessageID, again.AssistantMessageID)
@@ -960,11 +1077,11 @@ func TestAFinishedFollowUpIsStillADuplicate(t *testing.T) {
 	t.Cleanup(service.Close)
 	c, _, _, err := service.OpenForCaller(t.Context(), "customer", "agent", "", "employee")
 	require.NoError(t, err)
-	_, err = c.BeginFollowUp("thread_message", "a message")
+	_, err = c.BeginFollowUp("thread_message", "a message", "")
 	require.NoError(t, err)
 	c.Observe(agent.Responded{})
 
-	again, err := c.BeginFollowUp("thread_message", "a message")
+	again, err := c.BeginFollowUp("thread_message", "a message", "")
 	require.NoError(t, err)
 	require.True(t, again.Duplicate)
 }
@@ -1426,4 +1543,245 @@ func TestARefusedReplyWithholdsEveryTurnSinceTheLastReply(t *testing.T) {
 		{Role: llm.User, Content: agent.WithheldInput},
 		{Role: llm.User, Content: "And order 4472?"},
 	}, h)
+}
+
+// A caller who may not read a conversation is told so whether or not another session holds it
+// open, since "already open" would show a stranger that it is there. Only a caller who may read
+// it is told it is open.
+func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+
+	strangers := map[string]func() error{
+		"another user": func() error {
+			_, _, _, err := s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+			return err
+		},
+		"another customer": func() error {
+			_, _, _, err := s.OpenForCaller(ctx, "another", "agent", cid, "alice")
+			return err
+		},
+	}
+	for name, open := range strangers {
+		err := open()
+		require.ErrorIs(t, err, ErrNotYours, "%s while it is held open", name)
+		require.NotErrorIs(t, err, ErrAlreadyOpen, "%s while it is held open", name)
+	}
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "alice")
+	require.ErrorIs(t, err, ErrAlreadyOpen, "the owner is told it is held open")
+
+	alice.Release()
+	for name, open := range strangers {
+		require.ErrorIs(t, open(), ErrNotYours, "%s once it is not held open", name)
+	}
+}
+
+// Only the app's backend names an agent id, so a backend naming the wrong agent for its user's
+// conversation is told it made a mistake, held or not. The user's own device is told the
+// conversation is not theirs, as for any conversation of somebody else's.
+func TestABackendNamingTheWrongAgentIsToldItIsInvalid(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	backend := WithCallerKind(t.Context(), auth.KindServer)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+
+	_, _, _, err = s.OpenForCaller(backend, "customer", "another-agent", cid, "alice")
+	require.ErrorIs(t, err, ErrInvalid, "while it is held open")
+	require.NotErrorIs(t, err, ErrNotYours, "while it is held open")
+	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
+	require.ErrorIs(t, err, ErrNotYours, "the device while it is held open")
+
+	alice.Release()
+	restarted := NewForChat(client)
+	t.Cleanup(restarted.Close)
+	_, _, _, err = restarted.OpenForCaller(backend, "customer", "another-agent", cid, "alice")
+	_, refused := errors.AsType[RefusedRead](err)
+	require.True(t, refused, "once no service holds it: %v", err)
+	require.NotErrorIs(t, err, ErrNotYours, "once no service holds it")
+	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
+	_, _, _, err = restarted.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
+	require.ErrorIs(t, err, ErrNotYours, "the device once no service holds it")
+}
+
+// A conversation the service holds under one owner while Chat says another owns it is the first
+// owner's to read, so the second is told it is not theirs rather than that it is theirs to open.
+func TestAConversationHeldUnderAnotherOwnerThanChatNamesIsNotYours(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	alice.Release()
+	db.mu.Lock()
+	channel := db.channels[strings.TrimPrefix(cid, "agent:")]
+	channel["custom"].(map[string]any)["support_owner_id"] = "mallory"
+	channel["members"] = append(channel["members"].([]any), map[string]any{"user_id": "mallory"})
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+
+	require.ErrorIs(t, err, ErrNotYours)
+}
+
+// A caller with no user id has no place among the members of a shared conversation, so it is told
+// the conversation is not theirs while another session holds it open.
+func TestACallerWithNoUserIsToldASharedConversationIsNotTheirs(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	db.mu.Lock()
+	db.channels[strings.TrimPrefix(alice.CID(), "agent:")]["custom"].(map[string]any)["support_access"] = "members"
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", alice.CID(), "")
+
+	require.ErrorIs(t, err, ErrNotYours)
+	require.NotErrorIs(t, err, ErrAlreadyOpen)
+}
+
+// Chat answers a query of a channel it does not have with 400 or 404. Naming such a channel is
+// answered as naming somebody else's conversation. Any other Chat failure, and a refused create
+// of a new conversation, are left as they are.
+func TestAConversationChatDoesNotHaveIsNotYours(t *testing.T) {
+	cases := []struct {
+		name, cid string
+		status    int
+		notYours  bool
+	}{
+		{"named, 400", "agent:support-nobody", http.StatusBadRequest, true},
+		{"named, 404", "agent:support-nobody", http.StatusNotFound, true},
+		{"named, 500", "agent:support-nobody", http.StatusInternalServerError, false},
+		{"new, 400", "", http.StatusBadRequest, false},
+	}
+	for _, c := range cases {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if !strings.HasSuffix(r.URL.Path, "/query") {
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			w.WriteHeader(c.status)
+			_, _ = fmt.Fprintf(w, `{"code":16,"message":"refused","StatusCode":%d}`, c.status)
+		}))
+		t.Cleanup(server.Close)
+		client, err := getstream.NewClient(rand.Text(), "secret", getstream.WithBaseUrl(server.URL))
+		require.NoError(t, err)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+
+		_, _, _, err = s.OpenForCaller(WithCallerKind(t.Context(), auth.KindAuthenticated), "customer", "agent", c.cid, "alice")
+
+		require.Equal(t, c.notYours, errors.Is(err, ErrNotYours), "%s: %v", c.name, err)
+		if !c.notYours {
+			require.ErrorContains(t, err, "refused", "%s: Chat's own failure", c.name)
+		}
+	}
+}
+
+func TestAnotherUsersHeldConversationIsNotYoursNotAlreadyOpen(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	_, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	backend, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "")
+	require.NoError(t, err)
+	_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", backend.CID(), "mallory")
+	require.ErrorIs(t, err, ErrNotYours)
+	require.NotErrorIs(t, err, ErrAlreadyOpen)
+}
+
+func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+		db, client := newChat(t)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+		alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+		require.NoError(t, err)
+		cid := alice.CID()
+		db.mu.Lock()
+		custom := db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)
+		custom["support_access"] = "members"
+		custom[TriggerField] = SessionCommandTrigger
+		db.mu.Unlock()
+		if !held {
+			alice.Release()
+			s.Close()
+			s = NewForChat(client)
+			t.Cleanup(s.Close)
+		}
+		_, _, _, err = s.OpenForCaller(ctx, "customer", "agent", cid, "mallory")
+		require.ErrorIs(t, err, ErrNotYours, "non-member, held=%v: %v", held, err)
+		guest := WithCallerKind(t.Context(), auth.KindAnonymous)
+		_, _, _, err = s.OpenForCaller(guest, "customer", "agent", cid, "mallory")
+		require.ErrorIs(t, err, ErrNotYours, "unverified, held=%v: %v", held, err)
+	}
+}
+
+// The app's backend is never told a conversation is not its own: it keeps the plain refusal,
+// whichever Chat or the service names as the owner.
+func TestABackendIsNotToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatNames(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	backend := WithCallerKind(t.Context(), auth.KindServer)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	t.Cleanup(s.Close)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	alice.Release()
+	db.mu.Lock()
+	channel := db.channels[strings.TrimPrefix(cid, "agent:")]
+	channel["custom"].(map[string]any)["support_owner_id"] = "mallory"
+	channel["members"] = append(channel["members"].([]any), map[string]any{"user_id": "mallory"})
+	db.mu.Unlock()
+
+	_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
+
+	require.ErrorIs(t, err, ErrInvalid)
+	require.NotErrorIs(t, err, ErrNotYours)
+}
+
+func TestABackendIsNotToldNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
+	for _, held := range []bool{true, false} {
+		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+		backend := WithCallerKind(t.Context(), auth.KindServer)
+		db, client := newChat(t)
+		s := NewForChat(client)
+		t.Cleanup(s.Close)
+		alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+		require.NoError(t, err)
+		cid := alice.CID()
+		db.mu.Lock()
+		custom := db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)
+		custom["support_access"] = "members"
+		custom[TriggerField] = SessionCommandTrigger
+		db.mu.Unlock()
+		if !held {
+			alice.Release()
+			s.Close()
+			s = NewForChat(client)
+			t.Cleanup(s.Close)
+		}
+
+		_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
+
+		require.Error(t, err, "held=%v", held)
+		require.NotErrorIs(t, err, ErrNotYours, "held=%v: %v", held, err)
+	}
 }

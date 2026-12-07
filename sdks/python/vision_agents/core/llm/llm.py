@@ -40,6 +40,7 @@ from ..base import Component
 from ..utils.video_forwarder import VideoForwarder
 from .function_registry import FunctionRegistry
 from .llm_types import NormalizedToolCallItem, ToolSchema
+from .tool_call import ToolCallContext
 
 T = TypeVar("T")
 
@@ -284,6 +285,12 @@ class LLM(Component):
         """
         ...
 
+    async def sync(self) -> None:
+        """Store the agent's directory as the config a router runs it from.
+
+        Does nothing for an LLM that keeps no config on a router.
+        """
+
     def on_llm_error(
         self,
         *,
@@ -424,9 +431,13 @@ class LLM(Component):
         interruptible: bool = False,
         timeout: float = 0.0,
         needs_approval: str = "",
+        display_title: str = "",
     ) -> Callable:
         """
         Decorator to register a function with the LLM's function registry.
+
+        A function whose first parameter is annotated `ToolCallContext` is handed the call it
+        runs for there, and the model is not told about that parameter.
 
         Args:
             name: Optional custom name for the function. If not provided, uses the function name.
@@ -437,6 +448,8 @@ class LLM(Component):
                 Applies where Stream runs the agent.
             needs_approval: A question a person answers before each call runs, with
                 {name} for an argument. Applies where Stream runs the agent.
+            display_title: What a call is doing, such as "Checking the weather".
+                Applies where Stream runs the agent.
 
         Returns:
             Decorator function.
@@ -447,24 +460,34 @@ class LLM(Component):
             interruptible=interruptible,
             timeout=timeout,
             needs_approval=needs_approval,
+            display_title=display_title,
         )
 
     def get_available_functions(self) -> List[ToolSchema]:
         """Get a list of available function schemas."""
         return self.function_registry.get_tool_schemas()
 
-    async def call_function(self, name: str, arguments: Dict[str, Any]) -> Any:
+    async def call_function(
+        self,
+        name: str,
+        arguments: Dict[str, Any],
+        tool_call_context: Optional[ToolCallContext] = None,
+    ) -> Any:
         """
         Call a registered function with the given arguments.
 
         Args:
             name: Name of the function to call.
             arguments: Dictionary of arguments to pass to the function.
+            tool_call_context: The call it runs for, handed to a function whose first
+                parameter is a `ToolCallContext`.
 
         Returns:
             Result of the function call.
         """
-        return await self.function_registry.call_function(name, arguments)
+        return await self.function_registry.call_function(
+            name, arguments, tool_call_context
+        )
 
     def _tc_key(self, tc: NormalizedToolCallItem) -> Tuple[Optional[str], str, str]:
         """Generate a unique key for tool call deduplication.
@@ -481,12 +504,19 @@ class LLM(Component):
             json.dumps(tc.get("arguments_json", {}), sort_keys=True),
         )
 
-    async def _run_one_tool(self, tc: Dict[str, Any], timeout_s: float):
+    async def _run_one_tool(
+        self,
+        tc: Dict[str, Any],
+        timeout_s: float,
+        tool_call_context: Optional[ToolCallContext] = None,
+    ):
         """Run a single tool call with timeout.
 
         Args:
             tc: Tool call dictionary
             timeout_s: Timeout in seconds
+            tool_call_context: The call it runs for. Without it, a function that takes one
+                is handed a call with only the model's id for it.
 
         Returns:
             Tuple of (tool_call, result, error)
@@ -494,9 +524,11 @@ class LLM(Component):
 
         args = tc.get("arguments_json", tc.get("arguments", {})) or {}
         start_time = time.perf_counter()
+        if tool_call_context is None:
+            tool_call_context = ToolCallContext(id=str(tc.get("id") or ""))
 
         async def _invoke():
-            fn = self.function_registry.get_callable(tc["name"])
+            fn = self.function_registry.get_callable(tc["name"], tool_call_context)
             return await fn(**args)
 
         try:

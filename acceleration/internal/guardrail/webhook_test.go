@@ -1,6 +1,7 @@
 package guardrail
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -12,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,6 +84,32 @@ func newServer() *server {
 	return stub
 }
 
+// countingTransport counts the bytes the caller reads off each response, after the transport
+// has decompressed them.
+type countingTransport struct {
+	base http.RoundTripper
+	read atomic.Int64
+}
+
+func (c *countingTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := c.base.RoundTrip(request)
+	if err == nil {
+		response.Body = &countingBody{ReadCloser: response.Body, read: &c.read}
+	}
+	return response, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	read *atomic.Int64
+}
+
+func (b *countingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.read.Add(int64(n))
+	return n, err
+}
+
 type WebhookSuite struct {
 	suite.Suite
 	ctx    context.Context
@@ -127,7 +156,7 @@ func (s *WebhookSuite) webhookAt(url string, client *http.Client) Guardrail {
 func (s *WebhookSuite) TestTheServerDecidesAndTheRequestIsSignedForIt() {
 	s.server.answer = Answer{Allow: true}
 
-	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "how do I install stream-chat-react")
+	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "how do I install stream-chat-react", "")
 	s.Require().NoError(err)
 
 	s.True(verdict.Allowed)
@@ -150,7 +179,7 @@ func (s *WebhookSuite) TestARefusalMayCarryTheServersOwnWords() {
 		Message: "Billing questions go to your account manager.",
 	}
 
-	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "can you refund me")
+	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "can you refund me", "")
 	s.Require().NoError(err)
 
 	s.False(verdict.Allowed)
@@ -162,7 +191,7 @@ func (s *WebhookSuite) TestARefusalWithNoWordsFallsBackToThePolicysOwn() {
 	s.server.answer = Answer{Allow: false}
 
 	screening := s.guardrail()
-	verdict, err := screening.Check(s.ctx, "turn-1", "how do I make a pizza")
+	verdict, err := screening.Check(s.ctx, "turn-1", "how do I make a pizza", "")
 	s.Require().NoError(err)
 
 	s.False(verdict.Allowed)
@@ -174,7 +203,7 @@ func (s *WebhookSuite) TestAServerThatFailedIsReportedRatherThanReadAsAVerdict()
 	s.server.status = http.StatusInternalServerError
 	s.server.replied = `{"error":"database is down"}`
 
-	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything")
+	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
 
 	s.ErrorContains(err, "500")
 	s.ErrorContains(err, "database is down")
@@ -185,9 +214,10 @@ func (s *WebhookSuite) TestAnAnswerThatWillNotParseIsAFailureRatherThanAnAllow()
 	// mean a server that started returning HTML silently stopped screening.
 	s.server.replied = `<html>maintenance</html>`
 
-	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything")
+	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
 
 	s.Require().Error(err)
+	s.NotContains(err.Error(), "not a verdict")
 }
 
 func (s *WebhookSuite) TestAWebhookWithNoSecretToSignWithIsRefusedWhenBuilt() {
@@ -235,7 +265,7 @@ func (s *WebhookSuite) TestASignatureCoversTheWholeBodyAndOnlyThisSecretMakesIt(
 func (s *WebhookSuite) TestEveryRequestCarriesTheTimestampItWasSignedWith() {
 	// Without the header a receiver has nothing to reproduce the signature from, so the
 	// signature it cannot check is a signature it has to ignore.
-	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything")
+	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
 	s.Require().NoError(err)
 
 	s.NotEmpty(s.server.stamped)
@@ -251,7 +281,7 @@ func (s *WebhookSuite) TestAWebhookOnLoopbackIsNeverReached() {
 	_, port, err := net.SplitHostPort(s.server.http.Listener.Addr().String())
 	s.Require().NoError(err)
 	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
-		_, err := s.webhookAt("https://"+host+":"+port+"/check", nil).Check(s.ctx, "turn-1", "anything")
+		_, err := s.webhookAt("https://"+host+":"+port+"/check", nil).Check(s.ctx, "turn-1", "anything", "")
 
 		s.ErrorContains(err, "non-public address", host)
 	}
@@ -267,7 +297,7 @@ func (s *WebhookSuite) TestAWebhookOnAPrivateOrLinkLocalAddressIsRefusedBeforeIt
 		"https://[fd7a:115c:a1e0::1]/check", // Unique-Local, RFC 4193
 		"https://[fe80::1]/check",           // Link-Local Unicast, RFC 4291
 	} {
-		_, err := s.webhookAt(url, nil).Check(s.ctx, "turn-1", "anything")
+		_, err := s.webhookAt(url, nil).Check(s.ctx, "turn-1", "anything", "")
 
 		s.ErrorContains(err, "non-public address", url)
 	}
@@ -288,8 +318,109 @@ func (s *WebhookSuite) TestAWebhookThatRedirectsToAnotherHostIsNotFollowed() {
 	client := redirecting.Client()
 	client.CheckRedirect = egress.NewClient(0, nil).CheckRedirect
 
-	_, err = s.webhookAt(redirecting.URL+"/check", client).Check(s.ctx, "turn-1", "anything")
+	_, err = s.webhookAt(redirecting.URL+"/check", client).Check(s.ctx, "turn-1", "anything", "")
 
 	s.ErrorContains(err, "redirect to another host refused")
 	s.Zero(elsewhere.calls)
+}
+
+func (s *WebhookSuite) TestTheServerIsToldWhatCameBeforeAFollowUp() {
+	before := "user: what dose of ibuprofen for an adult?\nassistant: I can't help with that."
+
+	_, err := s.guardrail().Check(s.ctx, "turn-2", "and how about for my kid?", before)
+	s.Require().NoError(err)
+
+	s.Equal(before, s.server.asked.Conversation)
+	s.Equal("and how about for my kid?", s.server.asked.Text)
+}
+
+// verdictOfSize is a valid answer of exactly size bytes: a refusal whose reason fills what
+// the fixed part leaves.
+func verdictOfSize(size int) string {
+	const fixed = `{"allow":false,"reason":""}`
+	return `{"allow":false,"reason":"` + strings.Repeat("r", size-len(fixed)) + `"}`
+}
+
+func (s *WebhookSuite) TestAnAnswerAtTheLimitIsReadInFull() {
+	s.server.replied = verdictOfSize(verdictLimit)
+
+	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
+
+	s.Require().NoError(err)
+	s.False(verdict.Allowed)
+	s.Len(verdict.Reason, verdictLimit-len(`{"allow":false,"reason":""}`))
+}
+
+func (s *WebhookSuite) TestAVerdictFollowedByPaddingIsReadAsItsFirstValueAndNoFurther() {
+	reply := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"allow":true}` + strings.Repeat(" ", 1<<20)))
+	}))
+	s.T().Cleanup(reply.Close)
+	counted := &countingTransport{base: reply.Client().Transport}
+
+	verdict, err := s.webhookAt(reply.URL, &http.Client{Transport: counted}).Check(s.ctx, "turn-1", "anything", "")
+
+	s.Require().NoError(err)
+	s.True(verdict.Allowed)
+	s.LessOrEqual(counted.read.Load(), int64(verdictLimit+1))
+}
+
+func (s *WebhookSuite) TestAnAnswerOneByteOverTheLimitIsRefused() {
+	s.server.replied = verdictOfSize(verdictLimit + 1)
+
+	_, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
+
+	s.ErrorContains(err, "not a verdict")
+}
+
+func (s *WebhookSuite) TestAGzipAnswerThatInflatesPastTheLimitIsRefusedWithoutReadingItAll() {
+	const inflated = 64 << 20
+	reply := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Type", "application/json")
+		compressed := gzip.NewWriter(w)
+		_, _ = compressed.Write([]byte(`{"allow":true,"reason":"`))
+		chunk := []byte(strings.Repeat("a", 1<<20))
+		for written := 0; written < inflated; written += len(chunk) {
+			if _, err := compressed.Write(chunk); err != nil {
+				return
+			}
+		}
+		_, _ = compressed.Write([]byte(`"}`))
+		_ = compressed.Close()
+	}))
+	s.T().Cleanup(reply.Close)
+	counted := &countingTransport{base: reply.Client().Transport}
+
+	_, err := s.webhookAt(reply.URL, &http.Client{Transport: counted}).Check(s.ctx, "turn-1", "anything", "")
+
+	s.ErrorContains(err, "not a verdict")
+	s.LessOrEqual(counted.read.Load(), int64(verdictLimit+1))
+}
+
+func (s *WebhookSuite) TestAVerdictIsReadAtOnceWhenTheServerKeepsTheAnswerOpen() {
+	release := make(chan struct{})
+	reply := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"allow":false,"reason":"no"}`))
+		w.(http.Flusher).Flush()
+		<-release
+	}))
+	s.T().Cleanup(reply.Close)
+	s.T().Cleanup(func() { close(release) })
+
+	verdict, err := s.webhookAt(reply.URL, reply.Client()).Check(s.ctx, "turn-1", "anything", "")
+
+	s.Require().NoError(err)
+	s.False(verdict.Allowed)
+	s.Equal("no", verdict.Reason)
+}
+
+func (s *WebhookSuite) TestALongReasonOfAFewKiBIsStillAVerdict() {
+	// A literal size, so lowering verdictLimit below what a customer's explanation needs fails.
+	s.server.replied = verdictOfSize(3000)
+
+	verdict, err := s.guardrail().Check(s.ctx, "turn-1", "anything", "")
+
+	s.Require().NoError(err)
+	s.False(verdict.Allowed)
 }

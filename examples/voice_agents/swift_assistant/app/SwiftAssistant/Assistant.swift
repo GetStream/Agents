@@ -1,5 +1,6 @@
 import Foundation
-import VisionAgentsCore
+import StreamAgents
+import StreamChat
 
 /// Where the router is, where the token backend is, and who this phone is.
 ///
@@ -34,16 +35,21 @@ enum Assistant {
     /// The agent `go run ./configure` stored, by the name in `agent.yaml`.
     static let agentName = "swift_assistant"
 
-    /// The model a written conversation runs on. Grok reads photos and streams its reasoning,
-    /// which is what fills a reply's thinking panel. A call keeps the agent's faster model.
-    static let chatModel = "xai/grok-4.7"
-
     /// Who this phone is. Every conversation listed is theirs.
     static let user = User(id: "juno-owner", name: "Alex")
 
-    static let agents: VisionAgents = {
-        let agents = VisionAgents(url: routerURL, customerID: customerID, apiKey: streamAPIKey)
-        agents.setUser(user) { try await streamToken() }
+    static let agents: StreamAgents = {
+        let agents = StreamAgents(url: routerURL, customerID: customerID, apiKey: streamAPIKey)
+        // Stream Chat's token provider: the same closure would connect a `ChatClient`.
+        agents.setUser(user) { completion in
+            Task {
+                do {
+                    completion(.success(try Token(rawValue: try await streamToken())))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
         return agents
     }()
 

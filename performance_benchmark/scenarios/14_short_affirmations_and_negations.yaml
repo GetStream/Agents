@@ -1,0 +1,81 @@
+name: short-affirmations-and-negations
+description: "Reproduces live prod failure where terse 1-2 word replies ('No, man.', 'Continue.', 'The second one.') after an agent prompt or pause were falsely discarded as background speech instead of answered."
+agent:
+  instructions: "You are a concise, friendly voice assistant. Keep stories and replies brief (3 to 4 short sentences). When paused, briefly acknowledge and wait. When offered options, ask the user which one they want."
+  greeting: "Hi! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_short_story
+    speak: "Tell me a short story about a lighthouse keeper."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_contains: ["lighthouse"]
+      responded: true
+
+  - id: pause_agent_mid_story
+    after_agent_speech_ms: 1400
+    speak: "Hold on a second."
+    voice: caller_male
+    observe_after_ms: 2500
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2200
+      heard_contains: ["hold on"]
+
+  - id: terse_continue_must_not_be_ignored
+    wait_agent_quiet: true
+    delay_ms: 600
+    speak: "Continue."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_contains: ["continue"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true
+
+  - id: ask_two_options
+    delay_ms: 500
+    speak: "Give me two short movie recommendations, one sci-fi and one comedy, and ask me which one I prefer."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      responded: true
+
+  - id: terse_choice_must_not_be_ignored
+    delay_ms: 600
+    speak: "The second one."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["second"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true
+
+  - id: ask_if_done_yes_no
+    delay_ms: 500
+    speak: "Ask me a quick yes or no question: would I like to hear the cast?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      responded: true
+
+  - id: terse_negation_no_man_must_not_be_ignored
+    delay_ms: 600
+    speak: "No, man."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["no"]
+      responded: true
+      forbidden_decisions: ["ignore"]
+      floor_active: true

@@ -1,6 +1,6 @@
-import { Client, type Sessions } from "@stream-io/calypso";
-import "@stream-io/calypso/chat";
-import "@stream-io/calypso/video";
+import { Client, type Sessions } from "@stream-io/stream-agents";
+import "@stream-io/stream-agents/chat";
+import "@stream-io/stream-agents/video";
 import { StreamChat } from "stream-chat";
 
 /**
@@ -36,12 +36,6 @@ export const Assistant = {
 
   /** The agent swift_assistant's `go run ./configure` stored, by the name in its `agent.yaml`. */
   agentName: "swift_assistant",
-
-  /**
-   * The model a written conversation runs on. Grok reads photos and streams its reasoning, which
-   * is what fills a reply's thinking panel. A call keeps the agent's faster model.
-   */
-  chatModel: "xai/grok-4.7",
 
   /**
    * Who this page is. By default the same person the iOS and Android apps are, so all three list

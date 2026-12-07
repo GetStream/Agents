@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // Recall names a conversation to read history out of. Both halves are needed because a
@@ -34,6 +37,11 @@ import (
 //
 // Messages is the history itself, for a fork read out of what its parent recorded rather
 // than out of a channel. When it is set the channel is not read.
+//
+// A fork carried on is handed its parent's recorded turns up to its cut (Messages). Its parent's
+// channel is read again only as a fallback, by a fork that ended here with no cut or whose
+// parent could not be re-read, and a channel that can no longer be read then leaves it without
+// its parent's turns instead of refusing it (Spec.Reopened).
 type Recall struct {
 	AgentID        string
 	ConversationID string
@@ -48,13 +56,20 @@ type Recall struct {
 type Spec struct {
 	// ID is the id the session is held by. Empty is generated as a UUIDv7; one the caller
 	// chose has to be a UUID.
-	ID                  string
+	ID string
+	// MintedID is an ID the router made, or Stream for a caller of a number, which names no
+	// other customer's call.
+	MintedID            bool
 	PersistConversation bool
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
-	// api.threadConversation). No request sets it.
+	// controller.ThreadConversation). No request sets it.
 	Thread bool
+	// MembersShared holds ConversationID on a conversation that is open to every member of its
+	// channel (persistent.Shared). Manager.Create finds this out while it reads the
+	// conversation. No request sets it.
+	MembersShared bool
 	// Dispatched holds ConversationID on the channel a message the router handed to a worker
 	// was written in, which the worker's session answers (Manager.handedOut). The person writes
 	// there themselves, so the session writes only its replies. No request sets it.
@@ -142,6 +157,10 @@ type Spec struct {
 	AgentName string
 	// AgentID keys transcripts and statistics. Empty means the call id.
 	AgentID string
+	// AgentIDName is the name the Chat user AgentID is made with when the router makes it for a
+	// new conversation: the user_name of the agent config identity that named AgentID. Empty
+	// makes it with none.
+	AgentIDName string
 	// Region is where everything the session does is done: every model it routes to, its
 	// knowledge and its sandbox. It is its config's, and a session that spelled itself out
 	// names none, which is pricing.DefaultRegion.
@@ -149,6 +168,18 @@ type Spec struct {
 	// Tags are the caller's own cost labels, carried onto every request the session
 	// makes.
 	Tags routing.Tags
+	// Team is the team the session's work is counted under, its limits included, when the
+	// caller that opened it names none: a server-side caller's own choice, or else the agent
+	// config's TeamTag. A team the caller's token signed is never moved by it. Not read from
+	// Tags, which a device may send.
+	Team string
+	// ConfigTeam is the agent config's own TeamTag, the one an end user's teams are checked
+	// against. Unlike Team, no caller moves it.
+	ConfigTeam string
+	// ChannelTeam is the Chat team the agent channels the session makes are in: ConfigTeam
+	// in an app that keeps each team's configs to its own users (store.AppSettings.AgentTeams),
+	// else none. Manager.Create sets it.
+	ChannelTeam string
 
 	// Incognito holds the conversation and records nothing about it: no session row, no
 	// turns, no transcript. It is the one field that makes a session unfindable afterwards,
@@ -167,9 +198,13 @@ type Spec struct {
 	// it rather than part of it.
 	Title       string
 	Description string
-	// Project is what the conversation belongs to. Also merged into Tags, so spend breaks
-	// down by project without the caller labelling it twice.
+	// Project is what the conversation belongs to, which any caller names (NameProject).
 	Project string
+	// ProjectTag is the project a server-side caller named last, also merged into Tags, so spend
+	// breaks down by project without the app labelling it twice. A device names no cost label.
+	ProjectTag string
+	// tagged is whether Tags holds ProjectTag because it was merged in, not spelled out.
+	tagged bool
 	// Custom is whatever the caller wants to remember about the session, handed back
 	// untouched and never read here. A field this package interpreted would be a field it
 	// could break.
@@ -180,6 +215,9 @@ type Spec struct {
 	ModelOverwrites store.ModelOverwrites
 	// ForkedFrom is the session this one continued from, empty for one opened fresh.
 	ForkedFrom string
+	// ForkPoint is how much of its parent's history a fork carried, kept on its row so a fork
+	// carried on from there reads the same history again (Recall). Nil for one opened fresh.
+	ForkPoint *store.ForkPoint
 	// Reopened is when a persistent text session that ended first opened, set to carry it
 	// on under the same id rather than refuse an id already used. A chat is never over for
 	// the person writing in it, so its session ending is not the conversation ending.
@@ -194,6 +232,10 @@ type Spec struct {
 	// first response, where a resumed conversation's history goes, and it is recorded
 	// nowhere: not as turns, not in a transcript, not in Chat.
 	History []persistent.HistoryLine
+	// Documents are files carried into this session from the conversation it forks, read
+	// as text, the caller's own (store.DocumentScope). They are pinned ahead of every reply
+	// and kept under this session as well, so a fork of it carries them on.
+	Documents []store.ConversationDocument `json:"-"`
 
 	Instructions string
 	// Greeting is said on joining without going through the model. Empty means the agent
@@ -207,12 +249,27 @@ type Spec struct {
 	// ReviewInstructions is what the call is judged by once it ends, from the agent's config.
 	// Empty is the default scoring guide.
 	ReviewInstructions string
+	// UIInstructions teach the model to answer with UI, from the agent's config. They follow
+	// Instructions in the prompt unless NoUI.
+	UIInstructions string
+	// NoUI leaves UIInstructions out: the session was opened with ui false, for a caller
+	// that shows no UI.
+	NoUI bool
 	// Navigating tells an agent that placed this call how to get past whatever answers.
 	Navigating bool
 
 	LLMTarget string
-	STTTarget string
-	TTSTarget string
+	// LLMFallbacks are tried in order when LLMTarget fails a turn, from the config's
+	// llm_fallbacks.
+	LLMFallbacks []string
+	// Agents are the app's other text agents a text session may hand work to as tools,
+	// from the config's agents.
+	Agents []store.ChildAgent
+	// RunDeadline is when the run this session answers is given up, and zero for a session
+	// that is no run. Nothing it hands work to is given longer.
+	RunDeadline time.Time
+	STTTarget   string
+	TTSTarget   string
 	// STSTarget routes one native audio model that hears and speaks for itself. Naming
 	// one makes this a native session: the agent opens that model and no transcriber,
 	// conversation model or voice, so the three targets above are left as they are.
@@ -224,8 +281,12 @@ type Spec struct {
 	ControllerTarget string
 	// SearchTarget routes what the agent finds out about today. Unlike the three above it
 	// is not needed for a conversation to happen, so a deployment that routes no search
-	// simply leaves the tool unoffered.
-	SearchTarget  string
+	// simply leaves the tool unoffered, and so does an agent that names noSearch.
+	SearchTarget string
+	// ImageTarget routes the pictures the agent draws. Unlike SearchTarget it has no
+	// default and no per-session override: a picture costs enough that only the agent's
+	// config turns drawing on, and a device opening a session cannot.
+	ImageTarget   string
 	Voice         string
 	LanguageHints []string
 	// Keyterms are the business-specific words a transcriber would otherwise get wrong.
@@ -250,17 +311,22 @@ type Spec struct {
 	// session does what it did before the cards existed.
 	EpisodeCards       bool
 	EpisodeCardsRecord bool
-	// ProgressiveTools offers plugin, MCP server and connector tools by a summary, and
-	// answers the first call to each with its full description instead of running it.
-	ProgressiveTools bool
-	// ToolOutputRetention is how long the turns this session records keep what its tools
-	// were given and gave back: options.RetentionNone for not at all, a duration, or empty
-	// for as long as the session. From the agent's config, and the manager shortens it to
-	// the app's and the organization's policies when the session is created.
+	// ToolGroups are the agent config's groups of the functions an SDK provides: a session
+	// under a config offers only the functions they name, each loaded as its group says.
+	ToolGroups []store.ToolGroup
+	// ToolOutputRetention is how long the turns this session records keep what any of its
+	// tools were given and gave back: options.RetentionNone for not at all, a duration, or
+	// empty for as long as the session. The manager sets it to the app's and the
+	// organization's policies when the session is created; a tool's group or connector
+	// binding can shorten it for that tool (toolLoading.retention).
 	ToolOutputRetention options.Retention
 	// ResumeHistory is how a conversation the session carries on is handed back to the
 	// model: the session request's, else the agent config's. Zero is the router's default.
 	ResumeHistory store.ResumeHistory
+	// FloorControl is the model that controls the floor, and how long a caller may wait once
+	// they stop: the session request's, else the agent config's. Zero is no choice, which the
+	// router's default rules (FloorControlOf).
+	FloorControl store.FloorControl
 	// Scheduling is the agent config's scheduled-task settings: whether the
 	// scheduling tools are offered, and the defaults a task takes.
 	Scheduling store.AgentScheduling
@@ -293,6 +359,9 @@ type Spec struct {
 	// KnowledgeNamespace is what the agent may look things up in. Empty means it knows
 	// only what it was told.
 	KnowledgeNamespace string
+	// PromptCacheTTL is how long the model's cached prefix stays warm, as the config names
+	// it (options.PromptCacheTTLs). Empty leaves the provider's default.
+	PromptCacheTTL string
 	// Sandbox names where the subagent may run code it writes, "daytona" being the one
 	// provider there is. Empty means it runs none, and works everything out in its head.
 	Sandbox string
@@ -302,7 +371,8 @@ type Spec struct {
 	// functions: the session carries the request out to whoever asked for the session
 	// and waits for them to answer it.
 	Tools []harness.Tool
-	// ToolTimeoutMs bounds how long the model waits on one of them. Zero is the default.
+	// ToolTimeoutMs bounds how long the model waits on one of them. Zero is the default,
+	// defaultToolTimeout.
 	ToolTimeoutMs int
 	// MaxToolRounds is the reply to a tool result, since the caller last spoke, made to
 	// answer rather than reach for another tool. Zero is the agent's default; negative is
@@ -384,41 +454,60 @@ func FromConfig(config store.AgentConfig) Spec {
 		// A text agent holds its conversation in writing, so a session created from one
 		// joins no call unless the request asks for a voice session explicitly.
 		Text:           config.Mode == store.AgentModeText,
-		STTTarget:      config.STT,
-		TTSTarget:      config.TTS,
-		STSTarget:      config.STS,
-		Voice:          config.Voice,
-		LLMTarget:      config.LLM,
-		SubagentTarget: config.Subagent,
-		VideoSource:    config.VideoSource, VideoMaxFrames: config.VideoMaxFrames,
-		SearchTarget:       config.Search,
+		STTTarget:      config.Models.STT,
+		TTSTarget:      config.Models.TTS,
+		STSTarget:      config.Models.STS,
+		Voice:          config.Models.Voice,
+		LLMTarget:      config.Models.LLM,
+		LLMFallbacks:   config.Models.LLMFallbacks,
+		Agents:         config.Agents,
+		SubagentTarget: config.Models.Subagent,
+		VideoSource:    config.Video.Source, VideoMaxFrames: config.Video.MaxFrames,
+		SearchTarget:       config.Models.Search,
+		ImageTarget:        config.Models.Image,
 		Instructions:       config.Instructions,
 		Greeting:           config.Greeting,
 		VaryGreeting:       config.GreetingMode == store.GreetingVariation,
 		Guardrail:          config.Guardrail,
 		ReviewInstructions: config.ReviewInstructions,
+		UIInstructions:     config.UIInstructions,
 		SkillNames:         config.Skills,
 		ConnectorBindings:  config.Connectors,
 		Keyterms:           config.Keyterms,
 		VisibleTools:       config.VisibleTools,
 		KnowledgeNamespace: config.KnowledgeNamespace,
-		Sandbox:            config.Sandbox,
-		SandboxOptions:     config.SandboxOptions,
+		PromptCacheTTL:     config.PromptCacheTTL,
+		Sandbox:            config.Sandbox.Provider,
+		SandboxOptions:     config.Sandbox.Options,
 		Harness:            config.Harness,
-		DispatchText:       config.DispatchText,
-		EpisodeCards:       config.EpisodeCards,
-		EpisodeCardsRecord: config.EpisodeCardsRecord,
-		ProgressiveTools:   config.ProgressiveTools,
+		DispatchText:       config.Dispatch.Text,
+		EpisodeCards:       config.EpisodeCards.On,
+		EpisodeCardsRecord: config.EpisodeCards.Record,
+		ToolGroups:         config.ToolGroups,
 		ResumeHistory:      config.ResumeHistory,
+		FloorControl:       config.FloorControl,
 		Scheduling:         config.Scheduling,
 		Calls:              config.Calls,
 		Tags:               routing.Tags(config.Tags),
-		// The config's alone until Manager.Create holds it to the policies.
-		ToolOutputRetention: config.ToolOutputRetention,
+		Team:               configTeam(config.Tags),
+		ConfigTeam:         strings.TrimSpace(config.Tags[TeamTag]),
 	}
 }
 
+// configTeam is the team a config's tags name. One that is no team's name is left out rather
+// than failing every session of an agent saved before the tag was a team: config writes
+// refuse it now, and it stays a cost label.
+func configTeam(tags map[string]string) string {
+	team := strings.TrimSpace(tags[TeamTag])
+	if usage.CheckTeam(team) != nil {
+		return ""
+	}
+	return team
+}
+
 // Normalize fills in the defaults a caller left out and reports what cannot be defaulted.
+// What the caller can correct is marked routing.ErrRequest; a missing customer id is the
+// router's own mistake and is not.
 func (s *Spec) Normalize() error {
 	// The overwrites are applied before anything is defaulted, so a target the caller asked
 	// for is what gets defaulted around rather than one the config happened to name. A
@@ -430,7 +519,7 @@ func (s *Spec) Normalize() error {
 		s.Harness = harness.Default
 	}
 	if s.Harness != harness.Default {
-		return stack.Wrap(fmt.Errorf("session: there is no harness called %q", s.Harness))
+		return routing.Refused(stack.Wrap(fmt.Errorf("session: there is no harness called %q", s.Harness)))
 	}
 
 	if s.ID == "" {
@@ -442,13 +531,13 @@ func (s *Spec) Normalize() error {
 	} else if held, ok := persistent.SessionID(s.ID); ok {
 		s.ID = held
 	} else {
-		return stack.Wrap(fmt.Errorf("session: the id %q is not one a session can have: up to 64 letters, digits, - and _", s.ID))
+		return routing.Refused(stack.Wrap(fmt.Errorf("session: the id %q is not one a session can have: up to 64 letters, digits, - and _", s.ID)))
 	}
 
 	// Checked before incognito clears the conversation id, so naming both is refused
 	// whatever else the request says.
 	if err := checkHistory(s.History, s.ConversationID); err != nil {
-		return err
+		return routing.Refused(err)
 	}
 
 	// Incognito is honoured here rather than at each of the places that records something,
@@ -461,16 +550,14 @@ func (s *Spec) Normalize() error {
 		s.NoReview = true
 	}
 
-	// A project is a cost label as much as it is a grouping, so it is merged into the tags
-	// rather than the caller having to say it twice. An explicit tag wins: somebody who
-	// spelled out project in tags meant that.
-	if s.Project != "" {
-		if s.Tags == nil {
-			s.Tags = routing.Tags{}
-		}
-		if _, named := s.Tags[projectTag]; !named {
-			s.Tags[projectTag] = s.Project
-		}
+	// A project the app named is a cost label as much as it is a grouping, so it is merged into
+	// the tags rather than the caller having to say it twice. An explicit tag wins: somebody who
+	// spelled out project in tags meant that. The tags are copied: a fork's are its running
+	// parent's map.
+	if _, named := s.Tags[projectTag]; s.ProjectTag != "" && !named {
+		tags := routing.Tags{projectTag: s.ProjectTag}
+		maps.Copy(tags, s.Tags)
+		s.Tags, s.tagged = tags, true
 	}
 
 	s.CallID = joinedCallID(s.CallID)
@@ -486,13 +573,13 @@ func (s *Spec) Normalize() error {
 	}
 	switch {
 	case !s.Reopened.IsZero() && !(s.Text && s.PersistConversation && s.ConversationID != ""):
-		return stack.Wrap(errors.New("session: only a persistent text conversation is reopened"))
+		return routing.Refused(stack.Wrap(errors.New("session: only a persistent text conversation is reopened")))
 	case s.Text && s.CallID != "":
-		return stack.Wrap(errors.New("session: a text session holds no call, so it cannot join one"))
+		return routing.Refused(stack.Wrap(errors.New("session: a text session holds no call, so it cannot join one")))
 	case s.Text && s.Native():
-		return stack.Wrap(errors.New("session: a text session has no voice, so it cannot run a speech-to-speech model"))
+		return routing.Refused(stack.Wrap(errors.New("session: a text session has no voice, so it cannot run a speech-to-speech model")))
 	case s.Native() && s.Voicemail != nil && s.Voicemail.Message != "":
-		return stack.Wrap(errors.New("session: a speech-to-speech agent cannot say a fixed voicemail message; use hang_up"))
+		return routing.Refused(stack.Wrap(errors.New("session: a speech-to-speech agent cannot say a fixed voicemail message; use hang_up")))
 	}
 	if s.CustomerID == "" {
 		return stack.Wrap(errors.New("session: a customer id is required"))
@@ -545,21 +632,31 @@ func (s *Spec) Normalize() error {
 
 	s.Keyterms = stt.CleanKeyterms(s.Keyterms)
 	if len(s.Keyterms) > stt.MaxKeyterms {
-		return stack.Wrap(fmt.Errorf("session: at most %d keyterms may be named, and this asks for %d",
-			stt.MaxKeyterms, len(s.Keyterms)))
+		return routing.Refused(stack.Wrap(fmt.Errorf("session: at most %d keyterms may be named, and this asks for %d",
+			stt.MaxKeyterms, len(s.Keyterms))))
 	}
 
 	if s.VideoMaxFrames == 0 {
 		s.VideoMaxFrames = 1
 	}
 	if s.VideoMaxFrames < 1 || s.VideoMaxFrames > 8 {
-		return stack.Wrap(fmt.Errorf("session: video.max_frames must be between 1 and 8"))
+		return routing.Refused(stack.Wrap(fmt.Errorf("session: video.max_frames must be between 1 and 8")))
 	}
 
 	if err := s.Tags.Validate(); err != nil {
-		return err
+		return routing.Refused(err)
 	}
-	return harness.Tools{Tools: s.Tools}.Validate()
+	// A project that is not the tag is as short as one: the session's row is indexed by it. One
+	// carried on already has its row.
+	if s.Reopened.IsZero() {
+		if err := (routing.Tags{projectTag: s.Project}).Validate(); err != nil {
+			return routing.Refused(err)
+		}
+	}
+	if err := (harness.Tools{Tools: s.Tools}).Validate(); err != nil {
+		return routing.Refused(err)
+	}
+	return nil
 }
 
 // checkHistory refuses history from the caller that the model would not be handed whole.
@@ -655,6 +752,68 @@ func (s Spec) Voiced() Spec {
 	return s
 }
 
+// NameProject sets the project a caller of kind asked for. Nil asks for none.
+func (s *Spec) NameProject(project *string, kind auth.Kind) {
+	if project == nil {
+		return
+	}
+	s.Project = *project
+	if kind != auth.KindServer {
+		return
+	}
+	s.ProjectTag = *project
+	if s.tagged {
+		// A fork's, merged into the tags of its running parent.
+		s.Tags = maps.Clone(s.Tags)
+		delete(s.Tags, projectTag)
+	}
+}
+
+// ownTags are Tags without the project merged into them, which the row keeps as its ProjectTag.
+func (s Spec) ownTags() routing.Tags {
+	if !s.tagged {
+		return s.Tags
+	}
+	tags := maps.Clone(s.Tags)
+	delete(tags, projectTag)
+	return tags
+}
+
+// KeepTags puts the tags a session's row keeps over the ones its config has now. The config's
+// other tags fill only the room routing.TagLimit leaves, in key order, so a config edited since
+// the session opened cannot get its reopen refused. Call it after KeepProject: Normalize merges
+// the project into the tags, so its slot is held back.
+func (s *Spec) KeepTags(row store.AgentSession) {
+	if len(row.Tags) == 0 {
+		return
+	}
+	tags := routing.Tags(maps.Clone(row.Tags))
+	limit := routing.TagLimit
+	if _, named := tags[projectTag]; s.ProjectTag != "" && !named {
+		limit--
+	}
+	for _, key := range slices.Sorted(maps.Keys(s.Tags)) {
+		if _, kept := tags[key]; !kept && len(tags) < limit {
+			tags[key] = s.Tags[key]
+		}
+	}
+	s.Tags = tags
+}
+
+// KeepProject sets the project as a session's row keeps it.
+func (s *Spec) KeepProject(row store.AgentSession) {
+	s.Project, s.ProjectTag = row.Project, row.TaggedProject()
+}
+
+// SetCustom sets one custom field the router itself puts on a session (the scheduled and channel
+// markers), creating the map when it is nil.
+func (s *Spec) SetCustom(key string, value any) {
+	if s.Custom == nil {
+		s.Custom = map[string]any{}
+	}
+	s.Custom[key] = value
+}
+
 // Written is the spec once voice is stopped: on no call, and on one model, as Normalize
 // leaves a session held in writing.
 func (s Spec) Written() Spec {
@@ -718,15 +877,17 @@ func joinedCallID(id string) string {
 	return strings.TrimSpace(id)
 }
 
-// ConversationChannel is the id, without its type, of the agent channel ConversationID names:
-// the channel a call's transcript is written into (chatlog.Options.Channel). Empty for a
-// ConversationID that names no agent channel, whose transcript goes into the agent id's.
-func (s Spec) ConversationChannel() string {
-	channel := strings.TrimPrefix(s.ConversationID, streamapp.AgentChannelType+":")
-	if channel == s.ConversationID {
-		return ""
+// ConversationChannel is the type and id of the channel ConversationID names: the channel a
+// call's transcript is written into (chatlog.Options.ChannelType and Channel). That is an agent
+// channel, or for a Dispatched session, which only the Router opens, a channel of whichever type
+// it opened, such as one an agent config answers in (store.AgentConfig.ChatChannels). Both are
+// empty for a ConversationID that names neither, whose transcript goes into the agent id's.
+func (s Spec) ConversationChannel() (channelType, channel string) {
+	channelType, channel, _ = strings.Cut(s.ConversationID, ":")
+	if channel == "" || channelType != streamapp.AgentChannelType && !s.Dispatched {
+		return "", ""
 	}
-	return channel
+	return channelType, channel
 }
 
 // TranscriptChannel is the cid of the channel a call's transcript is written into: the
@@ -734,11 +895,11 @@ func (s Spec) ConversationChannel() string {
 // ConversationChannel. Example: conversation_id "messaging:X" under agent id "front-desk" is
 // written into agent:front-desk.
 func (s Spec) TranscriptChannel() string {
-	channel := s.ConversationChannel()
-	if channel == "" {
-		channel = s.AgentID
+	channelType, channel := s.ConversationChannel()
+	if channelType == "" {
+		channelType, channel = streamapp.AgentChannelType, s.AgentID
 	}
-	return streamapp.AgentChannelType + ":" + channel
+	return channelType + ":" + channel
 }
 
 // Shared reports whether more than one verified person writes in the conversation: a thread
@@ -756,6 +917,10 @@ func (s Spec) Native() bool { return s.STSTarget != "" }
 // projectTag is the cost label a project is carried as, which is the one the stats rollups
 // already break spend down by.
 const projectTag = "project"
+
+// TeamTag is the agent config's cost label that is also the team its work is counted under
+// (Spec.Team).
+const TeamTag = "team"
 
 // applyOverwrites folds what the caller asked to change about the models into the targets.
 //
@@ -787,7 +952,8 @@ func (s *Spec) applyOverwrites() {
 // Separate from the routing half because they travel differently: a target is chosen once
 // when the session opens, while these ride along on every request the session makes. The
 // field names are the provider's own, which is why thinking arrives here as the reasoning
-// effort the providers that support one already speak.
+// effort the providers that support one already speak. The config's cache lifetime rides
+// along with them, since it too is sent on every request.
 func (s Spec) LLMOverwrites() options.LLM {
 	over := s.ModelOverwrites
 	return options.LLM{
@@ -795,6 +961,7 @@ func (s Spec) LLMOverwrites() options.LLM {
 		Temperature:     over.Temperature,
 		MaxOutputTokens: over.MaxOutputTokens,
 		Verbosity:       over.Verbosity,
+		PromptCacheTTL:  s.PromptCacheTTL,
 	}
 }
 
@@ -808,6 +975,9 @@ func (s Spec) prompt() string {
 	}
 	if s.Instructions != "" {
 		parts = append(parts, s.Instructions)
+	}
+	if s.UIInstructions != "" && !s.NoUI {
+		parts = append(parts, s.UIInstructions)
 	}
 	if s.ServerInstructions != "" {
 		parts = append(parts, s.ServerInstructions)

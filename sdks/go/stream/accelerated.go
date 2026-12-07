@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,10 +29,10 @@ const events = 64
 // close. The backend closes the socket once the session has ended, well inside this.
 const hangupWithin = 5 * time.Second
 
-// resumeFor is how long a dropped text session's socket is reconnected for. It is how long
-// the router keeps a text session nobody watches, after which a reconnect still reopens the
-// conversation but has nothing left to send again.
-const resumeFor = 5 * time.Minute
+// resumeWindow is how long a dropped text session's socket is reconnected for. It is how
+// long the router keeps a text session nobody watches, after which a reconnect still reopens
+// the conversation but has nothing left to send again.
+const resumeWindow = 5 * time.Minute
 
 // ErrNotOnCall is returned by an action on a pipeline that has not joined anything, or has
 // already left.
@@ -54,13 +57,17 @@ type Config struct {
 	// it was routed to. Naming both this and Agent is refused, since there is no sensible
 	// answer when they disagree.
 	ConfigID string
+	// STS is a speech-to-speech model target (e.g. "sts-fast"), replacing LLM, STT and TTS.
+	STS string
 	// LLM is the model that answers.
 	LLM string
 	// STT is the model that transcribes.
 	STT string
 	// TTS is the model that speaks.
-	TTS   string
-	Video *acceleration.SessionVideo
+	TTS string
+	// Interim asks the session events socket to forward live user speech revisions (hearing).
+	Interim bool
+	Video   *acceleration.SessionVideo
 	// Voice is a provider's own voice id, or one of your voices by id or by name. Prefix it
 	// with custom: to mean only yours: a name that is not one of yours is then refused
 	// instead of passed to the provider's library. A native (sts) agent takes the vendor's
@@ -83,7 +90,8 @@ type Config struct {
 	// withdraws them.
 	MaxToolRounds int
 	// ToolTimeout is how long the model waits for one of your functions before carrying on
-	// without it. Zero leaves the backend's default.
+	// without it. Zero leaves the router's default of 30 seconds. A function's own timeout
+	// replaces it for that function.
 	ToolTimeout time.Duration
 	// Backend is where the router is and who is billed. Its zero value reads the
 	// environment.
@@ -125,7 +133,7 @@ type Call struct {
 	// are searched.
 	Title       string
 	Description string
-	// ProjectID groups conversations, and is carried as a cost label too.
+	// ProjectID groups conversations, and is a cost label too when a backend names it.
 	ProjectID string
 	// Custom is the caller's own labels, handed back untouched and queryable.
 	Custom map[string]any
@@ -141,7 +149,8 @@ type Call struct {
 
 	// Tags are cost labels, carried onto every request the session makes.
 	Tags map[string]string
-	// Memory is who the session's memories are about and what narrows recall.
+	// Memory is who the session's memories are about and what narrows recall. Enabled must be true, because
+	// a SessionMemory with only UserId set is sent with enabled false, and then the session has no memory.
 	Memory *acceleration.SessionMemory
 
 	Video *acceleration.SessionVideo
@@ -163,24 +172,38 @@ type Participant struct {
 // Event is one thing the conversation did.
 //
 // Kind is the backend's own name for it: joined, heard, responding, response_delta,
-// responded, spoke, turn, delegated, task_settled, task_cancelled, tool_ran, transferred,
-// pressed, looked_up, backchannel, interrupted, overlap_decided, conversation_compacted,
-// error and left. The fields below are filled from whichever of those carry them, and Frame
+// reasoning_delta (the model's thinking on a written reply), responded, spoke, turn,
+// delegated, task_settled, task_cancelled, tool_started, tool_updated, tool_ran,
+// tool_call.started, tool_call.progress, tool_call.finished, transferred, pressed,
+// looked_up, backchannel, interrupted, overlap_decided, conversation_compacted, error and
+// left. The fields below are filled from whichever of those carry them, and Frame
 // is the whole thing for anything they do not cover.
 type Event struct {
-	Kind        string
-	Text        string
-	Participant Participant
-	PendingWork bool
-	Interrupted bool
-	Error       string
+	Kind             string
+	Text             string
+	LineID           string
+	InReplyTo        string
+	Replace          bool
+	Revision         int
+	ProviderFinality string
+	CaptureStatus    string
+	Participant      Participant
+	PendingWork      bool
+	Interrupted      bool
+	Error            string
+	// ErrorCode is the code of the Error of an error event, for example insufficient_credits. A
+	// program can use it to select an action.
+	ErrorCode string
 	// Files are what a task_settled's code handed back, uploaded where the person can see
 	// them.
 	Files []Attachment
 	// Resumed is set on a resumed event, which a text session's socket is sent after it
 	// dropped and reconnected.
 	Resumed *Resumption
-	Frame   Frame
+	// ToolCall is a tool_call.* event's state of the call: the whole of it, so the last one
+	// per ToolCallId is where the call stands (Pipeline.ToolCall).
+	ToolCall *acceleration.ToolCallState
+	Frame    Frame
 }
 
 // Resumption is what a socket that reconnected was told.
@@ -203,6 +226,16 @@ type Attachment struct {
 	Size     int    `json:"size"`
 }
 
+// pipelineState is the lifecycle of a Pipeline's session and socket under p.mu.
+type pipelineState uint8
+
+const (
+	pipelineIdle pipelineState = iota
+	pipelineWatching
+	pipelineReconnecting
+	pipelineLeaving
+)
+
 // Pipeline is a whole voice or text pipeline, running in the acceleration backend.
 //
 // It does no inference and touches no media. The backend joins the call, hears the caller,
@@ -215,19 +248,40 @@ type Pipeline struct {
 	logger    *slog.Logger
 	functions *tools.Registry
 
-	mu      sync.Mutex
+	mu    sync.Mutex
+	state pipelineState
+	// gen advances on each Watch so tool changes that outlive Leave cannot mutate a later session.
+	gen uint64
+	// left is non-nil while state is pipelineLeaving and closes once Leave finishes tearing
+	// down the session and returns the pipeline to pipelineIdle.
+	left    chan struct{}
 	session *acceleration.Session
-	socket  *Socket
-	events  chan Event
-	stop    context.CancelFunc
-	running sync.WaitGroup
-	watcher sync.WaitGroup
-	holds   holds
+	// added are the functions AddTools gave the session after it opened, by name, each in the
+	// registry it was added in; they run here before the session's own of the same name.
+	// withdrawn are the names RemoveTool took from the session, which its own no longer run,
+	// and unsettled the ones whose adding or removing got neither a 2xx nor a 4xx, which the
+	// router may or may not offer.
+	added       map[string]*tools.Registry
+	withdrawn   map[string]bool
+	unsettled   map[string]bool
+	socket      *Socket
+	events      chan Event
+	stop        context.CancelFunc
+	watcherDone chan struct{}
+	running     sync.WaitGroup
+	holds       holds
+	listeners   listeners
+
+	// changing runs one change of the session's tools at a time, across its request.
+	changing sync.Mutex
 
 	// awaiting is the request id of the last question asked, which a reconnect asks after.
 	awaiting atomic.Value
 	// firstRetry is the first wait before reconnecting a dropped text session.
 	firstRetry time.Duration
+	// resumeFor is how long a dropped text session's socket is reconnected for:
+	// resumeWindow, which tests shorten.
+	resumeFor time.Duration
 }
 
 // Accelerated configures a pipeline to run remotely.
@@ -248,6 +302,7 @@ func Accelerated(config Config) *Pipeline {
 		logger:     logger,
 		functions:  functions,
 		firstRetry: firstRetry,
+		resumeFor:  resumeWindow,
 	}
 }
 
@@ -272,12 +327,41 @@ func (p *Pipeline) Session() *acceleration.Session {
 	return p.session
 }
 
-// sessionID is the id of the session the pipeline is holding, or empty.
-func (p *Pipeline) sessionID() string {
-	if session := p.Session(); session != nil {
-		return session.Id
+// activeSession returns the current session id and generation while the pipeline is
+// watching or reconnecting, or ("", 0) when idle or leaving.
+func (p *Pipeline) activeSession() (string, uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state != pipelineWatching && p.state != pipelineReconnecting {
+		return "", 0
 	}
-	return ""
+	return p.session.Id, p.gen
+}
+
+// isActiveGen reports whether the pipeline is still watching or reconnecting generation gen.
+// Caller must hold p.mu.
+func (p *Pipeline) isActiveGen(gen uint64) bool {
+	return p.gen == gen && (p.state == pipelineWatching || p.state == pipelineReconnecting)
+}
+
+// waitLeaving waits for an in-flight Leave to finish, or returns ctx.Err() if the caller
+// cancels first. Callers must re-check p.state under p.mu afterwards.
+func (p *Pipeline) waitLeaving(ctx context.Context) error {
+	for {
+		p.mu.Lock()
+		if p.state != pipelineLeaving {
+			p.mu.Unlock()
+			return nil
+		}
+		left := p.left
+		p.mu.Unlock()
+
+		select {
+		case <-left:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // Join creates the session and starts watching it.
@@ -285,7 +369,7 @@ func (p *Pipeline) sessionID() string {
 // It returns once the backend is in the call, so an agent that has joined is one that is
 // already listening.
 func (p *Pipeline) Join(ctx context.Context, call Call) (*acceleration.Session, error) {
-	if _, err := p.ready(); err != nil {
+	if _, err := p.ready(ctx); err != nil {
 		return nil, err
 	}
 	return p.JoinWith(ctx, p.request(call))
@@ -301,7 +385,7 @@ func (p *Pipeline) JoinWith(
 	ctx context.Context,
 	request acceleration.CreateSessionRequest,
 ) (*acceleration.Session, error) {
-	client, err := p.ready()
+	client, err := p.ready(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +405,9 @@ func (p *Pipeline) JoinWith(
 		return nil, err
 	}
 	if err := p.Watch(ctx, session); err != nil {
+		stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangupWithin)
+		p.abandon(stopping, session.Id)
+		cancel()
 		return nil, err
 	}
 
@@ -337,6 +424,9 @@ func (p *Pipeline) JoinWith(
 // Separate from JoinWith because a fork is created by a different request and is otherwise
 // the same thing afterwards: the same socket, the same functions, the same Leave.
 func (p *Pipeline) Watch(ctx context.Context, session *acceleration.Session) error {
+	if err := p.waitLeaving(ctx); err != nil {
+		return err
+	}
 	backend, err := p.backend.Resolve()
 	if err != nil {
 		return err
@@ -354,6 +444,9 @@ func (p *Pipeline) Watch(ctx context.Context, session *acceleration.Session) err
 	if resumable {
 		asked.Set("resumable", "true")
 	}
+	if p.config.Interim {
+		asked.Set("interim", "true")
+	}
 	socket := p.socketFor(backend, credentials, session.Id, asked)
 	if err := socket.Open(ctx); err != nil {
 		// The session is live in the backend even though nothing here can watch it, so it
@@ -365,22 +458,38 @@ func (p *Pipeline) Watch(ctx context.Context, session *acceleration.Session) err
 	watching, stop := context.WithCancel(context.WithoutCancel(ctx))
 	watched := make(chan Event, events)
 
-	p.mu.Lock()
-	if p.session != nil {
-		p.mu.Unlock()
-		stop()
-		_ = socket.Close()
-		return errors.New("stream: the agent is already on a call")
+	for {
+		p.mu.Lock()
+		switch p.state {
+		case pipelineIdle:
+			p.gen++
+			done := make(chan struct{})
+			p.state = pipelineWatching
+			p.session = session
+			p.socket = socket
+			p.events = watched
+			p.stop = stop
+			p.watcherDone = done
+			p.mu.Unlock()
+			go p.watch(watching, session.Id, socket, watched, done, resumable)
+			return nil
+		case pipelineLeaving:
+			left := p.left
+			p.mu.Unlock()
+			select {
+			case <-left:
+			case <-ctx.Done():
+				stop()
+				_ = socket.Close()
+				return ctx.Err()
+			}
+		default:
+			p.mu.Unlock()
+			stop()
+			_ = socket.Close()
+			return errors.New("stream: the agent is already on a call")
+		}
 	}
-	p.session = session
-	p.socket = socket
-	p.events = watched
-	p.stop = stop
-	p.mu.Unlock()
-
-	p.watcher.Add(1)
-	go p.watch(watching, socket, watched, resumable)
-	return nil
 }
 
 func (p *Pipeline) socketFor(backend Backend, credentials http.Header, id string, asked url.Values) *Socket {
@@ -391,21 +500,32 @@ func (p *Pipeline) socketFor(backend Backend, credentials http.Header, id string
 	return NewSocket(address, credentials, backend.HTTPClient, p.logger)
 }
 
-// ready refuses a pipeline that is already holding a conversation, and returns the client
-// for the one it is about to join.
-func (p *Pipeline) ready() (*acceleration.ClientWithResponses, error) {
-	p.mu.Lock()
-	held := p.session
-	p.mu.Unlock()
-	if held != nil {
-		return nil, errors.New("stream: the agent is already on a call")
+// ready waits for a running Leave to finish, then returns the client to join with.
+// It returns an error if the pipeline is already on a call.
+func (p *Pipeline) ready(ctx context.Context) (*acceleration.ClientWithResponses, error) {
+	for {
+		p.mu.Lock()
+		switch p.state {
+		case pipelineIdle:
+			p.mu.Unlock()
+			backend, err := p.backend.Resolve()
+			if err != nil {
+				return nil, err
+			}
+			return backend.Client()
+		case pipelineLeaving:
+			left := p.left
+			p.mu.Unlock()
+			select {
+			case <-left:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		default:
+			p.mu.Unlock()
+			return nil, errors.New("stream: the agent is already on a call")
+		}
 	}
-
-	backend, err := p.backend.Resolve()
-	if err != nil {
-		return nil, err
-	}
-	return backend.Client()
 }
 
 // abandon stops a session nothing here can watch. Whatever went wrong on the way to
@@ -461,28 +581,84 @@ func (p *Pipeline) AnswerApproval(toolCallID, requestID string, allowed bool, su
 // Leave ends the call. Safe to call after it has already ended.
 func (p *Pipeline) Leave(ctx context.Context) error {
 	p.mu.Lock()
+	switch p.state {
+	case pipelineIdle:
+		p.mu.Unlock()
+		return nil
+	case pipelineLeaving:
+		left := p.left
+		p.mu.Unlock()
+		select {
+		case <-left:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	session := p.session
 	socket := p.socket
+	done := p.watcherDone
+	left := make(chan struct{})
+	p.state = pipelineLeaving
+	p.left = left
 	p.session = nil
+	// What AddTools and RemoveTool changed was this session's alone, not the next one this
+	// pipeline watches.
+	p.added, p.withdrawn, p.unsettled = nil, nil, nil
 	p.mu.Unlock()
 
-	if session == nil {
+	defer func() {
+		p.stopWatching()
+		p.mu.Lock()
+		p.left = nil
+		p.state = pipelineIdle
+		p.mu.Unlock()
+		close(left)
+	}()
+
+	failure := ErrSocketClosed
+	if socket != nil && socket.IsOpen() {
+		failure = socket.Send(Frame{"type": "close"})
+	}
+	switch {
+	case failure == nil:
+		p.awaitHangup(ctx, done)
+	case closedUnder(failure):
+		// No socket, or one the router closed between IsOpen and Send because it ended the
+		// session itself: nothing more goes over it, so the session is stopped over HTTP.
+		failure = p.stopOverHTTP(ctx, session.Id)
+	}
+
+	return failure
+}
+
+// stopOverHTTP asks the router to stop a session whose socket is gone. A session the router
+// no longer holds is a 404, and leaving that one is done; any other refusal is returned, since
+// the session may still be running.
+func (p *Pipeline) stopOverHTTP(ctx context.Context, id string) error {
+	backend, err := p.backend.Resolve()
+	if err != nil {
+		return err
+	}
+	client, err := backend.Client()
+	if err != nil {
+		return err
+	}
+	stopped, err := client.StopSessionWithResponse(ctx, id)
+	if err != nil {
+		return fmt.Errorf("stream: stopping session %s: %w", id, err)
+	}
+	switch stopped.StatusCode() {
+	case http.StatusNoContent, http.StatusNotFound:
 		return nil
 	}
+	return refusal(stopped.HTTPResponse, stopped.Body)
+}
 
-	var failure error
-	if socket != nil && socket.IsOpen() {
-		if failure = socket.Send(Frame{"type": "close"}); failure == nil {
-			p.awaitHangup(ctx)
-		}
-	} else if backend, err := p.backend.Resolve(); err == nil {
-		if client, err := backend.Client(); err == nil {
-			_, failure = client.StopSessionWithResponse(ctx, session.Id)
-		}
-	}
-
-	p.stopWatching()
-	return failure
+// closedUnder reports whether err is a socket that can carry nothing more: closed here, a
+// close frame already sent, or the connection gone.
+func closedUnder(err error) bool {
+	return errors.Is(err, ErrSocketClosed) || errors.Is(err, websocket.ErrCloseSent) || errors.Is(err, net.ErrClosed)
 }
 
 // request renders the agent's configuration as a session to create.
@@ -516,6 +692,7 @@ func (p *Pipeline) request(call Call) acceleration.CreateSessionRequest {
 	setString(&request.ProjectId, call.ProjectID)
 	setString(&request.Agent, p.config.Agent)
 	setString(&request.ConfigId, p.config.ConfigID)
+	setString(&request.Sts, p.config.STS)
 	setString(&request.Llm, p.config.LLM)
 	setString(&request.Stt, p.config.STT)
 	setString(&request.Tts, p.config.TTS)
@@ -565,25 +742,300 @@ func (p *Pipeline) request(call Call) acceleration.CreateSessionRequest {
 	return request
 }
 
+// Resume is the conversation id, to be watched, carried on with what it ran with, toolTimeout
+// in place of its tool timeout and the functions registered here in place of its tools. With
+// neither to say, it is read as it is, which a call that kept no conversation can be too.
+// toolTimeout under a millisecond says nothing, since it would go over as zero, which the
+// router reads as 30 seconds rather than as what the conversation ran with.
+func (p *Pipeline) Resume(ctx context.Context, id string, toolTimeout time.Duration) (*acceleration.Session, error) {
+	client, err := p.ready(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var request acceleration.ResumeSessionRequest
+	if toolTimeout >= time.Millisecond {
+		milliseconds := int(toolTimeout / time.Millisecond)
+		request.ToolTimeoutMs = &milliseconds
+	}
+	if declared := p.tools(); len(declared) > 0 {
+		request.Tools = &declared
+	}
+
+	if request.ToolTimeoutMs == nil && request.Tools == nil {
+		got, err := client.GetSessionWithResponse(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("stream: reading the session: %w", err)
+		}
+		if got.JSON200 == nil {
+			return nil, NewRouterError(got.HTTPResponse, got.Body, "stream", "",
+				"the router answered "+got.Status()+" rather than with the session")
+		}
+		return got.JSON200, nil
+	}
+	resumed, err := client.ResumeSessionWithResponse(ctx, id, request)
+	if err != nil {
+		return nil, fmt.Errorf("stream: resuming the session: %w", err)
+	}
+	if resumed.JSON200 == nil {
+		return nil, NewRouterError(resumed.HTTPResponse, resumed.Body, "stream", "",
+			"the router answered "+resumed.Status()+" rather than with the session")
+	}
+	return resumed.JSON200, nil
+}
+
 // runs is the socket's query saying which of the session's tools this process runs: the
-// functions registered here, and none when there are none.
+// functions registered here and the ones AddTools added, and none when there are none.
 func (p *Pipeline) runs() url.Values {
 	var names []string
 	for _, function := range p.functions.List() {
 		names = append(names, function.Name)
 	}
+	p.mu.Lock()
+	for name := range p.added {
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
+	p.mu.Unlock()
 	return url.Values{"tools": {strings.Join(names, ",")}}
+}
+
+// AddTools gives the session the functions in more after it opened, for this session alone,
+// and runs their calls here. One named as a tool the session already has is refused: to change
+// one, RemoveTool it first, so that no call of it runs half under each.
+//
+// The router waits for the turn in progress, and every call in flight, to finish, and the
+// model is offered them from the next turn, so do not call this from inside one of the
+// session's functions. Only the kind of caller that opened the session may: a backend's
+// session takes a backend's tools. Another process watching the session that names the tools
+// it runs is asked to run these too, and leaves them to this one, which holds them.
+func (p *Pipeline) AddTools(ctx context.Context, more *tools.Registry) error {
+	declared := declarationsOf(more.List())
+	if len(declared) == 0 {
+		return errors.New("stream: there are no tools to add")
+	}
+	sessionID, gen := p.activeSession()
+	if sessionID == "" {
+		return ErrNotOnCall
+	}
+	client, err := p.backend.Client()
+	if err != nil {
+		return err
+	}
+	p.changing.Lock()
+	defer p.changing.Unlock()
+
+	// A name whose last change got no answer to go by may or may not be the router's: it is
+	// withdrawn first, so the router and this process agree on which function it is.
+	// isActiveGen guards against a newer session unsettling the same name while this call waited on p.changing.
+	for _, tool := range declared {
+		p.mu.Lock()
+		unsettled := p.isActiveGen(gen) && p.unsettled[tool.Name]
+		p.mu.Unlock()
+		if unsettled {
+			if err := p.withdraw(ctx, client, sessionID, gen, tool.Name, true); err != nil {
+				return err
+			}
+		}
+	}
+
+	// Re-validate under p.mu after acquiring p.changing so a Leave that ran while waiting
+	// does not send a stale request or pollute tool state for a reused pipeline.
+
+	// A function is run here before the router answers, since the next turn can call it before the answer is here.
+	// A name already run here keeps its function, since the router refuses to add it again.
+	p.mu.Lock()
+	if !p.isActiveGen(gen) {
+		p.mu.Unlock()
+		return ErrNotOnCall
+	}
+	if p.added == nil {
+		p.added = map[string]*tools.Registry{}
+	}
+	var fresh []string
+	for _, tool := range declared {
+		if p.added[tool.Name] == nil && (p.withdrawn[tool.Name] || !p.functions.Holds(tool.Name)) {
+			p.added[tool.Name] = more
+			fresh = append(fresh, tool.Name)
+		}
+	}
+	p.mu.Unlock()
+
+	added, err := client.AddSessionToolsWithResponse(ctx, sessionID, acceleration.AddSessionToolsRequest{Tools: &declared})
+	if err != nil {
+		// The router may have added them, so their calls are still run here until a later
+		// change of the name settles it.
+		p.unsettle(gen, fresh...)
+		return fmt.Errorf("stream: adding tools to session %s: %w", sessionID, err)
+	}
+	switch added.StatusCode() / 100 {
+	case 2:
+		return nil
+	case 4:
+		p.mu.Lock()
+		if p.isActiveGen(gen) {
+			for _, name := range fresh {
+				delete(p.added, name)
+			}
+		}
+		p.mu.Unlock()
+	default:
+		// Only a 4xx is the router refusing: a gateway in front of it can answer 502 or 504
+		// after the router added them, so they are unsettled as an unanswered add's are.
+		p.unsettle(gen, fresh...)
+	}
+	return NewRouterError(added.HTTPResponse, added.Body, "stream", "adding tools", added.Status())
+}
+
+// RemoveTool withdraws one of the session's tools, whether it was declared when the session
+// opened or added since. The router waits as it does for AddTools, so once this returns no
+// call of the tool is in flight and none can be made.
+func (p *Pipeline) RemoveTool(ctx context.Context, name string) error {
+	sessionID, gen := p.activeSession()
+	if sessionID == "" {
+		return ErrNotOnCall
+	}
+	client, err := p.backend.Client()
+	if err != nil {
+		return err
+	}
+	p.changing.Lock()
+	defer p.changing.Unlock()
+
+	if _, currentGen := p.activeSession(); currentGen != gen {
+		return ErrNotOnCall
+	}
+	return p.withdraw(ctx, client, sessionID, gen, name, p.isUnsettled(name))
+}
+
+// Fork is the pipeline to watch a fork of the session with, once ask has asked the router for
+// it. With no Functions in config, the fork runs the session's tools as they are now, as its
+// own: the ones it opened with less those RemoveTool withdrew, and the ones AddTools added,
+// those whose change got no answer to go by included, which stay unsettled in the fork, so its
+// next change of one withdraws it first. That is what the router gives a fork of a running
+// session, and no change of them starts until ask returns, so both copy the same ones.
+//
+// Fork waits for an AddTools or RemoveTool in flight, which the router finishes only once the
+// turn in progress and every call in flight end, so do not call this from inside one of the
+// session's functions.
+func (p *Pipeline) Fork(config Config, ask func() error) (*Pipeline, error) {
+	p.changing.Lock()
+	defer p.changing.Unlock()
+	if err := ask(); err != nil {
+		return nil, err
+	}
+	if config.Functions != nil {
+		return Accelerated(config), nil
+	}
+	config.Functions = p.functions
+	forked := Accelerated(config)
+	p.mu.Lock()
+	forked.added, forked.withdrawn, forked.unsettled = maps.Clone(p.added), maps.Clone(p.withdrawn), maps.Clone(p.unsettled)
+	p.mu.Unlock()
+	return forked, nil
+}
+
+// withdraw takes the tool called name from the session and from what runs here. absentIsFine
+// settles a name whose last change got no answer to go by: the router having no tool by it is
+// as good as withdrawing it. A 4xx otherwise is the router refusing, which changes nothing.
+func (p *Pipeline) withdraw(ctx context.Context, client *acceleration.ClientWithResponses, sessionID string, gen uint64, name string, absentIsFine bool) error {
+	removed, err := client.RemoveSessionToolWithResponse(ctx, sessionID, name)
+	if err != nil {
+		// The router may have withdrawn it, so its calls are still run here until a later
+		// change of the name settles it.
+		p.unsettle(gen, name)
+		return fmt.Errorf("stream: removing tool %s from session %s: %w", name, sessionID, err)
+	}
+	if status := removed.StatusCode(); status/100 != 2 && !(absentIsFine && status == http.StatusNotFound) {
+		if status/100 != 4 {
+			// Only a 4xx is the router refusing: a gateway in front of it can answer 502 or 504
+			// after the router withdrew it, so it is unsettled as an unanswered removal is.
+			p.unsettle(gen, name)
+		}
+		return NewRouterError(removed.HTTPResponse, removed.Body, "stream", "removing a tool", removed.Status())
+	}
+	p.mu.Lock()
+	if p.isActiveGen(gen) {
+		delete(p.added, name)
+		delete(p.unsettled, name)
+		if p.withdrawn == nil {
+			p.withdrawn = map[string]bool{}
+		}
+		p.withdrawn[name] = true
+	}
+	p.mu.Unlock()
+	return nil
+}
+
+func (p *Pipeline) isUnsettled(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.unsettled[name]
+}
+
+// unsettle marks names whose change got no answer to go by, so the next change of each
+// withdraws it first and takes the router having no tool by it as done.
+func (p *Pipeline) unsettle(gen uint64, names ...string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.isActiveGen(gen) {
+		return
+	}
+	if p.unsettled == nil {
+		p.unsettled = map[string]bool{}
+	}
+	for _, name := range names {
+		p.unsettled[name] = true
+	}
+}
+
+// noFunctions runs nothing, for a tool the session withdrew.
+var noFunctions = tools.NewRegistry()
+
+// functionsFor is the registry that runs the tool called name: the one AddTools added it
+// in, none once RemoveTool withdrew it, else the session's own.
+func (p *Pipeline) functionsFor(name string) *tools.Registry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if added := p.added[name]; added != nil {
+		return added
+	}
+	if p.withdrawn[name] {
+		return noFunctions
+	}
+	return p.functions
+}
+
+// registries are every registry a call of the session's may be running in.
+func (p *Pipeline) registries() []*tools.Registry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	registries := []*tools.Registry{p.functions}
+	for _, added := range p.added {
+		if !slices.Contains(registries, added) {
+			registries = append(registries, added)
+		}
+	}
+	return registries
 }
 
 // tools are the functions registered here, as the model will be offered them.
 func (p *Pipeline) tools() []acceleration.SessionTool {
-	registered := p.functions.List()
+	return declarationsOf(p.functions.List())
+}
+
+// declarationsOf is registered functions as the model is offered them.
+func declarationsOf(registered []*tools.Function) []acceleration.SessionTool {
 	declared := make([]acceleration.SessionTool, 0, len(registered))
 	for _, function := range registered {
 		tool := acceleration.SessionTool{Name: function.Name, Description: function.Description}
 		if function.Parameters != nil {
 			parameters := function.Parameters
 			tool.Parameters = &parameters
+		}
+		if function.DisplayTitle != "" {
+			title := function.DisplayTitle
+			tool.DisplayTitle = &title
 		}
 		if function.Interruptible {
 			interruptible := true
@@ -605,6 +1057,9 @@ func (p *Pipeline) tools() []acceleration.SessionTool {
 func (p *Pipeline) command(frame Frame) error {
 	p.mu.Lock()
 	socket := p.socket
+	if p.state != pipelineWatching {
+		socket = nil
+	}
 	p.mu.Unlock()
 
 	if socket == nil || !socket.IsOpen() {
@@ -619,22 +1074,37 @@ func (p *Pipeline) command(frame Frame) error {
 // leaving clears both and a call can be left before this has run at all. A resumable
 // socket that drops without the session ending is opened again after the last frame read,
 // and the channel stays open across it.
-func (p *Pipeline) watch(ctx context.Context, socket *Socket, out chan<- Event, resumable bool) {
-	defer p.watcher.Done()
+func (p *Pipeline) watch(ctx context.Context, sessionID string, socket *Socket, out chan<- Event, done chan struct{}, resumable bool) {
+	defer close(done)
 	defer close(out)
+	// Closed before the channel is, so a socket the router ended no longer reads as open:
+	// Leave then stops the session over HTTP rather than writing to a closed socket.
+	defer func() {
+		if socket != nil {
+			_ = socket.Close()
+		}
+	}()
 
 	cursor := ""
 	for reconnected := false; ; reconnected = true {
-		err := p.read(ctx, socket, out, &cursor, reconnected)
-		if !resumable || !dropped(err) || ctx.Err() != nil || p.Session() == nil {
+		err := p.read(ctx, sessionID, socket, out, &cursor, reconnected)
+		if !resumable || !dropped(err) || ctx.Err() != nil {
 			if err != nil && ctx.Err() == nil && !errors.Is(err, ErrSocketClosed) {
 				p.logger.Debug("the session socket ended", "error", err)
 			}
 			return
 		}
+		p.mu.Lock()
+		if p.state != pipelineWatching {
+			p.mu.Unlock()
+			return
+		}
+		p.state = pipelineReconnecting
+		p.mu.Unlock()
+
 		p.logger.Info("lost the session socket, reconnecting", "error", err)
 		_ = socket.Close()
-		if socket = p.reconnect(ctx, cursor); socket == nil {
+		if socket = p.reconnect(ctx, sessionID, cursor); socket == nil {
 			return
 		}
 	}
@@ -642,7 +1112,7 @@ func (p *Pipeline) watch(ctx context.Context, socket *Socket, out chan<- Event, 
 
 // read reads one socket until it ends, keeping cursor at the last frame read. A reconnected
 // socket's resumed frame is handed on, where a first one only says where the stream starts.
-func (p *Pipeline) read(ctx context.Context, socket *Socket, out chan<- Event, cursor *string, reconnected bool) error {
+func (p *Pipeline) read(ctx context.Context, sessionID string, socket *Socket, out chan<- Event, cursor *string, reconnected bool) error {
 	// A read blocks in the socket rather than on a channel, so a pipeline told to stop
 	// reaches it by closing the connection underneath it.
 	stopped := make(chan struct{})
@@ -673,19 +1143,21 @@ func (p *Pipeline) read(ctx context.Context, socket *Socket, out chan<- Event, c
 			// One from before it said holds the same rule: answering a tool held elsewhere
 			// would beat the process that runs it. A call sent again after a reconnect is
 			// fenced by the registry, which runs it once.
-			if frame["run"] == false || !p.functions.Holds(frame.String("name")) {
+			if frame["run"] == false || !p.functionsFor(frame.String("name")).Holds(frame.String("name")) {
 				p.logger.Debug("leaving a call for a tool held elsewhere", "tool", frame.String("name"))
 				continue
 			}
 			p.running.Add(1)
 			go func() {
 				defer p.running.Done()
-				p.runTool(ctx, frame)
+				p.runTool(ctx, sessionID, frame)
 			}()
 			continue
 		case "tool_cancel":
 			p.holds.answer(frame.String("id"), false)
-			p.functions.Cancel(p.sessionID(), frame.String("id"))
+			for _, functions := range p.registries() {
+				functions.Cancel(sessionID, frame.String("id"))
+			}
 		case "tool_held":
 			p.holds.answer(frame.String("id"), true)
 		case "resumed":
@@ -694,8 +1166,10 @@ func (p *Pipeline) read(ctx context.Context, socket *Socket, out chan<- Event, c
 			}
 		}
 
+		event := eventOf(frame)
+		p.observe(event)
 		select {
-		case out <- eventOf(frame):
+		case out <- event:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -709,13 +1183,9 @@ func dropped(err error) bool {
 }
 
 // reconnect opens the session's socket again after cursor, waiting longer between each
-// attempt, until it opens, the pipeline stops, the router refuses it for good, or resumeFor
-// runs out. It returns nil when it gave up.
-func (p *Pipeline) reconnect(ctx context.Context, cursor string) *Socket {
-	session := p.Session()
-	if session == nil {
-		return nil
-	}
+// attempt, until it opens, the pipeline stops, the router refuses it for good, or
+// p.resumeFor runs out. It returns nil when it gave up.
+func (p *Pipeline) reconnect(ctx context.Context, sessionID, cursor string) *Socket {
 	asked := p.runs()
 	asked.Set("resumable", "true")
 	if cursor != "" {
@@ -725,23 +1195,24 @@ func (p *Pipeline) reconnect(ctx context.Context, cursor string) *Socket {
 		asked.Set("request_id", id)
 	}
 
-	giveUp := time.Now().Add(resumeFor)
+	giveUp := time.Now().Add(p.resumeFor)
 	for retry := p.firstRetry; ; retry = min(retry*2, lastRetry) {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(retry):
 		}
-		socket, err := p.open(ctx, session.Id, asked)
+		socket, err := p.open(ctx, sessionID, asked)
 		if err == nil {
 			p.mu.Lock()
 			defer p.mu.Unlock()
 			// Left while this was dialling: the new socket is nobody's.
-			if ctx.Err() != nil || p.session == nil {
+			if p.state != pipelineReconnecting {
 				_ = socket.Close()
 				return nil
 			}
 			p.socket = socket
+			p.state = pipelineWatching
 			return socket
 		}
 		var refused *RouterError
@@ -751,7 +1222,7 @@ func (p *Pipeline) reconnect(ctx context.Context, cursor string) *Socket {
 			return nil
 		}
 		if time.Now().After(giveUp) {
-			p.logger.Warn("could not reconnect the session socket", "error", err, "for", resumeFor)
+			p.logger.Warn("could not reconnect the session socket", "error", err, "for", p.resumeFor)
 			return nil
 		}
 		p.logger.Debug("could not reconnect the session socket", "error", err, "retrying in", retry)
@@ -781,7 +1252,7 @@ func (p *Pipeline) open(ctx context.Context, id string, asked url.Values) (*Sock
 // A failure is reported rather than dropped: the model is mid-sentence waiting for this,
 // and it can say something useful about a tool that did not work only if it is told that it
 // did not work.
-func (p *Pipeline) runTool(ctx context.Context, frame Frame) {
+func (p *Pipeline) runTool(ctx context.Context, sessionID string, frame Frame) {
 	name := frame.String("name")
 	result := Frame{"type": "tool_result", "tool_call_id": frame.String("id")}
 	// A durable request's result is only accepted back with the request and turn it names.
@@ -792,7 +1263,7 @@ func (p *Pipeline) runTool(ctx context.Context, frame Frame) {
 	}
 
 	line := tools.WithLine(ctx, toolLine{send: p.command, holds: &p.holds})
-	output, err := p.functions.Run(line, toolCallContextOf(frame, p.sessionID()), name, frame.String("arguments"))
+	output, err := p.functionsFor(name).Run(line, toolCallContextOf(frame, sessionID), name, frame.String("arguments"))
 	if err != nil {
 		p.logger.Error("the tool failed", "tool", name, "error", err)
 		result["error"] = err.Error()
@@ -802,6 +1273,9 @@ func (p *Pipeline) runTool(ctx context.Context, frame Frame) {
 
 	p.mu.Lock()
 	socket := p.socket
+	if p.state != pipelineWatching {
+		socket = nil
+	}
 	p.mu.Unlock()
 	if socket == nil || !socket.IsOpen() {
 		return
@@ -831,34 +1305,35 @@ func toolCallContextOf(frame Frame, sessionID string) tools.Call {
 	return call
 }
 
-// stopWatching drops the socket and everything reading it.
 // awaitHangup waits for the backend to close the socket after the close frame, or for
 // hangupWithin, whichever is first.
 //
 // Closing the connection straight after writing the frame can lose it: a proxy between the
 // two ends may reset its side before forwarding what was still in flight, leaving the
 // session running with nobody on it.
-func (p *Pipeline) awaitHangup(ctx context.Context) {
-	closed := make(chan struct{})
-	go func() {
-		p.watcher.Wait()
-		close(closed)
-	}()
+func (p *Pipeline) awaitHangup(ctx context.Context, done <-chan struct{}) {
+	if done == nil {
+		return
+	}
 	waiting := time.NewTimer(hangupWithin)
 	defer waiting.Stop()
 	select {
-	case <-closed:
+	case <-done:
 	case <-waiting.C:
 	case <-ctx.Done():
 	}
 }
 
+// stopWatching closes the active socket and waits until its watcher and any running tool calls
+// have finished. Leave holds pipelineLeaving until this returns, so no newer generation can start.
 func (p *Pipeline) stopWatching() {
 	p.mu.Lock()
 	stop := p.stop
 	socket := p.socket
+	done := p.watcherDone
 	p.socket = nil
 	p.stop = nil
+	p.watcherDone = nil
 	p.mu.Unlock()
 
 	if stop != nil {
@@ -867,20 +1342,30 @@ func (p *Pipeline) stopWatching() {
 	if socket != nil {
 		_ = socket.Close()
 	}
-	p.watcher.Wait()
+	if done != nil {
+		<-done
+	}
 	p.running.Wait()
 }
 
 // eventOf fills in the fields the frames that carry them have in common.
 func eventOf(frame Frame) Event {
 	event := Event{
-		Kind:        frame.Type(),
-		Text:        frame.String("text"),
-		Interrupted: frame.Bool("interrupted"),
-		PendingWork: frame.Bool("pending_work"),
-		Error:       frame.String("error"),
-		Frame:       frame,
+		Kind:             frame.Type(),
+		Text:             frame.String("text"),
+		LineID:           frame.String("line_id"),
+		InReplyTo:        frame.String("in_reply_to"),
+		Replace:          frame.Bool("replace"),
+		Revision:         frame.Int("revision"),
+		ProviderFinality: frame.String("provider_finality"),
+		CaptureStatus:    frame.String("capture_status"),
+		Interrupted:      frame.Bool("interrupted"),
+		PendingWork:      frame.Bool("pending_work"),
+		Error:            frame.String("error"),
+		ErrorCode:        frame.String("code"),
+		Frame:            frame,
 	}
+	event.ToolCall, _ = toolCallOf(frame)
 	files, _ := frame["files"].([]any)
 	for _, listed := range files {
 		file, ok := listed.(map[string]any)

@@ -28,7 +28,7 @@ pub struct ToolConversation {
 /// [`Tools::register_with_tool_call_context`](crate::Tools::register_with_tool_call_context)
 /// is handed one. A call made directly, as a test does, has no line, so its updates go nowhere.
 #[derive(Debug, Clone, Default)]
-pub struct ToolCall {
+pub struct ToolCallContext {
     pub id: String,
     pub session_id: String,
     pub turn_id: String,
@@ -39,13 +39,13 @@ pub struct ToolCall {
     line: Option<Line>,
 }
 
-impl ToolCall {
+impl ToolCallContext {
     /// The call a `tool_call` frame asks for. `session_id` stands in for a frame that does
     /// not name its session.
     pub(crate) fn of(frame: &Frame, session_id: &str, line: Line) -> Self {
         let user = frame.nested("user").unwrap_or_default();
         let conversation = frame.nested("conversation").unwrap_or_default();
-        ToolCall {
+        ToolCallContext {
             id: frame.text("id").into(),
             session_id: match frame.text("session_id") {
                 "" => session_id.into(),
@@ -64,17 +64,6 @@ impl ToolCall {
             approved: frame.flag("approved"),
             line: Some(line),
         }
-    }
-
-    /// Tells the people in the conversation how the call is going, such as "Found three
-    /// flights, comparing prices". The agent puts it in its own words.
-    pub async fn update(&self, text: &str) -> Result<()> {
-        self.send_update(text, false).await
-    }
-
-    /// [`ToolCall::update`], said word for word.
-    pub async fn say(&self, text: &str) -> Result<()> {
-        self.send_update(text, true).await
     }
 
     /// Keeps the call going if the person talks over the agent from here on, for a call
@@ -99,14 +88,41 @@ impl ToolCall {
         }
     }
 
-    async fn send_update(&self, text: &str, verbatim: bool) -> Result<()> {
+    /// Sets the call's title while it runs, such as "Comparing 40 flights".
+    pub async fn update(&self, title: impl Into<String>) -> Result<()> {
+        self.send_update(ToolCallUpdate {
+            title: Some(title.into()),
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// Tells the people in the conversation how the call is going: a new title, data for
+    /// their app to show, or both.
+    pub async fn send_update(&self, update: ToolCallUpdate) -> Result<()> {
         let Some(line) = &self.line else {
             return Ok(());
         };
-        line.sender
-            .send(&json!({"type": "tool_update", "tool_call_id": self.id, "text": text, "verbatim": verbatim}))
-            .await
+        let mut frame = json!({"type": "tool_update", "tool_call_id": self.id});
+        if let Some(title) = update.title.filter(|title| !title.is_empty()) {
+            frame["text"] = title.into();
+        }
+        if let Some(custom) = update.custom {
+            frame["custom"] = custom.into();
+        }
+        line.sender.send(&frame).await
     }
+}
+
+/// What a running call tells the people in the conversation.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ToolCallUpdate {
+    /// Replaces the call's display title while it runs, and on a voice call the agent tells
+    /// the caller about it in its own words. `None` leaves the title as it was.
+    pub title: Option<String>,
+    /// Replaces the call's data whole, for their app to show, such as a card under the
+    /// message. It is kept once the call finishes. `None` leaves it as it was.
+    pub custom: Option<Map<String, Value>>,
 }
 
 /// A call's way back over the socket that delivered it.

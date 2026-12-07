@@ -1,9 +1,8 @@
 from vision_agents.core.llm.tool_call import (
     CallNotHeld,
-    ToolCall,
+    ToolCallContext,
     ToolConversation,
     ToolUser,
-    get_tool_call_context,
 )
 from vision_agents.core.messaging import InboundMessage, MessageContext
 from vision_agents.core.telephony import CallContext, InboundCall
@@ -13,6 +12,8 @@ from ._generated.models import (
     Account,
     AgentConfigPatch,
     AttachedNumber,
+    Authorization,
+    Connection,
     CreditEntry,
     GuestUser,
     HistoryMessage,
@@ -38,7 +39,8 @@ from ._generated.models import (
 from .account import OrganizationAccount, Usage
 from .accelerated import Accelerated
 from .client import Agent, Client, GuestOptions, Memories
-from .config import define_agent, define_skills, ensure_agent, sync_agent
+from .config import define_agent, define_skills, sync_agent
+from .connections import Connections
 from .detection import (
     ChangeGate,
     DetectionProcessor,
@@ -58,7 +60,6 @@ from .router import Router, define_router, sync_routers
 from .sessions import (
     ForkOptions,
     Participant,
-    Query,
     Session,
     SessionEvent,
     SessionOptions,
@@ -79,11 +80,14 @@ __all__ = [
     "AgentConfigPatch",
     "AgentResponse",
     "AttachedNumber",
+    "Authorization",
     "Backend",
     "CallContext",
     "CallNotHeld",
     "ChangeGate",
     "Client",
+    "Connection",
+    "Connections",
     "CreditEntry",
     "DetectionProcessor",
     "Dispatch",
@@ -116,7 +120,6 @@ __all__ = [
     "PhoneCapability",
     "PhoneNumber",
     "PhoneNumberType",
-    "Query",
     "Responses",
     "Router",
     "RouterError",
@@ -137,18 +140,16 @@ __all__ = [
     "TTS",
     "Team",
     "Teams",
-    "ToolCall",
+    "ToolCallContext",
     "ToolConversation",
     "ToolUser",
     "Track",
     "Tracks",
     "Usage",
     "Voice",
-    "get_tool_call_context",
     "define_agent",
     "define_router",
     "define_skills",
-    "ensure_agent",
     "iou",
     "load",
     "sync_agent",
