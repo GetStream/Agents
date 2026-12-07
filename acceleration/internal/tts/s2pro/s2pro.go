@@ -295,10 +295,10 @@ func (t *TTS) Start(ctx context.Context) error {
 // Synthesize sends a text delta, and on a final request asks the deployment to say it.
 func (t *TTS) Synthesize(request tts.Request) error {
 	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
 
 	current, opened, err := t.track(request)
 	if err != nil {
+		t.requestMu.Unlock()
 		return err
 	}
 
@@ -308,11 +308,13 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			if opened {
 				t.forget(current.tracker.ID)
 			}
+			t.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("s2pro: send text: %w", err))
 		}
 		current.tracker.AddText(request.Text)
 	}
 	if !request.Final {
+		t.requestMu.Unlock()
 		return nil
 	}
 
@@ -322,14 +324,19 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	if err := t.writeFrame(t.flushFrame(current.tracker.ID, request)); err != nil {
 		t.forget(current.tracker.ID)
 		current.announce()
+		t.requestMu.Unlock()
 		return stack.Wrap(fmt.Errorf("s2pro: flush: %w", err))
 	}
+	voice := t.voiceFor(request)
+	t.requestMu.Unlock()
 
+	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
+	// consumer stopped draining a full Events buffer.
 	t.emitter.Send(tts.SynthesisStarted{
 		SynthesisID: current.tracker.ID,
 		Provider:    ProviderName,
 		Model:       t.options.Model,
-		Voice:       t.voiceFor(request),
+		Voice:       voice,
 		At:          time.Now(),
 	})
 	current.announce()
@@ -385,14 +392,22 @@ func (t *TTS) Close() error {
 	}
 	t.shutdown = true
 	cancel := t.cancel
+	activeConn := t.conn
 	t.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
 	t.doneOnce.Do(func() { close(t.done) })
+	// Interrupt any socket write stuck under requestMu before waiting for requestMu.
+	if activeConn != nil {
+		if raw := activeConn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now())
+		}
+	}
 
-	// Cancellation above must happen before waiting on Start that may be dialing or handshaking.
+	// Cancellation above must happen before waiting on Start that may be dialing or handshaking,
+	// or a synthesis stuck in a socket write.
 	t.requestMu.Lock()
 	defer t.requestMu.Unlock()
 
@@ -402,6 +417,7 @@ func (t *TTS) Close() error {
 	pending := len(t.order)
 	t.mu.Unlock()
 
+	sendWait := min(t.options.DrainTimeout, closeSendWait)
 	readerStopped := ended == nil
 	if conn != nil {
 		if pending > 0 {
@@ -412,6 +428,9 @@ func (t *TTS) Close() error {
 			case <-time.After(t.options.DrainTimeout):
 				t.logger.Debug("timed out waiting for audio in flight")
 			}
+		}
+		if raw := conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now().Add(sendWait))
 		}
 		// A dead connection must not stop teardown, so the close frame is best effort.
 		if err := t.writeFrame(controlFrame{Type: controlClose}); err != nil {
@@ -433,10 +452,6 @@ func (t *TTS) Close() error {
 			t.logger.Debug("timed out waiting for reader to exit")
 		}
 	}
-
-	// Bound teardown sends even after the reader exits so a consumer that stopped draining
-	// a full buffer cannot deadlock Close before emitter.Close cancels blocked sends.
-	sendWait := min(t.options.DrainTimeout, closeSendWait)
 
 	// Whatever the deployment never finalled is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
@@ -579,7 +594,9 @@ func (t *TTS) track(request tts.Request) (*utterance, bool, error) {
 func (t *TTS) flush(current *utterance) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	current.announced = make(chan struct{})
+	if current.announced == nil {
+		current.announced = make(chan struct{})
+	}
 	t.order = append(t.order, current.tracker.ID)
 }
 

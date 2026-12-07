@@ -82,6 +82,13 @@ type dialogueUtterance struct {
 	// announced closes once SynthesisStarted has been emitted so SynthesisComplete cannot
 	// overtake it on a concurrent disconnect.
 	announced chan struct{}
+	once      sync.Once
+}
+
+func (u *dialogueUtterance) announce() {
+	if u.announced != nil {
+		u.once.Do(func() { close(u.announced) })
+	}
 }
 
 func (u *dialogueUtterance) waitAnnounced(done <-chan struct{}) {
@@ -237,22 +244,11 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 	}
 
 	d.requestMu.Lock()
-	defer d.requestMu.Unlock()
 
 	current, opened, newTurn, err := d.track(request)
 	if err != nil {
+		d.requestMu.Unlock()
 		return err
-	}
-
-	if opened {
-		d.emitter.Send(tts.SynthesisStarted{
-			SynthesisID: current.tracker.ID,
-			Provider:    ProviderName,
-			Model:       d.options.Model,
-			Voice:       d.options.VoiceID,
-			At:          time.Now(),
-		})
-		close(current.announced)
 	}
 
 	if request.Text != "" {
@@ -268,22 +264,48 @@ func (d *Dialogue) Synthesize(request tts.Request) error {
 		if err := d.send(dialogueClientMessage{Inputs: []dialogueInput{input}}); err != nil {
 			if opened {
 				d.forget(current.tracker.ID)
+				current.announce()
 			}
+			d.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
 		current.tracker.AddText(text)
 	}
-	if !request.Final {
-		return nil
-	}
-
-	// The server buffers until it has enough words to say something well, so an utterance
-	// that has ended has to ask for the rest of it.
-	if err := d.send(dialogueClientMessage{Flush: true}); err != nil {
-		if opened && request.Text == "" {
-			d.forget(current.tracker.ID)
+	if request.Final {
+		// The server buffers until it has enough words to say something well, so an utterance
+		// that has ended has to ask for the rest of it.
+		if err := d.send(dialogueClientMessage{Flush: true}); err != nil {
+			if opened && request.Text == "" {
+				d.forget(current.tracker.ID)
+				current.announce()
+			}
+			d.requestMu.Unlock()
+			if opened && request.Text != "" {
+				d.emitter.Send(tts.SynthesisStarted{
+					SynthesisID: current.tracker.ID,
+					Provider:    ProviderName,
+					Model:       d.options.Model,
+					Voice:       d.options.VoiceID,
+					At:          time.Now(),
+				})
+				current.announce()
+			}
+			return stack.Wrap(fmt.Errorf("elevenlabs: flush: %w", err))
 		}
-		return stack.Wrap(fmt.Errorf("elevenlabs: flush: %w", err))
+	}
+	d.requestMu.Unlock()
+
+	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
+	// consumer stopped draining a full Events buffer.
+	if opened {
+		d.emitter.Send(tts.SynthesisStarted{
+			SynthesisID: current.tracker.ID,
+			Provider:    ProviderName,
+			Model:       d.options.Model,
+			Voice:       d.options.VoiceID,
+			At:          time.Now(),
+		})
+		current.announce()
 	}
 	return nil
 }
@@ -340,14 +362,22 @@ func (d *Dialogue) Close() error {
 	}
 	d.shutdown = true
 	cancel := d.cancel
+	activeConn := d.conn
 	d.mu.Unlock()
 
 	if cancel != nil {
 		cancel()
 	}
 	d.doneOnce.Do(func() { close(d.done) })
+	// Interrupt any socket write stuck under requestMu before waiting for requestMu.
+	if activeConn != nil {
+		if raw := activeConn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now())
+		}
+	}
 
-	// Cancellation above must happen before waiting on Start or Interrupt that may be dialing.
+	// Cancellation above must happen before waiting on Start or Interrupt that may be dialing
+	// or a stuck socket write.
 	d.requestMu.Lock()
 	defer d.requestMu.Unlock()
 
@@ -357,8 +387,12 @@ func (d *Dialogue) Close() error {
 	pending := len(d.order)
 	d.mu.Unlock()
 
+	sendWait := min(d.options.CloseTimeout, closeSendWait)
 	readerStopped := ended == nil
 	if conn != nil {
+		if raw := conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now().Add(sendWait))
+		}
 		// A dead connection must not stop teardown, so this is best effort.
 		if err := d.send(dialogueClientMessage{CloseSocket: true}); err != nil {
 			d.logger.Debug("close frame not delivered", "error", err)
@@ -387,10 +421,6 @@ func (d *Dialogue) Close() error {
 			d.logger.Debug("timed out waiting for reader to exit")
 		}
 	}
-
-	// Bound teardown sends even after the reader exits so a consumer that stopped draining
-	// a full buffer cannot deadlock Close before emitter.Close cancels blocked sends.
-	sendWait := min(d.options.CloseTimeout, closeSendWait)
 
 	// Whatever the server never finished is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
@@ -638,10 +668,11 @@ func (d *Dialogue) readLoop(conn *websocket.Conn, key string) {
 			abandoned := d.takeRemaining()
 			d.mu.Unlock()
 
-			// A dropped socket will send no further audio, so wake Close if it is waiting
-			// for the tail to drain.
-			d.drainedOnce.Do(func() { close(d.drained) })
-			if !shutdown {
+			if shutdown {
+				// Wake Close if it is waiting for the tail to drain on this dropped socket;
+				// do not close drained on mid-call drops so a reopened socket still drains on Close.
+				d.drainedOnce.Do(func() { close(d.drained) })
+			} else {
 				d.handleReadError(err)
 			}
 			// The connection is gone, so nothing in flight will ever finish on its own.

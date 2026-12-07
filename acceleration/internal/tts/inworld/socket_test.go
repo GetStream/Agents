@@ -1546,3 +1546,49 @@ func (s *InworldSocketSuite) TestCloseAbortsInFlightStartDial() {
 		s.FailNow("Start did not abort when Close ran")
 	}
 }
+
+func (s *InworldSocketSuite) TestCloseDoesNotDeadlockBehindSynthesizeOnFullEventsBuffer() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "first"}))
+	s.frames(conn, 2)
+
+	// Fill the remaining 63 slots of the 64-slot Events buffer so the next Synthesize
+	// blocks emitting SynthesisStarted.
+	for range 63 {
+		s.Require().NoError(speak(conn, "u1", make([]int16, 160)))
+	}
+	s.Require().Eventually(func() bool {
+		return len(provider.Events()) == 64
+	}, 5*time.Second, time.Millisecond)
+
+	synthDone := make(chan error, 1)
+	go func() {
+		synthDone <- provider.Synthesize(tts.Request{ID: "u2", Text: "second", Final: true})
+	}()
+	s.frames(conn, 3)
+	s.Require().Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return blocked
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close deadlocked behind Synthesize blocked on full Events buffer")
+	}
+	select {
+	case err := <-synthDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Synthesize did not unblock when Close closed the emitter")
+	}
+}

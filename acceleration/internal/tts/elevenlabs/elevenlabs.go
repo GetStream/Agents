@@ -235,11 +235,28 @@ type utterance struct {
 	tracker   *tts.Synthesis
 	socket    *socket
 	announced chan struct{}
+	once      sync.Once
 	state     utteranceState
 	// audioMs and alignedEndMs are owned by the socket's readLoop goroutine to shift
 	// chunk-relative charStartTimesMs onto the synthesis timeline when a model resets them.
 	audioMs      float64
 	alignedEndMs float64
+}
+
+func (u *utterance) announce() {
+	if u.announced != nil {
+		u.once.Do(func() { close(u.announced) })
+	}
+}
+
+func (u *utterance) waitAnnounced(done <-chan struct{}) {
+	if u.announced == nil {
+		return
+	}
+	select {
+	case <-u.announced:
+	case <-done:
+	}
 }
 
 // socket owns one physical WebSocket generation. A reader and every utterance stay
@@ -399,15 +416,16 @@ func New(options Options) (*TTS, error) {
 // for text as soon as it is open.
 func (t *TTS) Start(ctx context.Context) error {
 	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
 
 	t.mu.Lock()
 	if t.state == connShutdown {
 		t.mu.Unlock()
+		t.requestMu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: session closed"))
 	}
 	if t.state != connUnstarted {
 		t.mu.Unlock()
+		t.requestMu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: already started"))
 	}
 	t.state = connConnecting
@@ -418,12 +436,9 @@ func (t *TTS) Start(ctx context.Context) error {
 
 	dialCtx, cancel := context.WithCancel(ctx)
 	stopSession := context.AfterFunc(session, cancel)
-	defer func() {
-		stopSession()
-		cancel()
-	}()
-
-	_, response, err := t.connect(dialCtx, connUnstarted)
+	_, response, connected, err := t.connect(dialCtx, connUnstarted)
+	stopSession()
+	cancel()
 	if err != nil {
 		t.mu.Lock()
 		t.session = nil
@@ -433,44 +448,51 @@ func (t *TTS) Start(ctx context.Context) error {
 		if cancelSession != nil {
 			cancelSession()
 		}
+		t.requestMu.Unlock()
 		if response != nil {
 			return stack.Wrap(fmt.Errorf("elevenlabs: dial: %w (http %d)", err, response.StatusCode))
 		}
 		return stack.Wrap(fmt.Errorf("elevenlabs: dial: %w", err))
 	}
 	t.mu.Lock()
-	if t.state == connShutdown {
-		t.mu.Unlock()
+	shutdown := t.state == connShutdown
+	t.mu.Unlock()
+	t.requestMu.Unlock()
+	if shutdown {
 		return stack.Wrap(errors.New("elevenlabs: session closed"))
 	}
-	t.mu.Unlock()
+	if connected {
+		t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+	}
 	return nil
 }
 
 // Synthesize sends text upstream. Several requests sharing an ID stream one sentence, and
 // the one with Final set closes it so the tail of the audio is generated immediately.
 func (t *TTS) Synthesize(request tts.Request) error {
-	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
-
 	if request.Voice != "" && request.Voice != t.options.VoiceID {
 		return stack.Wrap(fmt.Errorf(
 			"elevenlabs: the connection is bound to voice %s, open a new session for %s",
 			t.options.VoiceID, request.Voice))
 	}
 
+	t.requestMu.Lock()
+
 	t.mu.Lock()
 	switch t.state {
 	case connShutdown:
 		t.mu.Unlock()
+		t.requestMu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: session closed"))
 	case connUnstarted, connConnecting:
 		t.mu.Unlock()
+		t.requestMu.Unlock()
 		return stack.Wrap(errors.New("elevenlabs: not started"))
 	}
 	if request.ID != "" {
 		if _, terminal := t.terminalIDs[request.ID]; terminal {
 			t.mu.Unlock()
+			t.requestMu.Unlock()
 			return nil
 		}
 	}
@@ -478,25 +500,37 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	t.mu.Unlock()
 
 	opened := current == nil
+	var reconnected bool
 	if opened {
-		sock, _, err := t.connect(t.session, connDisconnected)
+		sock, _, connected, err := t.connect(t.session, connDisconnected)
 		if err != nil {
+			t.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: reconnect: %w", err))
 		}
+		reconnected = connected
 		t.mu.Lock()
 		if t.state == connShutdown {
 			t.mu.Unlock()
+			t.requestMu.Unlock()
 			return stack.Wrap(errors.New("elevenlabs: session closed"))
 		}
 		if request.ID != "" {
 			if _, terminal := t.terminalIDs[request.ID]; terminal {
 				t.mu.Unlock()
+				t.requestMu.Unlock()
+				if reconnected {
+					t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+				}
 				return nil
 			}
 		}
 		// The reader may detach the socket between connect returning and registration.
 		if t.conn != sock {
 			t.mu.Unlock()
+			t.requestMu.Unlock()
+			if reconnected {
+				t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+			}
 			return stack.Wrap(errors.New("elevenlabs: connection ended before synthesis"))
 		}
 		current = &utterance{
@@ -509,21 +543,15 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		t.mu.Unlock()
 	}
 
+	var writeErr, retErr error
 	if opened {
-		t.emitter.Send(tts.SynthesisStarted{
-			SynthesisID: current.tracker.ID,
-			Provider:    ProviderName,
-			Model:       t.options.Model,
-			Voice:       t.options.VoiceID,
-			At:          time.Now(),
-		})
-		close(current.announced)
-		if err := t.openContext(current.socket, current.tracker.ID); err != nil {
-			return err
+		if err := t.writeOpenContext(current.socket, current.tracker.ID); err != nil {
+			writeErr = err
+			retErr = stack.Wrap(fmt.Errorf("elevenlabs: open context: %w", err))
 		}
 	}
 
-	if request.Text != "" {
+	if retErr == nil && request.Text != "" {
 		// The trailing space is what ElevenLabs uses to tell one word from the next
 		// across deltas. Trim a single leading space on continuations so callers that
 		// already separate chunks do not send or bill double spaces.
@@ -532,20 +560,41 @@ func (t *TTS) Synthesize(request tts.Request) error {
 			text = strings.TrimPrefix(text, " ")
 		}
 		current.tracker.AddText(text)
-		err := t.send(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID})
-		if err != nil {
-			return stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
+		if err := t.writeMessage(current.socket, clientMessage{Text: text + " ", ContextID: current.tracker.ID}); err != nil {
+			writeErr = err
+			retErr = stack.Wrap(fmt.Errorf("elevenlabs: send text: %w", err))
 		}
 	}
 
-	if request.Final {
+	if retErr == nil && request.Final {
 		// Closing the context flushes the remaining audio and makes the server report
 		// the synthesis as final straight after it.
-		if err := t.send(current.socket, clientMessage{ContextID: current.tracker.ID, CloseContext: true}); err != nil {
-			return stack.Wrap(fmt.Errorf("elevenlabs: close context: %w", err))
+		if err := t.writeMessage(current.socket, clientMessage{ContextID: current.tracker.ID, CloseContext: true}); err != nil {
+			writeErr = err
+			retErr = stack.Wrap(fmt.Errorf("elevenlabs: close context: %w", err))
 		}
 	}
-	return nil
+	t.requestMu.Unlock()
+
+	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
+	// consumer stopped draining a full Events buffer.
+	if reconnected {
+		t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+	}
+	if opened {
+		t.emitter.Send(tts.SynthesisStarted{
+			SynthesisID: current.tracker.ID,
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			Voice:       t.options.VoiceID,
+			At:          time.Now(),
+		})
+		current.announce()
+	}
+	if writeErr != nil {
+		t.connectionEnded(current.socket, writeErr)
+	}
+	return retErr
 }
 
 // Interrupt closes every context in flight, which stops the server generating and stops
@@ -559,7 +608,6 @@ func (t *TTS) Interrupt() error {
 	t.mu.Unlock()
 
 	t.requestMu.Lock()
-	defer t.requestMu.Unlock()
 
 	t.mu.Lock()
 	interrupting := make([]*utterance, 0, len(t.active))
@@ -573,11 +621,32 @@ func (t *TTS) Interrupt() error {
 	t.mu.Unlock()
 
 	var failures []error
+	type failedSock struct {
+		sock *socket
+		err  error
+	}
+	var endedSocks []failedSock
+	settled := make([]*utterance, 0, len(interrupting))
 	for _, current := range interrupting {
-		if err := t.send(current.socket, clientMessage{ContextID: current.tracker.ID, CloseContext: true}); err != nil {
+		if err := t.writeMessage(current.socket, clientMessage{ContextID: current.tracker.ID, CloseContext: true}); err != nil {
 			failures = append(failures, err)
+			endedSocks = append(endedSocks, failedSock{sock: current.socket, err: err})
 		}
-		t.complete(current.socket, current.tracker.ID)
+		t.mu.Lock()
+		if active, ok := t.active[current.tracker.ID]; ok && active.socket == current.socket {
+			delete(t.active, current.tracker.ID)
+			settled = append(settled, active)
+		}
+		t.mu.Unlock()
+	}
+	t.requestMu.Unlock()
+
+	for _, failed := range endedSocks {
+		t.connectionEnded(failed.sock, failed.err)
+	}
+	for _, current := range settled {
+		current.waitAnnounced(t.sessionDone())
+		t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, true))
 	}
 
 	if len(failures) > 0 {
@@ -599,13 +668,20 @@ func (t *TTS) Close() error {
 	}
 	t.state = connShutdown
 	cancel := t.cancel
+	activeSock := t.conn
 	t.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	// Interrupt any socket write stuck under requestMu before waiting for requestMu.
+	if activeSock != nil {
+		if raw := activeSock.conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now())
+		}
+	}
 
 	// Cancellation above must happen before waiting for a synthesis that may be in
-	// the replacement handshake.
+	// the replacement handshake or a stuck socket write.
 	t.requestMu.Lock()
 	defer t.requestMu.Unlock()
 
@@ -616,9 +692,11 @@ func (t *TTS) Close() error {
 	t.settleOutstandingWithin(min(t.options.CloseTimeout, closeSendWait))
 
 	if sock != nil {
-		// The protocol tears down in two steps: we ask the server to close, then it does.
-		// Write directly without triggering connectionEnded so Close cannot deadlock on
-		// sock.once.Do if readLoop is already inside connectionEnded on a full emitter.
+		// Restore a bounded write deadline for the polite close frame after interrupting any
+		// stuck write above, without triggering connectionEnded (avoiding sock.once.Do deadlock).
+		if raw := sock.conn.UnderlyingConn(); raw != nil {
+			_ = raw.SetWriteDeadline(time.Now().Add(min(t.options.CloseTimeout, closeSendWait)))
+		}
 		if err := t.writeClose(sock); err != nil {
 			t.logger.Debug("close_socket not delivered", "error", err)
 		} else {
@@ -718,8 +796,9 @@ func checkVoice(id string) error {
 	return nil
 }
 
-// openContext initialises a server-side context for one utterance.
-func (t *TTS) openContext(sock *socket, id string) error {
+// writeOpenContext writes the opening frame for one utterance without triggering
+// connectionEnded inline so Synthesize can announce SynthesisStarted before settling.
+func (t *TTS) writeOpenContext(sock *socket, id string) error {
 	// A single space is the documented way to open a context without saying anything yet.
 	message := clientMessage{
 		Text:      " ",
@@ -733,10 +812,7 @@ func (t *TTS) openContext(sock *socket, id string) error {
 		// A short first threshold trades a little prosody for audio that starts sooner.
 		Generation: &generationConf{ChunkLengthSchedule: []int{50, 120, 160, 290}},
 	}
-	if err := t.send(sock, message); err != nil {
-		return stack.Wrap(fmt.Errorf("elevenlabs: open context: %w", err))
-	}
-	return nil
+	return t.writeMessage(sock, message)
 }
 
 // valueOr is what was asked for, or the fallback when nothing was.
@@ -748,17 +824,10 @@ func valueOr(asked *float64, fallback float64) float64 {
 }
 
 func (t *TTS) writeClose(sock *socket) error {
-	payload, err := json.Marshal(clientMessage{CloseSocket: true})
-	if err != nil {
-		return stack.Wrap(err)
-	}
-	sock.writeMu.Lock()
-	err = sock.conn.WriteMessage(websocket.TextMessage, payload)
-	sock.writeMu.Unlock()
-	return stack.Wrap(err)
+	return t.writeMessage(sock, clientMessage{CloseSocket: true})
 }
 
-func (t *TTS) send(sock *socket, message clientMessage) error {
+func (t *TTS) writeMessage(sock *socket, message clientMessage) error {
 	payload, err := json.Marshal(message)
 	if err != nil {
 		return stack.Wrap(err)
@@ -770,28 +839,35 @@ func (t *TTS) send(sock *socket, message clientMessage) error {
 	sock.writeMu.Lock()
 	err = sock.conn.WriteMessage(websocket.TextMessage, payload)
 	sock.writeMu.Unlock()
-	if err != nil {
-		t.connectionEnded(sock, err)
-	}
 	return stack.Wrap(err)
+}
+
+func (t *TTS) sessionDone() <-chan struct{} {
+	t.mu.Lock()
+	session := t.session
+	t.mu.Unlock()
+	if session == nil {
+		return nil
+	}
+	return session.Done()
 }
 
 // connect returns the current socket or installs one replacement. Synthesis calls are
 // serialized while connecting, so concurrent new requests share the same successful dial.
-func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.Response, error) {
+func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.Response, bool, error) {
 	t.mu.Lock()
 	switch t.state {
 	case connShutdown:
 		t.mu.Unlock()
-		return nil, nil, errors.New("session closed")
+		return nil, nil, false, errors.New("session closed")
 	case connUnstarted:
 		t.mu.Unlock()
-		return nil, nil, errors.New("not started")
+		return nil, nil, false, errors.New("not started")
 	}
 	if t.state == connConnected && t.conn != nil {
 		sock := t.conn
 		t.mu.Unlock()
-		return sock, nil, nil
+		return sock, nil, false, nil
 	}
 	t.state = connConnecting
 	t.mu.Unlock()
@@ -806,7 +882,7 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 			t.state = failState
 		}
 		t.mu.Unlock()
-		return nil, response, err
+		return nil, response, false, err
 	}
 
 	sock := &socket{conn: conn, key: key, ended: make(chan struct{})}
@@ -815,20 +891,20 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 		shutdown := t.state == connShutdown
 		current := t.conn
 		t.mu.Unlock()
+		// Close a duplicate or post-shutdown socket.
 		_ = conn.Close()
 		if shutdown {
-			return nil, response, errors.New("session closed")
+			return nil, response, false, errors.New("session closed")
 		}
-		return current, response, nil
+		return current, response, false, nil
 	}
 	t.conn = sock
 	t.sockets = append(t.sockets, sock)
 	t.state = connConnected
 	t.mu.Unlock()
 
-	t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
 	goroutine.Go(t.call, func() { t.readLoop(sock) })
-	return sock, response, nil
+	return sock, response, true, nil
 }
 
 // readLoop translates frames from one physical connection. A replaced reader cannot
@@ -890,7 +966,7 @@ func (t *TTS) connectionEnded(sock *socket, err error) {
 			t.handleReadError(err)
 		}
 		for _, active := range outstanding {
-			<-active.announced
+			active.waitAnnounced(t.sessionDone())
 			t.emitter.Send(active.tracker.Complete(ProviderName, t.options.Model, true))
 		}
 	})
@@ -976,6 +1052,7 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 					}
 				}
 				current.alignedEndMs = words[len(words)-1].EndMs
+				current.waitAnnounced(t.sessionDone())
 				t.emitter.Send(tts.WordTimings{SynthesisID: current.tracker.ID, Words: words})
 			}
 		}
@@ -1053,6 +1130,7 @@ func (t *TTS) handleAudio(sock *socket, message serverMessage) float64 {
 	pcm := audio.FromBytes(raw, t.options.SampleRate, 1)
 	before := current.audioMs
 	current.audioMs += pcm.DurationMs()
+	current.waitAnnounced(t.sessionDone())
 	t.emitter.Send(current.tracker.Chunk(pcm))
 	return before
 }
@@ -1074,6 +1152,7 @@ func (t *TTS) complete(sock *socket, id string) {
 	if !ok {
 		return
 	}
+	current.waitAnnounced(t.sessionDone())
 	t.emitter.Send(current.tracker.Complete(ProviderName, t.options.Model, interrupted))
 }
 

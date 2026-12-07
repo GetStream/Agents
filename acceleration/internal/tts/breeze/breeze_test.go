@@ -671,3 +671,29 @@ func (s *BreezeSuite) TestCloseDuringHangingHandshakeAbortsStart() {
 	}
 	s.Nil(provider.Client())
 }
+
+func (s *BreezeSuite) TestSecondFinalForSameIDDoesNotHangReader() {
+	fake := newFakeDeployment()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "first", Final: true}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "second", Final: true}))
+	s.clientFrames(conn, 4)
+
+	s.Require().NoError(speak(conn, make([]int16, DefaultSampleRate/20)))
+	s.Require().NoError(finish(conn, "u1", false))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var chunks int
+	for _, ev := range events {
+		if chunk, ok := ev.(tts.AudioChunk); ok && chunk.SynthesisID == "u1" {
+			chunks++
+		}
+	}
+	s.Equal(1, chunks)
+}

@@ -602,3 +602,65 @@ func (s *DialogueSuite) TestContinuationSendErrorKeepsUtteranceTrackedUntilTurnE
 	}
 	s.Equal(1, chunks, "a failed continuation must not forget an utterance the server already accepted")
 }
+
+func (s *DialogueSuite) TestCloseStillDrainsAfterMidCallDropAndInterruptReopen() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, first := s.connect(fake, Options{VoiceID: "v1", CloseTimeout: 2 * time.Second})
+
+	// Drop the first socket mid-call (non-shutdown), then reopen via Interrupt.
+	s.Require().NoError(first.Close())
+	s.collect(provider, func(event tts.Event) bool {
+		_, failed := event.(tts.Error)
+		return failed
+	})
+
+	s.Require().NoError(provider.Interrupt())
+	reopened := s.accepts(fake)
+	s.frames(reopened, 1) // voice registration
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "b", Text: "still here", Final: true}))
+	s.frames(reopened, 2) // text + flush
+
+	collected := make(chan []tts.Event, 1)
+	go func() {
+		var all []tts.Event
+		for ev := range provider.Events() {
+			all = append(all, ev)
+		}
+		collected <- all
+	}()
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	// Server receives close_socket and only then emits the tail audio and turn end.
+	s.frames(reopened, 1)
+	s.says(reopened, make([]int16, 160))
+	s.endsTurn(reopened)
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("Close never returned")
+	}
+
+	var events []tts.Event
+	select {
+	case events = <-collected:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Events never closed")
+	}
+	var completed *tts.SynthesisComplete
+	for _, ev := range events {
+		if done, ok := ev.(tts.SynthesisComplete); ok && done.SynthesisID == "b" {
+			cp := done
+			completed = &cp
+		}
+	}
+	s.Require().NotNil(completed, "b must be settled")
+	s.False(completed.Interrupted, "Close must still wait to drain audio after an earlier mid-call drop")
+}
