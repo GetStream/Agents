@@ -2713,11 +2713,12 @@ func (a *Agent) ask(ready candidate) {
 	speaking = speaking || a.speechPending()
 
 	turn := harness.FlowTurn{
-		ID:           ready.ID,
-		Instructions: instructions,
-		History:      history,
-		Participant:  participant,
-		Text:         ready.Said(),
+		ID:            ready.ID,
+		Instructions:  instructions,
+		History:       history,
+		Participant:   participant,
+		ParticipantID: ready.Participant.ID,
+		Text:          ready.Said(),
 		Speaking:     speaking,
 		Reply:        reply,
 		ReplyID:      replyID,

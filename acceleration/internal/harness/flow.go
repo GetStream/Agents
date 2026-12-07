@@ -141,17 +141,19 @@ type flow struct {
 
 	mu sync.Mutex
 	// state is the coalescer lifecycle:
-	//   flowIdle:              active == nil, queued == nil
-	//   flowRunning:           active != nil, queued == nil
-	//   flowRunningWithQueued: active != nil, queued != nil
-	//   flowClosed:            active == nil, queued == nil
+	//   flowIdle:              active == nil, queued == nil, len(waiting) == 0
+	//   flowRunning:           active != nil, queued == nil, len(waiting) == 0
+	//   flowRunningWithQueued: active != nil, queued != nil (waiting may hold other speakers)
+	//   flowClosed:            active == nil, queued == nil, len(waiting) == 0
 	state flowLifecycle
 	// active is the candidate currently running. Identifying it by pointer rather than
 	// turn.ID keeps a later Decide with the same turn.ID from overwriting or forgetting it.
 	active *candidate
-	// queued is the newest candidate that has not started yet. A later Decide replaces it,
-	// so the controller only ever sees the latest words plus at most one round trip in flight.
-	queued *candidate
+	// queued is the next candidate to run. A later Decide from the same speaker replaces
+	// that speaker's queued entry in place, while distinct speakers wait in waiting so one
+	// speaker cannot silently evict another speaker's unruled turn.
+	queued  *candidate
+	waiting []*candidate
 	// retired are controllers a swap replaced, closed with the flow so a decision they
 	// were still making can settle.
 	retired []*llmrouter.Session
@@ -278,14 +280,35 @@ func (f *flow) Decide(ctx context.Context, turn FlowTurn) error {
 		f.queued = asked
 		f.state = flowRunningWithQueued
 	default:
-		dropped = f.queued
-		f.queued = asked
+		key := speakerKey(turn)
+		if speakerKey(f.queued.turn) == key {
+			dropped = f.queued
+			f.queued = asked
+		} else {
+			replaced := false
+			for i, existing := range f.waiting {
+				if speakerKey(existing.turn) == key {
+					dropped = existing
+					f.waiting[i] = asked
+					replaced = true
+					break
+				}
+			}
+			if !replaced {
+				f.waiting = append(f.waiting, asked)
+			}
+		}
 	}
 	f.mu.Unlock()
 	if dropped != nil {
 		dropped.cancel()
 	}
 	return nil
+}
+
+// speakerKey identifies which speaker a candidate belongs to for per-speaker coalescing.
+func speakerKey(turn FlowTurn) string {
+	return cmp.Or(turn.ParticipantID, turn.Participant)
 }
 
 // run asks the model and waits for the decision. It is a goroutine of its own because
@@ -380,9 +403,15 @@ func (f *flow) advance(asked *candidate) {
 func (f *flow) promoteQueuedLocked() *candidate {
 	if f.state == flowRunningWithQueued {
 		next := f.queued
-		f.queued = nil
+		if len(f.waiting) > 0 {
+			f.queued = f.waiting[0]
+			f.waiting[0] = nil
+			f.waiting = f.waiting[1:]
+		} else {
+			f.queued = nil
+			f.state = flowRunning
+		}
 		f.active = next
-		f.state = flowRunning
 		f.running.Add(1)
 		return next
 	}
@@ -414,7 +443,7 @@ func flowQuestion(turn FlowTurn) string {
 		if message.Role == llm.Assistant {
 			speaker = "Agent"
 		}
-		fmt.Fprintf(&asked, "%s: %s\n", speaker, message.Content)
+		fmt.Fprintf(&asked, "%s: %s\n", speaker, cmp.Or(message.Content, llm.TextOf(message.Parts)))
 	}
 
 	state := "is not speaking"
@@ -450,13 +479,32 @@ func flowQuestion(turn FlowTurn) string {
 
 func (f *flow) Cancel(candidateID string) error {
 	f.mu.Lock()
-	var dropped, cancelled, next *candidate
+	var dropped []*candidate
+	var cancelled, next *candidate
 	var stream *llm.Stream
 
+	if len(f.waiting) > 0 {
+		kept := f.waiting[:0]
+		for _, item := range f.waiting {
+			if item.turn.ID == candidateID {
+				dropped = append(dropped, item)
+			} else {
+				kept = append(kept, item)
+			}
+		}
+		clear(f.waiting[len(kept):])
+		f.waiting = kept
+	}
 	if f.state == flowRunningWithQueued && f.queued.turn.ID == candidateID {
-		dropped = f.queued
-		f.queued = nil
-		f.state = flowRunning
+		dropped = append(dropped, f.queued)
+		if len(f.waiting) > 0 {
+			f.queued = f.waiting[0]
+			f.waiting[0] = nil
+			f.waiting = f.waiting[1:]
+		} else {
+			f.queued = nil
+			f.state = flowRunning
+		}
 	}
 	if (f.state == flowRunning || f.state == flowRunningWithQueued) && !f.active.done && f.active.turn.ID == candidateID {
 		cancelled = f.active
@@ -471,8 +519,8 @@ func (f *flow) Cancel(candidateID string) error {
 	}
 	f.mu.Unlock()
 
-	if dropped != nil {
-		dropped.cancel()
+	for _, item := range dropped {
+		item.cancel()
 	}
 	if cancelled != nil {
 		cancelled.cancel()
@@ -492,6 +540,8 @@ func (f *flow) Close() error {
 	f.state = flowClosed
 	queued := f.queued
 	f.queued = nil
+	waiting := f.waiting
+	f.waiting = nil
 	active := f.active
 	f.active = nil
 	if active != nil {
@@ -508,6 +558,9 @@ func (f *flow) Close() error {
 
 	if queued != nil {
 		queued.cancel()
+	}
+	for _, item := range waiting {
+		item.cancel()
 	}
 	if active != nil {
 		active.cancel()

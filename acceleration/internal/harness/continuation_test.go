@@ -254,8 +254,12 @@ func (s *HarnessSuite) assertUnfinishedReplyIsNotContinued(status llm.ResponseSt
 
 func (s *HarnessSuite) TestReadOnlyRespondDoesNotClaimPendingNotesOrOverwriteStoredState() {
 	// An over-agent second opinion runs with Turn.ReadOnly so it never claims pending subagent
-	// notes, never clears h.Pending(), and never clobbers h.stored continuation state.
-	s.build(false)
+	// notes, never injects colleague notes or working status, never suppresses tools via asking,
+	// and never clobbers h.stored continuation state.
+	s.tools = Tools{Tools: []Tool{{
+		Name: "lookup", Description: "Look up", Parameters: map[string]any{"type": "object"},
+	}}}
+	s.build(true)
 	s.fast.capabilities.Store = true
 	history := []llm.Message{{Role: llm.User, Content: "check my flight"}}
 	s.answer(Turn{ID: "turn-1", Instructions: "be brief", History: history})
@@ -264,8 +268,13 @@ func (s *HarnessSuite) TestReadOnlyRespondDoesNotClaimPendingNotesOrOverwriteSto
 		Provider: "stub", Model: "stub-model", ProviderResponseID: "resp-1",
 	})
 
+	// Start an in-flight subagent task so h.Working() is non-empty, and queue a pending
+	// colleague question note using the real envelope format.
+	s.reply("turn-1", `<ask skill="think">check gate</ask>`)
+	s.eventually(func() bool { return len(s.harness.Working()) > 0 }, "subagent task never started")
+	data := envelope(payload{Kind: "colleague_question", Skill: "flights", Question: "Which gate?"})
 	s.harness.mu.Lock()
-	s.harness.notes = append(s.harness.notes, noted{skill: "flights", text: "Flight 42 is on time.", data: `{"status":"on_time"}`})
+	s.harness.notes = append(s.harness.notes, noted{skill: "flights", text: "Flight 42 is on time.", data: data, asking: true})
 	s.harness.mu.Unlock()
 	s.Require().True(s.harness.Pending())
 
@@ -290,4 +299,10 @@ func (s *HarnessSuite) TestReadOnlyRespondDoesNotClaimPendingNotesOrOverwriteSto
 	s.Require().Len(reqs, 2)
 	s.False(reqs[1].Store, "ReadOnly turn must set Store=false")
 	s.Empty(reqs[1].PreviousResponseID, "ReadOnly turn must not consume PreviousResponseID")
+	s.Empty(reqs[1].ToolChoice, "ReadOnly turn must not inherit asking=true from pending colleague questions")
+	for _, msg := range reqs[1].Input {
+		s.NotContains(msg.Content, "Flight 42 is on time.", "ReadOnly turn must not inject pending subagent notes")
+		s.NotContains(msg.Content, "Which gate?", "ReadOnly turn must not inject pending subagent data")
+		s.NotContains(msg.Content, "Your colleague is still working", "ReadOnly turn must not inject stillWorking")
+	}
 }
