@@ -451,6 +451,79 @@ func (s *EchoSuite) TestTheVoiceKeptOnceFlushedIsTheWholeUtterance() {
 	s.Equal(want, kept)
 }
 
+// Writing more speech while less than half of the queued voice has been read does not shift
+// the unread backlog on every write; once at least half has been read, the next write compacts
+// the buffer without losing or reordering any sample.
+func (s *EchoSuite) TestTheQueuedVoiceCompactsOnlyOnceHalfIsRead() {
+	echo, err := echocancel.NewCall(echocancel.Config{})
+	s.Require().NoError(err)
+	echo.Expect(1)
+	talker := newSpeaker(slog.New(slog.DiscardHandler), echo)
+	s.T().Cleanup(func() { _ = talker.Close() })
+
+	// 16 kHz mono means 1:1 resampling, so 320 samples = one 20 ms frame.
+	chunk := func(start, n int) audio.PcmData {
+		samples := make([]int16, n)
+		for i := range samples {
+			samples[i] = int16(start + i + 1)
+		}
+		return audio.PcmData{Samples: samples, SampleRate: echocancel.SampleRate, Channels: 1}
+	}
+	// Queue 6 frames (1920 samples) plus resampler lead.
+	s.Require().NoError(talker.Write(chunk(0, 6*echoFrameSamples)))
+
+	// Pull 1 frame: voiceAt (320) is well below half of len(voice), so writing another chunk
+	// must append without shifting the unread backlog.
+	var played []int16
+	_, err = talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	played = append(played, talker.sent[:]...)
+	s.Require().NoError(talker.Write(chunk(6*echoFrameSamples, echoFrameSamples)))
+	talker.mu.Lock()
+	voiceAtBeforeHalf := talker.voiceAt
+	talker.mu.Unlock()
+	s.Equal(echoFrameSamples, voiceAtBeforeHalf, "writing before half is read must not recopy the backlog")
+
+	// Pull until at least half the buffer is read, then write one more chunk: now it compacts.
+	for {
+		_, err = talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		played = append(played, talker.sent[:]...)
+		talker.mu.Lock()
+		pastHalf := talker.voiceAt >= len(talker.voice)/2
+		talker.mu.Unlock()
+		if pastHalf {
+			break
+		}
+	}
+	s.Require().NoError(talker.Write(chunk(7*echoFrameSamples, echoFrameSamples+10)))
+	talker.mu.Lock()
+	voiceAtAfterHalf := talker.voiceAt
+	talker.mu.Unlock()
+	s.Zero(voiceAtAfterHalf, "writing once half is read must compact the buffer")
+
+	// Drain the rest of the utterance and confirm the played voice equals the whole stream.
+	for talker.pending() {
+		_, err = talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		played = append(played, talker.sent[:]...)
+	}
+
+	all := chunk(0, 8*echoFrameSamples+10)
+	once := webrtcaudio.NewStreamResampler(webrtcaudio.FormatS16, echocancel.SampleRate, 1, 0)
+	want := make([]int16, resamplerLead(all.SampleRate))
+	for _, write := range [][]webrtcaudio.PCM{
+		s.resampled(once.Write(webrtcaudio.FromInt16(all.Samples, all.SampleRate, 1))),
+		s.resampled(once.Flush()),
+	} {
+		for _, pcm := range write {
+			want = append(want, pcm.ToInt16().Int16()...)
+		}
+	}
+	s.Require().GreaterOrEqual(len(played), len(want))
+	s.Equal(want, played[:len(want)])
+}
+
 // resampled is what a resampler returned, failing the test on its error.
 func (s *EchoSuite) resampled(pcm []webrtcaudio.PCM, err error) []webrtcaudio.PCM {
 	s.Require().NoError(err)
