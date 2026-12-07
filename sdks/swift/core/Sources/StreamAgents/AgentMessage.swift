@@ -1,29 +1,25 @@
 import Foundation
 import StreamChat
-import StreamChatAI
 import StreamCore
 
-/// A message of a conversation with an agent, as StreamChatAI's views show it: one of the Stream
-/// Chat channel the session is kept in, or, for an incognito session, which keeps none, one of its
-/// turns. `AgentTransport` makes them, for an `AIConversation`.
-public struct AgentMessage: StreamChatAI.AIMessage {
-    public let id: String
-    /// `assistant` for the agent's replies, which the router marks `ai_generated`, and `user` for
-    /// the person's messages.
-    public let role: AIMessageRole
-    public let text: String
-    public let isGenerating: Bool
+/// A message of a conversation with an agent as the router keeps it: one of the Stream Chat
+/// channel the session is kept in, or, for an incognito session, which keeps none, one of its
+/// turns. `MessageFeed` reads them, and `AIMessage` is what the state shows of one.
+struct AgentMessage: Sendable {
+    let id: String
+    /// The agent's replies, which the router marks `ai_generated`, and the person's messages.
+    let role: MessageRole
+    let text: String
+    let isGenerating: Bool
     /// The reply's steps, in the order they happened: each round of reasoning and each tool call.
-    public let parts: [AIMessagePart]
-    public let attachments: [AIMessageAttachment]
-    /// The UI the agent wrote for the reply, which shows in place of its text where the
-    /// conversation's `AIUIHost` can show it. While the reply is written, the UI the session's
+    let parts: [ReplyStep]
+    let attachments: [MessageAttachment]
+    /// The UI the agent wrote for the reply. While the reply is written, the UI the session's
     /// socket streamed for it, which comes before the channel catches up.
-    public let uiDocument: AIUIDocument?
-    /// The message's custom data as Stream Chat keeps it, such as `interrupted` on a reply the
-    /// caller cut off, for a view of your own to show such a message differently. An incognito
-    /// session's turns hold only their UI.
-    public let customData: [String: RawJSON]
+    let ui: MessagePart.UI?
+    /// The message's custom data as Stream Chat keeps it. An incognito session's turns hold only
+    /// their UI.
+    let customData: [String: RawJSON]
 
     /// Who wrote it, the author's user id. Empty for an incognito session's turns.
     let writtenBy: String
@@ -44,7 +40,7 @@ public struct AgentMessage: StreamChatAI.AIMessage {
             steps: message.allAttachments.map { (type: $0.type.rawValue, payload: $0.payload) },
             attachments: message.imageAttachments.map { .image($0.imageURL, name: $0.title) }
                 + message.fileAttachments.map {
-                    .file($0.assetURL, name: $0.title, size: $0.file.size, mimeType: $0.file.mimeType)
+                    .file($0.assetURL, name: $0.title, size: $0.file.size, mimeType: $0.file.mimeType.nonBlank)
                 },
             reasoning: reasoning, customData: customData)
     }
@@ -53,16 +49,16 @@ public struct AgentMessage: StreamChatAI.AIMessage {
     /// attachments' types and payloads, of which the router's steps become `parts`.
     init(
         id: String, text: String, extraData: [String: RawJSON], writtenBy: String,
-        steps: [(type: String, payload: Data)], attachments: [AIMessageAttachment] = [],
+        steps: [(type: String, payload: Data)], attachments: [MessageAttachment] = [],
         reasoning: LiveReasoning = LiveReasoning(), customData: [String: RawJSON]? = nil
     ) {
         self.id = id
         role = LiveUI.isAgentReply(extraData) ? .assistant : .user
         self.text = text
         isGenerating = extraData["generating"]?.boolValue == true
-        parts = AIMessagePart.parts(from: steps)
+        parts = ReplyStep.steps(from: steps)
         self.attachments = attachments
-        uiDocument = AIUIDocument(customData: customData ?? extraData)
+        ui = MessagePart.UI(customData: customData ?? extraData)
         self.customData = extraData
         self.writtenBy = writtenBy
         let runtime = extraData["support_runtime"]?.dictionaryValue
@@ -78,9 +74,9 @@ public struct AgentMessage: StreamChatAI.AIMessage {
         role = message.isAgentReply ? .assistant : .user
         text = message.text
         isGenerating = message.isGenerating
-        parts = AIMessagePart.parts(from: message.steps.map { (type: $0.type, payload: $0.payload) })
+        parts = ReplyStep.steps(from: message.steps.map { (type: $0.type, payload: $0.payload) })
         attachments = []
-        uiDocument = AIUIDocument(customData: message.customData)
+        ui = MessagePart.UI(customData: message.customData)
         customData = message.customData
         writtenBy = ""
         requestID = ""
@@ -91,7 +87,7 @@ public struct AgentMessage: StreamChatAI.AIMessage {
 
     /// A stored step keeps only the opening of its thinking; the whole of it came with the live
     /// updates, while the reply was being written.
-    public func reasoningText(for step: AIReasoningPart) -> String? {
+    func reasoningText(for step: ReplyStep.Reasoning) -> String? {
         thinking[step.id] ?? reasoning[message: id, step: step.id]
     }
 }

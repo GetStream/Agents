@@ -38,6 +38,8 @@ struct SessionChat: Sendable {
     struct Attempt: Sendable, Equatable {
         let text: String
         let attachments: [URL]
+        var reasoningEffort: String? = nil
+        var uiAction: [String: RawJSON]? = nil
     }
 
     /// How an answer to a tool call is going.
@@ -53,6 +55,10 @@ struct SessionChat: Sendable {
     /// the question being sent last.
     var messages: [AIMessage] {
         var shown = decisions.isEmpty ? base : base.map(overlaid)
+        // A reply the person stopped is as it was left, whatever the channel still says of it.
+        if let stoppedMessageID, let index = shown.firstIndex(where: { $0.id == stoppedMessageID }) {
+            shown[index].isGenerating = false
+        }
         if let pending {
             shown.append(
                 AIMessage(

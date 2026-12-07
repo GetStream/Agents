@@ -1,6 +1,6 @@
-import StreamChatA2UI
-import StreamChatAI
-import StreamChatOpenUI
+import StreamAgentsA2UI
+import StreamAgentsOpenUI
+import StreamAgentsUI
 import SwiftUI
 
 /// The brand the agent's UI wears: its accent, and how round its corners are.

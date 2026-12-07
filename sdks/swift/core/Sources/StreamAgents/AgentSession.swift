@@ -1108,7 +1108,7 @@ public struct ShownToolCall: Sendable, Hashable, Identifiable {
     /// arguments they chose, so only a call on the agent's own reply, `Session.agentID`, is
     /// answered.
     public let writtenBy: String
-    /// Whom the call waits for, the step's `target_user_id` (`AIToolCallPart.targetUserID`). Empty
+    /// Whom the call waits for, the step's `target_user_id`. Empty
     /// when the step names nobody, which is the person the conversation is with.
     public let targetUserID: String
     /// The request the call is part of, `support_runtime.command_id`. Empty when the reply has

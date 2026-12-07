@@ -51,7 +51,7 @@ public struct Responses: Sendable {
     /// replies that finish it after its tools; left nil, the session's own apply.
     ///
     /// `uiAction` is what the person did in the UI an earlier reply showed, which `text` says in
-    /// their words, such as StreamChatAI's `AIUIAction.json`. Their message carries it, and the
+    /// their words, such as StreamAgentsUI's `AIUIAction.json`. Their message carries it, and the
     /// model is told it after the text.
     @discardableResult
     public func create(

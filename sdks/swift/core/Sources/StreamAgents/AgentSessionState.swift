@@ -50,12 +50,26 @@ public final class AgentSessionState: ObservableObject {
 
     /// Asks the agent `text`, with the photos at `attachments`, each shrunk to 1280 pixels on
     /// its longest side; any other file fails the question. A question with no text and nothing
-    /// attached is not asked.
-    public func createResponse(_ text: String, attachments: [URL] = []) {
+    /// attached is not asked. A session not opened yet is opened first.
+    ///
+    /// - Parameters:
+    ///   - reasoningEffort: How long the model may think first, one of the efforts the session's
+    ///     model accepts, such as `high`. Nil leaves the session's own.
+    ///   - uiAction: What the person did in the UI an earlier reply showed, which `text` says in
+    ///     their words.
+    public func createResponse(
+        _ text: String, attachments: [URL] = [], reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
+    ) {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !attachments.isEmpty else { return }
-        driver?.send(text, attachments: attachments)
+        driver?.send(
+            SessionChat.Attempt(text: text, attachments: attachments, reasoningEffort: reasoningEffort, uiAction: uiAction))
     }
+
+    /// Opens the session of a state made with `startsImmediately` false, before the first
+    /// question needs it, such as while the person writes it. Does nothing once it is open or
+    /// being opened.
+    public func open() { driver?.open() }
 
     /// Stops the answer under way. What was written so far stays.
     public func interrupt() { driver?.interrupt() }
@@ -100,6 +114,7 @@ public final class AgentSessionState: ObservableObject {
     ///     stopped.
     public static func connect(
         closeOnDispose: Bool = true,
+        startsImmediately: Bool = true,
         signIn: (@MainActor (URL) async throws -> Bool)? = nil,
         createSession: @escaping @MainActor () async throws -> AgentSession
     ) -> AgentSessionState {
@@ -113,7 +128,11 @@ public final class AgentSessionState: ObservableObject {
         let state = AgentSessionState(voice: voice)
         live.state = state
         state.driver = live
-        live.start()
+        if startsImmediately {
+            live.start()
+        } else {
+            state.connection = .idle
+        }
         return state
     }
 
@@ -163,7 +182,8 @@ public final class AgentSessionState: ObservableObject {
 /// What answers an `AgentSessionState`'s actions.
 @MainActor
 fileprivate protocol Driver: AnyObject {
-    func send(_ text: String, attachments: [URL])
+    func send(_ attempt: SessionChat.Attempt)
+    func open()
     func interrupt()
     func retry()
     func clearError()
@@ -174,7 +194,7 @@ fileprivate protocol Driver: AnyObject {
     func close() async
 }
 
-/// An `AgentSessionState` following a session: its conversation through `AgentTransport`, which
+/// An `AgentSessionState` following a session: its conversation through `MessageFeed`, which
 /// opens its channel and reads each reply whole, what the agent is doing from its socket, and the
 /// network through StreamCore's monitor.
 @MainActor
@@ -188,7 +208,7 @@ private final class LiveChat: Driver {
     private var chat = SessionChat() {
         didSet { show() }
     }
-    private var transport: AgentTransport?
+    private var feed: MessageFeed?
     /// When each tool call began, on this device's clock, by its id.
     private var startedAt: [String: Date] = [:]
     private var sessionFailure: AgentsError?
@@ -220,18 +240,33 @@ private final class LiveChat: Driver {
         guard !isClosed else { return }
         connecting?.cancel()
         state?.connection = .connecting
-        connecting = Task { [weak self] in await self?.open() }
+        connecting = Task { [weak self] in await self?.openSession() }
     }
 
-    func send(_ text: String, attachments: [URL]) {
-        guard let session = state?.session else { return }
-        let attempt = SessionChat.Attempt(text: text, attachments: attachments)
+    func open() {
+        guard state?.session == nil, connecting == nil else { return }
+        start()
+    }
+
+    /// Asks, once the session is open: a question asked before it is shows at once and waits.
+    func send(_ attempt: SessionChat.Attempt) {
         chat.send(attempt)
+        if state?.session == nil, state?.connection == .idle {
+            start()
+        }
         sending?.cancel()
         sending = Task { [weak self] in
             do {
-                let images = try await AgentTransport.images(attachments)
-                try await session.responses.create(text, images: images)
+                await self?.connecting?.value
+                guard let session = self?.state?.session else {
+                    if case .failed(let message, let cause, _) = self?.state?.connection {
+                        throw cause ?? AgentsError.configuration(message)
+                    }
+                    return
+                }
+                let images = try await MessageFeed.images(attempt.attachments)
+                try await session.responses.create(
+                    attempt.text, images: images, reasoningEffort: attempt.reasoningEffort, uiAction: attempt.uiAction)
             } catch {
                 guard let failure = AgentsError(reporting: error) else { return }
                 self?.chat.failed(attempt, failure)
@@ -267,10 +302,10 @@ private final class LiveChat: Driver {
     }
 
     func loadOlderMessages() {
-        guard let transport, state?.hasOlderMessages == true, loading == nil else { return }
+        guard let feed, state?.hasOlderMessages == true, loading == nil else { return }
         loading = Task { [weak self] in
             do {
-                try await transport.loadOlderMessages()
+                try await feed.loadOlderMessages()
             } catch {
                 if let failure = AgentsError(reporting: error) {
                     self?.chat.failed(nil, failure)
@@ -281,9 +316,9 @@ private final class LiveChat: Driver {
     }
 
     func decideTool(_ id: String, allowed: Bool) {
-        guard let transport, chat.deciding(id) else { return }
+        guard let feed, chat.deciding(id) else { return }
         answer(id) {
-            try await transport.decide(id, allowed: allowed)
+            try await feed.decide(id, allowed: allowed)
             return true
         }
     }
@@ -316,7 +351,7 @@ private final class LiveChat: Driver {
         following = []
         watching = nil
         internet = nil
-        transport = nil
+        feed = nil
         await state?.voice.close()
         guard let session = state?.session else { return }
         state?.session = nil
@@ -327,8 +362,9 @@ private final class LiveChat: Driver {
     /// A session that could not be opened is opened again first.
     func voiceSession() async throws -> VoiceSession {
         if state?.session == nil {
-            if case .failed = state?.connection {
-                start()
+            switch state?.connection {
+            case .failed, .idle: start()
+            default: break
             }
             await connecting?.value
         }
@@ -352,7 +388,7 @@ private final class LiveChat: Driver {
     }
 
     /// Opens the session, unless one is open with its socket going, and its conversation.
-    private func open() async {
+    private func openSession() async {
         do {
             let session: AgentSession
             if let current = state?.session, current.failure == nil {
@@ -363,16 +399,16 @@ private final class LiveChat: Driver {
                     await release(made)
                     return
                 }
-                transport = nil
+                feed = nil
                 following = []
                 state?.session = made
                 session = made
             }
-            if transport == nil {
-                let transport = try await AgentTransport(session)
+            if feed == nil {
+                let feed = try await MessageFeed(session)
                 guard !isClosed else { return }
-                self.transport = transport
-                follow(session, transport)
+                self.feed = feed
+                follow(session, feed)
             }
             state?.connection = .ready
             showOffline()
@@ -386,8 +422,8 @@ private final class LiveChat: Driver {
         }
     }
 
-    private func follow(_ session: AgentSession, _ transport: AgentTransport) {
-        transport.observe { [weak self] messages, hasOlderMessages in
+    private func follow(_ session: AgentSession, _ feed: MessageFeed) {
+        feed.observe { [weak self] messages, hasOlderMessages in
             self?.received(messages, hasOlderMessages: hasOlderMessages)
         }
         // Published from the main actor, which is where the session changes. Each comes before
@@ -404,7 +440,7 @@ private final class LiveChat: Driver {
             }
             .store(in: &following)
         session.on(.error) { [weak self] event in
-            if AgentTransport.couldNotAnswer(event) {
+            if MessageFeed.couldNotAnswer(event) {
                 self?.chat.couldNotAnswer()
             }
         }
@@ -473,7 +509,7 @@ private final class LiveChat: Driver {
     /// Asks the last question again, or dismisses the error.
     private func askAgain() {
         guard let attempt = chat.retry() else { return }
-        send(attempt.text, attachments: attempt.attachments)
+        send(attempt)
     }
 
     /// Sends the person's answer to call `id` with `work`, which says whether it went: one that
@@ -571,15 +607,19 @@ final class PreviewChat: Driver {
         self.onRetry = onRetry
     }
 
-    fileprivate func send(_ text: String, attachments: [URL]) {
+    fileprivate func send(_ attempt: SessionChat.Attempt) {
         guard let state else { return }
         state.status = .idle
         state.messages.append(
             AIMessage(
-                id: "preview-\(state.messages.count + 1)", role: .user, text: text,
-                attachments: attachments.map { .image($0, name: $0.lastPathComponent) }))
-        onSend(text)
-        answer(text.isEmpty ? "attachment" : text)
+                id: "preview-\(state.messages.count + 1)", role: .user, text: attempt.text,
+                attachments: attempt.attachments.map { .image($0, name: $0.lastPathComponent) }))
+        onSend(attempt.text)
+        answer(attempt.text.isEmpty ? "attachment" : attempt.text)
+    }
+
+    fileprivate func open() {
+        // A preview has nothing to open.
     }
 
     fileprivate func interrupt() {

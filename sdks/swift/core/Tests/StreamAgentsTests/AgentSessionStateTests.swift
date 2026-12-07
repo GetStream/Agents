@@ -306,6 +306,7 @@ import Testing
 
         chat.stop()
         #expect(chat.status == .idle, "neither writing nor thinking while the router catches up")
+        #expect(chat.messages.map(\.isGenerating) == [false], "the stopped reply shows as left")
 
         chat.received([AIMessage(id: "m2", role: .assistant, text: "It ships", isGenerating: false)])
         chat.responding()
@@ -350,6 +351,28 @@ import Testing
         #expect(!AgentsError.socketClosed(code: 1011, reason: "internal error").isOffline)
         #expect(!AgentsError.transport(URLError(.badServerResponse)).isOffline)
         #expect(!AgentsError.configuration("missing API key").isOffline)
+    }
+
+    /// A state that opens its session only once it is needed asks nothing of the router before:
+    /// the first question opens it, shows at once, and keeps its error if it could not be opened.
+    @Test func aSessionNotYetNeededIsOpenedByTheFirstQuestion() async {
+        let attempts = Counter()
+        let state = AgentSessionState.connect(startsImmediately: false) {
+            attempts.count += 1
+            throw AgentsError.configuration("no agent named support")
+        }
+        #expect(state.connection == .idle)
+        #expect(await !until(1) { attempts.count > 0 }, "nothing is opened before it is needed")
+
+        state.createResponse("Where is order A-1042?")
+        #expect(state.messages.map(\.text) == ["Where is order A-1042?"])
+        #expect(await until { attempts.count == 1 && state.connection != .connecting })
+        #expect(await until { state.status != .idle && !state.status.isBusy })
+        #expect(
+            state.status
+                == .error(message: AgentsError.configuration("no agent named support").localizedDescription, canRetry: true))
+        #expect(state.messages.map(\.text) == ["Where is order A-1042?"], "the question stays with its error")
+        await state.close()
     }
 
     @Test func aSessionThatCouldNotOpenSaysWhyAndRetryOpensItAgain() async {
@@ -417,7 +440,7 @@ private final class Recorder {
 }
 
 extension AIMessage {
-    fileprivate var approval: ToolApproval? {
+    var approval: ToolApproval? {
         parts.lazy.compactMap { part -> ToolApproval? in
             guard case .tool(let call) = part else { return nil }
             return call.approval

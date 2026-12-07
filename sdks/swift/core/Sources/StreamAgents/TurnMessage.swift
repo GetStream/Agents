@@ -2,37 +2,37 @@ import Foundation
 import StreamCore
 
 /// A message of a conversation kept in no channel, an incognito session's, in the shape a kept
-/// one has in Stream Chat, so an app shows both alike with Stream's AI components.
+/// one has in Stream Chat, so `MessageFeed` reads both alike.
 ///
 /// Each of the person's turns is a message, and the agent's turns between two of them are one
 /// reply, as the router writes a reply whose tools it waited on: their text, the latest UI, and
 /// each round of thinking and each tool call as a step, generating until the agent is done
 /// with it. A call waiting in the session's `approvals` asks its user on its step, as a kept
 /// reply's does.
-public struct TurnMessage: Sendable, Hashable, Identifiable {
+struct TurnMessage: Sendable, Hashable, Identifiable {
     /// Its first turn's id.
-    public let id: String
+    let id: String
     /// Whether the agent wrote it, rather than the person.
-    public let isAgentReply: Bool
-    public let text: String
+    let isAgentReply: Bool
+    let text: String
     /// When its first turn began.
-    public let at: Date
+    let at: Date
     /// Whether the agent is still writing it.
-    public let isGenerating: Bool
+    let isGenerating: Bool
     /// The reply's steps, in order, as a kept reply's attachments hold them: an `ai_reasoning`
     /// for each round of thinking, numbered from `r1` across the reply, and an `ai_tool_call`
-    /// for each call. StreamChatAI's `AIMessagePart.parts(from:)` reads them.
-    public let steps: [Step]
+    /// for each call. `ReplyStep.steps(from:)` reads them.
+    let steps: [Step]
     /// The whole of each round of thinking, by its step's id.
-    public let reasoning: [String: String]
+    let reasoning: [String: String]
     /// The reply's custom data as a kept one holds it: its UI under `ai_ui`, which
-    /// `AIUIDocument(customData:)` reads, or nothing.
-    public let customData: [String: RawJSON]
+    /// `MessagePart.UI(customData:)` reads, or nothing.
+    let customData: [String: RawJSON]
 
     /// A step of a reply, as an attachment's type and its JSON payload.
-    public struct Step: Sendable, Hashable {
-        public let type: String
-        public let payload: Data
+    struct Step: Sendable, Hashable {
+        let type: String
+        let payload: Data
 
         init(type: String, fields: [String: RawJSON]) {
             self.type = type
@@ -51,7 +51,7 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
     ///   - userID: The person the session is with, whom a waiting call asks.
     ///   - isConnected: Whether the session's socket still carries the conversation. The latest
     ///     reply is written only while it does.
-    public static func messages(
+    static func messages(
         of conversation: Conversation,
         approvals: [ToolApprovalRequest] = [],
         userID: String,
@@ -135,7 +135,7 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
     }
 
     /// A call's status as a kept step's: `running` until it ends, then how it ended. A status the
-    /// router added later is passed on, which Stream's views read as still in progress.
+    /// router added later is passed on, which reads as still in progress.
     private static func status(of call: ToolCallState) -> String {
         switch call.status {
         case .inProgress, .waiting: "running"
@@ -158,13 +158,5 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
         fields["allow_title"] = waiting.approval.allowTitle.map(RawJSON.string)
         fields["decline_title"] = waiting.approval.declineTitle.map(RawJSON.string)
         return fields
-    }
-}
-
-extension AgentSession {
-    /// The conversation as messages, for a session kept in no channel, an incognito one, to show
-    /// with Stream's AI components. A kept session's messages are its channel's (`chat()`).
-    public var turnMessages: [TurnMessage] {
-        TurnMessage.messages(of: conversation, approvals: approvals, userID: session.userID, isConnected: isConnected)
     }
 }

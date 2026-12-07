@@ -1,5 +1,4 @@
 import Foundation
-import StreamChatAI
 import StreamCore
 
 /// What the agent is doing about the latest question, for an indicator: `AgentSessionState.status`.
@@ -40,6 +39,8 @@ extension ThinkingStatus: Equatable {
 
 /// Where an `AgentSessionState` is with its session.
 public enum SessionConnectionState: Sendable {
+    /// Nothing is open yet: the first question, `open()` or the call opens the session.
+    case idle
     /// The session is being opened.
     case connecting
     /// The session is open and its conversation shows.
@@ -53,7 +54,7 @@ extension SessionConnectionState: Equatable {
     /// Two failures are the same when they say the same; their causes are not compared.
     public static func == (lhs: SessionConnectionState, rhs: SessionConnectionState) -> Bool {
         switch (lhs, rhs) {
-        case (.connecting, .connecting), (.ready, .ready): true
+        case (.idle, .idle), (.connecting, .connecting), (.ready, .ready): true
         case let (.failed(lhs, _, lhsOffline), .failed(rhs, _, rhsOffline)): lhs == rhs && lhsOffline == rhsOffline
         default: false
         }
@@ -96,8 +97,20 @@ public struct MessageAttachment: Sendable, Hashable {
         MessageAttachment(kind: .image, url: url, name: name, mimeType: "image/*")
     }
 
+    /// A file, an image, audio or video one as such by its MIME type.
     public static func file(_ url: URL, name: String? = nil, size: Int64? = nil, mimeType: String? = nil) -> MessageAttachment {
-        MessageAttachment(kind: .file, url: url, name: name, size: size, mimeType: mimeType)
+        let type = mimeType ?? ""
+        let kind: Kind =
+            if type.hasPrefix("image/") {
+                .image
+            } else if type.hasPrefix("audio/") {
+                .audio
+            } else if type.hasPrefix("video/") {
+                .video
+            } else {
+                .file
+            }
+        return MessageAttachment(kind: kind, url: url, name: name, size: size, mimeType: mimeType)
     }
 }
 
@@ -334,6 +347,10 @@ public struct AIMessage: Sendable, Hashable, Identifiable {
         self.parts = parts
         self.attachments = attachments
     }
+
+    /// Whether it is the person's question on its way, which the conversation shows until its
+    /// channel has it. Every question shows under the same id while it is on its way.
+    public var isPending: Bool { id == SessionChat.pendingID }
 }
 
 /// Where a voice call is, for an indicator: `VoiceState.phase`.
@@ -395,41 +412,47 @@ extension AIMessage {
     ) {
         var parts: [MessagePart] = []
         for part in message.parts {
-            if let round = part.reasoning {
+            switch part {
+            case .reasoning(let round):
                 let text = message.reasoningText(for: round).nonEmpty ?? round.preview.nonEmpty ?? round.summary ?? ""
                 parts.append(
-                    .reasoning(.init(id: round.id, text: text, isStreaming: round.isStreaming, duration: round.duration)))
-            } else if let call = part.toolCall {
+                    .reasoning(
+                        .init(
+                            id: round.id, text: text, isStreaming: round.isStreaming,
+                            duration: round.durationMS.map { TimeInterval($0) / 1000 })))
+            case .toolCall(let call):
                 parts.append(.tool(ToolCall(call, startedAt: startedAt)))
             }
         }
         if !message.text.isEmpty {
             parts.append(.text(message.text))
         }
-        if let ui = message.uiDocument.flatMap(MessagePart.UI.init) {
+        if let ui = message.ui {
             parts.append(.ui(ui))
         }
         parts += MessagePart.sources(in: message.customData)
         self.init(
-            id: message.id, role: message.role == .assistant ? .assistant : .user, text: message.text,
-            isGenerating: message.isGenerating, parts: parts, attachments: message.attachments.map(MessageAttachment.init))
+            id: message.id, role: message.role, text: message.text, isGenerating: message.isGenerating, parts: parts,
+            attachments: message.attachments)
     }
 }
 
 extension ToolCall {
     /// A call as its step on a reply shows it.
-    init(_ call: AIToolCallPart, startedAt: (_ id: String, _ status: ToolCallStatus, _ duration: TimeInterval?) -> Date?) {
+    init(
+        _ call: ReplyStep.Tool, startedAt: (_ id: String, _ status: ToolCallStatus, _ duration: TimeInterval?) -> Date?
+    ) {
         // A client tool waiting for its device to run it is, for the person, running.
-        let status = call.status == .awaitingClient ? .running : ToolCallStatus(rawValue: call.status.rawValue)
+        let status = call.status == "awaiting_client" ? .running : ToolCallStatus(rawValue: call.status)
         let displayTitle = call.displayTitle.nonBlank
         let title = displayTitle ?? Self.humanized(call.name)
         let summary = call.summary.nonBlank
-        let duration = call.duration.flatMap { $0 >= 0 ? $0 : nil }
+        let duration = call.durationMS.flatMap { $0 >= 0 ? TimeInterval($0) / 1000 : nil }
         var approval: ToolApproval?
         if let asked = call.approval {
             approval = ToolApproval(
                 id: call.id, title: asked.title, message: asked.message ?? "", reason: asked.reason.nonBlank,
-                allowTitle: asked.allowTitle, declineTitle: asked.declineTitle)
+                allowTitle: asked.allowTitle ?? "Allow", declineTitle: asked.declineTitle ?? "Decline")
         } else if status == .awaitingApproval {
             approval = ToolApproval(id: call.id, title: title, message: summary ?? "")
         }
@@ -485,20 +508,35 @@ extension ToolCall {
 }
 
 extension MessagePart.UI {
-    /// The UI a message carries, or nil for one with nothing in it yet.
-    init?(_ document: AIUIDocument) {
+    /// The custom field of a message that holds its UI.
+    static let customDataKey = "ai_ui"
+    /// The newest version of the `ai_ui` field this SDK reads.
+    static let supportedVersion = 1
+
+    /// The UI a message carries in its custom data (`ai_ui`), or nil for none this SDK reads or
+    /// one with nothing in it yet. A program's text is the content as it is; JSON is the content
+    /// as JSON text.
+    init?(customData: [String: RawJSON]) {
+        guard case .dictionary(let fields)? = customData[Self.customDataKey],
+            let format = fields["format"]?.stringValue, !format.isEmpty,
+            let value = fields["content"], value != .nil
+        else { return nil }
+        // A field newer than this SDK can lay its UI out differently.
+        if let fieldVersion = fields["v"]?.numberValue, fieldVersion > Double(Self.supportedVersion) {
+            return nil
+        }
         let content: String
-        if let text = document.text {
+        if case .string(let text) = value {
             content = text
-        } else if let data = try? JSONEncoder().encode(document.content) {
+        } else if let data = try? JSONEncoder().encode(value) {
             content = String(decoding: data, as: UTF8.self)
         } else {
             return nil
         }
         guard content.nonBlank != nil else { return nil }
         self.init(
-            format: document.format.rawValue, content: content, isStreaming: document.isStreaming,
-            version: document.version)
+            format: format, content: content, isStreaming: fields["status"]?.stringValue == "streaming",
+            version: fields["version"]?.stringValue.nonBlank)
     }
 }
 
@@ -520,26 +558,6 @@ extension MessagePart {
                     id: id, title: fields["title"]?.stringValue.nonBlank ?? link, url: url,
                     citation: fields["citation"]?.stringValue.nonBlank))
         }
-    }
-}
-
-extension MessageAttachment {
-    /// A photo or file on a message, an audio or video file as such.
-    init(_ attachment: AIMessageAttachment) {
-        let mimeType = attachment.mimeType ?? ""
-        let kind: Kind =
-            if attachment.kind == .image || mimeType.hasPrefix("image/") {
-                .image
-            } else if mimeType.hasPrefix("audio/") {
-                .audio
-            } else if mimeType.hasPrefix("video/") {
-                .video
-            } else {
-                .file
-            }
-        self.init(
-            kind: kind, url: attachment.url, name: attachment.name, size: attachment.size, mimeType: attachment.mimeType,
-            extraData: attachment.extraData)
     }
 }
 

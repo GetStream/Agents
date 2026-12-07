@@ -1,7 +1,7 @@
 import EventKit
 import MapKit
 import StreamAgents
-import StreamChatAI
+import StreamAgentsUI
 import SwiftUI
 
 /// The phone's own views the agent can place in the UI of a reply, such as a trip plan or a

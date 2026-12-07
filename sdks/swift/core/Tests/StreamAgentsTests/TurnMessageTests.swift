@@ -8,7 +8,7 @@ private func event(_ json: String) throws -> AgentEvent {
     try JSONDecoder().decode(AgentEvent.self, from: Data(json.utf8))
 }
 
-/// A step's payload as StreamChatAI reads it.
+/// A step's payload as `ReplyStep` reads it.
 private func fields(_ step: TurnMessage.Step) throws -> [String: RawJSON] {
     try JSONDecoder().decode([String: RawJSON].self, from: step.payload)
 }
