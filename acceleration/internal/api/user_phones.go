@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -54,11 +55,9 @@ type putUserResponse struct {
 	Body AgentUser
 }
 
-func (s *Server) registerUserPhones(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerUserPhones(route *apirouting.Router) {
+	route.Put("/v1/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUser",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/users/{user_id}",
 		Summary:     "Link a user to a phone number",
 		Description: "Says that a user of the app and a phone number are one person, so the person's " +
 			"app chat and what they text and call from that number from then on share one omni-channel " +
@@ -77,11 +76,9 @@ func (s *Server) registerUserPhones(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user as the router now holds it"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.putUser)
-	register(api, huma.Operation{
+	}, s.putUser))
+	route.Get("/v1/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUser",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/users/{user_id}",
 		Summary:     "Get a user's phone link",
 		Description: "The number linked to a user of the app, and how much of what it said before the link " +
 			"the user reads. A user with no number linked has a null phone.\n\n" +
@@ -89,7 +86,7 @@ func (s *Server) registerUserPhones(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The user as the router holds it"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getUser)
+	}, s.getUser))
 }
 
 // getUser is one of the caller's users as their link is stored.

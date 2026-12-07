@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -203,11 +204,9 @@ func (s *Server) markFunded(ctx context.Context, progress []OrganizationProgress
 }
 
 // registerActivity declares Stream staff's read of every organization's activity.
-func (s *Server) registerActivity(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerActivity(route *apirouting.Router) {
+	route.Get("/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listActivity",
-		Method:      http.MethodGet,
-		Path:        "/activity",
 		Summary:     "List every organization's Agents activity by day",
 		Description: "What every organization's apps did in each area of the API, from each client, on each UTC " +
 			"day from from to to, one item per organization, day, app, area and client, with how far each " +
@@ -237,5 +236,5 @@ func (s *Server) registerActivity(api huma.API) {
 		Security:  activitySecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of every organization's activity"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listActivity)
+	}, s.listActivity))
 }

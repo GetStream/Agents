@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -164,11 +165,9 @@ type agentChangesResponse struct {
 //
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
-func (s *Server) registerAudit(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerAudit(route *apirouting.Router) {
+	route.Post("/v1/audit/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "queryAudit",
-		Method:      http.MethodPost,
-		Path:        "/v1/audit/query",
 		Summary:     "List the changes made to the app's configuration",
 		Description: "Every change somebody made to the app's configuration, newest first: the " +
 			"agents, their skills, the knowledge they read, the routers, the plugin logins and " +
@@ -182,11 +181,9 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.queryAudit)
-	register(api, huma.Operation{
+	}, s.queryAudit))
+	route.Get("/v1/agents/configs/{id}/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentChanges",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/configs/{id}/changes",
 		Summary:     "What was changed about an agent since its directory was last synced",
 		Description: "The edits a sync of the agent's directory would write over: everything " +
 			"changed about the agent, its skills and its knowledge since the last sync, newest " +
@@ -199,7 +196,7 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The changes since the last sync"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentChanges)
+	}, s.getAgentChanges))
 }
 
 // queryAudit lists the customer's changes, a page at a time.

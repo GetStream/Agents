@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -106,24 +107,20 @@ func telephonySuspension(suspension store.TelephonySuspension) TelephonySuspensi
 }
 
 // registerSuspensions declares Stream staff's suspension of an app's telephony.
-func (s *Server) registerSuspensions(api huma.API) {
+func (s *Server) registerSuspensions(route *apirouting.Router) {
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
 	path := "/apps/{app_id}/telephony-suspension"
-	register(api, huma.Operation{
+	route.Get(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTelephonySuspension",
-		Method:      http.MethodGet,
-		Path:        path,
 		Summary:     "Get why an app's telephony is suspended",
 		Description: "The suspension an app is under, or 404 when it is not suspended.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:      staffErrors,
-	}, s.getTelephonySuspension)
-	register(api, huma.Operation{
+	}, s.getTelephonySuspension))
+	route.Put(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "suspendTelephony",
-		Method:      http.MethodPut,
-		Path:        path,
 		Summary:     "Suspend an app's telephony",
 		Description: "Stops an app using the phone, for abuse or fraud. While it is suspended the app " +
 			"buys no numbers, places no calls or transfers, answers no incoming call and starts no " +
@@ -134,11 +131,9 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:    staffErrors,
-	}, s.suspendTelephony)
-	register(api, huma.Operation{
+	}, s.suspendTelephony))
+	route.Delete(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "liftTelephonySuspension",
-		Method:        http.MethodDelete,
-		Path:          path,
 		Summary:       "Lift an app's telephony suspension",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Lets the app use the phone again. Its paused campaigns stay paused until the " +
@@ -147,5 +142,5 @@ func (s *Server) registerSuspensions(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"204": {Description: "The suspension is lifted"}},
 		Errors:    staffErrors,
-	}, s.liftTelephonySuspension)
+	}, s.liftTelephonySuspension))
 }

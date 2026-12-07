@@ -105,7 +105,6 @@ type routerCore struct {
 	methodNotAllowed  http.HandlerFunc
 	postMount         []func(*Router)
 	routes            []*Route
-	legacyHumaRoutes  []Info
 	mounted           bool
 }
 
@@ -334,7 +333,7 @@ func (r *Router) addRoute[Input, Output any](
 	c endpoint.Controller[*Input, *Output],
 	opts ...humabind.Option,
 ) *Route {
-	if any(c) == nil {
+	if r == nil || any(c) == nil {
 		return &Route{router: r}
 	}
 	path := joinPath(r.prefix, uri)
@@ -432,45 +431,6 @@ func (r *Router) Any[Input, Output any](uri string, c endpoint.Controller[*Input
 	return r.addRoute(allMethods, uri, c, opts...)
 }
 
-// LegacyAPI returns a *humabind.API scoped to this Router's prefix, middleware
-// stack, and validators for bulk legacy register*(api) functions awaiting
-// refactoring to endpoint.Controller or LegacyHumaController.
-func (r *Router) LegacyAPI() *humabind.API {
-	if r.core.api == nil {
-		return nil
-	}
-	grp := huma.NewGroup(r.core.api.API)
-	mws := r.effectiveMiddlewares(nil, nil)
-	mwNames := make([]string, 0, len(mws))
-	for _, mw := range mws {
-		grp.UseMiddleware(toHumaMiddleware(mw))
-		if name := middlewareName(mw); name != "" {
-			mwNames = append(mwNames, name)
-		}
-	}
-	prefix := r.prefix
-	seen := map[string]struct{}{}
-	grp.UseModifier(func(o *huma.Operation, next func(*huma.Operation)) {
-		modified := *o
-		if prefix != "" {
-			modified.Path = joinPath(prefix, modified.Path)
-		}
-		key := modified.Method + " " + modified.Path
-		if _, ok := seen[key]; !ok {
-			seen[key] = struct{}{}
-			r.core.legacyHumaRoutes = append(r.core.legacyHumaRoutes, Info{
-				Method:     modified.Method,
-				Path:       modified.Path,
-				Name:       modified.OperationID,
-				Middleware: slices.Clone(mwNames),
-				Huma:       true,
-			})
-		}
-		next(&modified)
-	})
-	return r.core.api.WithAPI(grp).With(r.validators...)
-}
-
 // Mount commits every HTTP and Huma route registered on r (and its derived
 // groups) onto the underlying chi.Mux and *humabind.API, then runs any
 // WithPostMount hooks. Calling Mount more than once is a no-op.
@@ -480,17 +440,34 @@ func (r *Router) Mount() {
 	}
 	r.core.mounted = true
 
+	// Reuse one *humabind.API per derived *Router when routes do not add
+	// per-route middleware or exclusions.
+	groupAPIs := map[*Router]*humabind.API{}
+
 	for _, rt := range r.core.routes {
-		mws := rt.router.effectiveMiddlewares(rt.middlewares, rt.excluded)
 		if rt.huma {
 			if r.core.api == nil || rt.mountHuma == nil {
 				continue
 			}
-			grp := huma.NewGroup(r.core.api.API)
-			for _, mw := range mws {
-				grp.UseMiddleware(toHumaMiddleware(mw))
+			var api *humabind.API
+			if len(rt.middlewares) == 0 && len(rt.excluded) == 0 {
+				if cached, ok := groupAPIs[rt.router]; ok {
+					api = cached
+				} else {
+					grp := huma.NewGroup(r.core.api.API)
+					for _, mw := range rt.router.effectiveMiddlewares(nil, nil) {
+						grp.UseMiddleware(toHumaMiddleware(mw))
+					}
+					api = r.core.api.WithAPI(grp).With(rt.router.validators...)
+					groupAPIs[rt.router] = api
+				}
+			} else {
+				grp := huma.NewGroup(r.core.api.API)
+				for _, mw := range rt.router.effectiveMiddlewares(rt.middlewares, rt.excluded) {
+					grp.UseMiddleware(toHumaMiddleware(mw))
+				}
+				api = r.core.api.WithAPI(grp).With(rt.router.validators...)
 			}
-			api := r.core.api.WithAPI(grp).With(rt.router.validators...)
 			var extraOpts []humabind.Option
 			if rt.name != "" {
 				name := rt.name
@@ -507,6 +484,7 @@ func (r *Router) Mount() {
 		if r.core.mux == nil || rt.httpHandler == nil {
 			continue
 		}
+		mws := rt.router.effectiveMiddlewares(rt.middlewares, rt.excluded)
 		handler := rt.httpHandler
 		if rt.name != "" && r.core.nameOperation != nil {
 			name := rt.name
@@ -582,7 +560,7 @@ func (r *Router) OperationNames() map[string]string {
 
 // Routes returns metadata for every HTTP and Huma route registered on r.
 func (r *Router) Routes() []Info {
-	out := make([]Info, 0, len(r.core.routes)+len(r.core.legacyHumaRoutes))
+	out := make([]Info, 0, len(r.core.routes))
 	for _, rt := range r.core.routes {
 		mws := rt.router.effectiveMiddlewares(rt.middlewares, rt.excluded)
 		mwNames := make([]string, 0, len(mws))
@@ -605,7 +583,6 @@ func (r *Router) Routes() []Info {
 			})
 		}
 	}
-	out = append(out, r.core.legacyHumaRoutes...)
 	return out
 }
 

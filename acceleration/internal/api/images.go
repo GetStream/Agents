@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -138,11 +139,9 @@ func imageGenerationOf(generation imagerouter.Generation, failure error) ImageGe
 }
 
 // registerImages declares the operations served in images.go.
-func (s *Server) registerImages(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerImages(route *apirouting.Router) {
+	route.Post("/v1/image/generations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "generateImage",
-		Method:      http.MethodPost,
-		Path:        "/v1/image/generations",
 		Summary:     "Draw pictures from a prompt, and return them",
 		Description: "Routed like search: a target or a priority list picks the model, failover and billing " +
 			"work as they do everywhere else, and one request is one stat row counting its pictures. " +
@@ -160,7 +159,7 @@ func (s *Server) registerImages(api huma.API) {
 			"200": {Description: "What was drawn, or why nothing was"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.generateImage)
+	}, s.generateImage))
 }
 
 type generateImageRequest struct {

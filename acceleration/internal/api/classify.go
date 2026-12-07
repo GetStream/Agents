@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -153,11 +154,9 @@ func classifyAnswerOf(asked decisionmodel.QuestionType, answer decisionmodel.Ans
 }
 
 // registerClassify declares the operations served in classify.go.
-func (s *Server) registerClassify(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerClassify(route *apirouting.Router) {
+	route.Post("/v1/classify", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "classify",
-		Method:      http.MethodPost,
-		Path:        "/v1/classify",
 		Summary:     "Ask a classifier typed questions about a piece of text",
 		Description: "The decision_model modality, reachable on its own rather than only inside a guardrail. Every " +
 			"question is put to the decision model at once and each comes back as a typed answer with " +
@@ -176,7 +175,7 @@ func (s *Server) registerClassify(api huma.API) {
 			"503": errorResponse("The classifier is overloaded or could not be reached. Ask again after a wait."),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.classify)
+	}, s.classify))
 }
 
 type classifyRequest struct {

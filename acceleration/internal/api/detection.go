@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detection"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -112,11 +113,9 @@ func detectionOf(found detectionrouter.Found, failure error) DetectionResult {
 }
 
 // registerDetection declares the operations served in detection.go.
-func (s *Server) registerDetection(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerDetection(route *apirouting.Router) {
+	route.Post("/v1/detection", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "detect",
-		Method:      http.MethodPost,
-		Path:        "/v1/detection",
 		Summary:     "Find objects in one image, and return their boxes",
 		Description: "Routed like image generation: a target or a priority list picks the model, failover and " +
 			"billing work as they do everywhere else, and one request is one stat row counting the images " +
@@ -132,7 +131,7 @@ func (s *Server) registerDetection(api huma.API) {
 			"200": {Description: "What was found, or why nothing was"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.detect)
+	}, s.detect))
 }
 
 type detectRequest struct {

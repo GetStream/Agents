@@ -2472,21 +2472,17 @@ func unknownModality(modality Modality) APIError {
 }
 
 // registerServer declares the operations served in server.go.
-func (s *Server) registerServer(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerServer(route *apirouting.Router) {
+	route.Get("/v1/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/providers",
 		Summary:     "List the providers configured for a modality and their live health",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listProviders)
-	register(api, huma.Operation{
+	}, s.listProviders))
+	route.Get("/v1/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes",
 		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
 		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
 			"them, so the first is the one a conversation gets by default. Shortcuts that exist only " +
@@ -2495,31 +2491,25 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "The offered shortcuts, default first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listRoutes)
-	register(api, huma.Operation{
+	}, s.listRoutes))
+	route.Get("/v1/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes/{target}",
 		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.resolveTarget)
-	register(api, huma.Operation{
+	}, s.resolveTarget))
+	route.Get("/v1/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats",
 		Summary:     "Aggregated usage for the calling customer",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "One row per bucket, provider and model"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getStats)
-	register(api, huma.Operation{
+	}, s.getStats))
+	route.Get("/v1/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats/tags",
 		Summary:     "Aggregated usage broken down by the values of one cost label",
 		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
 			"so asking for key=project returns one row per project per bucket.",
@@ -2527,11 +2517,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and label value"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTagStats)
-	register(api, huma.Operation{
+	}, s.getTagStats))
+	route.Get("/v1/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/turns/stats",
 		Summary:     "Conversational latency for the calling customer",
 		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
 			"what the caller felt, from finishing a sentence to hearing the answer start, with the " +
@@ -2541,11 +2529,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and agent"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTurnStats)
-	register(api, huma.Operation{
+	}, s.getTurnStats))
+	route.Get("/v1/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/spend",
 		Summary:     "What the calling customer spent, grouped",
 		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
 			"series are: \"modality\" for where the money went, who asked for it (\"who:app\", " +
@@ -2564,8 +2550,6 @@ func (s *Server) registerServer(api huma.API) {
 			"value, so the rows still add up to the total.\n" +
 			"Reads the request rows rather than the rollups, so today's spend is there without a " +
 			"rollup having run.",
-		// Declared rather than read off the input, so the default is documented without
-		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "group_by", In: "query", Description: "\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
 			{Name: "limit", In: "query", Description: "How many values keep a series of their own.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},
@@ -2574,11 +2558,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and group, oldest bucket first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getSpend)
-	register(api, huma.Operation{
+	}, s.getSpend))
+	route.Get("/v1/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/tags/keys",
 		Summary:     "Which cost labels the calling customer's spend carries",
 		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
 			"broken down by product, by environment or by the end customer it was incurred for. This " +
@@ -2590,11 +2572,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per label key, largest spend first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTagKeys)
-	register(api, huma.Operation{
+	}, s.getTagKeys))
+	route.Get("/v1/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/activity",
 		Summary:     "Who used the calling customer's agents, and how much",
 		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
 			"many distinct people were behind them.\n" +
@@ -2606,11 +2586,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getActivity)
-	register(api, huma.Operation{
+	}, s.getActivity))
+	route.Get("/v1/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/agents",
 		Summary:     "How the calling customer's agents ran, across all of them",
 		Description: "The most agents that were running at once, and which tools they called: how often, " +
 			"in how many sessions and after how many turns, how much each call put in front of the model, " +
@@ -2623,14 +2601,12 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "The window's figures"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentStats)
+	}, s.getAgentStats))
 }
 
-func (s *Server) registerManageRollup(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerManageRollup(route *apirouting.Router) {
+	route.Post("/stats/rollup", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runRollup",
-		Method:      http.MethodPost,
-		Path:        "/stats/rollup",
 		Summary:     "Aggregate request rows into a rollup table",
 		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
 			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +
@@ -2641,7 +2617,7 @@ func (s *Server) registerManageRollup(api huma.API) {
 			"200": {Description: "The rollup completed"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.runRollup)
+	}, s.runRollup))
 }
 
 type listProvidersRequest struct {

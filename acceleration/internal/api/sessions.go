@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -1371,11 +1372,9 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 }
 
 // registerSessions declares the operations served in sessions.go.
-func (s *Server) registerSessions(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessions(route *apirouting.Router) {
+	route.Get("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSession",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}",
 		Summary:     "One session",
 		Description: "Reading a session is open to the device holding it, for the same reason listing and " +
 			"stopping are: it is the conversation the caller is having. A session belonging to " +
@@ -1389,11 +1388,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"200": {Description: "The session"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSession)
-	register(api, huma.Operation{
+	}, s.getSession))
+	route.Get("/v1/agents/sessions/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSessionTokens",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/tokens",
 		Summary:     "What a session's models read and wrote, and what their prompts were made of",
 		Description: "Read while the session is running as well as after it, unlike the session's usage, " +
 			"which is counted once it is over, and for a session held in writing as for one on a call. " +
@@ -1404,11 +1401,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"200": {Description: "The session's tokens"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSessionTokens)
-	register(api, huma.Operation{
+	}, s.getSessionTokens))
+	route.Post("/v1/agents/sessions/{id}/fork", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "forkSession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/fork",
 		Summary:     "Continue a conversation as a new one",
 		Description: "Opens a session from another's spec, carrying its history across by default, and " +
 			"records where it came from. The usual reason is to ask the same question of a different " +
@@ -1426,11 +1421,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"403": errorResponse("`model_overwrites` sent by an end user's device, or an agent config the caller may not use"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.forkSession)
-	register(api, huma.Operation{
+	}, s.forkSession))
+	route.Post("/v1/agents/sessions/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeSession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/resume",
 		Summary:     "Carry a conversation on, with the caller's tool settings",
 		Description: "Carries on a conversation held in writing under its own id, as a message to it does, " +
 			"and answers it as getSession does. A conversation that ended is carried on with the tools " +
@@ -1441,11 +1434,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"is answered as it is.",
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.resumeSession)
-	register(api, huma.Operation{
+	}, s.resumeSession))
+	route.Post("/v1/agents/sessions/{id}/rewind", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "rewindSession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/rewind",
 		Summary:     "Go back to a response and carry on from there",
 		Description: "The conversation continues as though nothing after the named response had been said: " +
 			"the reply being spoken is abandoned, the agent's history is cut back to the end of that " +
@@ -1470,11 +1461,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"204": {Description: "The conversation carries on from the end of that response"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
-	}, s.rewindSession)
-	register(api, huma.Operation{
+	}, s.rewindSession))
+	route.Post("/v1/agents/sessions/{id}/say", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saySession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/say",
 		Summary:     "Speak a piece of text without going through the model",
 		Description: "For when the caller already knows what should be said, such as a greeting. A model " +
 			"would only add latency and cost to words that were never in question.",
@@ -1483,11 +1472,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"204": {Description: "The text is being spoken"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.saySession)
-	register(api, huma.Operation{
+	}, s.saySession))
+	route.Post("/v1/agents/sessions/{id}/respond", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "respondSession",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/sessions/{id}/respond",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Answer a piece of text through the model, as though it had been said",
@@ -1502,11 +1489,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"204": {Description: "The model is answering"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.respondSession)
-	register(api, huma.Operation{
+	}, s.respondSession))
+	route.Post("/v1/agents/sessions/{id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSession",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/interrupt",
 		Summary:     "Abandon the reply being spoken",
 		Description: "What a caller outside the call has instead of a voice. A murmur is not interrupted, " +
 			"because it was meant to overlap with whoever is talking.",
@@ -1515,11 +1500,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"204": {Description: "The reply was abandoned, if there was one"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.interruptSession)
-	register(api, huma.Operation{
+	}, s.interruptSession))
+	route.Get("/v1/agents/sessions/{id}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSessionCommand",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/commands/{request_id}",
 		Summary:     "What is known about one durable command",
 		Description: "Reads a command's receipt without accepting, running or stopping anything. It is how a " +
 			"client whose stop or submission had an unknown outcome reconciles the same request id " +
@@ -1528,11 +1511,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"200": {Description: "The command's current receipt"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.getSessionCommand)
-	register(api, huma.Operation{
+	}, s.getSessionCommand))
+	route.Post("/v1/agents/sessions/{id}/commands/{request_id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSessionCommand",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/commands/{request_id}/interrupt",
 		Summary:     "Stop one named command, and nothing else",
 		Description: "Abandons the reply that command is generating. Unlike interrupting the session, a stop " +
 			"that arrives after its command finished replays that command's terminal receipt and " +
@@ -1548,11 +1529,9 @@ func (s *Server) registerSessions(api huma.API) {
 			"503": errorResponse("The stop was accepted but its durable outcome is unknown. The command is not reported stopped; retry the same request id."),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.interruptSessionCommand)
-	register(api, huma.Operation{
+	}, s.interruptSessionCommand))
+	route.Patch("/v1/agents/sessions/{id}/settings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setSessionSettings",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/sessions/{id}/settings",
 		Summary:     "Change the models and voice of one running session",
 		Description: "Deprecated: use updateSession. Swaps what the agent runs on without leaving the call, " +
 			"for this session only: the agent config it started from is untouched. The new models " +
@@ -1569,7 +1548,7 @@ func (s *Server) registerSessions(api huma.API) {
 			"200": {Description: "The session, on its new models"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.setSessionSettings)
+	}, s.setSessionSettings))
 }
 
 type getSessionRequest struct {

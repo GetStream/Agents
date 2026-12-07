@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -147,11 +148,9 @@ type agentConfigResponse struct {
 	Body AgentConfig
 }
 
-func (s *Server) registerConfigPatch(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConfigPatch(route *apirouting.Router) {
+	route.Patch("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "patchAgentConfig",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/configs/{id}",
 		Summary:     "Change some of an agent config",
 		Description: "Writes only the fields sent, so a guardrail can be set without restating " +
 			"the instructions, skills and models beside it. Sessions already running keep the " +
@@ -161,7 +160,7 @@ func (s *Server) registerConfigPatch(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The config as it now is"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.patchAgentConfig)
+	}, s.patchAgentConfig))
 }
 
 // patchAgentConfig writes what a caller changed onto a stored config.

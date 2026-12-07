@@ -13,6 +13,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
@@ -154,11 +155,9 @@ func ConnectorOperatorApps(getenv func(string) string) OperatorAppLookup {
 // registerConnectorProviderApps declares the operations on a customer's provider app: the
 // app the router creates and deletes in the customer's workspace (managed, server-side only),
 // and Stream's own app set for one customer by Stream staff (operator).
-func (s *Server) registerConnectorProviderApps(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
+	route.Put("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorProviderApp",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connectors/{id}/provider-app",
 		Summary:     "Create or update the app the router keeps at the connector's provider",
 		Description: "Creates the customer's own Slack app in its workspace with Slack's " +
 			"apps.manifest.create, from the connector's scopes and events, the name given and " +
@@ -172,7 +171,6 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 			"refuses it. No response carries a token or a secret.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
-		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The app exists; its manifest was applied again"},
 			"201": {Description: "The app was created", Content: map[string]*huma.MediaType{
@@ -181,11 +179,9 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
-	}, s.setConnectorProviderApp)
-	register(api, huma.Operation{
+	}, s.setConnectorProviderApp))
+	route.Delete("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorProviderApp",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}/provider-app",
 		Summary:       "Delete the app the router keeps at the connector's provider",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes the customer's Slack app with Slack's apps.manifest.delete, then its " +
@@ -196,15 +192,13 @@ func (s *Server) registerConnectorProviderApps(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The app is deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
-	}, s.deleteConnectorProviderApp)
+	}, s.deleteConnectorProviderApp))
 }
 
-func (s *Server) registerManageConnectorProviderApps(api huma.API) {
+func (s *Server) registerManageConnectorProviderApps(route *apirouting.Router) {
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
-	register(api, huma.Operation{
+	route.Put("/apps/{app_id}/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setOperatorProviderApp",
-		Method:      http.MethodPut,
-		Path:        "/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:     "Make Stream's own app a customer's provider app",
 		Description: "Records this deployment's own app for a built-in connector, as its environment " +
 			"holds it (<client.env>_MCP_APP_ID, _MCP_CLIENT_ID, _MCP_CLIENT_SECRET and " +
@@ -220,11 +214,9 @@ func (s *Server) registerManageConnectorProviderApps(api huma.API) {
 			}},
 		},
 		Errors: staffErrors,
-	}, s.setOperatorProviderApp)
-	register(api, huma.Operation{
+	}, s.setOperatorProviderApp))
+	route.Delete("/apps/{app_id}/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteOperatorProviderApp",
-		Method:        http.MethodDelete,
-		Path:          "/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:       "Stop Stream's own app being a customer's provider app",
 		DefaultStatus: http.StatusNoContent,
 		Description:   "Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.\n\nStream staff only: requires a management JWT with scope `manage`.",
@@ -232,7 +224,7 @@ func (s *Server) registerManageConnectorProviderApps(api huma.API) {
 		Security:      manageSecurity,
 		Responses:     map[string]*huma.Response{"204": {Description: "The record is removed"}},
 		Errors:        staffErrors,
-	}, s.deleteOperatorProviderApp)
+	}, s.deleteOperatorProviderApp))
 }
 
 // setConnectorProviderApp creates the customer's managed app, or applies its manifest again.

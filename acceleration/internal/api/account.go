@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -188,31 +189,31 @@ type teamsResponse struct {
 	Body []Team `nullable:"false"`
 }
 
-func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
+func (s *Server) registerAccount(app, manage *apirouting.Router) {
 	serverSide := "\n\nServer-side only: a request that is not server-side answers 403 server_side_only."
 	notEnabled := "\n\nIf the deployment has no usage service, the router answers 400 not_configured. " +
 		"It gives the same answer for an app in no organization. A suspended organization can also use " +
 		"this operation."
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
-	register(appAPI, huma.Operation{
-		OperationID: "getAccount", Method: http.MethodGet, Path: "/v1/account",
-		Summary: "Read the organization's account",
+	app.Get("/v1/account", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "getAccount",
+		Summary:     "Read the organization's account",
 		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
 			"the warning threshold and the source of that threshold. It gives the limits that Stream sets for the " +
 			"organization. It gives the spend hard limit of Stream on the organization, with the spend of this " +
 			"window. The balance is the value that admission counts, less the work in progress. The balance " +
 			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
-	}, s.getAccount)
-	register(appAPI, huma.Operation{
-		OperationID: "listCredits", Method: http.MethodGet, Path: "/v1/account/credits",
+	}, s.getAccount))
+	app.Get("/v1/account/credits", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "listCredits",
 		Summary:     "List the organization's credit entries",
 		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
-	}, s.listCredits)
-	register(appAPI, huma.Operation{
-		OperationID: "listUsageEvents", Method: http.MethodGet, Path: "/v1/usage/events",
-		Summary: "List the usage events",
+	}, s.listCredits))
+	app.Get("/v1/usage/events", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "listUsageEvents",
+		Summary:     "List the usage events",
 		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
 			"scope=organization, the list has the work of each app of the organization. Use app_id to narrow " +
 			"the list to one app. The order is by the time of the work, then by usage_id. Each event gives the " +
@@ -221,10 +222,10 @@ func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
 			"send the filters again with cursor. Work gets to the list after the router sends it to the usage " +
 			"service. The newest work can appear after a short delay." + notEnabled + serverSide,
 		Errors: errs,
-	}, s.listUsageEvents)
+	}, s.listUsageEvents))
 	list := huma.Operation{
-		OperationID: "listTeams", Method: http.MethodGet, Path: "/v1/teams",
-		Summary: "List the organization's teams",
+		OperationID: "listTeams",
+		Summary:     "List the organization's teams",
 		Description: "Every team a spend limit names or this month's work carried, by name, with the apps that " +
 			"carried it this month, what it spent in each current window and its limits, each with what it can " +
 			"spend once its parents are counted. A team has no members: a user's token names its team. With " +
@@ -232,23 +233,23 @@ func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	register(appAPI, list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	app.Get("/v1/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listTeams(ctx, organization, s.billedOrganization(ctx), request.AppId)
-	})
-	list.OperationID, list.Path = "manageListTeams", "/teams"
+	}))
+	list.OperationID = "manageListTeams"
 	list.Description = strings.TrimSuffix(list.Description, serverSide) + " The organization is the one named." +
 		"\n\nStream staff only, for support: requires a management JWT with scope `manage`."
 	list.Tags, list.Security = []string{staffTag}, manageSecurity
-	register(manageAPI, list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
+	manage.Get("/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *manageListTeamsRequest) (*teamsResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
 		return s.listTeams(ctx, request.OrganizationId, true, request.AppId)
-	})
+	}))
 }
 
 // accountCaller is the organization a customer's account read is about, refused when nothing

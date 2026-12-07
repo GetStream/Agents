@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -207,11 +208,9 @@ type syncAgentResponse struct {
 	Body SyncAgentResult
 }
 
-func (s *Server) registerSync(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSync(route *apirouting.Router) {
+	route.Post("/v1/agents/sync", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "syncAgent",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sync",
 		Summary:     "Store an agent directory's instructions, skills, knowledge, simulations and settings",
 		Description: "Reads as \"this is what the agent is\", from a directory of agent.yaml, " +
 			"instructions.md, skills/, knowledge/ and simulations/. The hash is a fingerprint of " +
@@ -237,7 +236,7 @@ func (s *Server) registerSync(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.syncAgent)
+	}, s.syncAgent))
 }
 
 // syncAgent stores an agent directory: its instructions, skills, knowledge and simulations,

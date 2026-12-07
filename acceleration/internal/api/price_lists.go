@@ -17,6 +17,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -1021,13 +1022,11 @@ const priceListNote = "\n\nStream staff only: it needs the manage key, and names
 
 // registerPriceLists declares the price list's management operations: reading the list in
 // force and its changes, and changing it, which takes the manage key.
-func (s *Server) registerPriceLists(api huma.API) {
+func (s *Server) registerPriceLists(route *apirouting.Router) {
 	reads := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	writes := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable}
-	register(api, huma.Operation{
+	route.Get("/price-lists/active", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivePriceList",
-		Method:      http.MethodGet,
-		Path:        "/price-lists/active",
 		Summary:     "Read the price list in force",
 		Description: "Every entry in force at `at` (default now): its item, `region` and `byok`, its SKU, which " +
 			"every row it prices records, the vendor's cost (`rates`, `tiers`) kept for reference, the price " +
@@ -1039,11 +1038,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The price list in force"}},
 		Errors:    reads,
-	}, s.getActivePriceList)
-	register(api, huma.Operation{
+	}, s.getActivePriceList))
+	route.Get("/price-lists/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPriceChanges",
-		Method:      http.MethodGet,
-		Path:        "/price-lists/changes",
 		Summary:     "List the price changes",
 		Description: "Every write to the price list, newest first: the first load, each release's new items, and " +
 			"every change made through this API, cancelled ones included." + priceListNote,
@@ -1051,22 +1048,18 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of price changes"}},
 		Errors:    reads,
-	}, s.listPriceChanges)
-	register(api, huma.Operation{
+	}, s.listPriceChanges))
+	route.Get("/price-lists/changes/{name}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPriceChange",
-		Method:      http.MethodGet,
-		Path:        "/price-lists/changes/{name}",
 		Summary:     "Read a price change",
 		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},
 		Errors:      reads,
-	}, s.getPriceChange)
-	register(api, huma.Operation{
+	}, s.getPriceChange))
+	route.Post("/price-lists/changes/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewPriceChange",
-		Method:      http.MethodPost,
-		Path:        "/price-lists/changes/preview",
 		Summary:     "Preview a price change",
 		Description: "What `createPriceChange` would do with the same body, writing nothing: for every item it " +
 			"moves, its SKU, vendor cost and price before and after, the factor each price moves by, and " +
@@ -1081,11 +1074,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "What the change would do"}},
 		Errors:    reads,
-	}, s.previewPriceChange)
-	register(api, huma.Operation{
+	}, s.previewPriceChange))
+	route.Post("/price-lists/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createPriceChange",
-		Method:        http.MethodPost,
-		Path:          "/price-lists/changes",
 		Summary:       "Change the price list",
 		DefaultStatus: http.StatusCreated,
 		Description: "Writes a change, its entries and an audit row in one transaction. Each entry replaces its " +
@@ -1132,11 +1123,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 			},
 		},
 		Errors: writes,
-	}, s.createPriceChange)
-	register(api, huma.Operation{
+	}, s.createPriceChange))
+	route.Post("/price-lists/changes/{name}/cancel", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "cancelPriceChange",
-		Method:      http.MethodPost,
-		Path:        "/price-lists/changes/{name}/cancel",
 		Summary:     "Cancel a scheduled price change",
 		Description: "Calls off a change made through this API that is not yet in force, with an audit row, and " +
 			"every router stops scheduling it as `createPriceChange` says. A change in force, or one a router's " +
@@ -1148,5 +1137,5 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The change, cancelled"}},
 		Errors:    writes,
-	}, s.cancelPriceChange)
+	}, s.cancelPriceChange))
 }

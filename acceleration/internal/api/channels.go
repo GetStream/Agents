@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -489,11 +490,9 @@ type disconnectChannelRequest struct {
 
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
-func (s *Server) registerChannels(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerChannels(route *apirouting.Router) {
+	route.Post("/v1/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "connectChannel",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/channels",
 		Summary:     "Connect a channel line",
 		Description: "Stores an app's credentials for a WhatsApp, text or iMessage line and " +
 			"answers with the URL its provider should deliver to. An agent is then reachable " +
@@ -503,31 +502,25 @@ func (s *Server) registerChannels(api huma.API) {
 			"Server-side only: it carries provider credentials.",
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.connectChannel)
-	register(api, huma.Operation{
+	}, s.connectChannel))
+	route.Get("/v1/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listChannelAccounts",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/channels",
 		Summary:     "List channel lines",
 		Description: "The lines this app has connected, oldest first. Credentials are never " +
 			"read back.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listChannelAccounts)
-	register(api, huma.Operation{
+	}, s.listChannelAccounts))
+	route.Delete("/v1/agents/channels/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "disconnectChannel",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/channels/{id}",
 		Summary:       "Disconnect a channel line",
 		Description:   "Drops the line's credentials, so nothing is delivered or sent on it again.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.disconnectChannel)
-	register(api, huma.Operation{
+	}, s.disconnectChannel))
+	route.Post("/v1/agents/channels/links", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "linkChannelNumber",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/channels/links",
 		Summary:     "Mint a code to claim a number",
 		Description: "Answers with a code to show somebody already signed in. The number that texts " +
 			"it to the agent belongs to that end user from then on, which is what an agent " +
@@ -535,7 +528,7 @@ func (s *Server) registerChannels(api huma.API) {
 			"agent whose `channels.identity` is `link` has anything to link.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The code and when it stops working"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.linkChannelNumber)
+	}, s.linkChannelNumber))
 }
 
 // ChannelLink is a code somebody texts to claim their number.

@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -46,11 +47,9 @@ type sessionResponse struct {
 	Body Session
 }
 
-func (s *Server) registerSessionUpdate(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionUpdate(route *apirouting.Router) {
+	route.Patch("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSession",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/sessions/{id}",
 		Summary:     "Change a session",
 		Description: "Renames a session, relabels it or moves it onto other models, for this session " +
 			"only: the agent config it started from is untouched. A field left out is left as it is. " +
@@ -77,7 +76,7 @@ func (s *Server) registerSessionUpdate(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.updateSession)
+	}, s.updateSession))
 }
 
 // updateSession renames, relabels or moves one session onto other models. A session that

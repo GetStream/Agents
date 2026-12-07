@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
@@ -199,10 +201,12 @@ func (s *NoteRefusalsSuite) TestARefusalWithHeadersIsCountedWithItsCodeAndKeepsR
 	router := chi.NewRouter()
 	config := huma.DefaultConfig("test", "0")
 	config.Transformers = []huma.Transformer{noteRefusals}
-	register(humachi.New(router, config), huma.Operation{OperationID: "spend", Method: http.MethodPost, Path: "/spend"},
+	route := apirouting.New(apirouting.WithAPI(humabind.New(humachi.New(router, config), validators...)))
+	route.Post("/spend", apirouting.LegacyHumaController(huma.Operation{OperationID: "spend"},
 		func(context.Context, *struct{}) (*struct{}, error) {
 			return nil, refusedRequest(policy.ErrSpendCheckUnavailable)
-		})
+		}))
+	route.Mount()
 	response := httptest.NewRecorder()
 	logged := &loggedResponse{ResponseWriter: response}
 

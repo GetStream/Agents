@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -424,11 +425,9 @@ func itemOf(row store.AgentResponseItem) AgentResponseItem {
 }
 
 // registerResponses declares the operations served in responses.go.
-func (s *Server) registerResponses(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerResponses(route *apirouting.Router) {
+	route.Get("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponses",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses",
 		Summary:     "The turns the agent took in a session",
 		Description: "Oldest first, which read in order are the conversation. This is the shape of it rather " +
 			"than the text: what was asked, whether the turn finished, and how long it took. The " +
@@ -438,11 +437,9 @@ func (s *Server) registerResponses(api huma.API) {
 			"200": {Description: "The session's turns, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponses)
-	register(api, huma.Operation{
+	}, s.listResponses))
+	route.Post("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "createResponse",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/sessions/{id}/responses",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Ask the agent something and get a handle on the answer",
@@ -471,11 +468,9 @@ func (s *Server) registerResponses(api huma.API) {
 			"503": errorResponse("A regenerate or an edit found the conversation's queued messages cannot be written to Stream Chat now"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createResponse)
-	register(api, huma.Operation{
+	}, s.createResponse))
+	route.Get("/v1/agents/sessions/{id}/responses/items", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseItems",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/items",
 		Summary:     "What the agent did, turn by turn, in the order it happened",
 		Description: "One flat stream across every turn rather than a list per turn, because that is how a " +
 			"conversation reads and how it is rendered: the question, what the agent did about it, " +
@@ -489,7 +484,7 @@ func (s *Server) registerResponses(api huma.API) {
 			"200": {Description: "The items, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponseItems)
+	}, s.listResponseItems))
 }
 
 type listResponsesRequest struct {

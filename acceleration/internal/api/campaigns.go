@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -638,23 +639,19 @@ func (s *Server) getCampaignAnalytics(ctx context.Context, request *campaignRequ
 const serverSideOnly = "Server-side only: it needs a server-side token, so it cannot be reached from an end user's device."
 
 // registerCampaigns declares the operations served in campaigns.go.
-func (s *Server) registerCampaigns(api huma.API) {
+func (s *Server) registerCampaigns(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	register(api, huma.Operation{
+	route.Get("/v1/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaigns",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns",
 		Summary:     "The campaigns the calling customer has",
 		Description: "Newest first.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "A page of the customer's campaigns"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listCampaigns)
-	register(api, huma.Operation{
+	}, s.listCampaigns))
+	route.Post("/v1/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns",
 		Summary:     "Make a draft campaign",
 		Description: "A campaign rings a list of people with one agent config. It is made a draft, with the " +
 			"default sequence and calling hours for whatever it leaves out: add the people to ring, then " +
@@ -664,22 +661,18 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"201": {Description: "The draft"},
 		},
 		Errors: failures,
-	}, s.createCampaign)
-	register(api, huma.Operation{
+	}, s.createCampaign))
+	route.Get("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaign",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}",
 		Summary:     "One campaign, with its contacts counted by stage",
 		Description: serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The campaign"},
 		},
 		Errors: failures,
-	}, s.getCampaign)
-	register(api, huma.Operation{
+	}, s.getCampaign))
+	route.Patch("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCampaign",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/campaigns/{id}",
 		Summary:     "Change a campaign's settings",
 		Description: "Sets only what it sends. Once a campaign is launched only its name, number and " +
 			"concurrency change: any other field sent must be what it already is, or the change is " +
@@ -688,11 +681,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign as it is now"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.updateCampaign)
-	register(api, huma.Operation{
+	}, s.updateCampaign))
+	route.Delete("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaign",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/campaigns/{id}",
 		Summary:       "Delete a campaign and its contacts",
 		Description:   "A draft, stopped or completed campaign only. Its calls stay.\n" + serverSideOnly,
 		DefaultStatus: http.StatusNoContent,
@@ -700,11 +691,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"204": {Description: "The campaign is gone"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.deleteCampaign)
-	register(api, huma.Operation{
+	}, s.deleteCampaign))
+	route.Post("/v1/agents/campaigns/{id}/launch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "launchCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/launch",
 		Summary:     "Launch a draft",
 		Description: "Records the customer's consent and rings the contacts from start_at. A draft missing " +
 			"what it needs (contacts unless it is auto_enroll, one of the app's numbers, an agent config, a ready sequence) is refused " +
@@ -715,11 +704,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign, scheduled or running"},
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
-	}, s.launchCampaign)
-	register(api, huma.Operation{
+	}, s.launchCampaign))
+	route.Post("/v1/agents/campaigns/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/pause",
 		Summary:     "Stop ringing anybody new",
 		Description: "A running or scheduled campaign only. The calls already happening are left alone: a campaign is " +
 			"paused to stop ringing people, not to hang up on the ones who answered. A scheduled one paused " +
@@ -728,11 +715,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign is paused"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.pauseCampaign)
-	register(api, huma.Operation{
+	}, s.pauseCampaign))
+	route.Post("/v1/agents/campaigns/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/resume",
 		Summary:     "Ring people again",
 		Description: "A paused campaign only. It carries on from whoever is left, and clears paused_reason. " +
 			"A campaign whose start time has not come goes back to scheduled rather than running. " +
@@ -741,22 +726,18 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign is running, or scheduled when its start time has not come"},
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
-	}, s.resumeCampaign)
-	register(api, huma.Operation{
+	}, s.resumeCampaign))
+	route.Post("/v1/agents/campaigns/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/stop",
 		Summary:     "End a campaign for good",
 		Description: "Nobody waiting is rung; calls in progress finish.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The campaign is stopped"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.stopCampaign)
-	register(api, huma.Operation{
+	}, s.stopCampaign))
+	route.Post("/v1/agents/campaigns/{id}/duplicate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "duplicateCampaign",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/campaigns/{id}/duplicate",
 		Summary:       "Make a draft with a campaign's settings",
 		Description:   "Its contacts are copied as asked, starting over with no attempts.\n" + serverSideOnly,
 		DefaultStatus: http.StatusCreated,
@@ -764,11 +745,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"201": {Description: "The new draft"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.duplicateCampaign)
-	register(api, huma.Operation{
+	}, s.duplicateCampaign))
+	route.Get("/v1/agents/campaigns/{id}/analytics", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignAnalytics",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/analytics",
 		Summary:     "How a campaign's calls went",
 		Description: "A dial is a call placed: answered, unanswered, taken by an answering machine or still happening. dialed, connected and " +
 			"converted count contacts, not dials.\n" + serverSideOnly,
@@ -776,7 +755,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign's analytics"},
 		},
 		Errors: failures,
-	}, s.getCampaignAnalytics)
+	}, s.getCampaignAnalytics))
 }
 
 type listCampaignsRequest struct {

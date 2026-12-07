@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
@@ -211,21 +212,17 @@ func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
 }
 
 // registerKnowledgeurls declares the operations served in knowledgeurls.go.
-func (s *Server) registerKnowledgeurls(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
+	route.Get("/v1/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrls",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls",
 		Summary:     "The pages a knowledge base is kept filled from",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The customer's pages, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listKnowledgeUrls)
-	register(api, huma.Operation{
+	}, s.listKnowledgeUrls))
+	route.Post("/v1/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addKnowledgeUrl",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/knowledge/urls",
 		Summary:     "Keep a knowledge base filled from a page",
 		Description: "Posting a document is a thing that happens once; a url is a subscription, because the " +
 			"page behind it changes and nobody re-posts it. The page is fetched, turned into " +
@@ -246,21 +243,17 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"201": {Description: "The page was stored and its read queued"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.addKnowledgeUrl)
-	register(api, huma.Operation{
+	}, s.addKnowledgeUrl))
+	route.Get("/v1/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getKnowledgeUrl",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls/{id}",
 		Summary:     "One page, and when it was last read",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The page"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getKnowledgeUrl)
-	register(api, huma.Operation{
+	}, s.getKnowledgeUrl))
+	route.Delete("/v1/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledgeUrl",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/knowledge/urls/{id}",
 		Summary:     "Stop filling a knowledge base from a page",
 		Description: "The passages the page wrote are removed too. Leaving them would have the agent go on " +
 			"answering out of a page nobody subscribes to any more, which is worse than it saying it " +
@@ -272,11 +265,9 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"204": {Description: "The page and its passages are gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteKnowledgeUrl)
-	register(api, huma.Operation{
+	}, s.deleteKnowledgeUrl))
+	route.Get("/v1/agents/knowledge/urls/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrlPassages",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls/{id}/passages",
 		Summary:     "What a page was last read into, in order",
 		Description: "Empty until the page has been read.\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -285,11 +276,9 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"200": {Description: "The passages"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listKnowledgeUrlPassages)
-	register(api, huma.Operation{
+	}, s.listKnowledgeUrlPassages))
+	route.Post("/v1/agents/knowledge/urls/{id}/index", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "indexKnowledgeUrl",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/knowledge/urls/{id}/index",
 		Summary:     "Read a page again",
 		Description: "Nothing re-reads a page on its own, so this is what a caller with its own schedule " +
 			"calls. The read is queued, the same as adding the page; last_indexed_at moves once it " +
@@ -301,7 +290,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"200": {Description: "The page as it is while the read is queued"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.indexKnowledgeUrl)
+	}, s.indexKnowledgeUrl))
 }
 
 type listKnowledgeUrlsRequest struct {

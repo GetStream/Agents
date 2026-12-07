@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -299,12 +300,10 @@ func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*man
 }
 
 // registerManage declares the management API's own operations, which take a management JWT.
-func (s *Server) registerManage(api huma.API) {
+func (s *Server) registerManage(route *apirouting.Router) {
 	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	register(api, huma.Operation{
+	route.Get("/status", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getManageStatus",
-		Method:      http.MethodGet,
-		Path:        "/status",
 		Summary:     "Check a management call gets through",
 		Description: "Answers who the call is from, as verified from the management JWT's claims, and changes nothing. " +
 			"On a deployment with no manage keys configured, every management operation answers 400 `not_configured`.\n\n" +
@@ -313,11 +312,9 @@ func (s *Server) registerManage(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "Who the call is from"}},
 		Errors:    manageErrs,
-	}, s.getManageStatus)
-	register(api, huma.Operation{
+	}, s.getManageStatus))
+	route.Put("/organizations/{organization_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "upsertOrganization",
-		Method:      http.MethodPut,
-		Path:        "/organizations/{organization_id}",
 		Summary:     "Create or update an organization",
 		Description: "Upserts an organization's name and billing tier in the router's store and invalidates cached tier policy.\n\n" +
 			"Stream staff only: requires a management JWT with scope `manage`.",
@@ -325,11 +322,9 @@ func (s *Server) registerManage(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The organization"}},
 		Errors:    manageErrs,
-	}, s.upsertOrganization)
-	register(api, huma.Operation{
+	}, s.upsertOrganization))
+	route.Put("/apps/{app_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "upsertApp",
-		Method:      http.MethodPut,
-		Path:        "/apps/{app_id}",
 		Summary:     "Create or update an app",
 		Description: "Upserts an app's organization ownership and name in the router's store.\n\n" +
 			"Stream staff only: requires a management JWT with scope `manage`.",
@@ -337,5 +332,5 @@ func (s *Server) registerManage(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The app"}},
 		Errors:    manageErrs,
-	}, s.upsertApp)
+	}, s.upsertApp))
 }

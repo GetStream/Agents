@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -1131,17 +1132,13 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 }
 
 // registerCalls declares the operations served in calls.go.
-func (s *Server) registerCalls(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerCalls(route *apirouting.Router) {
+	route.Get("/v1/agents/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCalls",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls",
 		Summary:     "The calls the calling customer has run",
 		Description: "A session lives in memory and is gone when the process is, so a call is recorded as it " +
 			"starts and again as it ends. This is what answers what happened yesterday, and what is " +
 			"happening now after a restart.",
-		// Declared rather than read off the input, so the default is documented without
-		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "running", In: "query", Description: "Only calls that have not ended.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 50}},
@@ -1150,21 +1147,17 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The customer's calls, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listCalls)
-	register(api, huma.Operation{
+	}, s.listCalls))
+	route.Get("/v1/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCall",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}",
 		Summary:     "One call, with whatever was made of it afterwards",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The call"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCall)
-	register(api, huma.Operation{
+	}, s.getCall))
+	route.Get("/v1/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTokens",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/tokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
 		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
 			"It returns the same data for a text session or a call. " +
@@ -1174,11 +1167,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The call's tokens"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTokens)
-	register(api, huma.Operation{
+	}, s.getCallTokens))
+	route.Get("/v1/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTranscript",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/transcript",
 		Summary:     "What was said on a call",
 		Description: "Read back from the chat channel the conversation was written to as it happened, rather " +
 			"than copied into a second place that could disagree with it.",
@@ -1186,11 +1177,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The conversation, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTranscript)
-	register(api, huma.Operation{
+	}, s.getCallTranscript))
+	route.Get("/v1/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTimeline",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/timeline",
 		Summary:     "The call as it unfolded, said and measured together",
 		Description: "Each exchange with what was said in it and what it cost the caller in waiting: how long " +
 			"the answer took to start, how much the agent spoke, and whether it was talked over. The " +
@@ -1199,11 +1188,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The exchanges, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTimeline)
-	register(api, huma.Operation{
+	}, s.getCallTimeline))
+	route.Get("/v1/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallEvents",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/events",
 		Summary:     "What the conversation decided, and why",
 		Description: "A timeline says what a call cost the caller in waiting. This says why the call went the " +
 			"way it did: why the agent waited rather than answering, why it read something as not " +
@@ -1211,8 +1198,6 @@ func (s *Server) registerCalls(api huma.API) {
 			"the conversation, which is the only thing that explains a call that surprised somebody. " +
 			"They are kept for an hour. A call still running reports the same decisions live on the " +
 			"session socket.",
-		// Declared rather than read off the input, so the default is documented without
-		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "limit", In: "query", Description: "How many to return, oldest first. Up to the 10000 a call keeps.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(10_000), Default: 1000}},
 		},
@@ -1220,11 +1205,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The judgements, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallEvents)
-	register(api, huma.Operation{
+	}, s.getCallEvents))
+	route.Post("/v1/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCallToken",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/calls/{id}/token",
 		Summary:     "What a browser needs to join this call",
 		Description: "Mints a Stream token so a person can join the call from a browser and talk to the " +
 			"agent, and says which call to join with it. The secret stays here: the browser is " +
@@ -1233,11 +1216,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The credentials, and the call they are for"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createCallToken)
-	register(api, huma.Operation{
+	}, s.createCallToken))
+	route.Post("/v1/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createChatToken",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/chat-token",
 		Summary:     "What a browser needs to read an agent's conversation",
 		Description: "An agent writes what was said into the Stream Chat channel agent:{agent_id}, so a " +
 			"client that can read that channel needs no transcript API. This mints the token to read " +
@@ -1249,7 +1230,7 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The credentials, and the channel they are for"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.createChatToken)
+	}, s.createChatToken))
 }
 
 type listCallsRequest struct {

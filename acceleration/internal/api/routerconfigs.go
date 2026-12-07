@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -468,11 +469,9 @@ func recordedTarget(languages []string) string {
 }
 
 // registerRouterconfigs declares the operations served in routerconfigs.go.
-func (s *Server) registerRouterconfigs(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerRouterconfigs(route *apirouting.Router) {
+	route.Get("/v1/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRouterConfigs",
-		Method:      http.MethodGet,
-		Path:        "/v1/router/configs",
 		Summary:     "The router configs the calling customer holds",
 		Description: "A router config is what an agent config is for a session, for a caller that routes one " +
 			"modality at a time: the target, the language and every per-modality option, decided " +
@@ -482,11 +481,9 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 			"200": {Description: "The customer's router configs, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listRouterConfigs)
-	register(api, huma.Operation{
+	}, s.listRouterConfigs))
+	route.Post("/v1/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createRouterConfig",
-		Method:      http.MethodPost,
-		Path:        "/v1/router/configs",
 		Summary:     "Store a named set of per-modality routing options",
 		Description: "A modality block that names no target falls back to what a session falls back to, so a " +
 			"config only has to say what it wants changed.\n" +
@@ -498,21 +495,17 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.createRouterConfig)
-	register(api, huma.Operation{
+	}, s.createRouterConfig))
+	route.Get("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getRouterConfig",
-		Method:      http.MethodGet,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "One router config",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The config"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getRouterConfig)
-	register(api, huma.Operation{
+	}, s.getRouterConfig))
+	route.Put("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateRouterConfig",
-		Method:      http.MethodPut,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "Replace a router config",
 		Description: "Every field is written, so the body is what the config now is rather than what changed " +
 			"about it. Sockets already open keep the options they were started with.\n" +
@@ -523,11 +516,9 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateRouterConfig)
-	register(api, huma.Operation{
+	}, s.updateRouterConfig))
+	route.Delete("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteRouterConfig",
-		Method:      http.MethodDelete,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "Delete a router config",
 		Description: "The requests that ran under it still name it, so the config stops being usable rather " +
 			"than stops having existed.\n" +
@@ -538,7 +529,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 			"204": {Description: "The config is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteRouterConfig)
+	}, s.deleteRouterConfig))
 }
 
 type listRouterConfigsRequest struct{}

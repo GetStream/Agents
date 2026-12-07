@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -900,11 +901,9 @@ func scheduledTaskRunOf(task store.ScheduledTask, run store.ScheduledTaskRun) Sc
 }
 
 // registerScheduledTasks declares the operations served in scheduled_tasks.go.
-func (s *Server) registerScheduledTasks(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerScheduledTasks(route *apirouting.Router) {
+	route.Get("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTasks",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/scheduled-tasks",
 		Summary:     "The scheduled tasks of the user, or of the customer",
 		Description: "Newest first, cursor-paged. A device lists its own user's tasks, including the ones " +
 			"its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; " +
@@ -914,11 +913,9 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Responses:  map[string]*huma.Response{"200": {Description: "A page of scheduled tasks"}},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotImplemented},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.listScheduledTasks)
-	register(api, huma.Operation{
+	}, s.listScheduledTasks))
+	route.Post("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createScheduledTask",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/scheduled-tasks",
 		Summary:     "Schedule a task for a user",
 		Description: "Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without " +
 			"one there is nobody for it to belong to, so the create is refused. The agent is named by agent " +
@@ -935,21 +932,17 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
-	}, s.createScheduledTask)
-	register(api, huma.Operation{
+	}, s.createScheduledTask))
+	route.Get("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getScheduledTask",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/scheduled-tasks/{id}",
 		Summary:     "One scheduled task",
 		Description: "A task that is not the caller's to reach is answered as not there.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The task"}},
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:  map[string]any{clientAccessibleExtension: true},
-	}, s.getScheduledTask)
-	register(api, huma.Operation{
+	}, s.getScheduledTask))
+	route.Patch("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateScheduledTask",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/scheduled-tasks/{id}",
 		Summary:     "Change a scheduled task",
 		Description: "A field left out is kept. A schedule given replaces the whole schedule, except a " +
 			"timezone left out of it keeps the task's. next moves the next occurrence only — a snooze, or " +
@@ -962,11 +955,9 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.updateScheduledTask)
-	register(api, huma.Operation{
+	}, s.updateScheduledTask))
+	route.Post("/v1/agents/scheduled-tasks/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseScheduledTask",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/scheduled-tasks/{id}/pause",
 		Summary:     "Pause a scheduled task",
 		Description: "Nothing comes due while a task is paused; what it slept through is never replayed.",
 		Responses: map[string]*huma.Response{
@@ -975,11 +966,9 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.pauseScheduledTask)
-	register(api, huma.Operation{
+	}, s.pauseScheduledTask))
+	route.Post("/v1/agents/scheduled-tasks/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeScheduledTask",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/scheduled-tasks/{id}/resume",
 		Summary:     "Resume a scheduled task",
 		Description: "The next occurrence is counted from now, so missed occurrences are never replayed, " +
 			"and a run of failures is forgiven. A one-shot whose time came while it was paused is completed, " +
@@ -994,11 +983,9 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		},
 		Errors:     []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.resumeScheduledTask)
-	register(api, huma.Operation{
+	}, s.resumeScheduledTask))
+	route.Post("/v1/agents/scheduled-tasks/{id}/run", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runScheduledTask",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/scheduled-tasks/{id}/run",
 		Summary:     "Run a scheduled task now",
 		Description: "Server-side only. Sets one occurrence going by hand and answers with its run while it " +
 			"is still running; the schedule does not move. Test a task with it, or trigger one from your " +
@@ -1007,29 +994,25 @@ func (s *Server) registerScheduledTasks(api huma.API) {
 		Responses:     map[string]*huma.Response{"202": {Description: "The run that was set going"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
-	}, s.runScheduledTask)
-	register(api, huma.Operation{
+	}, s.runScheduledTask))
+	route.Delete("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteScheduledTask",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/scheduled-tasks/{id}",
 		Summary:       "Delete a scheduled task",
 		Description:   "This is cancel: the task and its runs are gone, and there is no cancelled state to clutter lists.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "The task is gone"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:    map[string]any{clientAccessibleExtension: true},
-	}, s.deleteScheduledTask)
-	register(api, huma.Operation{
+	}, s.deleteScheduledTask))
+	route.Get("/v1/agents/scheduled-tasks/{id}/runs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTaskRuns",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/scheduled-tasks/{id}/runs",
 		Summary:     "A scheduled task's runs",
 		Description: "Newest first, cursor-paged. Only occurrences that came due, or were run by hand, " +
 			"are recorded; snoozes and pauses write no runs.",
 		Responses:  map[string]*huma.Response{"200": {Description: "A page of the task's runs"}},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.listScheduledTaskRuns)
+	}, s.listScheduledTaskRuns))
 }
 
 // ScheduledTaskSchedule is the schedule object, the same on create, on update and in

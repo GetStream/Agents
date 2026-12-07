@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -162,11 +163,9 @@ type getOAuthClientResponse struct {
 // registerOAuthClients declares the operations on an app's own OAuth client. All are
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
-func (s *Server) registerOAuthClients(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerOAuthClients(route *apirouting.Router) {
+	route.Put("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorOAuthClient",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Set the app's own OAuth client for a connector",
 		Description: "Stores the OAuth client the app registered with the connector's provider, " +
 			"for every consent and refresh of the app's connections to it. Putting it again " +
@@ -181,7 +180,6 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"takes the provider app alone: provider_app_id and signing_secret without client_id.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
-		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The client was replaced"},
 			"201": {Description: "The client was stored", Content: map[string]*huma.MediaType{
@@ -190,11 +188,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.setConnectorOAuthClient)
-	register(api, huma.Operation{
+	}, s.setConnectorOAuthClient))
+	route.Get("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnectorOAuthClient",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Read the OAuth client the router keeps for the app and a connector",
 		Description: "Says which OAuth client and provider app the app's connections to the " +
 			"connector use: the app's own, the one the router created for it, or this " +
@@ -205,11 +201,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getConnectorOAuthClient)
-	register(api, huma.Operation{
+	}, s.getConnectorOAuthClient))
+	route.Delete("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}/oauth-client",
 		Summary:       "Remove the app's own OAuth client for a connector",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Drops the client and its secret. Connections consented with it stop " +
@@ -220,7 +214,7 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The client is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteConnectorOAuthClient)
+	}, s.deleteConnectorOAuthClient))
 }
 
 // setConnectorOAuthClient stores the caller's own client for a connector that takes one.

@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -606,11 +607,9 @@ func recordingReason(failure error) string {
 }
 
 // registerRecordings declares the operations served in recordings.go.
-func (s *Server) registerRecordings(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerRecordings(route *apirouting.Router) {
+	route.Post("/v1/stt/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "transcribeRecording",
-		Method:          http.MethodPost,
-		Path:            "/v1/stt/recordings",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Transcribe a recording, off the live path",
@@ -626,21 +625,17 @@ func (s *Server) registerRecordings(api huma.API) {
 			"202": {Description: "The job was accepted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.transcribeRecording)
-	register(api, huma.Operation{
+	}, s.transcribeRecording))
+	route.Get("/v1/stt/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTranscription",
-		Method:      http.MethodGet,
-		Path:        "/v1/stt/recordings/{id}",
 		Summary:     "One transcription job, and its transcript once it has one",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The job as it now stands"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTranscription)
-	register(api, huma.Operation{
+	}, s.getTranscription))
+	route.Post("/v1/tts/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "recordSpeech",
-		Method:      http.MethodPost,
-		Path:        "/v1/tts/recordings",
 		Summary:     "Speak a whole text into one audio file, off the live path",
 		Description: "The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same " +
 			"reason transcription is - an audiobook is not a conversation, and nothing is waiting to " +
@@ -652,17 +647,15 @@ func (s *Server) registerRecordings(api huma.API) {
 			"202": {Description: "The job was accepted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.recordSpeech)
-	register(api, huma.Operation{
+	}, s.recordSpeech))
+	route.Get("/v1/tts/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpeech",
-		Method:      http.MethodGet,
-		Path:        "/v1/tts/recordings/{id}",
 		Summary:     "One speech job, and its audio once it has some",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The job as it now stands"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSpeech)
+	}, s.getSpeech))
 }
 
 type transcribeRecordingRequest struct {

@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -84,11 +85,9 @@ func (*OfferedTool) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 	return schema
 }
 
-func (s *Server) registerSessionTools(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionTools(route *apirouting.Router) {
+	route.Get("/v1/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSessionTools",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/tools",
 		Summary:     "List the tools a session's model is offered",
 		Description: "The tools the conversation model is offered on every request, with the description " +
 			"and schema each is sent with: the agent's own, its connectors' and the built-in ones this " +
@@ -98,11 +97,9 @@ func (s *Server) registerSessionTools(api huma.API) {
 			"when it last opened; one that ended before that was kept, or kept nothing, is a 404.",
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.listSessionTools)
-	register(api, huma.Operation{
+	}, s.listSessionTools))
+	route.Post("/v1/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "addSessionTools",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/sessions/{id}/tools",
 		Summary:       "Give a running session more of the caller's tools",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Declares tools on a running session as though they had been declared when it was " +
@@ -126,11 +123,9 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.addSessionTools)
-	register(api, huma.Operation{
+	}, s.addSessionTools))
+	route.Delete("/v1/agents/sessions/{id}/tools/{name}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "removeSessionTool",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/sessions/{id}/tools/{name}",
 		Summary:       "Withdraw one of the caller's tools from a running session",
 		DefaultStatus: http.StatusNoContent,
 		Description: "The model is no longer offered the tool from the next turn. The change waits for " +
@@ -145,7 +140,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.removeSessionTool)
+	}, s.removeSessionTool))
 }
 
 // addSessionTools gives a running session's caller more tools.

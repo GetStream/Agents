@@ -118,8 +118,6 @@ route.Get("/health", health)
 
 The method and path declared on `route.<Method>(uri, ...)` take precedence over `op.Method` and `op.Path` so route files stay the single source of truth. The `LegacyHumaController` name is deliberate so remaining call sites are easy to grep and refactor into `endpoint.Controller` implementations.
 
-For bulk legacy `register*(api)` functions not yet split into individual routes, `route.LegacyAPI()` returns a `*humabind.API` scoped to the group's prefix, middleware stack, and validators.
-
 ---
 
 ## Route parameters and named routes

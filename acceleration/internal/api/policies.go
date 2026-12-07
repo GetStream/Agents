@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -135,12 +136,10 @@ type policyResponse struct {
 	Body Policy
 }
 
-func (s *Server) registerPolicies(api huma.API) {
+func (s *Server) registerPolicies(route *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
-	register(api, huma.Operation{
+	route.Get("/v1/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppPolicy",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/app",
 		Summary:     "The calling app's policy",
 		Description: "What the app itself decided. Its organization's policy applies as well, " +
 			"as a floor the app can tighten and cannot loosen: the stricter data policy wins, " +
@@ -150,22 +149,18 @@ func (s *Server) registerPolicies(api huma.API) {
 			"200": {Description: "The app's policy"},
 		},
 		Errors: errs,
-	}, s.getAppPolicy)
-	register(api, huma.Operation{
+	}, s.getAppPolicy))
+	route.Put("/v1/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppPolicy",
-		Method:      http.MethodPut,
-		Path:        "/v1/policies/app",
 		Summary:     "Replace the calling app's policy",
 		Description: "A field left out is no opinion, so the organization's setting shows " +
 			"through.\n\nServer-side only: it needs a server-side token, so it cannot be " +
 			"reached from an end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
-	}, s.updateAppPolicy)
-	register(api, huma.Operation{
+	}, s.updateAppPolicy))
+	route.Get("/v1/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getOrganizationPolicy",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/organization",
 		Summary:     "The calling app's organization's policy",
 		Description: "Applies to every app the router has seen the organization name. A " +
 			"request that names no organization is a 400.",
@@ -173,17 +168,15 @@ func (s *Server) registerPolicies(api huma.API) {
 			"200": {Description: "The organization's policy"},
 		},
 		Errors: errs,
-	}, s.getOrganizationPolicy)
-	register(api, huma.Operation{
+	}, s.getOrganizationPolicy))
+	route.Put("/v1/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateOrganizationPolicy",
-		Method:      http.MethodPut,
-		Path:        "/v1/policies/organization",
 		Summary:     "Replace the calling app's organization's policy",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached " +
 			"from an end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
-	}, s.updateOrganizationPolicy)
+	}, s.updateOrganizationPolicy))
 }
 
 // getAppPolicy returns what the calling app decided.

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -625,11 +626,9 @@ func indexedKnowledgeDocumentOf(document store.KnowledgeDocument) IndexedKnowled
 }
 
 // registerKnowledge declares the operations served in knowledge.go.
-func (s *Server) registerKnowledge(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerKnowledge(route *apirouting.Router) {
+	route.Post("/v1/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "ingestKnowledge",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/knowledge",
 		MaxBodyBytes:    MaxKnowledgeBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Fill a knowledge base with what the business wrote down",
@@ -648,11 +647,9 @@ func (s *Server) registerKnowledge(api huma.API) {
 			"200": {Description: "The passages were written"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
-	}, s.ingestKnowledge)
-	register(api, huma.Operation{
+	}, s.ingestKnowledge))
+	route.Delete("/v1/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledge",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/knowledge",
 		Summary:     "Delete a knowledge base",
 		Description: "Everything in it goes, for good: its passages, the documents it was filled with and the " +
 			"pages it was kept filled from. A knowledge base an agent config reads is refused with a 409 " +
@@ -666,11 +663,9 @@ func (s *Server) registerKnowledge(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
-	}, s.deleteKnowledge)
-	register(api, huma.Operation{
+	}, s.deleteKnowledge))
+	route.Get("/v1/agents/knowledge/documents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeDocuments",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/documents",
 		Summary:     "The documents a knowledge base was filled with",
 		Description: "What was posted to /v1/agents/knowledge or synced from an agent directory's knowledge " +
 			"folder, one entry per source. Pages are listed at /v1/agents/knowledge/urls.",
@@ -678,11 +673,9 @@ func (s *Server) registerKnowledge(api huma.API) {
 			"200": {Description: "The customer's documents, most recently written first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listKnowledgeDocuments)
-	register(api, huma.Operation{
+	}, s.listKnowledgeDocuments))
+	route.Get("/v1/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getKnowledgeDocument",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/documents/{id}",
 		Summary:     "One document, with the text it was posted as",
 		Description: "What to start from when editing it: post it again under the same source to replace it. " +
 			"A document written before its text was kept comes back without one.",
@@ -690,11 +683,9 @@ func (s *Server) registerKnowledge(api huma.API) {
 			"200": {Description: "The document"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getKnowledgeDocument)
-	register(api, huma.Operation{
+	}, s.getKnowledgeDocument))
+	route.Delete("/v1/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledgeDocument",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/knowledge/documents/{id}",
 		Summary:     "Take a document out of a knowledge base",
 		Description: "The passages it was cut into are removed too, so the agent stops answering out of it. " +
 			"A document that keeps being written while it is removed is refused with a 409 and listed as " +
@@ -707,11 +698,9 @@ func (s *Server) registerKnowledge(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
-	}, s.deleteKnowledgeDocument)
-	register(api, huma.Operation{
+	}, s.deleteKnowledgeDocument))
+	route.Get("/v1/agents/knowledge/documents/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeDocumentPassages",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/documents/{id}/passages",
 		Summary:     "What a document was cut into, in order",
 		Description: "The passages as the agent finds them, which is what shows what a lookup can answer out " +
 			"of this document.\n" +
@@ -721,7 +710,7 @@ func (s *Server) registerKnowledge(api huma.API) {
 			"200": {Description: "The passages"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listKnowledgeDocumentPassages)
+	}, s.listKnowledgeDocumentPassages))
 }
 
 type ingestKnowledgeRequest struct {

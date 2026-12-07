@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -658,11 +659,9 @@ type querySessionsResponse struct {
 	Body SessionPage
 }
 
-func (s *Server) registerSessionQuery(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionQuery(route *apirouting.Router) {
+	route.Post("/v1/agents/sessions/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "querySessions",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/query",
 		Summary:     "List or search the caller's sessions",
 		Description: "Lists the caller's sessions, the ones still running and the ones that ended, " +
 			"narrowed by a filter and in the order of a sort.\n\n" +
@@ -705,7 +704,7 @@ func (s *Server) registerSessionQuery(api huma.API) {
 		},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.querySessions)
+	}, s.querySessions))
 }
 
 // querySessions lists or searches the caller's sessions.

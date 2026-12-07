@@ -41,7 +41,7 @@ All verb methods on `*routing.Router` take `(uri, controller, opts...)` and retu
 | --- | --- | --- |
 | Typed controller | `route.Post("/", controller.CreateSession{Deps: d})` | **All new API endpoints** (`endpoint.Controller[*In, *Out]`) |
 | Raw `net/http` | `route.Get("/socket", routing.HTTP(d.OpenSocketSession)).Name("OpenSocketSession")` | WebSockets, streaming HTTP, webhooks, consent, peer RPCs (`HTTPHandler` for `http.Handler`) |
-| Legacy Huma | `route.Get("/health", routing.LegacyHumaController(op, s.getHealth))` | Existing `(huma.Operation, fn)` awaiting controller refactor (do not add new ones; bulk legacy uses `route.LegacyAPI()`) |
+| Legacy Huma | `route.Get("/health", routing.LegacyHumaController(op, s.getHealth))` | Existing `(huma.Operation, fn)` awaiting controller refactor (do not add new ones) |
 
 ## Examples
 

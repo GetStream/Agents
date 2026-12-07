@@ -543,11 +543,9 @@ func (s *Server) createGuestController() apirouting.Handler {
 }
 
 // registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
-func (s *Server) registerClaimGuest(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerClaimGuest(route *apirouting.Router) {
+	route.Post("/v1/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "claimGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests/claim",
 		Summary:     "Move a guest's conversations onto the account they turned out to be",
 		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +
 			"the real user and the guest is marked claimed, in one transaction: a guest marked " +
@@ -565,7 +563,7 @@ func (s *Server) registerClaimGuest(api huma.API) {
 			"409": errorResponse("That guest was already claimed"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.claimGuestUser)
+	}, s.claimGuestUser))
 }
 
 type createGuestUserRequest struct {

@@ -23,6 +23,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -199,11 +200,9 @@ type attempt struct {
 // server-side only, like every connection operation: a user-owned connection's consent is
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
-func (s *Server) registerAuthorizations(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerAuthorizations(route *apirouting.Router) {
+	route.Post("/v1/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createAuthorization",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/connections/{id}/authorizations",
 		Summary:       "Start a consent",
 		DefaultStatus: http.StatusCreated,
 		Description: "Starts the provider's consent for a connection: a consent for a pending one, " +
@@ -225,7 +224,7 @@ func (s *Server) registerAuthorizations(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"201": {Description: "The consent is waiting for its browser"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createAuthorization)
+	}, s.createAuthorization))
 }
 
 // createAuthorization begins a consent for a connection the caller may have.

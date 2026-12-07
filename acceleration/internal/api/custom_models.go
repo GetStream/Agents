@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -232,11 +233,9 @@ func customModelOf(model store.CustomModel) CustomModel {
 }
 
 // registerCustomModels declares the operations served in custom_models.go.
-func (s *Server) registerCustomModels(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerCustomModels(route *apirouting.Router) {
+	route.Get("/v1/agents/models", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCustomModels",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/models",
 		Summary:     "The language models the calling customer serves themselves",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
 			"user's device.",
@@ -244,11 +243,9 @@ func (s *Server) registerCustomModels(api huma.API) {
 			"200": {Description: "The customer's models, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listCustomModels)
-	register(api, huma.Operation{
+	}, s.listCustomModels))
+	route.Post("/v1/agents/models", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCustomModel",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/models",
 		Summary:     "Add a model of the customer's own",
 		Description: "A model the customer serves behind an OpenAI-compatible chat completions endpoint: a " +
 			"fine-tune on Baseten, a vLLM or SGLang deployment, a provider the router does not " +
@@ -262,11 +259,9 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict, http.StatusNotImplemented},
-	}, s.createCustomModel)
-	register(api, huma.Operation{
+	}, s.createCustomModel))
+	route.Get("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCustomModel",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/models/{id}",
 		Summary:     "One of the customer's models",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
 			"user's device.",
@@ -274,11 +269,9 @@ func (s *Server) registerCustomModels(api huma.API) {
 			"200": {Description: "The model"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCustomModel)
-	register(api, huma.Operation{
+	}, s.getCustomModel))
+	route.Put("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCustomModel",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/models/{id}",
 		Summary:     "Replace a model",
 		Description: "Everything is replaced but the api key, which is kept when left out and removed when " +
 			"sent empty. Renaming a model breaks every config that names it by its old name.\n" +
@@ -289,11 +282,9 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented},
-	}, s.updateCustomModel)
-	register(api, huma.Operation{
+	}, s.updateCustomModel))
+	route.Delete("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteCustomModel",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/models/{id}",
 		Summary:     "Delete a model",
 		Description: "Sessions that name it are refused from then on.\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -303,7 +294,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 			"204": {Description: "The model is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteCustomModel)
+	}, s.deleteCustomModel))
 }
 
 type listCustomModelsRequest struct {
