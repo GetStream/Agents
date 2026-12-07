@@ -1358,6 +1358,8 @@ const statusClientClosed = 499
 // wrapAppHTTP authenticates a Router API request and checks its tenant and guest level before
 // calling next.
 func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
+	// Only a Server built without New has no authenticator: Spec and unit tests that put the
+	// caller in the context themselves. New always sets one, noauth included.
 	if s.authenticator == nil {
 		return next
 	}

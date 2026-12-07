@@ -1930,12 +1930,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	}
 	routeDeps := server.RouteDeps()
 	apiRouter := server.NewRouter()
-	routes.Public(apiRouter, routeDeps)
-	routes.API(apiRouter, routeDeps)
-	routes.Manage(apiRouter, routeDeps)
-	routes.Webhooks(apiRouter, routeDeps)
-	routes.Consent(apiRouter, routeDeps)
-	routes.Peers(apiRouter, routeDeps)
+	routes.All(apiRouter, routeDeps)
 
 	wrapUnread := func(h http.Handler) http.Handler {
 		return slowclient.UnreadBodies(h, bodyTimeout)

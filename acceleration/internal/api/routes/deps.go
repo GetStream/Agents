@@ -66,25 +66,16 @@ type Deps struct {
 
 // RequireApp returns the Router API authentication middleware wired in Deps.
 func (d *Deps) RequireApp() routing.Middleware {
-	if d == nil {
-		return apiauth.RequireApp{}
-	}
 	return apiauth.RequireApp{Auth: d.AppAuth}
 }
 
 // AllowAnonymous returns the anonymous-allowed Router API auth middleware wired in Deps.
 func (d *Deps) AllowAnonymous() routing.Middleware {
-	if d == nil {
-		return apiauth.AllowAnonymous{}
-	}
 	return apiauth.AllowAnonymous{Auth: d.AppAuth}
 }
 
 // ServerOnly returns the server-side-only authorization middleware wired in Deps.
 func (d *Deps) ServerOnly() routing.Middleware {
-	if d == nil {
-		return apiauth.ServerOnly{}
-	}
 	return apiauth.ServerOnly{Auth: d.AppAuth}
 }
 

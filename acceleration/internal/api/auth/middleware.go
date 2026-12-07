@@ -47,9 +47,6 @@ type RequireApp struct {
 
 // Handle implements routing.Middleware for HTTP and WebSocket routes.
 func (m RequireApp) Handle(next http.Handler) http.Handler {
-	if m.Auth == nil {
-		return next
-	}
 	return m.Auth.WrapHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := reqctx.CustomerFrom(r.Context()); !ok {
 			m.Auth.RefuseUnauthenticated(w, r)
@@ -62,9 +59,6 @@ func (m RequireApp) Handle(next http.Handler) http.Handler {
 // HumaMiddleware implements routing.HumaMiddleware for Huma operations.
 func (m RequireApp) HumaMiddleware() func(huma.Context, func(huma.Context)) {
 	a := m.Auth
-	if a == nil {
-		return func(ctx huma.Context, next func(huma.Context)) { next(ctx) }
-	}
 	wrapped := a.WrapHTTP(false, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
 		if a.OnOperation != nil {
@@ -97,18 +91,12 @@ type AllowAnonymous struct {
 
 // Handle implements routing.Middleware for HTTP routes.
 func (m AllowAnonymous) Handle(next http.Handler) http.Handler {
-	if m.Auth == nil {
-		return next
-	}
 	return m.Auth.WrapHTTP(true, next)
 }
 
 // HumaMiddleware implements routing.HumaMiddleware for Huma operations.
 func (m AllowAnonymous) HumaMiddleware() func(huma.Context, func(huma.Context)) {
 	a := m.Auth
-	if a == nil {
-		return func(ctx huma.Context, next func(huma.Context)) { next(ctx) }
-	}
 	wrapped := a.WrapHTTP(true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cont := r.Context().Value(humaNextKey{}).(humaContinuation)
 		if a.OnOperation != nil {
@@ -133,9 +121,6 @@ type ServerOnly struct {
 
 // Handle implements routing.Middleware.
 func (m ServerOnly) Handle(next http.Handler) http.Handler {
-	if m.Auth == nil {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m.Auth.RefuseClientSide(w, r) {
 			return
