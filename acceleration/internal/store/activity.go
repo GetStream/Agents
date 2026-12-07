@@ -66,7 +66,7 @@ const activityBatch = 1000
 
 // Add adds deltas to the rows they name, making the ones that are not there yet.
 // A delta naming no organization, such as a hook's or a forward's, which name only the app, is
-// the organization app_organizations holds for its app, when it holds one. Counts are added,
+// the organization its app belongs to (apps.organization_id), when the app has a row. Counts are added,
 // the first and last times widen, and a refusal later than the one the row holds replaces it.
 // Deltas naming the same row are summed first: one statement cannot update a row twice.
 func (r *Activities) Add(ctx context.Context, deltas []ActivityDelta) error {
@@ -153,7 +153,7 @@ type activityUpsert struct {
 }
 
 // activityOrganization is the organization a row is written with: the one its delta names, or,
-// when it names none, the one app_organizations holds for its app, or none.
+// when it names none, the one its app belongs to (apps.organization_id), or none.
 type activityOrganization struct {
 	named, appID string
 }
@@ -295,7 +295,7 @@ type OrganizationDayArea struct {
 
 // Day is what every organization's apps did on day, a UTC day, by organization, area
 // and client in that order. Rows that name no organization are left out: they are an app's
-// whose organization app_organizations did not hold when the row was written.
+// whose organization apps did not hold when the row was written.
 func (r *Activities) Day(ctx context.Context, day time.Time) ([]OrganizationDayArea, error) {
 	date := day.UTC().Format(time.DateOnly)
 	var areas []OrganizationDayArea

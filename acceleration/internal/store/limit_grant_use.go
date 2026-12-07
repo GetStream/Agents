@@ -121,10 +121,9 @@ func addGrantUses(ctx context.Context, tx bun.Tx, uses []GrantUse) (int, error) 
 		return 0, err
 	}
 	// A grant is the row's organization's, or that of the row's app as the enforcer drew it: the
-	// organization the app was last seen under, or for an app in none the app itself. Either
-	// one serves, since a row is written without its organization when the app could not be
-	// looked up, and the app's membership is recorded in the background after its first grant
-	// may be drawn. A grant scoped to an app is that app's alone.
+	// organization the app belongs to, or for an app in none the app itself. Either one
+	// serves, since a row is written without its organization when the app could not be
+	// looked up. A grant scoped to an app is that app's alone.
 	var counts struct {
 		Added   int `bun:"added"`
 		Refused int `bun:"refused"`
