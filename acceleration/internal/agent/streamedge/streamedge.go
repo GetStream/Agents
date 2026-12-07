@@ -581,13 +581,13 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 		}()
 		// The reader is only let go of once its next frame arrives, which a track replaced
 		// by another may never send: the line stops taking the agent's voice at once.
-		go func() {
+		goroutine.Go(e.ctx, func() {
 			select {
 			case <-stop:
 				line.Detach()
 			case <-done:
 			}
-		}()
+		})
 	}
 	// next is where in the track the next frame starts, by the audio handed over so far:
 	// the reader times the first frame at zero.
