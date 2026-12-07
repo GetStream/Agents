@@ -231,3 +231,19 @@ func TestTheRouterBinaryLogsAStartupFailureWithoutTheKeyInIt(t *testing.T) {
 	require.NotContains(t, stderr.String(), key)
 	require.Contains(t, stderr.String(), `msg="router stopped" error="config: read /missing/[redacted] open /missing/[redacted]`)
 }
+
+// The line the router writes when it stops for a key set pasted without its key id names the
+// setting and holds no secret.
+func TestTheStartLineForABadKeySetHoldsNoSecret(t *testing.T) {
+	for _, secret := range []string{"PROBE0123456789abcdefghijklmnopqrstuv", "Zq3vR8pLx2Nw7Ks9Tb4Hc6Md1Fg5Jy0Ae8Uo2Wi"} {
+		t.Setenv("ROUTER_AUTH_MANAGE_KEYS", secret)
+		_, _, err := config.Load("")
+		require.Error(t, err)
+		var out bytes.Buffer
+
+		newLogger(&out, 0).Error("router stopped", "error", err)
+
+		require.Contains(t, out.String(), "ROUTER_AUTH_MANAGE_KEYS")
+		require.NotContains(t, out.String(), secret)
+	}
+}

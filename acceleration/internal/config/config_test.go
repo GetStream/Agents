@@ -802,6 +802,23 @@ func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
 	s.ErrorContains(err, "auth.manage_keys")
 }
 
+// Load's refusal of a key set is what the router logs when it stops, so a secret pasted without
+// its key id must not be in it.
+func (s *ConfigSuite) TestAKeySetRefusalNamesNoSecret() {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, name := range []string{"ROUTER_AUTH_SIGNING_KEYS", "ROUTER_AUTH_MANAGE_KEYS"} {
+		s.Run(name, func() {
+			s.T().Setenv(name, secret)
+
+			_, _, err := Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, name)
+			s.NotContains(err.Error(), secret)
+		})
+	}
+}
+
 func (s *ConfigSuite) TestTheInboundKeysAreACommaSeparatedListAndExported() {
 	s.T().Setenv("ROUTER_CHAT_INBOUND_KEYS", "current-key=, previous-key=,")
 

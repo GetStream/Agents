@@ -58,6 +58,34 @@ func TestParseKeySet(t *testing.T) {
 	}
 }
 
+// A key set that is refused is logged when the router stops, so what it says must hold no secret:
+// an entry is named by its place, and by its key id when it has one.
+func TestAKeySetRefusalNamesTheEntryAndNeverQuotesIt(t *testing.T) {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, row := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"a bare secret with no kid", secret, "entry 1 of the key set has no key id"},
+		{"an empty kid", ":" + secret, "entry 1 of the key set has no key id"},
+		{"a secret holding a comma", "k1:" + testKeyOne + "," + secret, "entry 2 of the key set has no key id"},
+		{"a secret that is too short", "k1:" + testKeyOne + ",k2:" + secret[:20], `entry 2 (key id "k2") of the key set must have a secret of at least 32 bytes`},
+		{"a kid with no secret", "k1:", `entry 1 (key id "k1") of the key set has no secret`},
+		{"a repeated kid", "k1:" + testKeyOne + ",k1:" + testKeyTwo, `entry 2 (key id "k1") of the key set repeats a key id`},
+		{"an empty entry", "k1:" + testKeyOne + ",,k2:" + testKeyTwo, "entry 2 of the key set is empty"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := ParseKeySet(row.raw)
+
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), secret)
+			require.NotContains(t, err.Error(), testKeyOne)
+			require.NotContains(t, err.Error(), testKeyTwo)
+		})
+	}
+}
+
 func TestNoAuthRequiresDevelopment(t *testing.T) {
 	_, err := New(Options{Mode: NoAuth, Development: false})
 	require.Error(t, err)

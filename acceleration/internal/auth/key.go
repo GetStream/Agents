@@ -110,22 +110,29 @@ func ParseKeySet(raw string) (KeySet, error) {
 	parts := strings.Split(trimmed, ",")
 	byID := make(map[string][]byte, len(parts))
 	ordered := make([]KeyEntry, 0, len(parts))
-	for _, part := range parts {
+	for i, part := range parts {
 		entry := strings.TrimSpace(part)
+		// An entry is named by its place and, when it has one, its kid, never quoted: one that
+		// has no kid is often a secret pasted on its own, and the router logs this error.
+		place := fmt.Sprintf("entry %d", i+1)
 		if entry == "" {
-			return KeySet{}, errors.New("auth: empty entry in key set")
+			return KeySet{}, fmt.Errorf("auth: %s of the key set is empty", place)
 		}
 		kid, secret, ok := strings.Cut(entry, ":")
 		kid = strings.TrimSpace(kid)
 		secret = strings.TrimSpace(secret)
-		if !ok || kid == "" || secret == "" {
-			return KeySet{}, fmt.Errorf("auth: invalid key set entry %q, want kid:secret", entry)
+		if !ok || kid == "" {
+			return KeySet{}, fmt.Errorf("auth: %s of the key set has no key id, want kid:secret", place)
+		}
+		place = fmt.Sprintf("%s (key id %q)", place, kid)
+		if secret == "" {
+			return KeySet{}, fmt.Errorf("auth: %s of the key set has no secret, want kid:secret", place)
 		}
 		if len(secret) < MinSigningKeyBytes {
-			return KeySet{}, fmt.Errorf("auth: key %q must be at least %d bytes", kid, MinSigningKeyBytes)
+			return KeySet{}, fmt.Errorf("auth: %s of the key set must have a secret of at least %d bytes", place, MinSigningKeyBytes)
 		}
 		if _, dup := byID[kid]; dup {
-			return KeySet{}, fmt.Errorf("auth: duplicate key id %q in key set", kid)
+			return KeySet{}, fmt.Errorf("auth: %s of the key set repeats a key id", place)
 		}
 		rawSecret := []byte(secret)
 		byID[kid] = rawSecret
