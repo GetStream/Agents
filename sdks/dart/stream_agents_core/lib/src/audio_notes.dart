@@ -18,9 +18,6 @@ final class AgentAudio {
   /// at most [AudioNotes.maxBytes] in size.
   final String url;
 
-  /// Returns a copy of this audio attachment with [url] optionally replaced.
-  AgentAudio copyWith({String? url}) => AgentAudio(url ?? this.url);
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) || other is AgentAudio && other.url == url;

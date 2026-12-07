@@ -120,21 +120,6 @@ final class AIAudioNote {
     return '$minutes:${seconds.toString().padLeft(2, '0')}';
   }
 
-  /// Returns a copy with the provided fields replaced.
-  AIAudioNote copyWith({
-    Duration? duration,
-    List<double>? waveform,
-    String? url,
-    String? mimeType,
-    String? title,
-  }) => AIAudioNote(
-    duration: duration ?? this.duration,
-    waveform: waveform ?? this.waveform,
-    url: url ?? this.url,
-    mimeType: mimeType ?? this.mimeType,
-    title: title ?? this.title,
-  );
-
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
@@ -242,7 +227,6 @@ class AIAudioNoteBubble extends StatelessWidget {
         padding: padding,
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
           spacing: 12,
           children: [
             playControl,

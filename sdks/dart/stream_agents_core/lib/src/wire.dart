@@ -190,13 +190,12 @@ final class _Watched extends http.Request {
     return http.ByteStream(
       Stream.multi((out) {
         if (_abandoned) {
-          out
-            ..addError(http.RequestAbortedException(url))
-            ..close();
+          out.addError(http.RequestAbortedException(url));
+          unawaited(out.close());
           return;
         }
         _written = true;
-        out.addStream(body).whenComplete(out.close);
+        unawaited(out.addStream(body).whenComplete(out.close));
       }),
     );
   }

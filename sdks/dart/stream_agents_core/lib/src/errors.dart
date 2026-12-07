@@ -13,6 +13,7 @@ import 'package:meta/meta.dart';
 /// Every `failure` this SDK publishes is one of these. A value the caller wrote that is never
 /// valid is an [ArgumentError] instead, and a call made in an order that is always wrong a
 /// [StateError], both thrown before anything is sent.
+@immutable
 sealed class AgentsException implements Exception {
   const AgentsException();
 

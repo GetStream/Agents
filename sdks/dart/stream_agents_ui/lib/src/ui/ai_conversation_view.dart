@@ -275,7 +275,6 @@ class _AIConversationViewState extends State<AIConversationView> {
       unawaited(
         Scrollable.ensureVisible(
           turnContext,
-          alignment: 0.0,
           duration: animate ? const Duration(milliseconds: 260) : Duration.zero,
           curve: Curves.easeOutCubic,
         ),
@@ -409,7 +408,7 @@ class _AIConversationViewState extends State<AIConversationView> {
           if (turn.user case final userMsg?) _cachedUserMessage(context, userMsg),
           for (final reply in turn.replies)
             if (reply.hasVisibleContent) _cachedAssistantMessage(context, reply, ctrl),
-          if (showThinkingIndicator) const AITypingIndicatorView(text: 'Thinking…'),
+          if (showThinkingIndicator) const AITypingIndicatorView(),
           ?footer,
         ],
       ),
@@ -508,7 +507,6 @@ class _AIConversationViewState extends State<AIConversationView> {
             child: CustomScrollView(
               controller: _scrollController,
               center: _centerKey,
-              anchor: 0.0,
               slivers: [
                 if (olderTurns.isNotEmpty)
                   SliverPadding(

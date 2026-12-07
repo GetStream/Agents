@@ -1,11 +1,15 @@
+import 'package:meta/meta.dart';
+
 import 'agent_event.dart';
 import 'agent_session.dart';
 import 'conversation.dart';
+import 'equality.dart';
 
 /// A message of an incognito session, in the shape a kept one has in Stream Chat.
 ///
 /// Stream's AI components show both alike. The agent's turns between two of the person's are
 /// one reply, as the router writes a reply whose tools it waited on.
+@immutable
 final class TurnMessage {
   TurnMessage._({
     required this.id,
@@ -160,26 +164,26 @@ final class TurnMessage {
       'decline_title': title,
   };
 
+  List<Object?> get _props => [
+    id,
+    isAgentReply,
+    text,
+    at,
+    isGenerating,
+    reasoning,
+    customData,
+    [
+      for (final step in steps) [step.type, step.payload],
+    ],
+  ];
+
   /// Equal when it shows the same, its maps compared by value.
   @override
   bool operator ==(Object other) =>
-      other is TurnMessage &&
-      other.id == id &&
-      other.isAgentReply == isAgentReply &&
-      other.text == text &&
-      other.at == at &&
-      other.isGenerating == isGenerating &&
-      _sameValue(other.reasoning, reasoning) &&
-      _sameValue(other.customData, customData) &&
-      other.steps.length == steps.length &&
-      [
-        for (var i = 0; i < steps.length; i++)
-          other.steps[i].type == steps[i].type &&
-              _sameValue(other.steps[i].payload, steps[i].payload),
-      ].every((same) => same);
+      identical(this, other) || (other is TurnMessage && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(id, isAgentReply, text, at, isGenerating, steps.length);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'TurnMessage($id, ${isAgentReply ? 'agent' : 'person'}: $text)';
@@ -198,15 +202,3 @@ extension TurnMessages on AgentSession {
     isConnected: isConnected.value,
   );
 }
-
-bool _sameValue(Object? a, Object? b) => switch ((a, b)) {
-  (final Map<Object?, Object?> a, final Map<Object?, Object?> b) =>
-    a.length == b.length &&
-        a.entries.every(
-          (entry) => b.containsKey(entry.key) && _sameValue(entry.value, b[entry.key]),
-        ),
-  (final List<Object?> a, final List<Object?> b) =>
-    a.length == b.length &&
-        [for (var i = 0; i < a.length; i++) _sameValue(a[i], b[i])].every((same) => same),
-  _ => a == b,
-};

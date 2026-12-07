@@ -28,7 +28,6 @@ class Example extends StatefulWidget {
 
 class _ExampleState extends State<Example> {
   late final _agents = StreamAgents(
-    apiKey: const String.fromEnvironment('STREAM_API_KEY'),
     user: const StreamUser(id: 'demo-caller'),
     token: () async => const String.fromEnvironment('STREAM_TOKEN'),
   );

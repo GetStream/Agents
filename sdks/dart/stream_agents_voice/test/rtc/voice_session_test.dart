@@ -1,95 +1,32 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-/// A router on loopback that answers what a voice session does before joining a call:
-/// creating and reading a session, and its events socket. Every request, body and command
-/// sent over the socket is kept.
-class _Router {
-  _Router._(this._server) {
-    _server.listen((request) async {
-      arrived.add('${request.method} ${request.uri.path}');
-      if (WebSocketTransformer.isUpgradeRequest(request)) {
-        final socket = await WebSocketTransformer.upgrade(
-          request,
-          protocolSelector: (protocols) =>
-              protocols.contains('stream-agents.v1') ? 'stream-agents.v1' : null,
-        );
-        sockets.add(socket);
-        socket.listen((frame) {
-          final command = jsonDecode('$frame') as Map<String, Object?>;
-          commands.add(command);
-          // As the real router does once the session has ended.
-          if (command['type'] == 'close') {
-            socket.close(1000, 'the session ended');
-          }
-        });
-        return;
-      }
-      final body = await utf8.decodeStream(request);
-      if (body.isNotEmpty) {
-        bodies.add(jsonDecode(body) as Map<String, Object?>);
-      }
-      request.response.headers.contentType = ContentType.json;
-      request.response.write(jsonEncode(session));
-      await request.response.close();
-    });
-  }
+import '../support/fake_router.dart';
 
-  static Future<_Router> start() async =>
-      _Router._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
-
-  final HttpServer _server;
-  final sockets = <WebSocket>[];
-  final arrived = <String>[];
-  final bodies = <Map<String, Object?>>[];
-  final commands = <Map<String, Object?>>[];
-
-  Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
-
-  Future<void> close() async {
-    for (final socket in sockets) {
-      await socket.close();
-    }
-    await _server.close(force: true);
-  }
-
-  /// What every request about the session answers: a session the agent holds on a call,
-  /// unless a test changes it.
-  final Map<String, Object?> session = {
-    'id': 'voice-1',
-    'call_id': 'call-1',
-    'call_type': 'default',
-    'user_id': 'vision-agent',
-    'agent_id': 'a1',
-    'created_at': '2026-09-24T09:54:56.038055-06:00',
-    'state': 'live',
-    'mode': 'cascade',
-    'modality': 'voice',
-  };
-}
-
-Future<void> _until(bool Function() done) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 5));
-  while (!done()) {
-    if (DateTime.now().isAfter(deadline)) {
-      fail('gave up waiting');
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 10));
-  }
-}
+Map<String, Object?> _voiceSessionJson({String callId = 'call-1'}) => {
+  'id': 'voice-1',
+  'call_id': callId,
+  'call_type': 'default',
+  'user_id': 'vision-agent',
+  'agent_id': 'a1',
+  'created_at': '2026-09-24T09:54:56.038055-06:00',
+  'state': 'live',
+  'mode': 'cascade',
+  'modality': 'voice',
+};
 
 Future<void> _withEnv(
-  Future<void> Function(_Router router, StreamAgents agents) body, {
+  Future<void> Function(VoiceTestRouter router, StreamAgents agents) body, {
   String apiKey = '',
   bool withUser = true,
   Future<String> Function()? token,
 }) async {
-  final router = await _Router.start();
+  final router = await VoiceTestRouter.start()
+    ..sessionOverride = _voiceSessionJson();
   final agents = StreamAgents(url: router.url, customerId: 'acme', apiKey: apiKey);
   if (withUser) {
     agents.setUser(const StreamUser(id: 'ada'), token: token ?? () async => 'token');
@@ -111,7 +48,7 @@ void main() {
     test('start, attach, and of create or wrap sessions and validate voice capability', () async {
       // Text-only session rejects VoiceSession.of.
       await _withEnv((router, agents) async {
-        router.session['call_id'] = '';
+        router.sessionOverride = _voiceSessionJson(callId: '');
         final chat = await agents.sessions.attach('voice-1');
 
         expect(
@@ -141,7 +78,7 @@ void main() {
       await _withEnv((router, agents) async {
         final voice = await VoiceSession.start(agents, agent: 'support');
 
-        final created = router.bodies.single;
+        final created = router.createdBodies.single;
         expect(created['agent'], 'support');
         expect(created['start_voice'], isTrue);
         expect(created.containsKey('call_id'), isFalse);
@@ -157,7 +94,7 @@ void main() {
 
         expect(voice.session.id, 'voice-1');
         expect(router.arrived.first, 'GET /v1/agents/sessions/voice-1');
-        expect(router.bodies, isEmpty);
+        expect(router.createdBodies, isEmpty);
         await voice.end();
       });
     });
@@ -181,7 +118,7 @@ void main() {
         final voice = VoiceSession.of(chat);
 
         await voice.end();
-        await _until(() => router.commands.isNotEmpty);
+        await waitUntil(() => router.commands.isNotEmpty);
         expect(router.commands.single['type'], 'close');
       });
 
@@ -190,7 +127,7 @@ void main() {
         final voice = await VoiceSession.start(agents);
 
         await voice.leave();
-        await _until(() => router.commands.isNotEmpty);
+        await waitUntil(() => router.commands.isNotEmpty);
         expect(router.commands.single['type'], 'close');
       });
 
@@ -199,7 +136,7 @@ void main() {
         final voice = await VoiceSession.attach(agents, 'voice-1');
 
         await voice.end();
-        await _until(() => router.commands.isNotEmpty);
+        await waitUntil(() => router.commands.isNotEmpty);
         expect(router.commands.single['type'], 'close');
       });
 
@@ -209,7 +146,7 @@ void main() {
 
         await voice.leave();
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        await _until(() => router.sockets.single.closeCode != null);
+        await waitUntil(() => router.sockets.single.closeCode != null);
 
         expect(router.commands, isEmpty);
         expect(router.arrived, isNot(contains('POST /v1/agents/sessions/voice-1/stop')));
@@ -302,76 +239,66 @@ void main() {
       });
     });
 
-    test('mute state persists before join, across leave, and across a failed join', () async {
-      await _withEnv((router, agents) async {
-        final voice = await VoiceSession.attach(agents, 'voice-1');
-
-        await voice.setMuted(true);
-        expect(voice.isMuted.value, isTrue, reason: 'a mute before joining was dropped');
-
-        await voice.leave();
-        expect(voice.isMuted.value, isTrue);
-      });
-
-      final asked = Completer<void>();
-      final token = Completer<String>();
-      await _withEnv(
-        (router, agents) async {
+    test(
+      'pre-join mute persistence, camera/speaker no-ops, and lazy presence/caption states',
+      () async {
+        await _withEnv((router, agents) async {
           final voice = await VoiceSession.attach(agents, 'voice-1');
-          final joining = voice.join();
-          await asked.future;
 
+          // Lazy agentState, presence, and caption reflect pre-join state.
+          final shown = voice.agentState;
+          expect(shown.value, AIVoiceAgentState.connecting);
+          expect(
+            voice.presence.value,
+            const VoicePresence(
+              agentState: AIVoiceAgentState.connecting,
+              statusLabel: 'Connecting',
+            ),
+          );
+          expect(voice.caption.value, isNull);
+
+          // Camera controls and speaker routing are safe no-ops before join.
+          expect(voice.cameraFacing.value, CameraFacing.back);
+          await voice.setCameraEnabled(true);
+          expect(voice.isCameraEnabled.value, isFalse);
+          // ignore: invalid_use_of_internal_member
+          expect(voice.session.camera, isNull);
+          await voice.switchCamera();
+          await voice.setSpeakerEnabled(false);
+          expect(voice.cameraFacing.value, CameraFacing.back);
+          expect(voice.failure.value, isNull);
+
+          // Mute state persists before join and across leave; ended state updates agentState.
           await voice.setMuted(true);
-          token.completeError(const HttpException('backend unavailable'));
-          await joining;
-
+          expect(voice.isMuted.value, isTrue, reason: 'a mute before joining was dropped');
+          await voice.leave();
           expect(voice.isMuted.value, isTrue);
-          await voice.end();
-        },
-        apiKey: 'stream-key',
-        token: () {
-          asked.complete();
-          return token.future;
-        },
-      );
-    });
+          expect(shown.value, AIVoiceAgentState.idle);
+        });
 
-    test('camera controls and speaker routing are safe no-ops before join', () async {
-      await _withEnv((router, agents) async {
-        final voice = await VoiceSession.attach(agents, 'voice-1');
+        final asked = Completer<void>();
+        final token = Completer<String>();
+        await _withEnv(
+          (router, agents) async {
+            final voice = await VoiceSession.attach(agents, 'voice-1');
+            final joining = voice.join();
+            await asked.future;
 
-        expect(voice.cameraFacing.value, CameraFacing.back);
+            await voice.setMuted(true);
+            token.completeError(const HttpException('backend unavailable'));
+            await joining;
 
-        await voice.setCameraEnabled(true);
-        expect(voice.isCameraEnabled.value, isFalse);
-        // ignore: invalid_use_of_internal_member
-        expect(voice.session.camera, isNull);
-
-        await voice.switchCamera();
-        await voice.setSpeakerEnabled(false);
-
-        expect(voice.cameraFacing.value, CameraFacing.back);
-        expect(voice.failure.value, isNull);
-        await voice.end();
-      });
-    });
-
-    test('lazy agentState, presence, and caption reflect pre-join and ended states', () async {
-      await _withEnv((router, agents) async {
-        final voice = await VoiceSession.attach(agents, 'voice-1');
-        final shown = voice.agentState;
-
-        expect(shown.value, AIVoiceAgentState.connecting);
-        expect(
-          voice.presence.value,
-          const VoicePresence(agentState: AIVoiceAgentState.connecting, statusLabel: 'Connecting'),
+            expect(voice.isMuted.value, isTrue);
+            await voice.end();
+          },
+          apiKey: 'stream-key',
+          token: () {
+            asked.complete();
+            return token.future;
+          },
         );
-        expect(voice.caption.value, isNull);
-
-        await voice.leave();
-        expect(shown.value, AIVoiceAgentState.idle);
-      });
-    });
+      },
+    );
 
     test(
       'join rejects missing apiKey, missing user, and mismatched or signed-out video clients',
@@ -627,8 +554,8 @@ void main() {
         await _withEnv(
           (router, agents) async {
             final voice = await VoiceSession.attach(agents, 'voice-1');
-            router.sockets.single.add('x' * (17 * 1024 * 1024));
-            await _until(() => voice.session.failure.value != null);
+            router.sockets.single.sendRaw('x' * (17 * 1024 * 1024));
+            await waitUntil(() => voice.session.failure.value != null);
 
             await voice.join();
 

@@ -1,8 +1,10 @@
 import 'package:meta/meta.dart';
 
+import 'equality.dart';
 import 'generated/api.dart' as api;
 
 /// What a search found.
+@immutable
 final class SearchAnswer {
   /// Creates a search answer returned by [provider] and [model].
   const SearchAnswer({
@@ -24,30 +26,14 @@ final class SearchAnswer {
   /// The sources behind it, most relevant first.
   final List<SearchHit> results;
 
-  /// Returns a copy of this answer with the given fields replaced.
-  SearchAnswer copyWith({
-    String? provider,
-    String? model,
-    String? answer,
-    List<SearchHit>? results,
-  }) => SearchAnswer(
-    provider: provider ?? this.provider,
-    model: model ?? this.model,
-    answer: answer ?? this.answer,
-    results: results ?? this.results,
-  );
+  List<Object?> get _props => [provider, model, answer, results];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is SearchAnswer &&
-          other.provider == provider &&
-          other.model == model &&
-          other.answer == answer &&
-          _sameHits(other.results, results);
+      identical(this, other) || (other is SearchAnswer && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(provider, model, answer, Object.hashAll(results));
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -55,6 +41,7 @@ final class SearchAnswer {
 }
 
 /// One source a search found.
+@immutable
 final class SearchHit {
   /// Creates a single search source hit for [url].
   const SearchHit({required this.url, this.title = '', this.text = '', this.score = 0});
@@ -71,37 +58,17 @@ final class SearchHit {
   /// Relevance score assigned by the search provider.
   final double score;
 
-  /// Returns a copy of this hit with the given fields replaced.
-  SearchHit copyWith({String? url, String? title, String? text, double? score}) => SearchHit(
-    url: url ?? this.url,
-    title: title ?? this.title,
-    text: text ?? this.text,
-    score: score ?? this.score,
-  );
+  List<Object?> get _props => [url, title, text, score];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is SearchHit &&
-          other.url == url &&
-          other.title == title &&
-          other.text == text &&
-          other.score == score;
+      identical(this, other) || (other is SearchHit && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(url, title, text, score);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'SearchHit(url: $url, title: $title, text: $text, score: $score)';
-}
-
-bool _sameHits(List<SearchHit> a, List<SearchHit> b) {
-  if (identical(a, b)) return true;
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
 }
 
 /// Looking something up, configured once.

@@ -151,12 +151,15 @@ jobs:
         with:
           channel: stable
 
-      - name: Resolve Dart workspace
+      - name: Resolve Dart workspace & check boundaries
         working-directory: sdks/dart
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart format --set-exit-if-changed tool
+          dart run tool/check_boundaries.dart
 
       # stream_agents_core is strictly pure Dart (no Flutter dependency), so it is checked and
-      # tested with the Dart CLI alone. pure_dart_test.dart enforces portable imports only.
+      # tested with the Dart CLI alone.
       - name: Check and test stream_agents_core
         working-directory: sdks/dart/stream_agents_core
         run: |
@@ -167,8 +170,7 @@ jobs:
           dart pub publish --dry-run
 
       # The dry run fails on a warning (exit 65), so a missing LICENSE or an exact pin on a
-      # dependency fails here rather than at release. area_boundaries_test.dart enforces area
-      # isolation and guarantees zero WebRTC / Stream Video dependencies in stream_agents_ui.
+      # dependency fails here rather than at release.
       - name: Check and test stream_agents_ui
         working-directory: sdks/dart/stream_agents_ui
         run: |

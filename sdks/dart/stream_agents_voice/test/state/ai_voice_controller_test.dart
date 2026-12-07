@@ -504,6 +504,12 @@ void main() {
         await previewDirectDispose.voice.start();
         expect(previewDirectDispose.voice.isJoined.value, isTrue);
         previewDirectDispose.dispose();
+
+        // 8. Closing an idle session whose .voice getter was accessed (never started) succeeds.
+        final idleSession = AISessionController(agents: agents, autoOpen: false);
+        expect(idleSession.voice.isJoined.value, isFalse);
+        await idleSession.close();
+        idleSession.dispose();
       },
     );
   });

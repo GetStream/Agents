@@ -233,9 +233,7 @@ class AIErrorView extends StatelessWidget {
     final effectiveTitle = title ?? (offline ? "You're offline" : "Couldn't connect");
     final effectiveMessage =
         message ??
-        (offline
-            ? 'Check your internet connection and try again.'
-            : userFacingErrorMessage(error, isOffline: false));
+        (offline ? 'Check your internet connection and try again.' : userFacingErrorMessage(error));
 
     return Semantics(
       liveRegion: true,

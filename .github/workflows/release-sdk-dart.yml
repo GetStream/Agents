@@ -87,9 +87,12 @@ jobs:
         with:
           channel: stable
 
-      - name: Resolve Dart workspace
+      - name: Resolve Dart workspace & check boundaries
         working-directory: sdks/dart
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart format --set-exit-if-changed tool
+          dart run tool/check_boundaries.dart
 
       # What CI runs. Each dry run fails on a warning as well as an error.
       - name: Check and test stream_agents_core
@@ -172,9 +175,12 @@ jobs:
         with:
           sdk: stable
 
-      - name: Resolve Dart workspace
+      - name: Resolve Dart workspace & check boundaries
         working-directory: sdks/dart
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart format --set-exit-if-changed tool
+          dart run tool/check_boundaries.dart
 
       - name: Publish stream_agents_core
         working-directory: sdks/dart/stream_agents_core

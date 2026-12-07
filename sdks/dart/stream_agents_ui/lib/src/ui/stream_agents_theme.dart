@@ -43,7 +43,6 @@ final class StreamAgentsThemeData {
     Color error = streamRed,
     AITheme? aiTheme,
   }) => StreamAgentsThemeData(
-    brightness: Brightness.light,
     aiTheme: aiTheme,
     backgroundColor: background,
     surfaceColor: surface,

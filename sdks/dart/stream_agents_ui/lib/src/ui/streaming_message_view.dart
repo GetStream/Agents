@@ -67,7 +67,7 @@ class TypewriterController extends ValueNotifier<TypewriterValue> {
     _timer = null;
     _targetString = newText;
     _range = CharacterRange.at(newText, 0, newText.length);
-    value = TypewriterValue(text: newText, state: TypewriterState.idle);
+    value = TypewriterValue(text: newText);
   }
 
   /// Updates the target text to [newText], preserving the shared grapheme prefix already on screen.
@@ -117,7 +117,7 @@ class TypewriterController extends ValueNotifier<TypewriterValue> {
       } else {
         timer.cancel();
         _timer = null;
-        value = TypewriterValue(text: _targetString, state: TypewriterState.idle);
+        value = TypewriterValue(text: _targetString);
       }
     });
   }
@@ -127,7 +127,7 @@ class TypewriterController extends ValueNotifier<TypewriterValue> {
     _timer?.cancel();
     _timer = null;
     _range = CharacterRange.at(_targetString, 0, _targetString.length);
-    value = TypewriterValue(text: _targetString, state: TypewriterState.idle);
+    value = TypewriterValue(text: _targetString);
   }
 
   @override

@@ -1415,7 +1415,154 @@ void main() {
           '{"type":"connector_scope_required","name":"crm","handoff_token":"handoff"}',
         ).connectorScopeRequired!;
         expect(noLaunch.authorizationUrl, isNull);
+
+        // AgentErrorContext constants and AgentEvent.error parsing.
+        const contexts = <String>[
+          AgentErrorContext.llm,
+          AgentErrorContext.sts,
+          AgentErrorContext.stt,
+          AgentErrorContext.tts,
+          AgentErrorContext.edge,
+          AgentErrorContext.tool,
+          AgentErrorContext.command,
+          AgentErrorContext.compaction,
+          AgentErrorContext.dispatch,
+          AgentErrorContext.flow,
+        ];
+        expect(contexts, [
+          'llm',
+          'sts',
+          'stt',
+          'tts',
+          'edge',
+          'tool',
+          'command',
+          'compaction',
+          'dispatch',
+          'flow',
+        ]);
+        expect(const AgentErrorContext('future_stage'), 'future_stage');
+        expect(
+          frame(
+            '{"type":"error","code":"provider_down","context":"tts","error":"voice failed"}',
+          ).error,
+          const AgentError(
+            code: 'provider_down',
+            context: AgentErrorContext.tts,
+            message: 'voice failed',
+          ),
+        );
       },
     );
+
+    test('ToolCallState deep equality and repeated OpenUI patch merges preserve base turn', () {
+      final shared = <String, Object?>{
+        'nested': {
+          'a': 1,
+          'b': [2, 3],
+        },
+      };
+      final first = ToolCallState(
+        id: 'c1',
+        tool: 'search',
+        status: ToolCallStatus.success,
+        custom: shared,
+      );
+      const reordered = ToolCallState(
+        id: 'c1',
+        tool: 'search',
+        status: ToolCallStatus.success,
+        custom: {
+          'nested': {
+            'b': [2, 3],
+            'a': 1,
+          },
+        },
+      );
+      const different = ToolCallState(
+        id: 'c1',
+        tool: 'search',
+        status: ToolCallStatus.success,
+        custom: {
+          'nested': {
+            'a': 1,
+            'b': [2, 4],
+          },
+        },
+      );
+      expect(first, reordered);
+      expect(first.hashCode, reordered.hashCode);
+      expect(first, isNot(different));
+
+      final now = DateTime.utc(2026, 12, 4);
+      final marker = Object();
+      final a = ToolCallState(
+        id: 'c1',
+        tool: 'inspect',
+        status: ToolCallStatus.inProgress,
+        custom: {'when': now, 'marker': marker},
+      );
+      final b = ToolCallState(
+        id: 'c1',
+        tool: 'inspect',
+        status: ToolCallStatus.inProgress,
+        custom: {'marker': marker, 'when': now},
+      );
+      expect(a, b);
+      expect(a.hashCode, b.hashCode);
+      expect(a.toString(), contains('inspect'));
+
+      // Identical fast-path, scalar inequality, error folding, and repeated OpenUI patch merges.
+      final base = const Conversation().said('Hello', at: DateTime.utc(2026));
+      expect(base == base, isTrue);
+      expect(base.withState(ConversationState.listening), isNot(base));
+
+      final failed = base.apply(
+        frame('{"type":"error","code":"rate_limited","context":"llm","error":"slow down"}'),
+      );
+      expect(failed, isNot(base));
+      final reported = failed.failure! as ReportedException;
+      expect(
+        (reported.code, reported.context, reported.message),
+        ('rate_limited', AgentErrorContext.llm, 'slow down'),
+      );
+
+      final t0 = DateTime.utc(2026, 12, 4, 10);
+      var conversation = const Conversation()
+          .apply(frame('{"type":"responding","turn_id":"t1"}'), at: t0)
+          .apply(
+            frame(
+              '{"type":"ui_completed","turn_id":"t1","format":"openui","mode":"replace",'
+              r'"content":"a = Text(\"One\")\nb = Text(\"Two\")\nc = Text(\"Three\")"}',
+            ),
+            at: t0,
+          )
+          .apply(frame('{"type":"responded","turn_id":"t1","text":"Done"}'), at: t0)
+          .apply(frame('{"type":"responding","turn_id":"t2"}'), at: t0)
+          .apply(
+            frame(
+              '{"type":"ui_delta","turn_id":"t2","format":"openui","mode":"patch",'
+              r'"delta":"b = null\n"}',
+            ),
+            at: t0,
+          );
+      expect(conversation.turns.last.ui?.content, 'a = Text("One")\nc = Text("Three")');
+
+      conversation = conversation.apply(
+        frame(
+          '{"type":"ui_delta","turn_id":"t2","format":"openui","mode":"patch",'
+          r'"delta":"a = Text(\"Updated\")\nd = Text(\"Four\")\n"}',
+        ),
+        at: t0,
+      );
+      expect(
+        conversation.turns.last.ui?.content,
+        'a = Text("Updated")\nc = Text("Three")\nd = Text("Four")',
+      );
+      expect(
+        conversation.turns.first.ui?.content,
+        'a = Text("One")\nb = Text("Two")\nc = Text("Three")',
+      );
+    });
   });
 }

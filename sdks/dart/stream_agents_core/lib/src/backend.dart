@@ -33,6 +33,7 @@ typedef _TokenProvider = Future<String> Function();
 ///
 /// Only the [id] reaches the router; the token is what proves it. The [name] and [image] are
 /// carried so Stream Chat and Stream Video have something to show without a second lookup.
+@immutable
 final class StreamUser {
   /// Creates a user identity with a non-empty [id] and optional display [name] and [image] URL.
   const StreamUser({required this.id, this.name, this.image})
@@ -62,6 +63,7 @@ final class StreamUser {
 
 /// What Stream's own Chat and Video clients connect with: the app's key, the user and their
 /// token.
+@immutable
 final class StreamCredentials {
   /// Creates Stream credentials pairing [apiKey], [user], and [token].
   const StreamCredentials({required this.apiKey, required this.user, required this.token});

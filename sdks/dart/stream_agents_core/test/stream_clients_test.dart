@@ -378,7 +378,7 @@ void main() {
         final waitingChange = expectLater(
           changing.shared(
             'chat',
-            open: (credentials) async {
+            open: (credentials) {
               changeCreds.add(credentials);
               return changePeers.open(credentials);
             },
@@ -416,7 +416,11 @@ void main() {
           final peers = _Peers();
           final reported = <Object>[];
           final backend = _signedIn('john');
-          await backend.shared('chat', open: peers.open, disconnect: (_) async => throw failure);
+          await backend.shared(
+            'chat',
+            open: peers.open,
+            disconnect: (_) => Future<void>.error(failure),
+          );
           final video = await backend.shared(
             'video',
             open: peers.open,

@@ -1,3 +1,5 @@
+import 'package:meta/meta.dart';
+
 import 'models.dart';
 
 /// One thing a client can do to a running conversation over its socket.
@@ -6,6 +8,7 @@ import 'models.dart';
 /// goes through `responses.create`, and `say`, which the router takes only from a backend.
 /// Everything else a caller might want is a request rather than a frame. A separate type from
 /// [AgentEvent], because a frame going in and one coming out have nothing to share.
+@immutable
 sealed class Command {
   const Command();
 

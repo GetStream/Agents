@@ -80,15 +80,6 @@ final class AIStarter {
   /// Optional leading icon shown in the starter card.
   final IconData? icon;
 
-  /// Returns a copy of this starter with the provided fields replaced.
-  AIStarter copyWith({String? title, String? prompt, String? subtitle, IconData? icon}) =>
-      AIStarter(
-        title: title ?? this.title,
-        prompt: prompt ?? this.prompt,
-        subtitle: subtitle ?? this.subtitle,
-        icon: icon ?? this.icon,
-      );
-
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;

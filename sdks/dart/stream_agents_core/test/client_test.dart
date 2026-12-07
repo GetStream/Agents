@@ -1,12 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
-import 'package:test/test.dart';
 import 'package:stream_agents_core/src/backend.dart'
     show expireBackendToken, sdkVersion, streamClient;
+import 'package:stream_agents_core/src/generated/api.dart' as api;
+import 'package:stream_agents_core/src/guests.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
+import 'package:test/test.dart';
 import 'package:yaml/yaml.dart';
 
 import 'support/fixtures.dart';
@@ -44,77 +47,6 @@ void main() {
   tearDown(() async {
     agents.close();
     await router.close();
-  });
-
-  test('Session and AgentResponse value equality and custom label hashing', () {
-    final at = DateTime.utc(2026);
-    final session = Session(
-      id: 's1',
-      createdAt: at,
-      modality: SessionModality.text,
-      custom: const {'topic': 'billing'},
-    );
-
-    expect(
-      Session(
-        id: 's1',
-        createdAt: at,
-        modality: SessionModality.text,
-        custom: const {'topic': 'billing'},
-      ),
-      session,
-    );
-    expect(
-      Session(
-        id: 's1',
-        createdAt: at,
-        modality: SessionModality.text,
-        custom: const {'topic': 'billing'},
-        pinnedAt: at,
-      ),
-      isNot(session),
-    );
-    expect(
-      Session(
-        id: 's1',
-        createdAt: at,
-        modality: SessionModality.text,
-        custom: const {'topic': 'billing'},
-        description: 'x',
-      ),
-      isNot(session),
-    );
-    expect(
-      Session(
-        id: 's1',
-        createdAt: at,
-        modality: SessionModality.text,
-        custom: const {'topic': 'refunds'},
-      ),
-      isNot(session),
-    );
-
-    Session decoded() => Session(
-      id: 's1',
-      createdAt: at,
-      modality: SessionModality.text,
-      custom: jsonDecode('{"tags":["a","b"],"owner":{"team":"support"}}') as Map<String, Object?>,
-    );
-    expect(decoded(), decoded());
-    expect(decoded().hashCode, decoded().hashCode);
-
-    AgentResponse response({String said = 'hi', DateTime? finishedAt}) => AgentResponse(
-      id: 'r1',
-      sessionId: 's1',
-      createdAt: at,
-      status: AgentResponseStatus.running,
-      said: said,
-      finishedAt: finishedAt,
-    );
-    final running = response();
-    expect(response(), running);
-    expect(response(finishedAt: at), isNot(running));
-    expect(response(said: 'hey'), isNot(running));
   });
 
   group('Backend', () {
@@ -794,7 +726,7 @@ void main() {
           );
       expect(watched.isConnected.value, isTrue);
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
-      final socket = await router.socket(0);
+      final socket = await router.socket();
       socket.send(
         '{"type":"tool_call","id":"c1","name":"lookup_order",'
         r'"arguments":"{\"order_id\":\"A-1042\"}","request_id":"","turn_id":"t1"}',
@@ -806,7 +738,10 @@ void main() {
         'error': '',
       });
       expect(
-        ((router.last('POST /v1/agents/sessions').json as Map)['tools'] as List).single['name'],
+        (((router.last('POST /v1/agents/sessions').json as Map<String, Object?>)['tools']
+                    as List<Object?>)
+                .single
+            as Map<String, Object?>)['name'],
         'lookup_order',
       );
       await watched.close();
@@ -1016,7 +951,6 @@ void main() {
               ]),
               sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
               limit: 20,
-              cursor: null,
             ),
             {
               'filter': {
@@ -2318,7 +2252,434 @@ void main() {
       final unknownRun = await agents.scheduledTasks.runs('t1');
       expect(unknownRun.items.single.state, const ScheduledTaskRunState('queued'));
     });
+
+    test('AudioNotes encoding, MIME inference, Responses.create audio payloads, SessionFilter '
+        'equality, Guests renewal dedupe/eviction, and StreamAgents client ownership', () async {
+      // SessionFilter deep equality & combinator distinction.
+      SessionFilter buildFilter(String project, String agent) => SessionFilter.and([
+        SessionFilter.projectIdIn([project, 'b']),
+        SessionFilter.or([SessionFilter.projectId(project), SessionFilter.agent(agent)]),
+      ]);
+      expect(buildFilter('a', 'docs'), buildFilter('a', 'docs'));
+      expect(buildFilter('a', 'docs').hashCode, buildFilter('a', 'docs').hashCode);
+      expect(buildFilter('a', 'docs'), isNot(buildFilter('a', 'billing')));
+      const conditions = [SessionFilter.projectId('a'), SessionFilter.projectId('b')];
+      expect(const SessionFilter.and(conditions), isNot(const SessionFilter.or(conditions)));
+
+      // AudioNotes encoding, bounds validation, MIME inference, and AgentAudio equality.
+      expect(AudioNotes.maxBytes, 8 * 1024 * 1024);
+      final sample = Uint8List.fromList([0, 1, 2, 3, 255]);
+      final defaultAudio = AudioNotes.fromBytes(sample);
+      expect(defaultAudio.url, 'data:audio/mp4;base64,${base64Encode(sample)}');
+      expect(
+        AudioNotes.fromBytes(sample, mimeType: '  AUDIO/WEBM; codecs=opus ').url,
+        'data:audio/webm;base64,${base64Encode(sample)}',
+      );
+      expect(AudioNotes.fromBytes(sample, mimeType: '   '), defaultAudio);
+      expect(() => AudioNotes.fromBytes(Uint8List(0)), throwsA(isA<ConfigurationException>()));
+      expect(
+        () => AudioNotes.fromBytes(Uint8List(AudioNotes.maxBytes + 1)),
+        throwsA(isA<ConfigurationException>()),
+      );
+      expect(
+        () => AudioNotes.fromBytes(sample, mimeType: 'not a mime'),
+        throwsA(isA<ConfigurationException>()),
+      );
+      expect(
+        AudioNotes.fromBytes(Uint8List(AudioNotes.maxBytes)).url,
+        startsWith('data:audio/mp4;base64,'),
+      );
+      const expectedMimes = {
+        'voice.m4a': 'audio/mp4',
+        '/tmp/clip.MP4': 'audio/mp4',
+        r'C:\audio\note.mp3': 'audio/mpeg',
+        'recording.WAV': 'audio/wav',
+        'memo.ogg': 'audio/ogg',
+        'https://cdn.example.com/notes/voice.opus?sig=1#t=2': 'audio/ogg',
+        'browser.webm': 'audio/webm',
+        'stream.aac': 'audio/aac',
+      };
+      for (final MapEntry(key: path, value: mime) in expectedMimes.entries) {
+        expect(AudioNotes.inferMimeType(path), mime, reason: path);
+        expect(AudioNotes.isAudioPath(path), isTrue, reason: path);
+      }
+      for (final path in ['', 'photo.jpg', '/dir.m4a/readme', '.mp3', 'note.', 'notes.pdf']) {
+        expect(AudioNotes.inferMimeType(path), isNull, reason: path);
+        expect(AudioNotes.isAudioPath(path), isFalse, reason: path);
+      }
+      expect(AgentAudio(defaultAudio.url).hashCode, defaultAudio.hashCode);
+      expect(
+        const AgentAudio('https://cdn.example.com/a.m4a').toString(),
+        'AgentAudio(https://cdn.example.com/a.m4a)',
+      );
+
+      // Responses.create sends audio payload with or without text.
+      router
+        ..answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()))
+        ..answer(
+          'POST /v1/agents/sessions/s1/responses',
+          Answer(202, responseJson('r1', status: 'running')),
+        );
+      final responses = agents.sessions.responses('s1');
+      final requestId = matches(RegExp(r'^[0-9a-f]{32}$'));
+      final note = AudioNotes.fromBytes(Uint8List.fromList([10, 20, 30]), mimeType: 'audio/ogg');
+
+      await responses.create('Summarize this', audio: note);
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, {
+        'audio': {'url': note.url},
+        'request_id': requestId,
+        'text': 'Summarize this',
+      });
+
+      const remote = AgentAudio('https://cdn.example.com/voice.m4a');
+      await responses.create('', audio: remote);
+      expect(router.last('POST /v1/agents/sessions/s1/responses').json, {
+        'audio': {'url': remote.url},
+        'request_id': requestId,
+        'text': '',
+      });
+
+      final audioSession = await agents.sessions.attach('s1');
+      try {
+        await audioSession.responses.create('', audio: note);
+        expect(router.last('POST /v1/agents/sessions/s1/responses').json, {
+          'audio': {'url': note.url},
+          'request_id': requestId,
+          'text': '',
+        });
+        expect(audioSession.turns, isEmpty);
+      } finally {
+        await audioSession.close();
+      }
+
+      // Guests renewal dedupe, eviction cap, failure cleanup, and in-flight retention.
+      api.GuestUser fakeGuest(String id, String token) => api.GuestUser(id: id, token: token);
+      final dedupeGuests = Guests();
+      var calls = 0;
+      final gate = Completer<api.GuestUser>();
+      final first = dedupeGuests.renewing('s1', () {
+        calls++;
+        return gate.future;
+      });
+      final second = dedupeGuests.renewing('s1', () {
+        calls++;
+        return gate.future;
+      });
+      gate.complete(fakeGuest('g1', 't1'));
+      final results = await Future.wait([first, second]);
+      expect(calls, 1);
+      expect(results.map((g) => g.token), ['t1', 't1']);
+
+      final guests = Guests();
+      for (var i = 1; i <= 25; i++) {
+        await guests.renewing('secret-$i', () async => fakeGuest('g', 'tok-$i'));
+      }
+      expect(guests.retainedRenewalCount, lessThanOrEqualTo(16));
+
+      await expectLater(
+        guests.renewing('flaky', () async => throw StateError('boom')),
+        throwsStateError,
+      );
+      final retried = await guests.renewing('flaky', () async => fakeGuest('g', 'ok'));
+      expect(retried.token, 'ok');
+
+      final gates = [for (var i = 0; i < 20; i++) Completer<api.GuestUser>()];
+      final futures = [
+        for (var i = 0; i < 20; i++) guests.renewing('inflight-$i', () => gates[i].future),
+      ];
+      expect(guests.retainedRenewalCount, greaterThanOrEqualTo(20));
+      for (var i = 0; i < 20; i++) {
+        gates[i].complete(fakeGuest('g', 'in-$i'));
+      }
+      await Future.wait(futures);
+      expect(guests.retainedRenewalCount, lessThanOrEqualTo(16));
+
+      // StreamAgents constructor validation & injected httpClient ownership on dispose.
+      final signed = StreamAgents(
+        apiKey: 'key',
+        user: const StreamUser(id: 'ada', name: 'Ada'),
+        token: () async => 'jwt',
+      );
+      addTearDown(signed.close);
+      expect(signed.backend.user, const StreamUser(id: 'ada', name: 'Ada'));
+      expect(
+        () => StreamAgents(
+          apiKey: 'key',
+          user: const StreamUser(id: 'ada'),
+        ),
+        throwsArgumentError,
+      );
+      expect(() => StreamAgents(apiKey: 'key', token: () async => 'jwt'), throwsArgumentError);
+
+      final injected = _ClosingClient();
+      final withInjected = StreamAgents(apiKey: 'key', httpClient: injected);
+      await withInjected.dispose();
+      expect(injected.closed, isFalse);
+      injected.close();
+
+      // Structural equality, hashing, and toString contract across core value DTOs.
+      final t1 = DateTime.utc(2026, 12, 4, 12);
+      final t2 = DateTime.utc(2026, 12, 4, 13);
+      String rt(String value) => String.fromCharCodes(value.codeUnits);
+      const schedule = ScheduledTaskSchedule(at: '2026-12-05T09:00:00');
+      final dtoTriples = <(Object, Object, Object)>[
+        (
+          Session(
+            id: rt('s1'),
+            createdAt: t1,
+            modality: SessionModality.text,
+            custom: const {
+              'k': [1],
+            },
+          ),
+          Session(
+            id: rt('s1'),
+            createdAt: t1,
+            modality: SessionModality.text,
+            custom: const {
+              'k': [1],
+            },
+          ),
+          Session(id: 's2', createdAt: t1, modality: SessionModality.text),
+        ),
+        (
+          AgentResponse(
+            id: rt('r1'),
+            sessionId: 's1',
+            createdAt: t1,
+            status: AgentResponseStatus.running,
+          ),
+          AgentResponse(
+            id: rt('r1'),
+            sessionId: 's1',
+            createdAt: t1,
+            status: AgentResponseStatus.running,
+          ),
+          AgentResponse(
+            id: 'r1',
+            sessionId: 's1',
+            createdAt: t1,
+            status: AgentResponseStatus.failed,
+          ),
+        ),
+        (
+          ResponseItem(
+            responseId: rt('r1'),
+            ordinal: 1,
+            at: t1,
+            kind: ResponseItemKind.answer,
+            payload: const {'a': 1},
+          ),
+          ResponseItem(
+            responseId: rt('r1'),
+            ordinal: 1,
+            at: t1,
+            kind: ResponseItemKind.answer,
+            payload: const {'a': 1},
+          ),
+          ResponseItem(responseId: 'r1', ordinal: 2, at: t1, kind: ResponseItemKind.answer),
+        ),
+        (
+          GuestOptions(name: rt('Ada'), custom: const {'role': 'vip'}, fresh: true),
+          GuestOptions(name: rt('Ada'), custom: const {'role': 'vip'}, fresh: true),
+          const GuestOptions(name: 'Bob'),
+        ),
+        (
+          AgentImage(rt('https://example.com/a.jpg'), detail: ImageDetail.high),
+          AgentImage(rt('https://example.com/a.jpg'), detail: ImageDetail.high),
+          const AgentImage('https://example.com/b.jpg'),
+        ),
+        (
+          SessionOptions(
+            agent: rt('docs'),
+            custom: const {'env': 'prod'},
+            memory: const SessionMemory(filter: {'k': 'v'}),
+          ),
+          SessionOptions(
+            agent: rt('docs'),
+            custom: const {'env': 'prod'},
+            memory: const SessionMemory(filter: {'k': 'v'}),
+          ),
+          const SessionOptions(agent: 'billing'),
+        ),
+        (
+          SessionMemory(filter: {'k': rt('v')}, appId: 'app1'),
+          SessionMemory(filter: {'k': rt('v')}, appId: 'app1'),
+          const SessionMemory(appId: 'app2'),
+        ),
+        (
+          ForkOptions(title: rt('Branch'), custom: const {'n': 1}),
+          ForkOptions(title: rt('Branch'), custom: const {'n': 1}),
+          const ForkOptions(title: 'Other'),
+        ),
+        (
+          ScheduledTaskQuery(state: ScheduledTaskState.active, sessionId: rt('s1'), limit: 10),
+          ScheduledTaskQuery(state: ScheduledTaskState.active, sessionId: rt('s1'), limit: 10),
+          const ScheduledTaskQuery(state: ScheduledTaskState.paused),
+        ),
+        (
+          ScheduledTask(
+            id: rt('t1'),
+            createdAt: t1,
+            updatedAt: t2,
+            state: ScheduledTaskState.active,
+            createdBy: ScheduledTaskCreatedBy.api,
+            schedule: schedule,
+            deliverTo: const ['conversation'],
+            custom: const {'x': 1},
+          ),
+          ScheduledTask(
+            id: rt('t1'),
+            createdAt: t1,
+            updatedAt: t2,
+            state: ScheduledTaskState.active,
+            createdBy: ScheduledTaskCreatedBy.api,
+            schedule: schedule,
+            deliverTo: const ['conversation'],
+            custom: const {'x': 1},
+          ),
+          ScheduledTask(
+            id: 't2',
+            createdAt: t1,
+            updatedAt: t2,
+            state: ScheduledTaskState.paused,
+            createdBy: ScheduledTaskCreatedBy.api,
+          ),
+        ),
+        (
+          ScheduledTaskSchedule(at: rt('2026-12-05T09:00:00'), timezone: 'UTC'),
+          ScheduledTaskSchedule(at: rt('2026-12-05T09:00:00'), timezone: 'UTC'),
+          const ScheduledTaskSchedule(after: 'PT5M'),
+        ),
+        (
+          ScheduledTaskRun(
+            id: rt('run1'),
+            scheduledFor: t1,
+            trigger: ScheduledTaskRunTrigger.schedule,
+            state: ScheduledTaskRunState.delivered,
+          ),
+          ScheduledTaskRun(
+            id: rt('run1'),
+            scheduledFor: t1,
+            trigger: ScheduledTaskRunTrigger.schedule,
+            state: ScheduledTaskRunState.delivered,
+          ),
+          ScheduledTaskRun(
+            id: 'run2',
+            scheduledFor: t1,
+            trigger: ScheduledTaskRunTrigger.manual,
+            state: ScheduledTaskRunState.failed,
+          ),
+        ),
+        (
+          AgentError(
+            code: rt('rate_limited'),
+            context: AgentErrorContext.llm,
+            message: 'slow',
+            docUrl: 'https://docs.example.com',
+          ),
+          AgentError(
+            code: rt('rate_limited'),
+            context: AgentErrorContext.llm,
+            message: 'slow',
+            docUrl: 'https://docs.example.com',
+          ),
+          const AgentError(code: 'other'),
+        ),
+        (
+          ConnectorScopeRequired(
+            name: rt('gh'),
+            connectorId: 'c1',
+            connectionId: 'cn1',
+            scopes: const ['repo'],
+            authorizationId: 'a1',
+            launchUrl: 'https://a.example',
+            handoffToken: 'tok',
+            expiresAt: t1,
+          ),
+          ConnectorScopeRequired(
+            name: rt('gh'),
+            connectorId: 'c1',
+            connectionId: 'cn1',
+            scopes: const ['repo'],
+            authorizationId: 'a1',
+            launchUrl: 'https://a.example',
+            handoffToken: 'tok',
+            expiresAt: t1,
+          ),
+          const ConnectorScopeRequired(
+            name: 'slack',
+            connectorId: 'c2',
+            connectionId: 'cn2',
+            scopes: [],
+            authorizationId: 'a2',
+            launchUrl: '',
+            handoffToken: 'tok',
+          ),
+        ),
+        (
+          ToolCall(id: rt('c1'), name: 'lookup', arguments: '{}'),
+          ToolCall(id: rt('c1'), name: 'lookup', arguments: '{}'),
+          const ToolCall(id: 'c2', name: 'lookup', arguments: '{}'),
+        ),
+        (
+          ToolOutput(text: rt('ok'), images: const [AgentImage('https://example.com/a.jpg')]),
+          ToolOutput(text: rt('ok'), images: const [AgentImage('https://example.com/a.jpg')]),
+          const ToolOutput(text: 'no'),
+        ),
+        (
+          ToolApproval(title: rt('Allow?'), message: 'Details'),
+          ToolApproval(title: rt('Allow?'), message: 'Details'),
+          const ToolApproval(title: 'Other?'),
+        ),
+        (
+          SearchHit(url: rt('https://a.example'), title: 'A', score: 0.9),
+          SearchHit(url: rt('https://a.example'), title: 'A', score: 0.9),
+          const SearchHit(url: 'https://b.example'),
+        ),
+        (
+          SearchAnswer(
+            provider: rt('p'),
+            model: 'm',
+            answer: 'Yes',
+            results: const [SearchHit(url: 'https://a.example')],
+          ),
+          SearchAnswer(
+            provider: rt('p'),
+            model: 'm',
+            answer: 'Yes',
+            results: const [SearchHit(url: 'https://a.example')],
+          ),
+          const SearchAnswer(provider: 'p', model: 'm', answer: 'No'),
+        ),
+        (
+          ShownToolCall(id: rt('c1'), name: 'refund', arguments: '{}', writtenBy: 'a1'),
+          ShownToolCall(id: rt('c1'), name: 'refund', arguments: '{}', writtenBy: 'a1'),
+          const ShownToolCall(id: 'c2', name: 'refund', arguments: '{}', writtenBy: 'a1'),
+        ),
+      ];
+      for (final (a, equalCopy, distinct) in dtoTriples) {
+        expect(a, equals(equalCopy));
+        expect(a.hashCode, equals(equalCopy.hashCode));
+        expect(a, isNot(equals(distinct)));
+        expect(a.toString(), isNotEmpty);
+      }
+    });
   });
+}
+
+final class _ClosingClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async =>
+      http.StreamedResponse(const Stream.empty(), 200);
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
 }
 
 /// A store whose disk is full: what it holds cannot be cleared.

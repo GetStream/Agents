@@ -104,7 +104,7 @@ final class CameraShots {
     final track = shot.track;
     // A block, not an arrow: an action returning the removed future would wait on itself.
     return _owed[track] ??= Future.sync(shot.take).whenComplete(() {
-      _owed.remove(track);
+      unawaited(_owed.remove(track));
     });
   }
 }

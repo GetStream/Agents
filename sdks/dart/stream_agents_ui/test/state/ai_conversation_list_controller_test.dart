@@ -95,7 +95,6 @@ void main() {
         final chatOnlyController = AIConversationListController(
           sessions: paginatedAgents.sessions,
           pageSize: 2,
-          chatOnly: true,
         );
         addTearDown(chatOnlyController.dispose);
 
@@ -192,7 +191,6 @@ void main() {
 
           final debouncedController = AIConversationListController(
             sessions: debouncedAgents.sessions,
-            searchDebounce: const Duration(milliseconds: 300),
           );
 
           debouncedController.setQuery('fl');

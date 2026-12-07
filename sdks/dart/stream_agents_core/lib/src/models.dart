@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'equality.dart';
 import 'tools.dart';
 
 /// Whether the agent is still in the conversation, as the router names it.
@@ -46,6 +47,7 @@ extension type const SessionModality(String _) implements String {
 }
 
 /// A running or finished conversation.
+@immutable
 final class Session {
   /// Creates a session record.
   const Session({
@@ -171,105 +173,7 @@ final class Session {
   /// When the user pinned this conversation, null for one that is not pinned.
   final DateTime? pinnedAt;
 
-  /// Returns a copy of this session with the given fields replaced.
-  Session copyWith({
-    String? id,
-    String? callId,
-    String? callType,
-    String? userId,
-    String? agentId,
-    bool? isText,
-    SessionState? state,
-    SessionMode? mode,
-    SessionModality? modality,
-    String? agent,
-    String? configId,
-    String? conversationId,
-    String? instructions,
-    String? llm,
-    String? stt,
-    String? tts,
-    String? sts,
-    String? voice,
-    String? title,
-    String? description,
-    String? projectId,
-    String? team,
-    Map<String, Object?>? custom,
-    bool? isIncognito,
-    String? forkedFrom,
-    DateTime? createdAt,
-    DateTime? closedAt,
-    DateTime? lastResponseAt,
-    DateTime? pinnedAt,
-  }) => Session(
-    id: id ?? this.id,
-    callId: callId ?? this.callId,
-    callType: callType ?? this.callType,
-    userId: userId ?? this.userId,
-    agentId: agentId ?? this.agentId,
-    isText: isText ?? this.isText,
-    state: state ?? this.state,
-    mode: mode ?? this.mode,
-    modality: modality ?? this.modality,
-    agent: agent ?? this.agent,
-    configId: configId ?? this.configId,
-    conversationId: conversationId ?? this.conversationId,
-    instructions: instructions ?? this.instructions,
-    llm: llm ?? this.llm,
-    stt: stt ?? this.stt,
-    tts: tts ?? this.tts,
-    sts: sts ?? this.sts,
-    voice: voice ?? this.voice,
-    title: title ?? this.title,
-    description: description ?? this.description,
-    projectId: projectId ?? this.projectId,
-    team: team ?? this.team,
-    custom: custom ?? this.custom,
-    isIncognito: isIncognito ?? this.isIncognito,
-    forkedFrom: forkedFrom ?? this.forkedFrom,
-    createdAt: createdAt ?? this.createdAt,
-    closedAt: closedAt ?? this.closedAt,
-    lastResponseAt: lastResponseAt ?? this.lastResponseAt,
-    pinnedAt: pinnedAt ?? this.pinnedAt,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is Session &&
-          other.id == id &&
-          other.callId == callId &&
-          other.callType == callType &&
-          other.userId == userId &&
-          other.agentId == agentId &&
-          other.isText == isText &&
-          other.state == state &&
-          other.mode == mode &&
-          other.modality == modality &&
-          other.agent == agent &&
-          other.configId == configId &&
-          other.conversationId == conversationId &&
-          other.instructions == instructions &&
-          other.llm == llm &&
-          other.stt == stt &&
-          other.tts == tts &&
-          other.sts == sts &&
-          other.voice == voice &&
-          other.title == title &&
-          other.description == description &&
-          other.projectId == projectId &&
-          other.team == team &&
-          _sameJson(other.custom, custom) &&
-          other.isIncognito == isIncognito &&
-          other.forkedFrom == forkedFrom &&
-          other.createdAt == createdAt &&
-          other.closedAt == closedAt &&
-          other.lastResponseAt == lastResponseAt &&
-          other.pinnedAt == pinnedAt;
-
-  @override
-  int get hashCode => Object.hashAll([
+  List<Object?> get _props => [
     id,
     callId,
     callType,
@@ -292,14 +196,21 @@ final class Session {
     description,
     projectId,
     team,
-    _deepHash(custom),
+    custom,
     isIncognito,
     forkedFrom,
     createdAt,
     closedAt,
     lastResponseAt,
     pinnedAt,
-  ]);
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is Session && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'Session($id, $state)';
@@ -331,6 +242,7 @@ extension type const AgentResponseStatus(String _) implements String {
 /// ended. This is what a rewind or a fork names.
 ///
 /// Its [id] is not the `turn_id` socket events carry.
+@immutable
 final class AgentResponse {
   /// Creates a recorded response turn.
   const AgentResponse({
@@ -369,43 +281,23 @@ final class AgentResponse {
   /// When this response finished, or null while still running.
   final DateTime? finishedAt;
 
-  /// Returns a copy of this response with the given fields replaced.
-  AgentResponse copyWith({
-    String? id,
-    String? sessionId,
-    String? said,
-    AgentResponseStatus? status,
-    String? error,
-    String? errorCode,
-    DateTime? createdAt,
-    DateTime? finishedAt,
-  }) => AgentResponse(
-    id: id ?? this.id,
-    sessionId: sessionId ?? this.sessionId,
-    said: said ?? this.said,
-    status: status ?? this.status,
-    error: error ?? this.error,
-    errorCode: errorCode ?? this.errorCode,
-    createdAt: createdAt ?? this.createdAt,
-    finishedAt: finishedAt ?? this.finishedAt,
-  );
+  List<Object?> get _props => [
+    id,
+    sessionId,
+    said,
+    status,
+    error,
+    errorCode,
+    createdAt,
+    finishedAt,
+  ];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is AgentResponse &&
-          other.id == id &&
-          other.sessionId == sessionId &&
-          other.said == said &&
-          other.status == status &&
-          other.error == error &&
-          other.errorCode == errorCode &&
-          other.createdAt == createdAt &&
-          other.finishedAt == finishedAt;
+      identical(this, other) || (other is AgentResponse && deepEquals(_props, other._props));
 
   @override
-  int get hashCode =>
-      Object.hash(id, sessionId, said, status, error, errorCode, createdAt, finishedAt);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'AgentResponse($id, $status)';
@@ -441,6 +333,7 @@ extension type const ResponseItemKind(String _) implements String {
 /// One thing that happened inside a turn, in the order it happened.
 ///
 /// Deltas are not items: a hundred fragments of one sentence are the sentence.
+@immutable
 final class ResponseItem {
   /// Creates a recorded response item.
   const ResponseItem({
@@ -474,40 +367,14 @@ final class ResponseItem {
   /// When this item occurred.
   final DateTime at;
 
-  /// Returns a copy of this item with the given fields replaced.
-  ResponseItem copyWith({
-    String? responseId,
-    int? ordinal,
-    DateTime? at,
-    ResponseItemKind? kind,
-    String? text,
-    String? toolName,
-    Map<String, Object?>? payload,
-  }) => ResponseItem(
-    responseId: responseId ?? this.responseId,
-    ordinal: ordinal ?? this.ordinal,
-    at: at ?? this.at,
-    kind: kind ?? this.kind,
-    text: text ?? this.text,
-    toolName: toolName ?? this.toolName,
-    payload: payload ?? this.payload,
-  );
+  List<Object?> get _props => [responseId, ordinal, at, kind, text, toolName, payload];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ResponseItem &&
-          other.responseId == responseId &&
-          other.ordinal == ordinal &&
-          other.at == at &&
-          other.kind == kind &&
-          other.text == text &&
-          other.toolName == toolName &&
-          _sameJson(other.payload, payload);
+      identical(this, other) || (other is ResponseItem && deepEquals(_props, other._props));
 
   @override
-  int get hashCode =>
-      Object.hash(responseId, ordinal, at, kind, text, toolName, _deepHash(payload));
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'ResponseItem($responseId#$ordinal, $kind)';
@@ -517,6 +384,7 @@ final class ResponseItem {
 ///
 /// The [token] is a Stream user token with role guest: it is what the chat and video SDKs
 /// connect with, and what a router verifying tokens takes as this guest.
+@immutable
 final class Guest {
   /// Creates a guest user identity with a non-empty [id] and [token].
   const Guest({
@@ -544,19 +412,16 @@ final class Guest {
   /// When the token stops working, or null when the router did not say.
   final DateTime? expiresAt;
 
+  List<Object?> get _props => [id, token, name, custom, expiresAt];
+
   /// Equal when every field is, the name, custom and expiry included: a guest read back from a
   /// store equals the one written to it, and one whose name, custom or expiry changed does not.
   @override
   bool operator ==(Object other) =>
-      other is Guest &&
-      other.id == id &&
-      other.token == token &&
-      other.name == name &&
-      _sameJson(other.custom, custom) &&
-      other.expiresAt == expiresAt;
+      identical(this, other) || (other is Guest && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(id, token, name, expiresAt);
+  int get hashCode => deepHash(_props);
 
   /// Who the guest is, never their token.
   @override
@@ -565,6 +430,7 @@ final class Guest {
 }
 
 /// Who a new guest is, for a transcript a person reads later.
+@immutable
 final class GuestOptions {
   /// Creates options for minting or returning a guest user.
   const GuestOptions({this.name, this.custom, this.fresh = false});
@@ -581,29 +447,21 @@ final class GuestOptions {
   /// guest would hand them the last one's conversations.
   final bool fresh;
 
-  /// Returns a copy of these options with the given fields replaced.
-  GuestOptions copyWith({String? name, Map<String, Object?>? custom, bool? fresh}) => GuestOptions(
-    name: name ?? this.name,
-    custom: custom ?? this.custom,
-    fresh: fresh ?? this.fresh,
-  );
+  List<Object?> get _props => [name, custom, fresh];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is GuestOptions &&
-          other.name == name &&
-          _sameJson(other.custom, custom) &&
-          other.fresh == fresh;
+      identical(this, other) || (other is GuestOptions && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(name, _deepHash(custom), fresh);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'GuestOptions(name: $name, custom: $custom, fresh: $fresh)';
 }
 
 /// An image handed to the model alongside a question.
+@immutable
 final class AgentImage {
   /// Creates an image attachment from [url] with optional [detail].
   const AgentImage(this.url, {this.detail});
@@ -616,13 +474,9 @@ final class AgentImage {
   /// Null lets the model decide.
   final ImageDetail? detail;
 
-  /// Returns a copy of this image with the given fields replaced.
-  AgentImage copyWith({String? url, ImageDetail? detail}) =>
-      AgentImage(url ?? this.url, detail: detail ?? this.detail);
-
   @override
   bool operator ==(Object other) =>
-      identical(other, this) || other is AgentImage && other.url == url && other.detail == detail;
+      identical(this, other) || other is AgentImage && other.url == url && other.detail == detail;
 
   @override
   int get hashCode => Object.hash(url, detail);
@@ -648,6 +502,7 @@ enum ImageDetail {
 /// Everything is optional because everything has an answer already: a named config decides
 /// what this does not say, and the router decides what the config does not. A field left
 /// null is left out of the request, never sent as a copy of the server's default.
+@immutable
 final class SessionOptions {
   /// Creates options for opening a new session.
   const SessionOptions({
@@ -739,63 +594,7 @@ final class SessionOptions {
   /// reply. Null leaves them in. Reopening or forking the session keeps it.
   final bool? ui;
 
-  /// Returns a copy of these options with the given fields replaced.
-  SessionOptions copyWith({
-    String? id,
-    String? agent,
-    String? configId,
-    bool? startVoice,
-    String? title,
-    String? description,
-    String? projectId,
-    Map<String, Object?>? custom,
-    bool? incognito,
-    List<AgentTool>? tools,
-    String? returnUrl,
-    SessionMemory? memory,
-    String? timezone,
-    bool? watch,
-    bool? ui,
-  }) => SessionOptions(
-    id: id ?? this.id,
-    agent: agent ?? this.agent,
-    configId: configId ?? this.configId,
-    startVoice: startVoice ?? this.startVoice,
-    title: title ?? this.title,
-    description: description ?? this.description,
-    projectId: projectId ?? this.projectId,
-    custom: custom ?? this.custom,
-    incognito: incognito ?? this.incognito,
-    tools: tools ?? this.tools,
-    returnUrl: returnUrl ?? this.returnUrl,
-    memory: memory ?? this.memory,
-    timezone: timezone ?? this.timezone,
-    watch: watch ?? this.watch,
-    ui: ui ?? this.ui,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is SessionOptions &&
-          other.id == id &&
-          other.agent == agent &&
-          other.configId == configId &&
-          other.startVoice == startVoice &&
-          other.title == title &&
-          other.description == description &&
-          other.projectId == projectId &&
-          _sameJson(other.custom, custom) &&
-          other.incognito == incognito &&
-          _sameList(other.tools, tools) &&
-          other.returnUrl == returnUrl &&
-          other.memory == memory &&
-          other.timezone == timezone &&
-          other.watch == watch &&
-          other.ui == ui;
-
-  @override
-  int get hashCode => Object.hashAll([
+  List<Object?> get _props => [
     id,
     agent,
     configId,
@@ -803,15 +602,22 @@ final class SessionOptions {
     title,
     description,
     projectId,
-    _deepHash(custom),
+    custom,
     incognito,
-    Object.hashAll(tools),
+    tools,
     returnUrl,
     memory,
     timezone,
     watch,
     ui,
-  ]);
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is SessionOptions && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -824,6 +630,7 @@ final class SessionOptions {
 ///
 /// It is always theirs: a device recalls nobody else's. With no user set, nothing is recalled
 /// or kept.
+@immutable
 final class SessionMemory {
   /// Creates memory recall options with optional [filter] labels and [appId].
   const SessionMemory({this.filter = const {}, this.appId});
@@ -838,17 +645,14 @@ final class SessionMemory {
   /// device may leave it out, so it keeps nothing of the user's out of reach.
   final String? appId;
 
-  /// Returns a copy of these memory options with the given fields replaced.
-  SessionMemory copyWith({Map<String, String>? filter, String? appId}) =>
-      SessionMemory(filter: filter ?? this.filter, appId: appId ?? this.appId);
+  List<Object?> get _props => [filter, appId];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is SessionMemory && _sameJson(other.filter, filter) && other.appId == appId;
+      identical(this, other) || (other is SessionMemory && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(_deepHash(filter), appId);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'SessionMemory(filter: $filter, appId: $appId)';
@@ -857,6 +661,7 @@ final class SessionMemory {
 /// What to change about a conversation while continuing it as a new one.
 ///
 /// Null means the fork keeps what the parent had.
+@immutable
 final class ForkOptions {
   /// Creates options for forking an existing session.
   const ForkOptions({
@@ -902,55 +707,24 @@ final class ForkOptions {
   /// which is a point in that history.
   final bool withoutHistory;
 
-  /// Returns a copy of these fork options with the given fields replaced.
-  ForkOptions copyWith({
-    String? responseId,
-    String? agent,
-    String? configId,
-    String? title,
-    String? description,
-    String? projectId,
-    Map<String, Object?>? custom,
-    bool? incognito,
-    bool? withoutHistory,
-  }) => ForkOptions(
-    responseId: responseId ?? this.responseId,
-    agent: agent ?? this.agent,
-    configId: configId ?? this.configId,
-    title: title ?? this.title,
-    description: description ?? this.description,
-    projectId: projectId ?? this.projectId,
-    custom: custom ?? this.custom,
-    incognito: incognito ?? this.incognito,
-    withoutHistory: withoutHistory ?? this.withoutHistory,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ForkOptions &&
-          other.responseId == responseId &&
-          other.agent == agent &&
-          other.configId == configId &&
-          other.title == title &&
-          other.description == description &&
-          other.projectId == projectId &&
-          _sameJson(other.custom, custom) &&
-          other.incognito == incognito &&
-          other.withoutHistory == withoutHistory;
-
-  @override
-  int get hashCode => Object.hash(
+  List<Object?> get _props => [
     responseId,
     agent,
     configId,
     title,
     description,
     projectId,
-    _deepHash(custom),
+    custom,
     incognito,
     withoutHistory,
-  );
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ForkOptions && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -969,6 +743,7 @@ final class ForkOptions {
 /// A device only ever lists its own user's conversations, so there is no filter by user, and
 /// none by review score, which only a backend may read. Words are searched for with
 /// `Sessions.search`, which is why there is no filter by text either.
+@immutable
 sealed class SessionFilter {
   const SessionFilter._();
 
@@ -1025,7 +800,7 @@ final class _ProjectIdIn extends SessionFilter {
   };
 
   @override
-  bool operator ==(Object other) => other is _ProjectIdIn && _sameList(other.ids, ids);
+  bool operator ==(Object other) => other is _ProjectIdIn && deepEquals(other.ids, ids);
 
   @override
   int get hashCode => Object.hashAll(ids);
@@ -1063,7 +838,7 @@ final class _And extends SessionFilter {
   };
 
   @override
-  bool operator ==(Object other) => other is _And && _sameList(other.filters, filters);
+  bool operator ==(Object other) => other is _And && deepEquals(other.filters, filters);
 
   @override
   int get hashCode => Object.hash(_And, Object.hashAll(filters));
@@ -1083,7 +858,7 @@ final class _Or extends SessionFilter {
   };
 
   @override
-  bool operator ==(Object other) => other is _Or && _sameList(other.filters, filters);
+  bool operator ==(Object other) => other is _Or && deepEquals(other.filters, filters);
 
   @override
   int get hashCode => Object.hash(_Or, Object.hashAll(filters));
@@ -1092,20 +867,13 @@ final class _Or extends SessionFilter {
   String toString() => 'SessionFilter.or($filters)';
 }
 
-bool _sameList<T>(List<T> a, List<T> b) {
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
-}
-
 /// One step of the order a query lists conversations in.
 ///
 /// Leaving the sort out is `[SessionSort.lastMessageAt()]`. `[SessionSort.pinned]` or
 /// `[SessionSort.pinned, SessionSort.lastMessageAt()]` lists the pinned ones first. A device
 /// cannot sort by review score, and there is no sort by relevance: a search, `Sessions.search`,
 /// is in order of how well it matched and takes no sort.
+@immutable
 final class SessionSort {
   const SessionSort._(this.field, this.direction);
 
@@ -1138,6 +906,7 @@ final class SessionSort {
 }
 
 /// One page of a list, and where the next one starts.
+@immutable
 final class ListPage<T> {
   /// Creates a page of [items] with pagination cursor metadata.
   const ListPage(this.items, {this.hasMore = false, this.nextCursor});
@@ -1153,6 +922,7 @@ final class ListPage<T> {
 }
 
 /// Which of this user's tasks to list. Null or empty leaves a filter out.
+@immutable
 final class ScheduledTaskQuery {
   /// Creates a filter query for listing scheduled tasks.
   const ScheduledTaskQuery({this.state, this.configId, this.sessionId, this.limit, this.cursor});
@@ -1173,33 +943,14 @@ final class ScheduledTaskQuery {
   /// the first page.
   final String? cursor;
 
-  /// Returns a copy of this query with the given fields replaced.
-  ScheduledTaskQuery copyWith({
-    ScheduledTaskState? state,
-    String? configId,
-    String? sessionId,
-    int? limit,
-    String? cursor,
-  }) => ScheduledTaskQuery(
-    state: state ?? this.state,
-    configId: configId ?? this.configId,
-    sessionId: sessionId ?? this.sessionId,
-    limit: limit ?? this.limit,
-    cursor: cursor ?? this.cursor,
-  );
+  List<Object?> get _props => [state, configId, sessionId, limit, cursor];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ScheduledTaskQuery &&
-          other.state == state &&
-          other.configId == configId &&
-          other.sessionId == sessionId &&
-          other.limit == limit &&
-          other.cursor == cursor;
+      identical(this, other) || (other is ScheduledTaskQuery && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(state, configId, sessionId, limit, cursor);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -1208,6 +959,7 @@ final class ScheduledTaskQuery {
 }
 
 /// Something an agent will do for the user later: a reminder, a check-in, a recurring report.
+@immutable
 final class ScheduledTask {
   /// Creates a scheduled task record.
   const ScheduledTask({
@@ -1283,87 +1035,32 @@ final class ScheduledTask {
   /// When this task was last modified.
   final DateTime updatedAt;
 
-  /// Returns a copy of this task with the given fields replaced.
-  ScheduledTask copyWith({
-    String? id,
-    String? title,
-    String? instructions,
-    ScheduledTaskSchedule? schedule,
-    List<String>? deliverTo,
-    ScheduledTaskQuietHours? quietHours,
-    ScheduledTaskState? state,
-    DateTime? nextRunAt,
-    List<DateTime>? upcoming,
-    DateTime? lastRunAt,
-    int? consecutiveFailures,
-    ScheduledTaskCreatedBy? createdBy,
-    String? sessionId,
-    String? configId,
-    Map<String, Object?>? custom,
-    DateTime? createdAt,
-    DateTime? updatedAt,
-  }) => ScheduledTask(
-    id: id ?? this.id,
-    title: title ?? this.title,
-    instructions: instructions ?? this.instructions,
-    schedule: schedule ?? this.schedule,
-    deliverTo: deliverTo ?? this.deliverTo,
-    quietHours: quietHours ?? this.quietHours,
-    state: state ?? this.state,
-    nextRunAt: nextRunAt ?? this.nextRunAt,
-    upcoming: upcoming ?? this.upcoming,
-    lastRunAt: lastRunAt ?? this.lastRunAt,
-    consecutiveFailures: consecutiveFailures ?? this.consecutiveFailures,
-    createdBy: createdBy ?? this.createdBy,
-    sessionId: sessionId ?? this.sessionId,
-    configId: configId ?? this.configId,
-    custom: custom ?? this.custom,
-    createdAt: createdAt ?? this.createdAt,
-    updatedAt: updatedAt ?? this.updatedAt,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ScheduledTask &&
-          other.id == id &&
-          other.title == title &&
-          other.instructions == instructions &&
-          other.schedule == schedule &&
-          _sameJson(other.deliverTo, deliverTo) &&
-          other.quietHours == quietHours &&
-          other.state == state &&
-          other.nextRunAt == nextRunAt &&
-          _sameJson(other.upcoming, upcoming) &&
-          other.lastRunAt == lastRunAt &&
-          other.consecutiveFailures == consecutiveFailures &&
-          other.createdBy == createdBy &&
-          other.sessionId == sessionId &&
-          other.configId == configId &&
-          _sameJson(other.custom, custom) &&
-          other.createdAt == createdAt &&
-          other.updatedAt == updatedAt;
-
-  @override
-  int get hashCode => Object.hashAll([
+  List<Object?> get _props => [
     id,
     title,
     instructions,
     schedule,
-    Object.hashAll(deliverTo),
+    deliverTo,
     quietHours,
     state,
     nextRunAt,
-    Object.hashAll(upcoming),
+    upcoming,
     lastRunAt,
     consecutiveFailures,
     createdBy,
     sessionId,
     configId,
-    _deepHash(custom),
+    custom,
     createdAt,
     updatedAt,
-  ]);
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ScheduledTask && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'ScheduledTask($id, $state)';
@@ -1402,6 +1099,7 @@ extension type const ScheduledTaskCreatedBy(String _) implements String {
 }
 
 /// When a task comes due. On a change, exactly one of [at] and [after] is given.
+@immutable
 final class ScheduledTaskSchedule {
   /// Creates a task schedule specification.
   const ScheduledTaskSchedule({
@@ -1433,21 +1131,19 @@ final class ScheduledTaskSchedule {
   /// What the schedule says in one sentence, written by the router and never sent.
   final String description;
 
-  @override
-  bool operator ==(Object other) =>
-      other is ScheduledTaskSchedule &&
-      other.at == at &&
-      other.after == after &&
-      other.repeat == repeat &&
-      other.timezone == timezone &&
-      other.until == until &&
-      other.description == description;
+  List<Object?> get _props => [at, after, repeat, timezone, until, description];
 
   @override
-  int get hashCode => Object.hash(at, after, repeat, timezone, until, description);
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ScheduledTaskSchedule && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 }
 
 /// Where the next occurrence moves to.
+@immutable
 sealed class ScheduledTaskNext {
   const ScheduledTaskNext();
 
@@ -1490,6 +1186,7 @@ final class ScheduledTaskNextAfter extends ScheduledTaskNext {
 
 /// The part of the user's day an occurrence that comes due in is held through, as their clock
 /// reads it. It may run past midnight: `22:00` to `07:00` holds the night.
+@immutable
 final class ScheduledTaskQuietHours {
   /// Creates a quiet-hours window from [start] to [end] in `HH:MM` local time.
   const ScheduledTaskQuietHours({required this.start, required this.end});
@@ -1509,6 +1206,7 @@ final class ScheduledTaskQuietHours {
 }
 
 /// One time a task came due, or was run by hand.
+@immutable
 final class ScheduledTaskRun {
   /// Creates a scheduled task run record.
   const ScheduledTaskRun({
@@ -1560,23 +1258,7 @@ final class ScheduledTaskRun {
   /// Empty otherwise.
   final String error;
 
-  @override
-  bool operator ==(Object other) =>
-      other is ScheduledTaskRun &&
-      other.id == id &&
-      other.taskId == taskId &&
-      other.scheduledFor == scheduledFor &&
-      other.trigger == trigger &&
-      other.state == state &&
-      other.deliveredTo == deliveredTo &&
-      other.sessionId == sessionId &&
-      other.attempts == attempts &&
-      other.startedAt == startedAt &&
-      other.finishedAt == finishedAt &&
-      other.error == error;
-
-  @override
-  int get hashCode => Object.hash(
+  List<Object?> get _props => [
     id,
     taskId,
     scheduledFor,
@@ -1588,7 +1270,14 @@ final class ScheduledTaskRun {
     startedAt,
     finishedAt,
     error,
-  );
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ScheduledTaskRun && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'ScheduledTaskRun($id, $state)';
@@ -1622,38 +1311,4 @@ extension type const ScheduledTaskRunState(String _) implements String {
 
   /// Too late to be worth delivering, or due while the task was paused.
   static const missed = ScheduledTaskRunState('missed');
-}
-
-/// Whether two values decoded from JSON hold the same thing, maps and lists compared by what
-/// is in them.
-bool _sameJson(Object? a, Object? b) {
-  if (identical(a, b)) return true;
-  if (a is Map<Object?, Object?> && b is Map<Object?, Object?>) {
-    if (a.length != b.length) return false;
-    for (final MapEntry(:key, :value) in a.entries) {
-      if (!b.containsKey(key) || !_sameJson(value, b[key])) return false;
-    }
-    return true;
-  }
-  if (a is List<Object?> && b is List<Object?>) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!_sameJson(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  return a == b;
-}
-
-int _deepHash(Object? value) {
-  if (value is Map<Object?, Object?>) {
-    return Object.hashAllUnordered([
-      for (final MapEntry(:key, :value) in value.entries)
-        Object.hash(_deepHash(key), _deepHash(value)),
-    ]);
-  }
-  if (value is List<Object?>) {
-    return Object.hashAll([for (final item in value) _deepHash(item)]);
-  }
-  return value.hashCode;
 }
