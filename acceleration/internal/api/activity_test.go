@@ -164,7 +164,7 @@ func (s *ActivitySuite) TestAnSDKNamingItsReleaseIsCountedAsTheSDK() {
 }
 
 // Defect: the server-side check answers a request before it reaches its route. The count then
-// shows that refusal as a success, under no area, or without the code the caller got.
+// shows that refusal as a success, under no area, or without the code the caller gets.
 func (s *ActivitySuite) TestARequestRefusedBeforeItsRouteIsCountedAsRefusedWithItsCode() {
 	status, payload := s.client.with(clientHeader, store.AuditSourceDashboard).
 		call(http.MethodGet, "/v1/usage/events", nil)
