@@ -17,7 +17,7 @@ class UpsertOrganizationRequest:
     """
     Attributes:
         name (str): The organization's display name.
-        tier (str | Unset): The organization's billing tier.
+        tier (str | Unset): The organization's billing tier. When left out, an existing organization keeps its tier.
     """
 
     name: str
