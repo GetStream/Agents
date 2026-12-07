@@ -4,8 +4,11 @@ import (
 	"context"
 	"log/slog"
 	"sync"
+	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -344,4 +347,109 @@ func (s *AgentSuite) TestDropToolCancelsRunningApprovedToolUnderConfirmTool() {
 	mu.Unlock()
 	s.True(wasCancelled, "dropTool must cancel an approved tool running under confirm_tool_call")
 	s.Error(ctx.Err())
+}
+
+func (s *AgentSuite) TestWaitBeforeEmitterClosePreservesHealthyTeardownAndUnblocksStalled() {
+	// A slow teardown (> closeSendWait) with an active consumer must not close the emitter
+	// early so final Turn and Left events still deliver, while a Send blocked on a full
+	// buffer with zero drain progress across closeSendWait must close the emitter to unblock.
+	synctest.Test(s.T(), func(t *testing.T) {
+		healthy := &Agent{emitter: emit.New[Event](2)}
+		defer healthy.emitter.Close()
+
+		done := make(chan struct{})
+		go func() {
+			time.Sleep(3 * closeSendWait)
+			close(done)
+		}()
+		healthy.waitBeforeEmitterClose(true, done)
+
+		if !healthy.emitter.SendWithin(Left{At: time.Now()}, time.Second) {
+			t.Fatal("slow healthy teardown closed emitter early, dropping Left")
+		}
+		if _, ok := (<-healthy.emitter.Events()).(Left); !ok {
+			t.Fatal("expected Left event after slow healthy teardown")
+		}
+	})
+
+	synctest.Test(s.T(), func(t *testing.T) {
+		stalled := &Agent{emitter: emit.New[Event](1)}
+		defer stalled.emitter.Close()
+		stalled.emitter.Send(Speaking{TurnID: "fill"})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			stalled.emitter.Send(Speaking{TurnID: "blocked"})
+		}()
+		synctest.Wait()
+
+		stalled.waitBeforeEmitterClose(true, done)
+		if stalled.emitter.SendWithin(Left{At: time.Now()}, time.Millisecond) {
+			t.Fatal("stalled consumer should have caused waitBeforeEmitterClose to close emitter")
+		}
+	})
+}
+
+func (s *AgentSuite) TestSpeakWholeAndCloseUtteranceHandleTTSInterruptedWithoutFailure() {
+	// When barge-in cancels a TTS reserve() with ttsrouter.ErrInterrupted, sayFor,
+	// backchannel, sayComposed, askLocked, and closeUtterance must clean up unspoken state
+	// without emitting a user-facing Error or returning a failure.
+	s.join(true)
+	p := stt.Participant{ID: "alice"}
+
+	s.voice.mu.Lock()
+	s.voice.refuses = ttsrouter.ErrInterrupted
+	s.voice.mu.Unlock()
+
+	// 1. Say / sayFor
+	s.Require().NoError(s.agent.Say(s.ctx, "Welcome aboard."))
+	s.agent.mu.Lock()
+	s.Empty(s.agent.opened, "interrupted opening Say must not stay in opened")
+	s.Empty(s.agent.speakingTurn)
+	s.Zero(s.agent.utterances)
+	s.agent.mu.Unlock()
+
+	// 2. backchannel
+	s.agent.backchannel(p, "uh-huh")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.speakingTurn)
+	s.Zero(s.agent.utterances)
+	s.agent.mu.Unlock()
+
+	// 3. sayComposed
+	s.agent.sayComposed(p, "Still checking on that.", idlePurpose, time.Now().Add(time.Second))
+	s.agent.mu.Lock()
+	s.Empty(s.agent.history, "interrupted sayComposed must not remain in history")
+	s.Empty(s.agent.speakingTurn)
+	s.Zero(s.agent.utterances)
+	s.agent.mu.Unlock()
+
+	// 4. askLocked
+	entry := &approval{state: approvalStateQueued}
+	s.agent.mu.Lock()
+	s.agent.approvals = map[string]*approval{"call-1": entry}
+	err := s.agent.askLocked("turn-ask", "Should I proceed?", []*approval{entry})
+	s.Require().NoError(err)
+	s.agent.mu.Lock()
+	s.True(entry.cut, "interrupted approval question must be marked cut")
+	s.Equal(approvalStateAsked, entry.state)
+	s.Empty(s.agent.history, "interrupted approval question must not remain in history")
+	s.Empty(s.agent.speakingTurn)
+	s.Zero(s.agent.utterances)
+	s.agent.mu.Unlock()
+
+	// 5. closeUtterance
+	s.agent.openTurn = "turn-stream"
+	s.NoError(s.agent.closeUtterance("turn-stream"))
+
+	s.voice.mu.Lock()
+	attempts := len(s.voice.said)
+	s.voice.mu.Unlock()
+	s.Equal(5, attempts, "all five TTS entry points must have reached Synthesize")
+
+	events := s.reported()
+	s.Zero(countOf[Error](events), "ErrInterrupted must never emit an Error event")
+	s.Zero(countOf[Backchannel](events), "interrupted backchannel must not emit Backchannel")
+	s.Zero(countOf[Responded](events), "interrupted composed/approval lines must not emit Responded")
 }

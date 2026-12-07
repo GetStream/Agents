@@ -1445,24 +1445,10 @@ func (a *Agent) sayFor(text, purpose string) error {
 		return stack.Wrap(errors.New("agent: a speech-to-speech agent cannot say exact words; use Prompt"))
 	}
 
-	for {
-		a.mu.Lock()
-		if a.tts == nil {
-			a.mu.Unlock()
-			return stack.Wrap(errors.New("agent: not joined"))
-		}
-		if !a.generating {
-			break
-		}
+	a.lockAfterAbandoningGenerating()
+	if a.tts == nil {
 		a.mu.Unlock()
-		if !a.abandonReply(stt.Participant{}, func(string) bool { return a.generating }, interruption{}, false) {
-			a.mu.Lock()
-			if a.tts == nil {
-				a.mu.Unlock()
-				return stack.Wrap(errors.New("agent: not joined"))
-			}
-			break
-		}
+		return stack.Wrap(errors.New("agent: not joined"))
 	}
 	a.speakingTurn, a.keptReply = turnID, turnID
 	a.saying = text
@@ -1491,7 +1477,8 @@ func (a *Agent) sayFor(text, purpose string) error {
 		// keep it as said.
 		a.mu.Lock()
 		a.forgetSaidLocked(opening, said)
-		if a.speakingTurn == turnID {
+		stillMine := a.speakingTurn == turnID
+		if stillMine {
 			a.markAbandonedLocked(turnID)
 			a.speakingTurn = ""
 			a.saying = ""
@@ -1500,11 +1487,34 @@ func (a *Agent) sayFor(text, purpose string) error {
 			a.gaveWay = ""
 		}
 		a.mu.Unlock()
+		if errors.Is(err, ttsrouter.ErrInterrupted) {
+			if stillMine {
+				a.interrupted(turnID, stt.Participant{}, interruption{cause: causeTalking})
+				a.emitter.Send(Interrupted{TurnID: turnID})
+			}
+			return nil
+		}
 		a.interrupted(turnID, stt.Participant{}, interruption{cause: causeVoiceRefused})
 		a.emitter.Send(Interrupted{TurnID: turnID})
 		return err
 	}
 	return nil
+}
+
+// lockAfterAbandoningGenerating abandons any reply currently generating and returns with
+// a.mu held once the agent is no longer generating (or no abandonable reply remains).
+func (a *Agent) lockAfterAbandoningGenerating() {
+	for {
+		a.mu.Lock()
+		if !a.generating {
+			return
+		}
+		a.mu.Unlock()
+		if !a.abandonReply(stt.Participant{}, func(string) bool { return a.generating }, interruption{}, false) {
+			a.mu.Lock()
+			return
+		}
+	}
 }
 
 // sayPrefix starts the turn id of a line said as written, without the model.
@@ -2432,20 +2442,31 @@ func workingOn(skills, tools []string) string {
 	return "the " + strings.ReplaceAll(name, "_", " ") + " lookup"
 }
 
-// waitBeforeEmitterClose waits for done to close, closing the emitter early if closing is
-// true and a consumer stopped draining Agent.Events() so shutdown cannot deadlock.
+// waitBeforeEmitterClose waits for done to close. When closing is true, it closes the
+// emitter early only if a Send remains blocked with no drain progress across a full
+// closeSendWait tick, so slow teardowns with an active consumer still deliver final Turn
+// and Left events while a consumer that stopped reading Events() cannot deadlock shutdown.
 func (a *Agent) waitBeforeEmitterClose(closing bool, done <-chan struct{}) {
 	if !closing {
 		<-done
 		return
 	}
-	timer := time.NewTimer(closeSendWait)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		a.emitter.Close()
-		<-done
+	wasBlocked, lastSent := a.emitter.Blocked()
+	ticker := time.NewTicker(closeSendWait)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ticker.C:
+			blocked, sent := a.emitter.Blocked()
+			if blocked && wasBlocked && sent == lastSent {
+				a.emitter.Close()
+				<-done
+				return
+			}
+			wasBlocked, lastSent = blocked, sent
+		}
 	}
 }
 
@@ -3177,7 +3198,15 @@ func (a *Agent) backchannel(participant stt.Participant, phrase string) {
 	a.logger.Debug("murmuring while the caller talks",
 		"turn", turnID, "participant", participant.ID, "phrase", phrase)
 	if err := a.speakWhole(turnID, phrase); err != nil {
-		a.fail(err, "tts")
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if !errors.Is(err, ttsrouter.ErrInterrupted) {
+			a.fail(err, "tts")
+		}
 		return
 	}
 	a.emitter.Send(Backchannel{Participant: participant, Text: phrase})
@@ -3278,7 +3307,16 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	a.turns.started(turnID, kind)
 	a.logger.Info("saying a line the agent chose", "turn", turnID, "kind", kind, "participant", participant.ID)
 	if err := a.speakWhole(turnID, line); err != nil {
-		a.fail(err, "tts")
+		a.mu.Lock()
+		a.forgetSaidLocked(false, said)
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if !errors.Is(err, ttsrouter.ErrInterrupted) {
+			a.fail(err, "tts")
+		}
 		return
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: line, Purpose: composedFor(purpose)})
@@ -4894,7 +4932,7 @@ func (a *Agent) speakWhole(turnID, text string) error {
 		a.mu.Lock()
 		a.cutLocked(turnID)
 		a.mu.Unlock()
-		a.settle()
+		a.settleVoice(voice)
 		return err
 	}
 	return nil
@@ -4911,7 +4949,10 @@ func (a *Agent) closeUtterance(turnID string) error {
 	if a.hold(turnID, request, MessageSpan{}, false) {
 		return nil
 	}
-	return voice.Synthesize(request)
+	if err := voice.Synthesize(request); err != nil && !errors.Is(err, ttsrouter.ErrInterrupted) {
+		return err
+	}
+	return nil
 }
 
 // expectedSyntheses is how many syntheses a finished reply will produce in total. A

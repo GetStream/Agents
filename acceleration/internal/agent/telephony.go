@@ -18,7 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 // The tools the agent knows how to run. A tool the model asks for by any other name is
@@ -1397,21 +1397,9 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	}
 
 	turnID := handoffPrefix + turnStamp()
-	for {
-		a.mu.Lock()
-		if !a.generating {
-			a.speakingTurn = turnID
-			a.mu.Unlock()
-			break
-		}
-		a.mu.Unlock()
-		if !a.abandonReply(stt.Participant{}, func(string) bool { return a.generating }, interruption{}, false) {
-			a.mu.Lock()
-			a.speakingTurn = turnID
-			a.mu.Unlock()
-			break
-		}
-	}
+	a.lockAfterAbandoningGenerating()
+	a.speakingTurn = turnID
+	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 
 	// A native model has no way to read the summary out, so it is asked to introduce the
@@ -1421,7 +1409,15 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
 	} else if err := a.speakWhole(turnID, summary); err != nil {
-		return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if !errors.Is(err, ttsrouter.ErrInterrupted) {
+			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		}
 	}
 	if err := a.Finish(ctx); err != nil {
 		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)

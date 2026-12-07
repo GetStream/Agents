@@ -1130,48 +1130,11 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 			text = tts.Unperformed(text)
 		}
 		if !streaming {
-			// A non-streaming fallback runs through tts.InOrder, which waits for Final: true
-			// before speaking, while closeUtterance returns early on !voice.Streaming().
-			// Coalesce consecutive chunks of the same synthesis into one Final: true request
-			// and drop empty flush-only items.
-			for len(held.unsaid) > 0 && held.unsaid[0].synthesisID == heard.synthesisID {
-				next := held.unsaid[0]
-				held.unsaid = held.unsaid[1:]
-				nextText := next.text
-				if !performs {
-					nextText = tts.Unperformed(nextText)
-				}
-				if trimmed := strings.TrimSpace(nextText); trimmed != "" {
-					if text != "" {
-						text = strings.TrimRight(text, " ") + " " + trimmed
-					} else {
-						text = nextText
-					}
-				}
-				heard.message.End = max(heard.message.End, next.message.End)
-				if next.counted {
-					if heard.counted {
-						a.utterances = max(0, a.utterances-1)
-					} else {
-						heard.counted = true
-					}
-				}
-				heard.counts = heard.counts || next.counts
-			}
-			if strings.TrimSpace(text) == "" {
-				if heard.counted {
-					a.utterances = max(0, a.utterances-1)
-				}
+			var send bool
+			text, send = a.coalesceUnsaidLocked(held, &heard, text, performs)
+			if !send {
 				a.mu.Unlock()
 				continue
-			}
-			heard.final = true
-			if !heard.counted {
-				// Sending an uncounted tail chunk as its own Final: true synthesis produces
-				// its own SynthesisComplete, so count it to keep a.utterances balanced.
-				a.utterances++
-				heard.counts = true
-				heard.counted = true
 			}
 		}
 		// Kept with the taking, so a voice lost while it is being sent hands it over too. A
@@ -1214,6 +1177,53 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		}
 		return
 	}
+}
+
+// coalesceUnsaidLocked merges consecutive queued chunks of heard's synthesis into one
+// Final: true request for a non-streaming fallback voice (which runs through tts.InOrder and
+// waits for Final: true while closeUtterance skips non-streaming voices), keeping a.utterances
+// balanced. Reports whether the resulting request has speakable text to send.
+// Agent.mu must be held.
+func (a *Agent) coalesceUnsaidLocked(held *heldReply, heard *unsaidUtterance, text string, performs bool) (string, bool) {
+	for len(held.unsaid) > 0 && held.unsaid[0].synthesisID == heard.synthesisID {
+		next := held.unsaid[0]
+		held.unsaid = held.unsaid[1:]
+		nextText := next.text
+		if !performs {
+			nextText = tts.Unperformed(nextText)
+		}
+		if trimmed := strings.TrimSpace(nextText); trimmed != "" {
+			if text != "" {
+				text = strings.TrimRight(text, " ") + " " + trimmed
+			} else {
+				text = nextText
+			}
+		}
+		heard.message.End = max(heard.message.End, next.message.End)
+		if next.counted {
+			if heard.counted {
+				a.utterances = max(0, a.utterances-1)
+			} else {
+				heard.counted = true
+			}
+		}
+		heard.counts = heard.counts || next.counts
+	}
+	if strings.TrimSpace(text) == "" {
+		if heard.counted {
+			a.utterances = max(0, a.utterances-1)
+		}
+		return "", false
+	}
+	heard.final = true
+	if !heard.counted {
+		// Sending an uncounted tail chunk as its own Final: true synthesis produces
+		// its own SynthesisComplete, so count it to keep a.utterances balanced.
+		a.utterances++
+		heard.counts = true
+		heard.counted = true
+	}
+	return text, true
 }
 
 // unsentLocked lets go of what of a held reply will not be sent: counted as being said, it

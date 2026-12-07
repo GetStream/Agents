@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 // confirmTool is what a voice model calls with the caller's answer to a tool's approval
@@ -346,6 +348,13 @@ func (a *Agent) askLocked(turnID, question string, entries []*approval) error {
 	// them, so an approval queued concurrently (even reusing a call id) cannot start expiring
 	// before its own question is spoken.
 	a.mu.Lock()
+	if err != nil {
+		a.forgetSaidLocked(false, said)
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+	}
 	for _, waiting := range entries {
 		if waiting.state == approvalStateQueued {
 			waiting.state = approvalStateAsked
@@ -353,6 +362,9 @@ func (a *Agent) askLocked(turnID, question string, entries []*approval) error {
 	}
 	a.mu.Unlock()
 	if err != nil {
+		if errors.Is(err, ttsrouter.ErrInterrupted) {
+			return nil
+		}
 		return err
 	}
 	a.emitter.Send(Responded{TurnID: turnID, Text: question})
