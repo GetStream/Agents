@@ -1637,7 +1637,7 @@ func (s *AuthorizationsSuite) TestAConsentAndARefreshSendTheAppsClientSecretSeal
 	record := &store.ConnectorOAuthClient{CustomerID: s.customerID(), ConnectorID: connector, Registration: core.ClientCustomer,
 		ClientID: s.provider.ClientID}
 	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.sealer, keys,
-		clientSecretOf(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
+		newClientSecretRecord(*record), s.provider.ClientSecret, oauthClientAAD(s.customerID(), connector))
 	s.Require().NoError(err)
 	s.Require().NotNil(record.SecretDataKeyVersion, "the secret went under the router's key")
 	_, err = s.store.ConnectorOAuthClients.Upsert(ctx, record)

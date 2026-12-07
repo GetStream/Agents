@@ -38,7 +38,7 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 		return nil, errNoImages
 	}
 
-	drawing, err := imageRequestOf(request.Body)
+	drawing, err := buildImageRequest(request.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -63,20 +63,20 @@ func (s *Server) generateImage(ctx context.Context, request *generateImageReques
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &generateImageResponse{Body: imageGenerationOf(generation, err)}, nil
+	return &generateImageResponse{Body: toImageGeneration(generation, err)}, nil
 }
 
 // Resolve refuses what an image request may not hold, before anything is drawn.
 func (r *ImageGenerationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	drawing, err := imageRequestOf(*r)
+	drawing, err := buildImageRequest(*r)
 	if err == nil {
 		err = drawing.Validate()
 	}
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", err), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", err), tagsProblem(prefix, r.Tags))
 }
 
 // imageRequestOf reads what to draw out of the request.
-func imageRequestOf(body ImageGenerationRequest) (imagegen.Request, error) {
+func buildImageRequest(body ImageGenerationRequest) (imagegen.Request, error) {
 	sent := value(body.Options)
 	if sent.N != nil && *sent.N < 1 {
 		return imagegen.Request{}, stack.Wrap(fmt.Errorf("n must be between 1 and %d", imagegen.MaxImages))
@@ -112,7 +112,7 @@ var imageFailures = map[imagegen.Code]string{
 }
 
 // imageGenerationOf renders a generation for the wire, and why it failed when it did.
-func imageGenerationOf(generation imagerouter.Generation, failure error) ImageGeneration {
+func toImageGeneration(generation imagerouter.Generation, failure error) ImageGeneration {
 	rendered := ImageGeneration{
 		Id:         "img_" + uuid.NewString(),
 		Status:     ImageGenerationStatusCompleted,

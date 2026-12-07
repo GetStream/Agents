@@ -289,7 +289,7 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 			if err := s.applyProviderAppManifest(ctx, manifest, template, token, existing.ProviderAppID); err != nil {
 				return err
 			}
-			answer = &providerAppResponse{Status: http.StatusOK, Body: providerAppOf(existing)}
+			answer = &providerAppResponse{Status: http.StatusOK, Body: toProviderApp(existing)}
 			return nil
 		case !errors.Is(err, store.ErrNoConnectorOAuthClient):
 			return err
@@ -313,7 +313,7 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		if err := s.applyProviderAppManifest(ctx, manifest, template, token, created.AppID); err != nil {
 			return err
 		}
-		answer = &providerAppResponse{Status: http.StatusCreated, Body: providerAppOf(*record)}
+		answer = &providerAppResponse{Status: http.StatusCreated, Body: toProviderApp(*record)}
 		return nil
 	})
 
@@ -414,7 +414,7 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 	if created {
 		status = http.StatusCreated
 	}
-	return &providerAppResponse{Status: status, Body: providerAppOf(*record)}, nil
+	return &providerAppResponse{Status: status, Body: toProviderApp(*record)}, nil
 }
 
 // deleteOperatorProviderApp removes a customer's record of this deployment's own app.
@@ -490,12 +490,12 @@ func (s *Server) managedRecord(ctx context.Context, customerID, connectorID stri
 func (s *Server) sealProviderApp(ctx context.Context, record *store.ConnectorOAuthClient, clientSecret, signingSecret string) error {
 	var err error
 	record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.connectorSecrets,
-		s.connectorDataKeys, clientSecretOf(*record), clientSecret, oauthClientAAD(record.CustomerID, record.ConnectorID))
+		s.connectorDataKeys, newClientSecretRecord(*record), clientSecret, oauthClientAAD(record.CustomerID, record.ConnectorID))
 	if err != nil {
 		return err
 	}
 	record.SigningSecretSealed, record.SigningKEKVersion, record.SigningSecretDataKeyVersion, err = sealOAuthSecret(ctx,
-		s.connectorSecrets, s.connectorDataKeys, signingSecretOf(*record), signingSecret,
+		s.connectorSecrets, s.connectorDataKeys, newSigningSecretRecord(*record), signingSecret,
 		providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID))
 	return err
 }
@@ -557,7 +557,7 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 			return "", err
 		}
 		aad := configTokenAAD(customerID, connectorID)
-		raw, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, configTokenOf(customerID, connectorID),
+		raw, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, newConfigTokenRecord(customerID, connectorID),
 			stored.TokensSealed, stored.KEKVersion, stored.TokensDataKeyVersion, aad)
 		if errors.Is(err, core.ErrKeyUnavailable) {
 			recordFailure(ctx, err, stack.Trace(err))
@@ -594,7 +594,7 @@ func (s *Server) configToken(ctx context.Context, customerID, connectorID, sent 
 		return "", stack.Wrap(err)
 	}
 	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(detached, s.connectorSecrets, s.connectorDataKeys,
-		configTokenOf(customerID, connectorID), string(blob), configTokenAAD(customerID, connectorID))
+		newConfigTokenRecord(customerID, connectorID), string(blob), configTokenAAD(customerID, connectorID))
 	if err != nil {
 		return "", err
 	}
@@ -617,7 +617,7 @@ func (s *Server) resealConfigToken(ctx context.Context, stored store.ConnectorCo
 	if s.connectorDataKeys == nil || !s.connectorDataKeys.Seals() {
 		return
 	}
-	resealed, err := s.connectorDataKeys.ResealRecord(ctx, configTokenOf(stored.CustomerID, stored.ConnectorID), []byte(raw), aad)
+	resealed, err := s.connectorDataKeys.ResealRecord(ctx, newConfigTokenRecord(stored.CustomerID, stored.ConnectorID), []byte(raw), aad)
 	if err == nil {
 		_, err = s.store.ConnectorConfigTokens.Reseal(ctx, stored.CustomerID, stored.ConnectorID, stored.TokensSealed,
 			resealed.Blob, s.connectorSecrets.CurrentVersion(), *resealed.DataKeyVersion)
@@ -630,7 +630,7 @@ func (s *Server) resealConfigToken(ctx context.Context, stored store.ConnectorCo
 
 // configTokenOf returns the appkeys.Record of a configuration token, as the counters and the
 // log lines name it.
-func configTokenOf(customerID, connectorID string) appkeys.Record {
+func newConfigTokenRecord(customerID, connectorID string) appkeys.Record {
 	return appkeys.Record{Kind: configTokenRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connector", connectorID)}}
 }
@@ -704,7 +704,7 @@ func configTokenAAD(customerID, connectorID string) []byte {
 		len(customerID), customerID, len(connectorID), connectorID)
 }
 
-func providerAppOf(record store.ConnectorOAuthClient) ConnectorProviderApp {
+func toProviderApp(record store.ConnectorOAuthClient) ConnectorProviderApp {
 	return ConnectorProviderApp{
 		ConnectorID:   record.ConnectorID,
 		Registration:  ConnectorClientRegistrationMethod(record.Registration),

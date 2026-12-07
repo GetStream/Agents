@@ -67,7 +67,7 @@ func (s *Server) detect(ctx context.Context, request *detectRequest) (*detectRes
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &detectResponse{Body: detectionOf(found, err)}, nil
+	return &detectResponse{Body: toDetectionResult(found, err)}, nil
 }
 
 // detectionFailures is what a failed detection says, by its code. What the provider said
@@ -80,7 +80,7 @@ var detectionFailures = map[detection.Code]string{
 }
 
 // detectionOf renders what was found for the wire, and why nothing was when it failed.
-func detectionOf(found detectionrouter.Found, failure error) DetectionResult {
+func toDetectionResult(found detectionrouter.Found, failure error) DetectionResult {
 	rendered := DetectionResult{
 		Id:         "det_" + uuid.NewString(),
 		Status:     DetectionStatusCompleted,
@@ -169,7 +169,7 @@ func (r DetectionRequest) looking() detection.Request {
 // Resolve refuses what a detection request may not hold, before the model is asked.
 func (r *DetectionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = r.looking()
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // DetectionOptions is the DetectionOptions schema.

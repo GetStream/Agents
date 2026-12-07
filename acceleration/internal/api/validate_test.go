@@ -200,7 +200,7 @@ func TestRequestsFollowTheValidationRules(t *testing.T) {
 					continue
 				}
 				checked++
-				for _, entry := range serverside.FieldsOf(body) {
+				for _, entry := range serverside.Fields(body) {
 					switch entry.Kind {
 					case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Interface:
 					default:

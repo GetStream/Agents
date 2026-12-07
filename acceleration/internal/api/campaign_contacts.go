@@ -66,7 +66,7 @@ func (s *Server) listCampaignContacts(ctx context.Context, request *listCampaign
 		return nil, err
 	}
 	kept, more := page(found, limit)
-	items, err := s.contactsOf(ctx, current, kept)
+	items, err := s.loadCampaignContacts(ctx, current, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -283,7 +283,7 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := s.contactsOf(ctx, current, []store.Contact{contact})
+	rendered, err := s.loadCampaignContacts(ctx, current, []store.Contact{contact})
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +310,7 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 
 // contactsOf renders a campaign's contacts for the wire, counting the attempts of all of them
 // at once.
-func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
+func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
 	hours, err := campaign.ParseCallingHours(current.CallingHours)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("api: campaign %s calling hours: %w", current.ID, err))

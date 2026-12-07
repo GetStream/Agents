@@ -51,7 +51,7 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 	rows, more := page(rows, limit)
 	listed := ProviderKeyPage{Items: make([]ProviderKey, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, providerKeyOf(row))
+		listed.Items = append(listed.Items, toProviderKey(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -105,7 +105,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		record.Changes = []store.AuditChange{{Field: "api_key", Before: maskedKey(was.KeyHint), After: maskedKey(sealed.KeyHint)}}
 	}
 	s.audit(ctx, record)
-	return &putProviderKeyResponse{Body: providerKeyOf(sealed)}, nil
+	return &putProviderKeyResponse{Body: toProviderKey(sealed)}, nil
 }
 
 // deleteProviderKey forgets the key the calling customer keeps for a provider in a region. Work
@@ -184,7 +184,7 @@ func auditedProviderKey(key store.ProviderKey) map[string]string {
 }
 
 // providerKeyOf renders a key for the wire. The key itself never goes back out.
-func providerKeyOf(key store.ProviderKey) ProviderKey {
+func toProviderKey(key store.ProviderKey) ProviderKey {
 	return ProviderKey{
 		Provider:  key.Provider,
 		Region:    key.Region,

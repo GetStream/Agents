@@ -129,7 +129,7 @@ func inHandle(r rune) bool {
 // shares, the deployment's in deployment mode, has no customer of its own (configOwnerOf), so
 // none of them answers there.
 func (s *Server) chatChannelConfig(ctx context.Context, origin hookOrigin, event messageEvent) (store.AgentConfig, bool, error) {
-	owner, scoped := s.configOwnerOf(origin)
+	owner, scoped := s.resolveConfigOwner(origin)
 	if s.store == nil || !scoped {
 		return store.AgentConfig{}, false, nil
 	}

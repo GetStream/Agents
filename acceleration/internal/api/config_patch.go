@@ -182,7 +182,7 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	existing := agentConfigOf(config)
+	existing := toAgentConfig(config)
 	original := config
 	heard := config.Models.STT
 	was := sandboxOfConfig(config)
@@ -204,7 +204,7 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		config.RoutingPolicy = string(*patch.RoutingPolicy)
 	}
 	if patch.Mode != nil {
-		config.Mode, _ = modeOf(patch.Mode)
+		config.Mode, _ = resolveAgentMode(patch.Mode)
 	}
 	config.Region = override(config.Region, patch.Region)
 	config.Models.STT = override(config.Models.STT, patch.Stt)
@@ -213,33 +213,33 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	config.Models.Voice = override(config.Models.Voice, patch.Voice)
 	config.Models.LLM = override(config.Models.LLM, patch.Llm)
 	if patch.LlmFallbacks != nil {
-		config.Models.LLMFallbacks = fallbacksOf(patch.LlmFallbacks)
+		config.Models.LLMFallbacks = derefFallbacks(patch.LlmFallbacks)
 	}
 	if patch.Agents != nil {
-		config.Agents = childAgentsOf(patch.Agents)
+		config.Agents = toStoreChildAgents(patch.Agents)
 	}
 	config.Models.Subagent = override(config.Models.Subagent, patch.Subagent)
 	config.Models.Search = override(config.Models.Search, patch.Search)
 	config.Models.Image = override(config.Models.Image, patch.Image)
 	config.Instructions = override(config.Instructions, patch.Instructions)
 	if patch.Greeting != nil {
-		config.Greeting, config.GreetingMode = greetingOf(patch.Greeting)
+		config.Greeting, config.GreetingMode = parseGreeting(patch.Greeting)
 	}
 	config.Guardrail = override(config.Guardrail, patch.Guardrail)
-	config.ReviewInstructions = reviewOf(config.ReviewInstructions, patch.Review)
+	config.ReviewInstructions = resolveReview(config.ReviewInstructions, patch.Review)
 	config.UIInstructions = override(config.UIInstructions, patch.UiInstructions)
 	config.Skills = override(config.Skills, patch.Skills)
 	if patch.Connectors != nil {
 		config.Connectors = storedBindings(*patch.Connectors)
 	}
 	if patch.Channels != nil {
-		config.Channels.Lines = channelsOf(patch.Channels)
+		config.Channels.Lines = toStoreChannels(patch.Channels)
 	}
 	if patch.ChatChannels != nil {
-		config.Channels.Chat = chatChannelsOf(patch.ChatChannels)
+		config.Channels.Chat = toStoreChatChannels(patch.ChatChannels)
 	}
 	if patch.Keyterms != nil {
-		config.Keyterms = keytermsOf(patch.Keyterms)
+		config.Keyterms = derefKeyterms(patch.Keyterms)
 	}
 	config.VisibleTools = override(config.VisibleTools, patch.VisibleTools)
 	config.KnowledgeNamespace = override(config.KnowledgeNamespace, patch.KnowledgeNamespace)
@@ -247,23 +247,23 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		config.PromptCacheTTL = string(*patch.PromptCacheTtl)
 	}
 	if patch.Sandbox != nil {
-		config.Sandbox.Provider = sandboxOf(patch.Sandbox)
+		config.Sandbox.Provider = resolveSandbox(patch.Sandbox)
 	}
 	if patch.SandboxOptions != nil {
-		config.Sandbox.Options = sandboxConfigOf(patch.SandboxOptions)
+		config.Sandbox.Options = toSandboxConfig(patch.SandboxOptions)
 	}
 	if patch.Harness != nil {
-		config.Harness, _ = harnessOf(patch.Harness)
+		config.Harness, _ = resolveHarness(patch.Harness)
 	}
 	applyDispatch(&config, patch.Dispatch)
 	if patch.Identity != nil {
-		config.Identity = identityOf(patch.Identity)
+		config.Identity = toStoreIdentity(patch.Identity)
 	}
 	if patch.EpisodeCards != nil {
 		setEpisodeCards(&config, *patch.EpisodeCards)
 	}
 	if patch.Tools != nil {
-		config.ToolGroups = toolGroupsOf(*patch.Tools)
+		config.ToolGroups = toStoreToolGroups(*patch.Tools)
 	}
 	config.Scheduling = schedulingOr(config.Scheduling, patch.Scheduling)
 	config.Calls = callsOr(config.Calls, patch.Calls)
@@ -343,7 +343,7 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if err := s.store.AgentConfigs.Save(ctx, &config, original.UpdatedAt, value(patch.UpdatedAt)); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
-	stored := agentConfigOf(config)
+	stored := toAgentConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditUpdated, Changes: auditDiff(existing, stored),

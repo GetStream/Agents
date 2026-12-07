@@ -482,7 +482,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, err
 	}
 	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(ctx, c.secrets, c.dataKeys,
-		attemptOf(connection.CustomerID, connection.ID, id), string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
+		newAuthAttemptRecord(connection.CustomerID, connection.ID, id), string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -667,11 +667,11 @@ func (s *Server) launchOpener(ctx context.Context, id string) (launchOpening, er
 				return launchOpening{returnsToApp: true, fromFragment: true}, nil
 			}
 			// checkReturnURL took it, so a scheme that is not an app's has an http(s) origin.
-			origin, err := originOf(sealed.ReturnURL)
+			origin, err := parseOrigin(sealed.ReturnURL)
 			return launchOpening{origin: origin, returnsToApp: true}, err
 		}
 	}
-	dashboard, err := originOf(s.dashboardURL)
+	dashboard, err := parseOrigin(s.dashboardURL)
 	if err != nil {
 		return launchOpening{}, fmt.Errorf("consents cannot be launched: DASHBOARD_BASE_URL is not an http(s) URL: %w", err)
 	}
@@ -696,7 +696,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errNoAttempt)
 		return
 	}
-	public, err := originOf(s.publicURL)
+	public, err := parseOrigin(s.publicURL)
 	if err != nil || r.Header.Get("Origin") != public {
 		writeError(w, forbidden("the handoff must come from the launch page"))
 		return
@@ -738,7 +738,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 	// The handoff writes a new blob, so it seals under the data key as a new attempt does, and
 	// falls back to the router's key when KMS is down.
 	resealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(r.Context(), s.connectorSecrets, s.connectorDataKeys,
-		attemptOf(row.CustomerID, row.ConnectionID, row.ID), string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
+		newAuthAttemptRecord(row.CustomerID, row.ConnectionID, row.ID), string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
 	if err != nil {
 		writeFailure(w, r, err)
 		return
@@ -1216,7 +1216,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 	if err != nil {
 		return row, attempt{}, err
 	}
-	plain, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, attemptOf(row.CustomerID, row.ConnectionID, row.ID),
+	plain, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, newAuthAttemptRecord(row.CustomerID, row.ConnectionID, row.ID),
 		row.AttemptSealed, row.KEKVersion, row.AttemptDataKeyVersion, attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
 	if errors.Is(err, core.ErrKeyUnavailable) ||
 		err != nil && row.AttemptDataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
@@ -1230,7 +1230,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 }
 
 // attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
-func attemptOf(customerID, connectionID, id string) appkeys.Record {
+func newAuthAttemptRecord(customerID, connectionID, id string) appkeys.Record {
 	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
 }
@@ -1272,7 +1272,7 @@ func authorizeState(authorizeURL string) (string, error) {
 // originOf is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
-func originOf(raw string) (string, error) {
+func parseOrigin(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User != nil || parsed.Host == "" {
 		return "", errors.New("api: not an http(s) URL with a host")

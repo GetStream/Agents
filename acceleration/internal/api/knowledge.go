@@ -95,7 +95,7 @@ func (s *Server) listKnowledgeDocuments(ctx context.Context, request *listKnowle
 
 	listed := make([]IndexedKnowledgeDocument, 0, len(stored))
 	for _, document := range stored {
-		listed = append(listed, indexedKnowledgeDocumentOf(document))
+		listed = append(listed, toIndexedKnowledgeDocument(document))
 	}
 	return &listKnowledgeDocumentsResponse{Body: listed}, nil
 }
@@ -114,7 +114,7 @@ func (s *Server) getKnowledgeDocument(ctx context.Context, request *getKnowledge
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoKnowledgeDocument, errUnknownKnowledgeDocument)
 	}
-	read := indexedKnowledgeDocumentOf(document)
+	read := toIndexedKnowledgeDocument(document)
 	read.Text = &document.Text
 	return &getKnowledgeDocumentResponse{Body: read}, nil
 }
@@ -335,7 +335,7 @@ func (s *Server) fillKnowledge(
 	}
 	writer := s.knowledgeFor(ctx, customerID, region)
 	if s.store == nil {
-		if err := writer.Upsert(ctx, namespace, passagesOf(written)); err != nil {
+		if err := writer.Upsert(ctx, namespace, toKnowledgeDocuments(written)); err != nil {
 			return 0, 0, nil, err
 		}
 		return read, cut, changes, nil
@@ -374,7 +374,7 @@ type postedDocument struct {
 	passages []knowledge.Document
 }
 
-func passagesOf(documents []postedDocument) []knowledge.Document {
+func toKnowledgeDocuments(documents []postedDocument) []knowledge.Document {
 	var passages []knowledge.Document
 	for _, document := range documents {
 		passages = append(passages, document.passages...)
@@ -400,7 +400,7 @@ func (s *Server) writeKnowledge(
 			return documents, err
 		}
 	}
-	if err := writer.Upsert(ctx, namespace, passagesOf(documents)); err != nil {
+	if err := writer.Upsert(ctx, namespace, toKnowledgeDocuments(documents)); err != nil {
 		return documents, err
 	}
 
@@ -430,12 +430,12 @@ func (s *Server) writeKnowledge(
 		var previous any
 		if had {
 			action = store.AuditUpdated
-			previous = auditedKnowledgeOf(was)
+			previous = toAuditedKnowledge(was)
 		}
 		s.audit(ctx, auditRecord{
 			ResourceType: store.AuditKnowledge, ResourceID: document.ID, ResourceName: document.Source,
 			AgentID: agentID, Action: action,
-			Changes: auditDiff(previous, auditedKnowledgeOf(*document)),
+			Changes: auditDiff(previous, toAuditedKnowledge(*document)),
 		})
 	}
 	return overtaken, nil
@@ -464,7 +464,7 @@ func (s *Server) failKnowledge(ctx context.Context, documents []postedDocument) 
 // auditedKnowledgeOf is a document as a change records it: the text, because that is what
 // somebody edited, and the namespace it was filed under. The passage count is left out,
 // since it is the router's arithmetic rather than anybody's edit.
-func auditedKnowledgeOf(document store.KnowledgeDocument) map[string]any {
+func toAuditedKnowledge(document store.KnowledgeDocument) map[string]any {
 	return map[string]any{
 		"namespace": document.Namespace,
 		"source":    document.Source,
@@ -593,7 +593,7 @@ func (s *Server) forgetKnowledgeDocument(ctx context.Context, document store.Kno
 		ResourceType: store.AuditKnowledge, ResourceID: document.ID, ResourceName: document.Source,
 		AgentID: s.agentOfKnowledge(ctx, document.CustomerID, document.Namespace),
 		Action:  store.AuditDeleted,
-		Changes: auditDiff(auditedKnowledgeOf(document), nil),
+		Changes: auditDiff(toAuditedKnowledge(document), nil),
 	})
 	return true, nil
 }
@@ -606,7 +606,7 @@ func (s *Server) knowledgeFor(ctx context.Context, customerID, region string) me
 }
 
 // indexedKnowledgeDocumentOf is the stored row as the API describes it.
-func indexedKnowledgeDocumentOf(document store.KnowledgeDocument) IndexedKnowledgeDocument {
+func toIndexedKnowledgeDocument(document store.KnowledgeDocument) IndexedKnowledgeDocument {
 	state := KnowledgeDocumentState(document.State)
 	if state == "" {
 		state = KnowledgeDocumentStateIndexed

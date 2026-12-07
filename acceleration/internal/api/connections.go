@@ -305,7 +305,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		return nil, errConnectorsOff
 	}
 	sent := request.Body
-	ownerID, err := ownerOf(ctx, sent.Owner)
+	ownerID, err := resolveConnectionOwner(ctx, sent.Owner)
 	if err != nil {
 		return nil, invalidRequest(err.Error()).Because("the owner is not one a connection can have")
 	}
@@ -362,7 +362,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		return nil, err
 	}
 	// A new connection is bound by nothing yet.
-	return &connectionResponse{Body: connectionOf(connection, nil, definitions[connection.ID], nil, nil)}, nil
+	return &connectionResponse{Body: toConnection(connection, nil, definitions[connection.ID], nil, nil)}, nil
 }
 
 // defaultScheme is the scheme a connection to m gets when nobody names one: m's only scheme,
@@ -445,8 +445,8 @@ func (s *Server) listConnections(ctx context.Context, request *listConnectionsRe
 	}
 	listed := ConnectionPage{Items: make([]Connection, 0, len(kept)), HasMore: more}
 	for _, connection := range kept {
-		listed.Items = append(listed.Items, connectionOf(connection, uses[connection.ID], definitions[connection.ID],
-			clientOf(connection.Client), lastValidationOf(connection)))
+		listed.Items = append(listed.Items, toConnection(connection, uses[connection.ID], definitions[connection.ID],
+			toConnectionClient(connection.Client), toLastValidation(connection)))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -469,8 +469,8 @@ func (s *Server) getConnection(ctx context.Context, request *connectionRequest) 
 	if err != nil {
 		return nil, err
 	}
-	return &connectionResponse{Body: connectionOf(connection, uses[connection.ID], definitions[connection.ID],
-		clientOf(connection.Client), lastValidationOf(connection))}, nil
+	return &connectionResponse{Body: toConnection(connection, uses[connection.ID], definitions[connection.ID],
+		toConnectionClient(connection.Client), toLastValidation(connection))}, nil
 }
 
 // deleteConnection soft deletes one connection the caller may have, unless an
@@ -721,7 +721,7 @@ func mayReach(ctx context.Context, connection store.ConnectorConnection) bool {
 }
 
 // ownerOf is the owner id a new connection is filed under, or why the owner cannot be it.
-func ownerOf(ctx context.Context, owner ConnectionOwner) (string, error) {
+func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string, error) {
 	userID := strings.TrimSpace(owner.UserID)
 	switch owner.Type {
 	case store.OwnerApp:
@@ -762,7 +762,7 @@ func actingUser(ctx context.Context) string {
 // connector's (store.ConnectorDefinitions.Statuses), and client the OAuth client its grant was
 // issued to, nil when none is recorded (store.ConnectorConnection.Client), and validation what
 // its last validate found, nil before the first (store.ConnectorConnection.Validation).
-func connectionOf(connection store.ConnectorConnection, uses []store.ConnectionUse, definition store.DefinitionStatus,
+func toConnection(connection store.ConnectorConnection, uses []store.ConnectionUse, definition store.DefinitionStatus,
 	client *ConnectionClient, validation *ConnectionLastValidation) Connection {
 	usedBy := make([]ConnectionUse, 0, len(uses))
 	for _, use := range uses {
@@ -802,7 +802,7 @@ func connectionOf(connection store.ConnectorConnection, uses []store.ConnectionU
 // after it ran. The second is a token saved again as it was, which leaves the revision
 // (pgsealed's commit seals only changed credentials anew) but connects a connection that was
 // not connected from then on (ConnectedAt), and a consent, which always begins a grant.
-func lastValidationOf(connection store.ConnectorConnection) *ConnectionLastValidation {
+func toLastValidation(connection store.ConnectorConnection) *ConnectionLastValidation {
 	validation := connection.Validation
 	if validation.CheckedAt.IsZero() || validation.Revision < connection.Revision ||
 		connection.ConnectedAt != nil && validation.CheckedAt.Before(*connection.ConnectedAt) {
@@ -813,7 +813,7 @@ func lastValidationOf(connection store.ConnectorConnection) *ConnectionLastValid
 }
 
 // clientOf is the recorded client of a connection, nil when there is none.
-func clientOf(client store.ConnectorConnectionClient) *ConnectionClient {
+func toConnectionClient(client store.ConnectorConnectionClient) *ConnectionClient {
 	if client.ClientID == "" {
 		return nil
 	}

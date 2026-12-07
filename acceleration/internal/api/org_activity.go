@@ -242,19 +242,19 @@ func activitySessions(endings []store.SessionEnding, latest []store.AgentSession
 			sessions.Running += ending.Sessions
 			continue
 		}
-		sessions.Ended = append(sessions.Ended, ActivityEnding{EndReason: endReasonOf(ending.EndReason), Sessions: ending.Sessions})
+		sessions.Ended = append(sessions.Ended, ActivityEnding{EndReason: toEndReason(ending.EndReason), Sessions: ending.Sessions})
 	}
 	for _, row := range latest {
 		sessions.Latest = append(sessions.Latest, ActivitySession{
 			ID: row.ID, AppID: row.CustomerID, AgentName: row.AgentName, Modality: row.Modality,
-			CreatedAt: row.CreatedAt, ClosedAt: row.ClosedAt, EndReason: endReasonOf(row.EndReason),
+			CreatedAt: row.CreatedAt, ClosedAt: row.ClosedAt, EndReason: toEndReason(row.EndReason),
 		})
 	}
 	return sessions
 }
 
 // endReasonOf is a row's end reason, nil for the empty one a row keeps when none was.
-func endReasonOf(reason string) *SessionEndReason {
+func toEndReason(reason string) *SessionEndReason {
 	if reason == "" {
 		return nil
 	}

@@ -236,7 +236,7 @@ func (s *Server) createEventDestination(ctx context.Context, request *createEven
 		return nil, err
 	}
 	return &eventDestinationSecretResponse{Body: ConnectorEventDestinationSecret{
-		Destination: eventDestinationOf(destination), Secret: secret.Plain,
+		Destination: toEventDestination(destination), Secret: secret.Plain,
 	}}, nil
 }
 
@@ -260,7 +260,7 @@ func (s *Server) listEventDestinations(ctx context.Context, request *listEventDe
 	kept, more := page(found, store.EventDestinationLimit(request.Limit))
 	listed := ConnectorEventDestinationPage{Items: make([]ConnectorEventDestination, 0, len(kept)), HasMore: more}
 	for _, destination := range kept {
-		listed.Items = append(listed.Items, eventDestinationOf(destination))
+		listed.Items = append(listed.Items, toEventDestination(destination))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -309,11 +309,11 @@ func (s *Server) rotateEventDestinationSecret(ctx context.Context, request *even
 		return nil, err
 	}
 	return &eventDestinationSecretResponse{Body: ConnectorEventDestinationSecret{
-		Destination: eventDestinationOf(destination), Secret: secret.Plain,
+		Destination: toEventDestination(destination), Secret: secret.Plain,
 	}}, nil
 }
 
-func eventDestinationOf(destination store.EventDestination) ConnectorEventDestination {
+func toEventDestination(destination store.EventDestination) ConnectorEventDestination {
 	shown := ConnectorEventDestination{
 		ID:          destination.ID,
 		ConnectorID: destination.ConnectorID,

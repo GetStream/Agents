@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
@@ -281,13 +282,13 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 			continue
 		}
 		// The host alone: a photo's URL may carry the signature that lets anyone fetch it.
-		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", hostOf(photo.URL))
+		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", parseHost(photo.URL))
 	}
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
 // hostOf is the host of the URL raw, or nothing for one that does not parse.
-func hostOf(raw string) string {
+func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host
 	}
@@ -541,5 +542,5 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 // threadConversation is in package controller, so that a controller can call it. This method calls it with the
 // server's own store and logger, so the callers in this package do not pass those.
 func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
+	return controller.ThreadConversation(ctx, s.store, s.logger, reqctx.Identity{AppID: customerID, ServerSide: ServerSideFrom(ctx)}, spec)
 }

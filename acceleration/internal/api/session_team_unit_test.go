@@ -53,9 +53,9 @@ func TestASessionReportsTheTeamItsUsageIsCountedUnder(t *testing.T) {
 func TestASessionsTeamIsItsRequestsOverItsConfigsTag(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", Tags: map[string]string{"team": "support"}}
 
-	require.Equal(t, "support", specOf(CreateSessionRequest{}, "acme", config).Team)
-	require.Equal(t, "finance", specOf(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
-	require.Empty(t, specOf(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
+	require.Equal(t, "support", testSessionSpec(CreateSessionRequest{}, "acme", config).Team)
+	require.Equal(t, "finance", testSessionSpec(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
+	require.Empty(t, testSessionSpec(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
 		"a session's own tags name no team")
 }
 

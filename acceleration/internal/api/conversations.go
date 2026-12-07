@@ -9,7 +9,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -62,7 +61,7 @@ func (s *Server) getConversationCommand(ctx context.Context, req *getConversatio
 	if err != nil {
 		return nil, unknownOr(err, conversation.ErrCommandNotFound, errUnknownCommand)
 	}
-	return &getConversationCommandResponse{Body: receiptOf(receipt)}, nil
+	return &getConversationCommandResponse{Body: toCommandReceipt(receipt)}, nil
 }
 
 // errNoApprovalHeld answers an approval no call of a running session waits for.
@@ -90,7 +89,7 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 		return nil, errNoSessions
 	}
 	by := OwnerFrom(ctx)
-	backend := by.Kind == auth.KindServer
+	backend := by.Kind.IsServer()
 	if !backend && !by.Kind.Verified() {
 		return nil, errApprovalNeedsPerson
 	}

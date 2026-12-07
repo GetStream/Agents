@@ -43,7 +43,7 @@ func (s *Server) listKnowledgeUrls(ctx context.Context, request *listKnowledgeUr
 
 	listed := make([]KnowledgeUrl, 0, len(stored))
 	for _, page := range stored {
-		listed = append(listed, knowledgeURLOf(page))
+		listed = append(listed, toKnowledgeURL(page))
 	}
 	return &listKnowledgeUrlsResponse{Body: listed}, nil
 }
@@ -79,7 +79,7 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 	if err != nil {
 		return nil, err
 	}
-	subscribed := knowledgeURLOf(page)
+	subscribed := toKnowledgeURL(page)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditKnowledgeURL, ResourceID: page.ID, ResourceName: page.URL,
 		AgentID: s.agentOfKnowledge(ctx, customerID, page.Namespace),
@@ -102,7 +102,7 @@ func (s *Server) getKnowledgeUrl(ctx context.Context, request *getKnowledgeUrlRe
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	return &getKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
+	return &getKnowledgeUrlResponse{Body: toKnowledgeURL(page)}, nil
 }
 
 // listKnowledgeUrlPassages reads back what a page was last read into.
@@ -156,7 +156,7 @@ func (s *Server) removeKnowledgeURL(ctx context.Context, page store.KnowledgeURL
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditKnowledgeURL, ResourceID: page.ID, ResourceName: page.URL,
 		AgentID: s.agentOfKnowledge(ctx, page.CustomerID, page.Namespace),
-		Action:  store.AuditDeleted, Changes: auditDiff(knowledgeURLOf(page), nil),
+		Action:  store.AuditDeleted, Changes: auditDiff(toKnowledgeURL(page), nil),
 	})
 	return nil
 }
@@ -175,11 +175,11 @@ func (s *Server) indexKnowledgeUrl(ctx context.Context, request *indexKnowledgeU
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	return &indexKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
+	return &indexKnowledgeUrlResponse{Body: toKnowledgeURL(page)}, nil
 }
 
 // knowledgeURLOf is the stored row as the API describes it.
-func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
+func toKnowledgeURL(page store.KnowledgeURL) KnowledgeUrl {
 	described := KnowledgeUrl{
 		Id:            page.ID,
 		Namespace:     page.Namespace,

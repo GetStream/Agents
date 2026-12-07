@@ -233,7 +233,7 @@ func (s *Server) queryAudit(ctx context.Context, request *queryAuditRequest) (*q
 		return nil, err
 	}
 	kept, more := page(found, store.AuditEntryLimit(sent.Limit))
-	listed := AuditPage{Items: auditEntriesOf(kept), HasMore: more}
+	listed := AuditPage{Items: toAuditEntries(kept), HasMore: more}
 	if more {
 		last := kept[len(kept)-1]
 		listed.NextCursor = encodeCursor(store.AuditPosition{CreatedAt: last.CreatedAt, ID: last.ID})
@@ -260,7 +260,7 @@ func (s *Server) getAgentChanges(ctx context.Context, request *agentChangesReque
 	if err != nil {
 		return nil, err
 	}
-	answer := AgentChanges{Items: auditEntriesOf(changes)}
+	answer := AgentChanges{Items: toAuditEntries(changes)}
 	if !syncedAt.IsZero() {
 		answer.SyncedAt = &syncedAt
 	}
@@ -319,7 +319,7 @@ func (s *Server) unsyncedChanges(ctx context.Context, customerID, configID, base
 // edited 200 times since its last sync has a bigger problem than a truncated list.
 const maxAuditEntryPage = 200
 
-func auditEntriesOf(rows []store.AuditEntry) []AuditEntry {
+func toAuditEntries(rows []store.AuditEntry) []AuditEntry {
 	listed := make([]AuditEntry, 0, len(rows))
 	for _, row := range rows {
 		entry := AuditEntry{
@@ -483,7 +483,7 @@ func auditValue(raw json.RawMessage) any {
 
 // auditFieldsOf is which fields a diff touched, for a caller deciding whether two changes
 // are about the same thing.
-func auditFieldsOf(changes []store.AuditChange) []string {
+func toAuditFields(changes []store.AuditChange) []string {
 	fields := make([]string, 0, len(changes))
 	for _, change := range changes {
 		fields = append(fields, change.Field)

@@ -56,7 +56,7 @@ func (s *Server) listCustomModels(ctx context.Context, request *listCustomModels
 	rows, more := page(rows, limit)
 	listed := CustomModelPage{Items: make([]CustomModel, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, customModelOf(row))
+		listed.Items = append(listed.Items, toCustomModel(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -84,7 +84,7 @@ func (s *Server) createCustomModel(ctx context.Context, request *createCustomMod
 	if err := s.store.CustomModels.Insert(ctx, &model); err != nil {
 		return nil, storeFailure(err, errModelNameTaken)
 	}
-	return &createCustomModelResponse{Body: customModelOf(model)}, nil
+	return &createCustomModelResponse{Body: toCustomModel(model)}, nil
 }
 
 // getCustomModel returns one of the customer's models.
@@ -104,7 +104,7 @@ func (s *Server) getCustomModel(ctx context.Context, request *getCustomModelRequ
 	if err != nil {
 		return nil, err
 	}
-	return &getCustomModelResponse{Body: customModelOf(model)}, nil
+	return &getCustomModelResponse{Body: toCustomModel(model)}, nil
 }
 
 // updateCustomModel replaces a model. An api key left out is kept.
@@ -133,7 +133,7 @@ func (s *Server) updateCustomModel(ctx context.Context, request *updateCustomMod
 		}
 		return nil, storeFailure(err, errModelNameTaken)
 	}
-	return &updateCustomModelResponse{Body: customModelOf(model)}, nil
+	return &updateCustomModelResponse{Body: toCustomModel(model)}, nil
 }
 
 // deleteCustomModel forgets a model. Sessions naming it are refused from then on.
@@ -213,7 +213,7 @@ func (s *Server) endpointComplaint(ctx context.Context, raw string) error {
 }
 
 // customModelOf renders a model for the wire. The api key never goes back out.
-func customModelOf(model store.CustomModel) CustomModel {
+func toCustomModel(model store.CustomModel) CustomModel {
 	return CustomModel{
 		Id:                     model.ID,
 		Name:                   model.Name,

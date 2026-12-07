@@ -35,7 +35,7 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 	if err != nil {
 		return nil, err
 	}
-	held := config.Search.Merge(searchOptionsOf(request.Body.Options))
+	held := config.Search.Merge(toSearchOptions(request.Body.Options))
 	tags := tagsSent(request.Body.Tags)
 
 	hold, status, err := s.quota.Reserve(ctx, customerID, CallerFrom(ctx), 0)

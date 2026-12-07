@@ -81,7 +81,7 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 		return nil, err
 	}
 
-	rendered := s.channelAccountOf(account)
+	rendered := s.toChannelAccount(account)
 	// A number bought here can be pointed at this router without anybody visiting a
 	// dashboard, so it is, and the reply says the line is ready. WhatsApp and iMessage have
 	// no such call: their webhook is set where the app lives, which is why the URL is shown.
@@ -190,7 +190,7 @@ func (s *Server) listChannelAccounts(ctx context.Context, _ *struct{}) (*listCha
 	}
 	listed := make([]ChannelAccount, 0, len(found))
 	for _, account := range found {
-		listed = append(listed, s.channelAccountOf(account))
+		listed = append(listed, s.toChannelAccount(account))
 	}
 	return &listChannelAccountsResponse{Body: listed}, nil
 }
@@ -275,7 +275,7 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 
 // channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
 // URL is the point of connecting: it is what is pasted into Meta's or Linq's setup.
-func (s *Server) channelAccountOf(account store.ChannelAccount) ChannelAccount {
+func (s *Server) toChannelAccount(account store.ChannelAccount) ChannelAccount {
 	rendered := ChannelAccount{
 		Id:         account.ID,
 		Kind:       ChannelKind(account.Kind),
@@ -341,14 +341,14 @@ func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig)
 }
 
 // channelsOf reads the lines a caller named, defaulting how a sender is identified.
-func channelsOf(declared *AgentChannels) store.AgentChannels {
+func toStoreChannels(declared *AgentChannels) store.AgentChannels {
 	if declared == nil {
 		return store.AgentChannels{}
 	}
 	named := store.AgentChannels{
-		WhatsApp: channelLineOf(declared.Whatsapp),
-		SMS:      channelLineOf(declared.Sms),
-		IMessage: channelLineOf(declared.Imessage),
+		WhatsApp: toStoreChannelLine(declared.Whatsapp),
+		SMS:      toStoreChannelLine(declared.Sms),
+		IMessage: toStoreChannelLine(declared.Imessage),
 	}
 	if len(named.Lines()) == 0 {
 		return store.AgentChannels{}
@@ -362,7 +362,7 @@ func channelsOf(declared *AgentChannels) store.AgentChannels {
 	return named
 }
 
-func channelLineOf(line *ChannelLineRequest) *store.ChannelLine {
+func toStoreChannelLine(line *ChannelLineRequest) *store.ChannelLine {
 	if line == nil || strings.TrimSpace(line.Number) == "" {
 		return nil
 	}

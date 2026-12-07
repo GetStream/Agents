@@ -591,3 +591,37 @@ func TestManageAuth(t *testing.T) {
 	require.ErrorIs(t, err, sentinel)
 	require.True(t, strings.Contains(err.Error(), "db down"))
 }
+
+func TestKindHelpers(t *testing.T) {
+	require.True(t, KindServer.IsServer())
+	require.False(t, KindAuthenticated.IsServer())
+
+	require.True(t, KindGuest.IsGuest())
+	require.False(t, KindAuthenticated.IsGuest())
+
+	require.True(t, KindAnonymous.IsAnonymous())
+	require.False(t, KindGuest.IsAnonymous())
+
+	require.True(t, KindAuthenticated.IsEndUser())
+	require.True(t, KindGuest.IsEndUser())
+	require.False(t, KindServer.IsEndUser())
+	require.False(t, KindAnonymous.IsEndUser())
+	require.False(t, Kind("").IsEndUser())
+
+	kind, ok := KindGuest.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "guest", kind)
+
+	kind, ok = KindAuthenticated.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "authenticated", kind)
+
+	kind, ok = KindServer.UserRecordKind()
+	require.True(t, ok)
+	require.Equal(t, "authenticated", kind)
+
+	_, ok = KindAnonymous.UserRecordKind()
+	require.False(t, ok)
+	_, ok = Kind("").UserRecordKind()
+	require.False(t, ok)
+}

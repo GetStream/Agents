@@ -383,7 +383,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	}
 	page := UsageEventPage{Items: make([]UsageEvent, 0, len(read.Items)), HasMore: read.HasMore}
 	for _, event := range read.Items {
-		page.Items = append(page.Items, usageEventOf(event))
+		page.Items = append(page.Items, toUsageEvent(event))
 	}
 	if read.NextCursor != "" {
 		page.NextCursor = &read.NextCursor
@@ -393,7 +393,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 
 // usageEventOf is the event as the organization's dashboard lists it, its team read off its
 // categories.
-func usageEventOf(event usage.CustomerUsageEvent) UsageEvent {
+func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 	listed := UsageEvent{
 		UsageId: event.UsageID.String(), OccurredAt: event.OccurredAt, AppId: event.AppID, Origin: event.Origin,
 		UserId: event.UserID, UsageCategories: event.UsageCategories, AgentId: event.AgentID, CallId: event.CallID,
@@ -498,7 +498,7 @@ func (s *Server) listTeams(ctx context.Context, organization string, billed bool
 		rows := limited[name]
 		slices.SortFunc(rows, func(a, b store.Limit) int { return cmp.Compare(a.ID, b.ID) })
 		for _, row := range rows {
-			team.Limits = append(team.Limits, limitOf(row, limits))
+			team.Limits = append(team.Limits, toLimit(row, limits))
 		}
 		teams = append(teams, team)
 	}

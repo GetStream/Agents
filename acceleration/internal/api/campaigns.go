@@ -72,7 +72,7 @@ func (s *Server) listCampaigns(ctx context.Context, request *listCampaignsReques
 		return nil, err
 	}
 	kept, more := page(found, limit)
-	items, err := s.campaignsOf(ctx, kept)
+	items, err := s.loadCampaigns(ctx, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +108,7 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	if sequence == nil {
 		sequence, _ = json.Marshal(campaign.DefaultSequence(""))
 	}
-	hours, err := callingHoursOf(body.CallingHours)
+	hours, err := parseCallingHours(body.CallingHours)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +175,7 @@ func (s *Server) campaign(ctx context.Context, id string) (string, store.Campaig
 func (s *Server) configAndSequence(ctx context.Context, customerID string, body CampaignRequest, configID string, current campaign.Sequence) (*string, json.RawMessage, error) {
 	var sequence *campaign.Sequence
 	if body.Sequence != nil {
-		parsed, err := sequenceOf(*body.Sequence)
+		parsed, err := parseCampaignSequence(*body.Sequence)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -221,7 +221,7 @@ func (s *Server) configAndSequence(ctx context.Context, customerID string, body 
 }
 
 // sequenceOf reads a sequence sent on the wire as a draft may hold it.
-func sequenceOf(sent CampaignSequence) (campaign.Sequence, error) {
+func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	raw, err := json.Marshal(sent)
 	if err != nil {
 		return campaign.Sequence{}, stack.Wrap(fmt.Errorf("api: campaign sequence: %w", err))
@@ -237,7 +237,7 @@ func sequenceOf(sent CampaignSequence) (campaign.Sequence, error) {
 }
 
 // callingHoursOf reads calling hours sent on the wire, nil when none were.
-func callingHoursOf(sent *CallingHours) (json.RawMessage, error) {
+func parseCallingHours(sent *CallingHours) (json.RawMessage, error) {
 	if sent == nil {
 		return nil, nil
 	}
@@ -261,7 +261,7 @@ func callingHoursOf(sent *CallingHours) (json.RawMessage, error) {
 
 // campaignAnswer renders one campaign with its counts.
 func (s *Server) campaignAnswer(ctx context.Context, found store.Campaign) (*campaignResponse, error) {
-	rendered, err := s.campaignsOf(ctx, []store.Campaign{found})
+	rendered, err := s.loadCampaigns(ctx, []store.Campaign{found})
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +269,7 @@ func (s *Server) campaignAnswer(ctx context.Context, found store.Campaign) (*cam
 }
 
 // campaignsOf renders campaigns for the wire, counting the contacts of all of them at once.
-func (s *Server) campaignsOf(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
+func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
 	ids := make([]string, 0, len(campaigns))
 	for _, one := range campaigns {
 		ids = append(ids, one.ID)
@@ -285,7 +285,7 @@ func (s *Server) campaignsOf(ctx context.Context, campaigns []store.Campaign) ([
 
 	rendered := make([]Campaign, 0, len(campaigns))
 	for _, one := range campaigns {
-		item, err := campaignOf(one, stages[one.ID], totals[one.ID])
+		item, err := toCampaign(one, stages[one.ID], totals[one.ID])
 		if err != nil {
 			return nil, err
 		}
@@ -295,7 +295,7 @@ func (s *Server) campaignsOf(ctx context.Context, campaigns []store.Campaign) ([
 }
 
 // campaignOf renders a campaign with its contacts counted by stage.
-func campaignOf(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
+func toCampaign(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
 	rendered := Campaign{
 		Id:             found.ID,
 		Name:           found.Name,
@@ -378,7 +378,7 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	if err != nil {
 		return nil, err
 	}
-	if changes.CallingHours, err = callingHoursOf(body.CallingHours); err != nil {
+	if changes.CallingHours, err = parseCallingHours(body.CallingHours); err != nil {
 		return nil, err
 	}
 	if body.Tags != nil {
@@ -1005,7 +1005,7 @@ func (r *CampaignRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []err
 	if r.Name != nil {
 		name = blankProblem(prefix, "name", *r.Name, "a campaign needs a name")
 	}
-	if _, err := callingHoursOf(r.CallingHours); err != nil {
+	if _, err := parseCallingHours(r.CallingHours); err != nil {
 		hours = invalid(prefix, "calling_hours", err.Error(), nil)
 	}
 	return problems(name, hours, tagsProblem(prefix, r.Tags))

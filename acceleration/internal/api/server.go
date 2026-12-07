@@ -1423,8 +1423,8 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			})
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
-			ctx = routing.WithAttribution(ctx, attributionOf(principal))
+			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
 			if recordsActingFor(principal) {
@@ -1496,7 +1496,7 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
-func attributionOf(principal auth.Principal) routing.Attribution {
+func toAttribution(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
 		OrganizationID:  principal.OrganizationID,
 		OrganizationKYC: principal.OrganizationKYC,
@@ -1544,16 +1544,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || principal.UserID == "" {
 		return
 	}
-	var err error
-	switch principal.Kind {
-	case auth.KindAnonymous:
+	userKind, ok := principal.Kind.UserRecordKind()
+	if !ok {
 		return
-	case auth.KindAuthenticated:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindAuthenticated)
-	case auth.KindGuest:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindGuest)
-	default:
+	}
+	var err error
+	if principal.Kind.IsServer() {
 		err = s.store.Users.Named(ctx, principal.AppID, principal.UserID)
+	} else {
+		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, userKind)
 	}
 	if err != nil {
 		s.logger.Error("could not record an end user",
@@ -1581,7 +1580,7 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || s.directory == nil || s.directory.Shard() == "" || node.Forwarded(ctx) {
 		return
 	}
-	if principal.Kind != auth.KindAuthenticated && principal.Kind != auth.KindGuest {
+	if !principal.Kind.IsEndUser() {
 		return
 	}
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
@@ -1789,20 +1788,20 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 			Languages:   candidate.Config.Languages,
 			Realtime:    candidate.Config.Realtime,
 			Region:      cmp.Or(candidate.Config.Region, pricing.DefaultRegion),
-			Supports:    supportsOf(candidate.Config.Terms),
-			Tier:        tierOf(candidate.Config),
+			Supports:    supportedTerms(candidate.Config.Terms),
+			Tier:        toTier(candidate.Config),
 			Health:      providerHealth(candidate.Health),
 			UsageShare:  &share,
 			Benchmark:   providerBenchmark(candidate.Config.Benchmark),
 			Price:       s.providerPrice(request.Modality, candidate.Config),
-			Voices:      voicesOf(candidate.Config.Voices),
+			Voices:      toModelVoices(candidate.Config.Voices),
 		})
 	}
 	return &listProvidersResponse{Body: providers}, nil
 }
 
 // voicesOf renders a model's built-in voices for the wire, nil when it declares none.
-func voicesOf(voices []routing.ModelVoice) []ModelVoice {
+func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
 	}
@@ -1823,7 +1822,7 @@ func voicesOf(voices []routing.ModelVoice) []ModelVoice {
 }
 
 // supportsOf is the terms a model declared, as the names a request's options use.
-func supportsOf(terms []options.Term) []string {
+func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
 		names = append(names, string(term))
@@ -1854,7 +1853,7 @@ func (s *Server) listRoutes(ctx context.Context, request *listRoutesRequest) (*l
 			Id:          name,
 			Title:       alias.Title,
 			Description: alias.Description,
-			Candidates:  s.candidatesOf(request.Modality, candidates),
+			Candidates:  s.renderCandidates(request.Modality, candidates),
 		})
 	}
 	return &listRoutesResponse{Body: routes}, nil
@@ -1880,12 +1879,12 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 		return nil, notFound(err.Error())
 	}
 
-	return &resolveTargetResponse{Body: s.candidatesOf(request.Modality, candidates)}, nil
+	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
 // candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
-func (s *Server) candidatesOf(modality Modality, candidates []routing.Candidate) []Candidate {
+func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		var canRecord *bool
@@ -1914,7 +1913,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
@@ -1925,7 +1924,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.Buckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.Buckets.Shipped
@@ -1968,14 +1967,14 @@ func (s *Server) getTagStats(ctx context.Context, request *getTagStatsRequest) (
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TagBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TagBuckets.Shipped
@@ -2018,7 +2017,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
@@ -2030,7 +2029,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 		agentID = *request.AgentId.ptr()
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TurnBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TurnBuckets.Shipped
@@ -2072,14 +2071,14 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	who, failure := usageFilterOf(request)
+	who, failure := buildUsageFilter(request)
 	if failure != nil {
 		return nil, failure
 	}
@@ -2110,7 +2109,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	}
 
 	buckets, err := s.store.Requests.Spend(ctx, customerID, groupBy,
-		granularityOf(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
+		toStoreGranularity(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
 	if err != nil {
 		return nil, err
 	}
@@ -2130,7 +2129,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 
 // usageFilterOf is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
-func usageFilterOf(request *getSpendRequest) (store.UsageFilter, error) {
+func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
 	if request.APIKeyID != "" {
 		return store.UsageFilter{}, errOriginRenamed
@@ -2213,7 +2212,7 @@ func (s *Server) getActivity(ctx context.Context, request *getActivityRequest) (
 	}
 
 	buckets, err := s.store.CustomerActivity(ctx, customerID,
-		activityGranularityOf(request.Granularity.ptr()), request.From, request.To)
+		toStoreActivityGranularity(request.Granularity.ptr()), request.From, request.To)
 	if err != nil {
 		return nil, err
 	}
@@ -2271,16 +2270,16 @@ func (s *Server) getAgentStats(ctx context.Context, request *getAgentStatsReques
 		PeakAt:                 peak.At,
 		Sessions:               turns.Sessions,
 		AvgTurns:               share(turns.Turns, turns.Sessions),
-		ToolCalls:              toolStatsOf(overall, turns.Sessions),
+		ToolCalls:              toToolStats(overall, turns.Sessions),
 		Tools:                  make([]ToolStats, 0, len(tools)),
 	}
 	for _, tool := range tools {
-		stats.Tools = append(stats.Tools, toolStatsOf(tool, turns.Sessions))
+		stats.Tools = append(stats.Tools, toToolStats(tool, turns.Sessions))
 	}
 	return &getAgentStatsResponse{Body: stats}, nil
 }
 
-func toolStatsOf(usage store.ToolUsage, sessions int64) ToolStats {
+func toToolStats(usage store.ToolUsage, sessions int64) ToolStats {
 	return ToolStats{
 		Tool:              usage.Tool,
 		Calls:             usage.Calls,
@@ -2316,7 +2315,7 @@ func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*run
 		return nil, invalidRequest("rollups are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Body.Granularity)
+	granularity := toStoreGranularity(request.Body.Granularity)
 	written, err := s.store.Buckets.Rollup(ctx, granularity, request.Body.From, request.Body.To)
 	if err != nil {
 		return nil, err
@@ -2345,7 +2344,7 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 }
 
 // granularityOf defaults to hourly, matching the spec.
-func granularityOf(requested *Granularity) store.Granularity {
+func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
 	}
@@ -2390,7 +2389,7 @@ const (
 const spendGroupByOldOrigin = "who:api_key"
 
 // activityGranularityOf defaults to daily, matching the spec.
-func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranularity {
+func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
 	}
@@ -2398,7 +2397,7 @@ func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranula
 }
 
 // tierOf reports the effective tier, which is low-latency for a model that declares none.
-func tierOf(config routing.ProviderConfig) Tier {
+func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
 	}

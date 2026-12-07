@@ -67,7 +67,7 @@ func (s *Server) saveBusinessProfile(ctx context.Context, request *saveBusinessP
 	if err != nil {
 		return nil, err
 	}
-	profile := profileOf(customerID, request.Body)
+	profile := toStoreBusinessProfile(customerID, request.Body)
 	if err := s.store.BusinessProfiles.Upsert(ctx, &profile); err != nil {
 		return nil, err
 	}
@@ -502,7 +502,7 @@ func writeUseCase(useCase *store.UseCase, body UseCaseRequest) {
 	}
 }
 
-func profileOf(customerID string, body BusinessProfileRequest) store.BusinessProfile {
+func toStoreBusinessProfile(customerID string, body BusinessProfileRequest) store.BusinessProfile {
 	profile := store.BusinessProfile{
 		CustomerID:            customerID,
 		LegalBusinessName:     body.LegalBusinessName,

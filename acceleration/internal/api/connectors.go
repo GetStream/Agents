@@ -391,7 +391,7 @@ func (s *Server) listConnectors(ctx context.Context, request *listConnectorsRequ
 	kept, more := page(found, store.ConnectorDefinitionLimit(request.Limit))
 	listed := ConnectorPage{Items: make([]Connector, 0, len(kept)), HasMore: more}
 	for _, definition := range kept {
-		listed.Items = append(listed.Items, connectorOf(definition, s.publicURL))
+		listed.Items = append(listed.Items, toConnector(definition, s.publicURL))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -419,7 +419,7 @@ func (s *Server) getConnector(ctx context.Context, request *getConnectorRequest)
 	if err != nil {
 		return nil, err
 	}
-	return &connectorResponse{Body: connectorOf(definition, s.publicURL)}, nil
+	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
 }
 
 // createConnector stores a custom MCP or http definition as the caller's own.
@@ -447,7 +447,7 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 	if err != nil {
 		return nil, err
 	}
-	return &connectorResponse{Body: connectorOf(definition, s.publicURL)}, nil
+	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
 }
 
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
@@ -573,7 +573,7 @@ func httpTools(sent []CustomHTTPTool) []core.HTTPTool {
 // copied by name, so a field added to the manifest stays hidden until it is added here.
 // publicURL is the router's, which an oauth2_code connector's redirect URI is built from as a
 // consent builds it (connectorCallbackURL).
-func connectorOf(definition store.ConnectorDefinition, publicURL string) Connector {
+func toConnector(definition store.ConnectorDefinition, publicURL string) Connector {
 	manifest := definition.Manifest
 	inputs := make([]ConnectorInput, 0, len(manifest.Inputs))
 	for _, in := range manifest.Inputs {

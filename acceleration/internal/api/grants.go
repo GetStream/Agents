@@ -246,7 +246,7 @@ func (s *Server) registerLimitGrants(app, manage *apirouting.Router) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return s.revokeGrant(ctx, "", request, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
+		return s.revokeGrant(ctx, "", request, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
 	}))
 
 	unrevoke := op("unrevokeLimitGrant", "Unrevoke a grant",
@@ -267,12 +267,12 @@ func (s *Server) registerLimitGrants(app, manage *apirouting.Router) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return s.unrevokeGrant(ctx, "", request, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
+		return s.unrevokeGrant(ctx, "", request, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
 	}))
 }
 
 // grantOf is a stored grant as the API reads it at now.
-func grantOf(grant store.LimitGrant, now time.Time) LimitGrant {
+func toLimitGrant(grant store.LimitGrant, now time.Time) LimitGrant {
 	used := grant.UsedMicros
 	subject, team, category := apiSubject(grant.Subject, grant.Category)
 	answer := LimitGrant{
@@ -332,7 +332,7 @@ func (s *Server) createGrant(ctx context.Context, organization string, billed bo
 		return nil, err
 	}
 	s.policies.LimitsChanged(ctx, organization)
-	return &createdGrantResponse{Status: http.StatusCreated, Body: grantOf(grant, now)}, nil
+	return &createdGrantResponse{Status: http.StatusCreated, Body: toLimitGrant(grant, now)}, nil
 }
 
 func (s *Server) listGrants(ctx context.Context, organization string, request *ListGrantsParams) (*grantPageResponse, error) {
@@ -382,7 +382,7 @@ func (s *Server) listGrants(ctx context.Context, organization string, request *L
 	batch, more := page(rows, store.LimitPage(request.Limit))
 	answer := LimitGrantPage{Items: make([]LimitGrant, 0, len(batch)), HasMore: more}
 	for _, row := range batch {
-		answer.Items = append(answer.Items, grantOf(row, now))
+		answer.Items = append(answer.Items, toLimitGrant(row, now))
 	}
 	if more {
 		answer.NextCursor = encodeCursor(grantPosition{ID: batch[len(batch)-1].ID})
@@ -399,7 +399,7 @@ func (s *Server) revokeGrant(ctx context.Context, organization string, request *
 		return nil, err
 	}
 	s.policies.LimitsChanged(ctx, revoked.OrganizationID)
-	return &grantResponse{Body: grantOf(revoked, time.Now())}, nil
+	return &grantResponse{Body: toLimitGrant(revoked, time.Now())}, nil
 }
 
 func (s *Server) unrevokeGrant(ctx context.Context, organization string, request *grantUnrevokeRequest, audit store.LimitAudit) (*grantResponse, error) {
@@ -417,5 +417,5 @@ func (s *Server) unrevokeGrant(ctx context.Context, organization string, request
 		return nil, err
 	}
 	s.policies.LimitsChanged(ctx, unrevoked.OrganizationID)
-	return &grantResponse{Body: grantOf(unrevoked, time.Now())}, nil
+	return &grantResponse{Body: toLimitGrant(unrevoked, time.Now())}, nil
 }

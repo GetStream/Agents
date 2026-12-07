@@ -83,7 +83,7 @@ func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*lis
 
 	listed := make([]Call, 0, len(stored))
 	for _, call := range stored {
-		listed = append(listed, callOf(call))
+		listed = append(listed, toCall(call))
 	}
 	return &listCallsResponse{Body: listed}, nil
 }
@@ -102,7 +102,7 @@ func (s *Server) getCall(ctx context.Context, request *getCallRequest) (*getCall
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
-	rendered := callOf(call)
+	rendered := toCall(call)
 	s.attachUsed(ctx, customerID, call, &rendered)
 	s.attachUsage(ctx, customerID, call, &rendered)
 	return &getCallResponse{Body: rendered}, nil
@@ -144,7 +144,7 @@ func (s *Server) getCallTokens(ctx context.Context, request *getCallTokensReques
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
-	spent, err := s.tokensOf(ctx, customerID, call)
+	spent, err := s.loadCallTokens(ctx, customerID, call)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +160,7 @@ func sessionSpan(row store.AgentSession) store.Call {
 
 // tokensOf says what the models of a call, or of a session as its sessionSpan, read and wrote,
 // and what their prompts were made of.
-func (s *Server) tokensOf(ctx context.Context, customerID string, call store.Call) (*CallTokens, error) {
+func (s *Server) loadCallTokens(ctx context.Context, customerID string, call store.Call) (*CallTokens, error) {
 	used, err := s.store.Calls.Tokens(ctx, customerID, call.AgentID, call.SessionID, call.StartedAt, call.EndedAt)
 	if err != nil {
 		return nil, err
@@ -168,7 +168,7 @@ func (s *Server) tokensOf(ctx context.Context, customerID string, call store.Cal
 
 	spent := CallTokens{Models: make([]ModelTokens, 0, len(used))}
 	for _, model := range used {
-		parts := inputPartsOf(model.InputParts)
+		parts := toInputParts(model.InputParts)
 		spent.Models = append(spent.Models, ModelTokens{
 			Modality: model.Modality, Provider: model.Provider, Model: model.Model,
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
@@ -244,7 +244,7 @@ func costSources(used []store.ModelTokens) []CostSource {
 	return sources
 }
 
-func inputPartsOf(stored store.InputParts) InputParts {
+func toInputParts(stored store.InputParts) InputParts {
 	return InputParts{
 		Instructions: stored.InstructionTokens, Messages: stored.MessageTokens,
 		ToolDefinitions: stored.ToolDefinitionTokens, ToolUse: stored.ToolUseTokens,
@@ -481,7 +481,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
-	said, err := s.transcriptOf(ctx, customerID, call)
+	said, err := s.loadCallTranscript(ctx, customerID, call)
 	if errors.Is(err, errNoStream) {
 		return nil, errNoTranscripts
 	}
@@ -576,12 +576,12 @@ func (s *Server) CallTranscript(ctx context.Context, customerID, sessionID strin
 	if !ok {
 		return nil, stack.Wrap(store.ErrNoCall)
 	}
-	return s.transcriptOf(ctx, customerID, call)
+	return s.loadCallTranscript(ctx, customerID, call)
 }
 
 // transcriptOf is what was said on a call, read in the app the call was made in. A call
 // made in an app the customer no longer acts in has nothing readable from here.
-func (s *Server) transcriptOf(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
+func (s *Server) loadCallTranscript(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
 	bound, err := s.streamForApp(ctx, customerID, call.StreamAppPK, true)
 	if elsewhere(err) {
 		return []chatlog.Spoken{}, nil
@@ -733,12 +733,12 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 
 	// The transcript is worth having but not worth failing over: the timings are the
 	// part of this view that only this service holds.
-	said, err := s.transcriptOf(ctx, customerID, call)
+	said, err := s.loadCallTranscript(ctx, customerID, call)
 	if err != nil && !errors.Is(err, errNoStream) {
 		s.logger.Error("could not read the transcript for a timeline", "call", call.ID, "error", err)
 	}
 
-	return &getCallTimelineResponse{Body: timelineOf(turns, said, models, checks)}, nil
+	return &getCallTimelineResponse{Body: buildCallTimeline(turns, said, models, checks)}, nil
 }
 
 // timelineOf pairs each exchange with what the caller said and what the agent answered.
@@ -750,7 +750,7 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 // agent's lines from its start to the next turn's, and heard the caller's lines since the
 // previous turn's reply began, up to its own reply, or its start when it has none.
 // Everything heard before one answer is joined, since that answer is to all of it.
-func timelineOf(turns []store.Turn, said []chatlog.Spoken, models []store.Request, checks []store.CallEvent) []TimelineEntry {
+func buildCallTimeline(turns []store.Turn, said []chatlog.Spoken, models []store.Request, checks []store.CallEvent) []TimelineEntry {
 	modelCalls := make(map[string][]ModelCallTiming)
 	for _, request := range models {
 		if request.TurnID == "" {
@@ -804,7 +804,7 @@ func timelineOf(turns []store.Turn, said []chatlog.Spoken, models []store.Reques
 			entry.FloorChecks = &checks
 		}
 		if turn.Guardrail != nil {
-			entry.Guardrail = guardrailCheckOf(*turn.Guardrail)
+			entry.Guardrail = toGuardrailCheck(*turn.Guardrail)
 		}
 
 		var until time.Time
@@ -860,7 +860,7 @@ func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string]
 			}
 		}
 		if turn != "" {
-			byTurn[turn] = append(byTurn[turn], floorCheckOf(*check.FloorCheck))
+			byTurn[turn] = append(byTurn[turn], toFloorCheck(*check.FloorCheck))
 		}
 	}
 	for turn, joined := range byTurn {
@@ -872,7 +872,7 @@ func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string]
 
 // guardrailCheckOf renders a guardrail's check of a turn for the wire, as a timeline entry
 // and a turn frame say it.
-func guardrailCheckOf(check store.GuardrailCheck) *GuardrailCheck {
+func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	rendered := &GuardrailCheck{
 		Kind:        check.Kind,
 		Model:       optional(check.Model),
@@ -892,17 +892,17 @@ func guardrailCheckOf(check store.GuardrailCheck) *GuardrailCheck {
 }
 
 // floorChecksOf renders floor-control checks for the wire.
-func floorChecksOf(checks []store.FloorCheck) []FloorCheck {
+func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
 	out := make([]FloorCheck, 0, len(checks))
 	for _, check := range checks {
-		out = append(out, floorCheckOf(check))
+		out = append(out, toFloorCheck(check))
 	}
 	return out
 }
 
 // floorCheckOf renders one floor-control check for the wire, as a timeline entry and a turn
 // frame say it.
-func floorCheckOf(check store.FloorCheck) FloorCheck {
+func toFloorCheck(check store.FloorCheck) FloorCheck {
 	rendered := FloorCheck{
 		At:       check.At,
 		Kind:     FloorCheckKind(check.Kind),
@@ -965,7 +965,7 @@ func within(said []chatlog.Spoken, from, until time.Time) []chatlog.Spoken {
 }
 
 // callOf renders a call for the wire.
-func callOf(call store.Call) Call {
+func toCall(call store.Call) Call {
 	rendered := Call{
 		Id:        call.ID,
 		CallId:    call.CallID,
@@ -1048,13 +1048,13 @@ func (s *Server) attachUsed(ctx context.Context, customerID string, call store.C
 	}
 
 	if value(rendered.Sts) != "" {
-		rendered.StsUsed = firstUsed(rendered.StsUsed, matchUsed(value(rendered.Sts), namesOf(used, "sts"), s.candidateNames(ctx, routing.STS, value(rendered.Sts))))
+		rendered.StsUsed = firstUsed(rendered.StsUsed, matchUsed(value(rendered.Sts), usedModelNames(used, "sts"), s.candidateNames(ctx, routing.STS, value(rendered.Sts))))
 	} else {
-		rendered.SttUsed = firstUsed(rendered.SttUsed, matchUsed(value(rendered.Stt), namesOf(used, "stt"), s.candidateNames(ctx, routing.STT, value(rendered.Stt))))
-		rendered.TtsUsed = firstUsed(rendered.TtsUsed, matchUsed(value(rendered.Tts), namesOf(used, "tts"), s.candidateNames(ctx, routing.TTS, value(rendered.Tts))))
-		rendered.LlmUsed = firstUsed(rendered.LlmUsed, matchUsed(value(rendered.Llm), namesOf(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Llm))))
+		rendered.SttUsed = firstUsed(rendered.SttUsed, matchUsed(value(rendered.Stt), usedModelNames(used, "stt"), s.candidateNames(ctx, routing.STT, value(rendered.Stt))))
+		rendered.TtsUsed = firstUsed(rendered.TtsUsed, matchUsed(value(rendered.Tts), usedModelNames(used, "tts"), s.candidateNames(ctx, routing.TTS, value(rendered.Tts))))
+		rendered.LlmUsed = firstUsed(rendered.LlmUsed, matchUsed(value(rendered.Llm), usedModelNames(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Llm))))
 	}
-	rendered.SubagentUsed = firstUsed(rendered.SubagentUsed, matchUsed(value(rendered.Subagent), namesOf(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Subagent))))
+	rendered.SubagentUsed = firstUsed(rendered.SubagentUsed, matchUsed(value(rendered.Subagent), usedModelNames(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Subagent))))
 }
 
 func filledUsed(call *Call) bool {
@@ -1071,7 +1071,7 @@ func firstUsed(existing *string, used string) *string {
 	return optional(used)
 }
 
-func namesOf(used []store.UsedModel, modality string) []string {
+func usedModelNames(used []store.UsedModel, modality string) []string {
 	var names []string
 	for _, model := range used {
 		if model.Modality == modality {

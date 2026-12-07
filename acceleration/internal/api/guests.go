@@ -184,8 +184,8 @@ func (s *Server) newGuest(ctx context.Context, customerID string, bound streamap
 //   - the refresh secret the guest was last handed, which is spent by being used.
 func (s *Server) returningGuest(ctx context.Context, customerID string, bound streamapp.Bound, requested string, body GuestUserRequest) (*createGuestUserResponse, error) {
 	kind := KindFrom(ctx)
-	server := kind == auth.KindServer
-	self := (kind == auth.KindAuthenticated || kind == auth.KindGuest) && CallerFrom(ctx).UserID == requested
+	server := kind.IsServer()
+	self := kind.IsEndUser() && CallerFrom(ctx).UserID == requested
 	if s.store == nil {
 		// Nothing records which ids are guests, so nothing can say this one is not
 		// somebody's real account.
@@ -231,7 +231,7 @@ func (s *Server) returningGuest(ctx context.Context, customerID string, bound st
 	// What a guest keeps is kept for the kind their token proves (auth.Kind.Reaches), so the
 	// next token proves the same one. The backend's says nothing of the guest's.
 	var role string
-	if kind == auth.KindGuest || (server && s.seenAsGuest(customerID, bound, held)) {
+	if kind.IsGuest() || (server && s.seenAsGuest(customerID, bound, held)) {
 		role = guestRole
 	}
 	token, expiresAt, err := s.mintGuestToken(ctx, bound, requested, role)

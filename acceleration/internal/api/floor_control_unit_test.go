@@ -184,8 +184,8 @@ func TestAMaxWaitIsAskedAboutOnlyWhenItChanges(t *testing.T) {
 // router as a config's is.
 func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", FloorControl: chorusASR(1400)}
-	require.Equal(t, chorusASR(1400), specOf(CreateSessionRequest{}, "acme", config).FloorControl)
-	require.True(t, specOf(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
+	require.Equal(t, chorusASR(1400), testSessionSpec(CreateSessionRequest{}, "acme", config).FloorControl)
+	require.True(t, testSessionSpec(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
 
 	failure, refused := serverAsking(nil).sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}})
 	require.True(t, refused)

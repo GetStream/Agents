@@ -28,7 +28,7 @@ import (
 // reset.
 func MoneyError(err error) (apierr.APIError, bool) {
 	for _, refusal := range moneyRefusals {
-		if found := refusalOf(err, refusal.kind); found != nil {
+		if found := wrapRefusal(err, refusal.kind); found != nil {
 			return refusal.answer(strings.TrimPrefix(found.Error(), "policy: ")), true
 		}
 	}
@@ -137,9 +137,9 @@ func RefusedRequest(err error) error {
 	return err
 }
 
-// refusalOf is the error in err's tree that is kind or wraps it directly, which reads as the
+// wrapRefusal is the error in err's tree that is kind or wraps it directly, which reads as the
 // policy wrote it rather than with whatever the errors around it added; nil when there is none.
-func refusalOf(err, kind error) error {
+func wrapRefusal(err, kind error) error {
 	if err == nil || !errors.Is(err, kind) {
 		return nil
 	}
@@ -149,7 +149,7 @@ func refusalOf(err, kind error) error {
 	switch wrapper := err.(type) {
 	case interface{ Unwrap() []error }:
 		for _, inner := range wrapper.Unwrap() {
-			if found := refusalOf(inner, kind); found != nil {
+			if found := wrapRefusal(inner, kind); found != nil {
 				return found
 			}
 		}
@@ -158,7 +158,7 @@ func refusalOf(err, kind error) error {
 		if inner == kind {
 			return err
 		}
-		return refusalOf(inner, kind)
+		return wrapRefusal(inner, kind)
 	}
 	return nil
 }

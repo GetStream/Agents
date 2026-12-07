@@ -472,7 +472,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return s.updateLimit(ctx, "", request.LimitId, request.Body, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
+		return s.updateLimit(ctx, "", request.LimitId, request.Body, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
 	}))
 
 	remove := op("deleteLimit", "Delete a spend limit",
@@ -492,7 +492,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
-		return nil, s.deleteLimit(ctx, "", request.LimitId, LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), ""))
+		return nil, s.deleteLimit(ctx, "", request.LimitId, NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), ""))
 	}))
 
 	read := op("getLimitUsage", "Read what subjects spent against their limits",
@@ -557,7 +557,7 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 	}
 	organization := OrganizationFrom(ctx)
 	if organization != "" {
-		return organization, LimitAuditOf(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
+		return organization, NewLimitAudit(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
 	}
 	shared, err := s.sharedID(ctx, customerID)
 	if err != nil {
@@ -566,7 +566,7 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 	if shared {
 		return "", store.LimitAudit{}, errLimitsManaged
 	}
-	return customerID, LimitAuditOf(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
+	return customerID, NewLimitAudit(ActorFrom(ctx), RequestIDFrom(ctx), customerID), nil
 }
 
 // sharedID reports whether an app a request names no organization for has the id of an
@@ -613,12 +613,12 @@ func (s *Server) checkLimitApps(ctx context.Context, organization string, billed
 // manageAudit is who a management write on an organization's limits is recorded as made by.
 // The audit log keeps it under the organization, since staff act as no app.
 func (s *Server) manageAudit(ctx context.Context, organization string) store.LimitAudit {
-	return LimitAuditOf(managedBy(ctx), RequestIDFrom(ctx), organization)
+	return NewLimitAudit(managedBy(ctx), RequestIDFrom(ctx), organization)
 }
 
-// LimitAuditOf is a write of limits recorded against customer by actor. An empty customer is
+// NewLimitAudit builds an audit record for a write of limits against customer by actor. An empty customer is
 // filled in with the organization of the row written, for a management call by id.
-func LimitAuditOf(actor Actor, requestID, customer string) store.LimitAudit {
+func NewLimitAudit(actor Actor, requestID, customer string) store.LimitAudit {
 	return store.LimitAudit{CustomerID: customer, Source: actor.Source, ActorID: actor.ID, ActorName: actor.Name, RequestID: requestID}
 }
 
@@ -776,7 +776,7 @@ func effective(limits []store.Limit, row store.Limit) int64 {
 }
 
 // limitOf is a stored row as the API reads it: a team's category back as its team.
-func limitOf(row store.Limit, limits []store.Limit) Limit {
+func toLimit(row store.Limit, limits []store.Limit) Limit {
 	subject, team, category := apiSubject(row.Subject, row.Category)
 	return Limit{
 		Id: row.ID, Subject: subject, Level: LimitLevel(row.Level), AppId: row.AppID, ApiKey: row.APIKey, UserId: row.UserID,
@@ -836,7 +836,7 @@ func (s *Server) listLimits(ctx context.Context, organization string, request *L
 	rows, more := page(rows, store.LimitPage(request.Limit))
 	answer := LimitPage{Items: make([]Limit, len(rows)), HasMore: more}
 	for i, row := range rows {
-		answer.Items[i] = limitOf(row, all)
+		answer.Items[i] = toLimit(row, all)
 	}
 	if more {
 		answer.NextCursor = encodeCursor(limitPosition{ID: rows[len(rows)-1].ID})
@@ -878,7 +878,7 @@ func (s *Server) createLimit(ctx context.Context, organization string, billed bo
 		return nil, err
 	}
 	s.policies.LimitsChanged(ctx, organization)
-	return &createdLimitResponse{Status: http.StatusCreated, Body: limitOf(row, append(all, row))}, nil
+	return &createdLimitResponse{Status: http.StatusCreated, Body: toLimit(row, append(all, row))}, nil
 }
 
 func (s *Server) getLimit(ctx context.Context, organization string, id int64) (*limitResponse, error) {
@@ -893,7 +893,7 @@ func (s *Server) getLimit(ctx context.Context, organization string, id int64) (*
 	if err != nil {
 		return nil, err
 	}
-	return &limitResponse{Body: limitOf(row, all)}, nil
+	return &limitResponse{Body: toLimit(row, all)}, nil
 }
 
 func (s *Server) updateLimit(ctx context.Context, organization string, id int64, change LimitChange, audit store.LimitAudit) (*limitResponse, error) {
@@ -932,7 +932,7 @@ func (s *Server) updateLimit(ctx context.Context, organization string, id int64,
 			all[i] = updated
 		}
 	}
-	return &limitResponse{Body: limitOf(updated, all)}, nil
+	return &limitResponse{Body: toLimit(updated, all)}, nil
 }
 
 func (s *Server) deleteLimit(ctx context.Context, organization string, id int64, audit store.LimitAudit) error {
@@ -1048,7 +1048,7 @@ func (s *Server) subjectsUsage(ctx context.Context, organization string, refs []
 		grants := []LimitGrant{}
 		for _, grant := range live {
 			if grant.Ref() == ref {
-				grants = append(grants, grantOf(grant, now))
+				grants = append(grants, toLimitGrant(grant, now))
 			}
 		}
 		drawable := slices.ContainsFunc(grants, func(grant LimitGrant) bool { return grant.State == GrantLive })

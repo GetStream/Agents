@@ -96,7 +96,7 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 	}
 	answer := Prices{At: time.Now().UTC(), Entries: []Price{}, Upcoming: []Price{}}
 	for _, entry := range list.Entries() {
-		if price := priceOf(entry, entry.EffectiveAt); wanted(price.PriceItem) {
+		if price := toPrice(entry, entry.EffectiveAt); wanted(price.PriceItem) {
 			answer.Entries = append(answer.Entries, price)
 		}
 	}
@@ -109,7 +109,7 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 }
 
 // priceOf is an entry at the price a customer is charged: never the vendor's cost.
-func priceOf(entry pricing.Entry, effectiveAt time.Time) Price {
+func toPrice(entry pricing.Entry, effectiveAt time.Time) Price {
 	price := Price{
 		PriceItem: priceItemOfEntry(entry), SKU: entry.SKU, Free: entry.Free, Local: entry.Local,
 		Rates: priceRates(entry.Prices), Tiers: priceTiers(entry.PriceTiers), Change: entry.Version,
@@ -140,7 +140,7 @@ func upcomingPrices(upcoming []pricing.UpcomingEntry, local []pricing.Item) []Pr
 			}
 			name := prices.Name(entry.Entry)
 			entry.Local = isLocal(entry.Entry, local)
-			price := priceOf(entry.Entry, at)
+			price := toPrice(entry.Entry, at)
 			price.Withdrawn, price.Description = entry.Withdrawn, entry.Reason
 			if entry.Withdrawn {
 				price.Rates, price.Tiers = nil, nil

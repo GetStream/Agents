@@ -190,7 +190,7 @@ func (s *Server) getResponseBranch(ctx context.Context, request *getResponseBran
 	rows, more := page(shown[branchFrom(shown, after):], store.ClampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
 	listed.HasMore = more
 	for _, row := range rows {
-		listed.Items = append(listed.Items, branchMessageOf(row))
+		listed.Items = append(listed.Items, toBranchMessage(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -273,7 +273,7 @@ type branchPosition struct {
 }
 
 // branchMessageOf renders a copy of a hidden message as Chat would show it.
-func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
+func toBranchMessage(row store.AgentBranchMessage) BranchMessage {
 	rendered := BranchMessage{Id: row.OriginalMessageID, CreatedAt: row.ChatCreatedAt, UserId: row.AuthorID,
 		Attachments: []map[string]any{}, Custom: map[string]any{}}
 	rendered.Text, _ = row.Message["text"].(string)

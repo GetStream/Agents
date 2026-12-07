@@ -9,6 +9,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -151,7 +152,7 @@ func (s *Server) addSessionTools(ctx context.Context, request *addSessionToolsRe
 	}
 	tools := make([]harness.Tool, 0, len(request.Body.Tools))
 	for _, tool := range request.Body.Tools {
-		tools = append(tools, toolOf(tool))
+		tools = append(tools, controller.ToHarnessTool(tool))
 	}
 	return nil, toolsChanged(live.AddTools(ctx, tools))
 }

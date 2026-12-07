@@ -173,7 +173,7 @@ func (r *CreateSessionRequest) validateFields(ctx context.Context) field.Errors 
 			errs = append(errs, *err)
 		}
 	}
-	// A device's memories are those of the user in its token (KeyDeviceMemory), so only a backend names the user.
+	// A device's memories are those of the user in its token (BuildSessionSpec), so only a backend names the user.
 	if r.Memory != nil && r.Memory.Enabled && memoryUserID(r.Memory) == "" && reqctx.ServerSideFrom(ctx) {
 		errs = append(errs, *field.Invalid("memory.user_id",
 			"is required when enabled is true: send the ID of the user whose memories the session keeps", nil))

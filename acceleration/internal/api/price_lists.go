@@ -387,7 +387,7 @@ func (s *Server) getActivePriceList(ctx context.Context, request *getActivePrice
 		answer.Entries = append(answer.Entries, renderPriceEntry(entry, row.EffectiveAt))
 	}
 	for _, item := range list.Unpriced(s.billed(config)) {
-		answer.Unpriced = append(answer.Unpriced, priceItemOf(item))
+		answer.Unpriced = append(answer.Unpriced, toPriceItem(item))
 	}
 	for _, row := range snapshot.Upcoming {
 		entry := row.Entry()
@@ -463,7 +463,7 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 	if err != nil {
 		return nil, err
 	}
-	preview, err := s.previewOf(before, writes)
+	preview, err := s.buildPricePreview(before, writes)
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +490,7 @@ func (s *Server) createPriceChange(ctx context.Context, request *createPriceChan
 		Name: input.Name, Reason: input.Reason, Source: input.Source, EffectiveAt: input.EffectiveAt,
 		Entries: writes, Expand: withTwins, IdempotencyKey: request.IdempotencyKey, ActorID: actor.ID, ActorName: actor.Name,
 	}, func(before store.PriceListAt, assigned []store.PriceEntryWrite) error {
-		preview, err := s.previewOf(before, assigned)
+		preview, err := s.buildPricePreview(before, assigned)
 		if err != nil {
 			return err
 		}
@@ -603,7 +603,7 @@ func priceEntryWrites(input PriceChangeInput) ([]store.PriceEntryWrite, error) {
 	writes := make([]store.PriceEntryWrite, 0, len(input.Entries))
 	seen := map[string]bool{}
 	for _, entry := range input.Entries {
-		written := pricingEntryOf(entry)
+		written := toPricingEntry(entry)
 		name := prices.Name(written)
 		priced := len(entry.Rates) > 0 || len(entry.Tiers) > 0 || len(entry.Prices) > 0 || len(entry.PriceTiers) > 0
 		switch {
@@ -688,7 +688,7 @@ func withTwins(before store.PriceListAt, writes []store.PriceEntryWrite) []store
 // previewOf is what writes, with their SKUs, do to the list a change lands on: every item it
 // moves, before and after, and whether it needs confirming. Entries that do not make a list
 // with the rest are invalid_price, naming the item and what is wrong.
-func (s *Server) previewOf(before store.PriceListAt, writes []store.PriceEntryWrite) (PricePreview, error) {
+func (s *Server) buildPricePreview(before store.PriceListAt, writes []store.PriceEntryWrite) (PricePreview, error) {
 	config := s.routedConfig()
 	local := routing.LocalItems(config)
 	discard := slog.New(slog.DiscardHandler)
@@ -752,7 +752,7 @@ func (s *Server) previewOf(before store.PriceListAt, writes []store.PriceEntryWr
 
 	preview := PricePreview{EffectiveAt: before.At.UTC(), Items: []PricePreviewItem{}}
 	for _, item := range items {
-		shown := PricePreviewItem{PriceItem: priceItemOf(item)}
+		shown := PricePreviewItem{PriceItem: toPriceItem(item)}
 		was, wasOK := beforeList.Entry(item)
 		now, nowOK := afterList.Entry(item)
 		if wasOK {
@@ -881,7 +881,7 @@ func priceItemName(item PriceItem) string {
 		Region: item.Region, BYOK: item.BYOK, When: item.When})
 }
 
-func priceItemOf(item pricing.Item) PriceItem {
+func toPriceItem(item pricing.Item) PriceItem {
 	return PriceItem{Modality: item.Modality, Provider: item.Provider, Model: item.Model,
 		Region: item.Region, BYOK: item.BYOK, When: item.Attributes}
 }
@@ -955,7 +955,7 @@ func renderPriceChange(change store.PriceChange, rows []store.PriceEntry) PriceC
 	return rendered
 }
 
-func pricingEntryOf(entry PriceEntryInput) pricing.Entry {
+func toPricingEntry(entry PriceEntryInput) pricing.Entry {
 	written := pricing.Entry{
 		Modality:   entry.Modality,
 		Provider:   entry.Provider,

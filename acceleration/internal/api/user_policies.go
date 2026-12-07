@@ -283,7 +283,7 @@ func (s *Server) getUserPolicy(ctx context.Context, request *userIDRequest) (*us
 	if err := checkUserID(request.UserId); err != nil {
 		return nil, err
 	}
-	answer, err := s.userPolicyOf(ctx, appID, request.UserId)
+	answer, err := s.loadUserPolicy(ctx, appID, request.UserId)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +301,7 @@ func (s *Server) updateUserPolicy(ctx context.Context, request *updateUserPolicy
 	if err := s.saveUserPolicy(ctx, appID, request.UserId, request.Body.Quota, appID); err != nil {
 		return nil, err
 	}
-	answer, err := s.userPolicyOf(ctx, appID, request.UserId)
+	answer, err := s.loadUserPolicy(ctx, appID, request.UserId)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +327,7 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 	if err != nil {
 		return err
 	}
-	after := store.PolicyDocument{Quota: quotaOf(sent)}
+	after := store.PolicyDocument{Quota: toStoreQuota(sent)}
 	action := store.AuditUpdated
 	if after.Quota == nil {
 		if _, err := s.policies.Delete(ctx, store.ScopeUser, id); err != nil {
@@ -345,7 +345,7 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 }
 
 // userPolicyOf is a user's own quota, what they are held to and what they spent today.
-func (s *Server) userPolicyOf(ctx context.Context, appID, userID string) (UserPolicy, error) {
+func (s *Server) loadUserPolicy(ctx context.Context, appID, userID string) (UserPolicy, error) {
 	own, err := s.store.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
 	if err != nil {
 		return UserPolicy{}, err
@@ -422,7 +422,7 @@ func (s *Server) getCustomerPolicy(ctx context.Context, request *customerPolicyR
 	if err != nil {
 		return nil, err
 	}
-	policy, err := s.policyOf(ctx, scope, id)
+	policy, err := s.loadPolicy(ctx, scope, id)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +452,7 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 		if err := s.saveUserPolicy(ctx, appID, userID, sent.Quota, appID); err != nil {
 			return nil, err
 		}
-		policy, err := s.policyOf(ctx, scope, id)
+		policy, err := s.loadPolicy(ctx, scope, id)
 		if err != nil {
 			return nil, err
 		}

@@ -790,13 +790,13 @@ func (s *Server) withOccurrence(ctx context.Context, claimed store.ClaimedSchedu
 		s.logger.Warn("could not read a re-dued scheduled task's runs", "task", task.ID, "error", err)
 		return claimed
 	}
-	claimed.Task = occurrenceOf(task, runs)
+	claimed.Task = nextOccurrence(task, runs)
 	return claimed
 }
 
 // occurrenceOf is the one-shot with its next run at the scheduled run, newest
 // first, whose time reads as the start; the task as it is when none does.
-func occurrenceOf(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
+func nextOccurrence(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
 	for _, run := range runs {
 		if run.Trigger == store.ScheduledTaskTriggerSchedule && readsAsStart(task, run.ScheduledFor) {
 			at := run.ScheduledFor

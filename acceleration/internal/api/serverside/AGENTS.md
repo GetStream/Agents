@@ -1,6 +1,6 @@
 # internal/api/serverside
 
-This package refuses the request fields only a backend may send (`serverside:"true"`) when an end user's device sends them. `Refuse` names every such field a request holds, `FieldsOf` lists the marked fields of a request type, and `Marked` says whether one field carries the tag. Package `api` runs `Refuse` before every handler (`validateServerSideFields`), and the session socket runs it on its first frame (`refuseSessionRequest`). Nothing else calls it: a payload never does.
+This package refuses the request fields only a backend may send (`serverside:"true"`) when an end user's device sends them. `Refuse` names every such field a request holds, `Fields` lists the marked fields of a request type, and `Marked` says whether one field carries the tag. Package `api` runs `Refuse` before every handler (`validateServerSideFields`), and the session socket runs it on its first frame (`refuseSessionRequest`). Nothing else calls it: a payload never does.
 
 Every command below runs from `acceleration/`.
 

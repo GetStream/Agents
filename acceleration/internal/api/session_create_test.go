@@ -266,9 +266,13 @@ func (s *SessionCreateSuite) TestAUserFirstKnownByTheirTimezoneIsOfTheKindTheirC
 		{auth.KindServer, store.UserKindAuthenticated},
 	} {
 		userID := s.utils.uuid()
-		ctx := reqctx.WithKind(routing.WithCaller(context.Background(), routing.Caller{UserID: userID}), row.kind)
+		id := reqctx.Identity{
+			AppID:  s.customerID(),
+			Caller: routing.Caller{UserID: userID},
+			Kind:   row.kind,
+		}
 
-		s.router.rememberTimezone(ctx, s.customerID(), session.Spec{Timezone: "Asia/Tokyo"})
+		s.router.rememberTimezone(context.Background(), id, session.Spec{Timezone: "Asia/Tokyo"})
 
 		var known string
 		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),

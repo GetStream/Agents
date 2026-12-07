@@ -52,7 +52,7 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	reading, err := s.streams.OCR.Read(ctx, ocrrouter.Request{
 		CustomerID: customerID,
 		Tags:       tags,
-		DataPolicy: dataPolicyOf(sent.DataPolicy),
+		DataPolicy: toDataPolicy(sent.DataPolicy),
 		Target:     value(sent.Target),
 		Providers:  value(sent.Providers),
 		Page:       page,
@@ -68,7 +68,7 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &readPageResponse{Body: ocrResultOf(reading, err)}, nil
+	return &readPageResponse{Body: toOCRResult(reading, err)}, nil
 }
 
 // ocrFailures is what a failed reading says, by its code. What the provider said names its
@@ -80,7 +80,7 @@ var ocrFailures = map[ocr.Code]string{
 }
 
 // ocrResultOf renders a reading for the wire, and why nothing was read when it failed.
-func ocrResultOf(reading ocrrouter.Reading, failure error) OcrResult {
+func toOCRResult(reading ocrrouter.Reading, failure error) OcrResult {
 	rendered := OcrResult{
 		Id:         "ocr_" + uuid.NewString(),
 		Status:     OcrStatusCompleted,
@@ -146,7 +146,7 @@ type OcrRequest struct {
 // Resolve refuses what a reading request may not hold, before the page is read.
 func (r *OcrRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = ocr.Request{Image: r.Image}
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // OcrOptions is the OcrOptions schema.

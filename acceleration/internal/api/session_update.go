@@ -91,7 +91,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	}
 
 	body := request.Body
-	settings, moving := settingsOf(body)
+	settings, moving := toSessionSettings(body)
 	// Refused before anything is changed, so a request that cannot be pinned changes nothing.
 	if body.Pinned != nil && found.Live != nil && (s.store == nil || !found.Live.Recorded()) {
 		return nil, errUnrecordedPin
@@ -126,7 +126,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 		if err != nil {
 			return nil, err
 		}
-		return &sessionResponse{Body: storedSessionOf(row, call)}, nil
+		return &sessionResponse{Body: renderStoredSession(row, call)}, nil
 	}
 
 	live := found.Live
@@ -138,7 +138,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	if labels.Title != nil || labels.Description != nil || labels.Custom != nil {
 		live.Describe(ctx, labels)
 	}
-	rendered := sessionOf(ctx, live)
+	rendered := renderSession(ctx, live)
 	if body.Pinned != nil {
 		pinnedAt, err := s.sessions.Pin(ctx, live, *body.Pinned)
 		if errors.Is(err, session.ErrNotRecorded) {
@@ -174,7 +174,7 @@ func (s *Server) livePinnedAt(ctx context.Context, live *session.Session) *time.
 
 // settingsOf reads the models and voice an update asks for, and reports whether it asks
 // for any.
-func settingsOf(body UpdateSessionRequest) (session.Settings, bool) {
+func toSessionSettings(body UpdateSessionRequest) (session.Settings, bool) {
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
 		Voice: body.Voice, Temperature: body.Temperature, MaxOutputTokens: body.MaxOutputTokens,

@@ -47,7 +47,7 @@ func (s *Server) listRouterConfigs(ctx context.Context, _ *listRouterConfigsRequ
 
 	listed := make([]RouterConfig, 0, len(stored))
 	for _, config := range stored {
-		listed = append(listed, routerConfigOf(config))
+		listed = append(listed, toRouterConfig(config))
 	}
 	return &listRouterConfigsResponse{Body: listed}, nil
 }
@@ -69,7 +69,7 @@ func (s *Server) createRouterConfig(ctx context.Context, request *createRouterCo
 	if err := s.store.RouterConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errRouterNameTaken)
 	}
-	stored := routerConfigOf(config)
+	stored := toRouterConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditCreated, Changes: auditDiff(nil, stored),
@@ -91,7 +91,7 @@ func (s *Server) getRouterConfig(ctx context.Context, request *getRouterConfigRe
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoRouterConfig, errUnknownRouterConfig)
 	}
-	return &getRouterConfigResponse{Body: routerConfigOf(config)}, nil
+	return &getRouterConfigResponse{Body: toRouterConfig(config)}, nil
 }
 
 // updateRouterConfig replaces a router config with what it now is.
@@ -117,12 +117,12 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	// other write clears the hash. The content is compared too, so a body that differs under
 	// the same hash is written rather than dropped.
 	if config.SyncHash != "" && config.SyncHash == existing.SyncHash &&
-		len(auditDiff(routerConfigOf(existing), routerConfigOf(config))) == 0 {
-		return &updateRouterConfigResponse{Body: routerConfigOf(existing)}, nil
+		len(auditDiff(toRouterConfig(existing), toRouterConfig(config))) == 0 {
+		return &updateRouterConfigResponse{Body: toRouterConfig(existing)}, nil
 	}
 	// A checked sync over a config no sync wrote, such as a dashboard edit, would write over it.
 	if request.Body.CheckChanges && existing.SyncHash == "" &&
-		len(auditDiff(routerConfigOf(existing), routerConfigOf(config))) > 0 {
+		len(auditDiff(toRouterConfig(existing), toRouterConfig(config))) > 0 {
 		return nil, errChangedOutsideSync
 	}
 	// That body is no sync of the file the hash names, such as a read sent back edited, so
@@ -145,10 +145,10 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	if err != nil {
 		return nil, storeFailure(err, errRouterNameTaken)
 	}
-	stored := routerConfigOf(config)
+	stored := toRouterConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: config.ID, ResourceName: config.Name,
-		Action: store.AuditUpdated, Changes: auditDiff(routerConfigOf(existing), stored),
+		Action: store.AuditUpdated, Changes: auditDiff(toRouterConfig(existing), stored),
 	})
 	return &updateRouterConfigResponse{Body: stored}, nil
 }
@@ -173,7 +173,7 @@ func (s *Server) deleteRouterConfig(ctx context.Context, request *deleteRouterCo
 	}
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: existing.ID, ResourceName: existing.Name,
-		Action: store.AuditDeleted, Changes: auditDiff(routerConfigOf(existing), nil),
+		Action: store.AuditDeleted, Changes: auditDiff(toRouterConfig(existing), nil),
 	})
 	return nil, nil
 }
@@ -194,18 +194,18 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		name      string
 		providers []string
 	}{
-		{"stt", sttOptionsOf(request.Stt).Providers},
-		{"tts", ttsOptionsOf(request.Tts).Providers},
-		{"sts", stsOptionsOf(request.Sts).Providers},
-		{"llm", llmOptionsOf(request.Llm).Providers},
-		{"search", searchOptionsOf(request.Search).Providers},
+		{"stt", toSTTOptions(request.Stt).Providers},
+		{"tts", toTTSOptions(request.Tts).Providers},
+		{"sts", toSTSOptions(request.Sts).Providers},
+		{"llm", toLLMOptions(request.Llm).Providers},
+		{"search", toSearchOptions(request.Search).Providers},
 	} {
 		if err := routing.CheckPriorityList(block.providers); err != nil {
 			return block.name + "." + err.Error(), false
 		}
 	}
 
-	held := sttOptionsOf(request.Stt)
+	held := toSTTOptions(request.Stt)
 	if err := held.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -213,7 +213,7 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		return message, false
 	}
 
-	voice := ttsOptionsOf(request.Tts)
+	voice := toTTSOptions(request.Tts)
 	if err := voice.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -221,7 +221,7 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		return message, false
 	}
 
-	conversation := stsOptionsOf(request.Sts)
+	conversation := toSTSOptions(request.Sts)
 	if err := conversation.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -234,10 +234,10 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 	if message, ok := s.stsComplaint(conversation); !ok {
 		return message, false
 	}
-	if message, ok := s.chainComplaint(routing.LLM, llmOptionsOf(request.Llm).Providers); !ok {
+	if message, ok := s.chainComplaint(routing.LLM, toLLMOptions(request.Llm).Providers); !ok {
 		return message, false
 	}
-	if message, ok := s.chainComplaint(routing.Search, searchOptionsOf(request.Search).Providers); !ok {
+	if message, ok := s.chainComplaint(routing.Search, toSearchOptions(request.Search).Providers); !ok {
 		return message, false
 	}
 	return "", true
@@ -371,11 +371,11 @@ func storedRouterConfig(request RouterConfigRequest, customerID string) store.Ro
 	config := store.RouterConfig{
 		CustomerID: customerID,
 		Name:       strings.TrimSpace(request.Name),
-		STT:        sttOptionsOf(request.Stt),
-		TTS:        ttsOptionsOf(request.Tts),
-		LLM:        llmOptionsOf(request.Llm),
-		STS:        stsOptionsOf(request.Sts),
-		Search:     searchOptionsOf(request.Search),
+		STT:        toSTTOptions(request.Stt),
+		TTS:        toTTSOptions(request.Tts),
+		LLM:        toLLMOptions(request.Llm),
+		STS:        toSTSOptions(request.Sts),
+		Search:     toSearchOptions(request.Search),
 		SyncHash:   request.SyncHash,
 	}
 	config.STT.Keyterms = stt.CleanKeyterms(config.STT.Keyterms)
@@ -383,7 +383,7 @@ func storedRouterConfig(request RouterConfigRequest, customerID string) store.Ro
 }
 
 // routerConfigOf renders a config for the wire.
-func routerConfigOf(config store.RouterConfig) RouterConfig {
+func toRouterConfig(config store.RouterConfig) RouterConfig {
 	rendered := RouterConfig{
 		Id:        config.ID,
 		Name:      config.Name,

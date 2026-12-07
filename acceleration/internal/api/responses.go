@@ -335,7 +335,7 @@ func (s *Server) listResponses(ctx context.Context, request *listResponsesReques
 	rows, more := page(rows, limit)
 	listed := AgentResponsePage{Items: make([]AgentResponse, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, responseOf(row))
+		listed.Items = append(listed.Items, toAgentResponse(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -372,7 +372,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 	rows, more := page(rows, limit)
 	listed := AgentResponseItemPage{Items: make([]AgentResponseItem, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, itemOf(row))
+		listed.Items = append(listed.Items, toAgentResponseItem(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -384,7 +384,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 }
 
 // responseOf renders one turn.
-func responseOf(row store.AgentResponse) AgentResponse {
+func toAgentResponse(row store.AgentResponse) AgentResponse {
 	rendered := AgentResponse{
 		Id: row.ID, SessionId: row.SessionID,
 		Status: AgentResponseStatus(row.Status), CreatedAt: row.CreatedAt,
@@ -406,7 +406,7 @@ func responseOf(row store.AgentResponse) AgentResponse {
 }
 
 // itemOf renders one thing the agent did.
-func itemOf(row store.AgentResponseItem) AgentResponseItem {
+func toAgentResponseItem(row store.AgentResponseItem) AgentResponseItem {
 	rendered := AgentResponseItem{
 		ResponseId: row.ResponseID, Ordinal: row.Ordinal,
 		Kind: AgentResponseItemKind(row.Kind), At: row.At,

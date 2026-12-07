@@ -65,8 +65,8 @@ func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	}
 	return problems(
 		retention,
-		problemOf(prefix, "data_policy", policyDataPolicyOf(p.DataPolicy).Floor().Validate()),
-		problemOf(prefix, "tags", routing.Tags(p.Tags).Validate()),
+		errorDetailFrom(prefix, "data_policy", toStorePolicyDataPolicy(p.DataPolicy).Floor().Validate()),
+		errorDetailFrom(prefix, "tags", routing.Tags(p.Tags).Validate()),
 	)
 }
 
@@ -89,7 +89,7 @@ func (*PolicyDataPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 }
 
 // policyDataPolicyOf and policyDataPolicyFor move a policy's data policy between the two shapes.
-func policyDataPolicyOf(sent *PolicyDataPolicy) store.PolicyDataPolicy {
+func toStorePolicyDataPolicy(sent *PolicyDataPolicy) store.PolicyDataPolicy {
 	if sent == nil {
 		return store.PolicyDataPolicy{}
 	}
@@ -188,7 +188,7 @@ func (s *Server) getAppPolicy(ctx context.Context, _ *struct{}) (*policyResponse
 	if s.policies == nil {
 		return nil, errNoPolicies
 	}
-	policy, err := s.policyOf(ctx, store.ScopeApp, customerID)
+	policy, err := s.loadPolicy(ctx, store.ScopeApp, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +223,7 @@ func (s *Server) getOrganizationPolicy(ctx context.Context, _ *struct{}) (*polic
 	if organizationID == "" {
 		return nil, errNoOrganization
 	}
-	policy, err := s.policyOf(ctx, store.ScopeOrganization, organizationID)
+	policy, err := s.loadPolicy(ctx, store.ScopeOrganization, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +254,8 @@ func (s *Server) updateOrganizationPolicy(ctx context.Context, request *policyRe
 // now reads.
 func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id string, sent Policy, auditedAs string) (Policy, error) {
 	document := store.PolicyDocument{
-		Quota:                     quotaOf(sent.Quota),
-		DataPolicy:                policyDataPolicyOf(sent.DataPolicy),
+		Quota:                     toStoreQuota(sent.Quota),
+		DataPolicy:                toStorePolicyDataPolicy(sent.DataPolicy),
 		PromptInjection:           sent.PromptInjection,
 		PromptInjectionFailClosed: sent.PromptInjectionFailClosed,
 		AllowedModels:             sent.AllowedModels,
@@ -305,11 +305,11 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 		ResourceType: store.AuditPolicy, ResourceID: id, ResourceName: string(scope),
 		Action: store.AuditUpdated, Changes: auditDiff(before, document),
 	})
-	return s.policyOf(ctx, scope, id)
+	return s.loadPolicy(ctx, scope, id)
 }
 
 // policyOf reads a scope's policy.
-func (s *Server) policyOf(ctx context.Context, scope store.PolicyScope, id string) (Policy, error) {
+func (s *Server) loadPolicy(ctx context.Context, scope store.PolicyScope, id string) (Policy, error) {
 	document, err := s.store.Policies.Get(ctx, scope, id)
 	if err != nil {
 		return Policy{}, err
@@ -350,7 +350,7 @@ func toolOutputRetentionComplaint(field string, retention options.Retention) (st
 }
 
 // quotaOf is a sent quota as it is stored. One that sets neither number is no opinion.
-func quotaOf(sent *Quota) *store.Quota {
+func toStoreQuota(sent *Quota) *store.Quota {
 	if sent == nil || sent.MessagesPerUserPerDay == nil && sent.TokensPerUserPerDay == nil {
 		return nil
 	}

@@ -110,7 +110,7 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 		s.logNotConfigured(ctx, customerID, err)
 		return nil, refusedRequest(err)
 	}
-	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
+	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }
 
 // stopSessionVoice takes the agent off the session's call.
@@ -124,7 +124,7 @@ func (s *Server) stopSessionVoice(ctx context.Context, request *sessionVoiceRequ
 	if err := found.StopVoice(ctx); err != nil {
 		return nil, err
 	}
-	return &sessionVoiceResponse{Body: sessionOf(ctx, found)}, nil
+	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }
 
 // errVoiceOnAnotherCall refuses naming a call while voice is on a different one.

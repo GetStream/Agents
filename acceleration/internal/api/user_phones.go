@@ -133,7 +133,7 @@ func (s *Server) userApp(ctx context.Context, customerID string) (int64, error) 
 }
 
 // phoneHistoryOf is how much of the number's past a PUT gives the user, nil for no word on it.
-func phoneHistoryOf(request AgentUserRequest) (*store.PhoneHistory, error) {
+func parsePhoneHistory(request AgentUserRequest) (*store.PhoneHistory, error) {
 	include, since := request.IncludePhoneHistory, request.PhoneHistorySince
 	if request.Phone == nil && (include != nil || since != nil) {
 		return nil, invalidRequest("include_phone_history and phone_history_since need a phone")
@@ -162,7 +162,7 @@ func (s *Server) putUser(ctx context.Context, request *putUserRequest) (*putUser
 	if s.store == nil {
 		return nil, errNoUserLinks
 	}
-	history, err := phoneHistoryOf(request.Body)
+	history, err := parsePhoneHistory(request.Body)
 	if err != nil {
 		return nil, err
 	}

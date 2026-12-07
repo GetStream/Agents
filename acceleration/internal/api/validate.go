@@ -182,7 +182,7 @@ func tagsProblem(prefix *huma.PathBuffer, sent *map[string]string) *huma.ErrorDe
 
 // problemOf is a refusal a domain package's validation made of the request as a whole, or of
 // the field when it names one, and nil when err is nil.
-func problemOf(prefix *huma.PathBuffer, name string, err error) *huma.ErrorDetail {
+func errorDetailFrom(prefix *huma.PathBuffer, name string, err error) *huma.ErrorDetail {
 	if err == nil {
 		return nil
 	}

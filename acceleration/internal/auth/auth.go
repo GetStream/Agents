@@ -129,6 +129,31 @@ func (k Kind) Verified() bool {
 	return k == KindServer || k == KindAuthenticated || k == KindGuest
 }
 
+// IsServer reports whether the caller is a customer backend.
+func (k Kind) IsServer() bool { return k == KindServer }
+
+// IsGuest reports whether the caller is a temporary guest account.
+func (k Kind) IsGuest() bool { return k == KindGuest }
+
+// IsAnonymous reports whether the caller is anonymous.
+func (k Kind) IsAnonymous() bool { return k == KindAnonymous }
+
+// IsEndUser reports whether the caller is a verified end-user device (authenticated or guest).
+func (k Kind) IsEndUser() bool { return k == KindAuthenticated || k == KindGuest }
+
+// UserRecordKind returns the users-table kind ("guest" or "authenticated") for a verified
+// caller, or ("", false) when the caller is anonymous or unrecognized and must not be recorded.
+func (k Kind) UserRecordKind() (string, bool) {
+	switch k {
+	case KindGuest:
+		return "guest", true
+	case KindAuthenticated, KindServer:
+		return "authenticated", true
+	default:
+		return "", false
+	}
+}
+
 // Reaches reports whether a caller of kind k going by userID may have what is kept under the
 // same user id for a caller of kind owner.
 func (k Kind) Reaches(owner Kind, userID string) bool {
