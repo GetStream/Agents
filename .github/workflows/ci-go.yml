@@ -80,7 +80,7 @@ env:
   PINNED_SHARD_2: >-
     ./internal/llm/openaicompat ./internal/api ./internal/sandbox/daytona ./internal/metered
   PINNED_SHARD_3: >-
-    ./internal/audiofloor ./internal/agent ./cmd/router ./internal/video
+    ./internal/audiofloor ./internal/agent ./cmd/router ./internal/video ./internal/echocancel
 
 jobs:
   lint:

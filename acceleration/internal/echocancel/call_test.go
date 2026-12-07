@@ -576,3 +576,118 @@ func (s *CallSuite) TestTheEchoStaysCancelledAfterAGapWithAHeldPartialFrame() {
 		delay, gap, quieter)
 	s.Greater(quieter, 30.0)
 }
+
+// speechGate matches audiofloor's speech onset gate (gopus.SpeechDetector >= 0.5 and
+// RMS >= 0.004 after 10 warmup 20 ms windows).
+func speechGate(samples []int16) []bool {
+	det, err := gopus.NewSpeechDetector(SampleRate)
+	if err != nil {
+		panic(err)
+	}
+	const (
+		voiceLevel = 0.004
+		scoreBar   = 0.5
+		warmup     = 10
+	)
+	frames := len(samples) / chunk
+	voiced := make([]bool, frames)
+	for f := range frames {
+		seg := samples[f*chunk : (f+1)*chunk]
+		score, err := det.AnalyzeInt16(seg)
+		if err != nil {
+			panic(err)
+		}
+		var sum float64
+		for _, v := range seg {
+			x := float64(v) / 32768.0
+			sum += x * x
+		}
+		rms := math.Sqrt(sum / float64(len(seg)))
+		voiced[f] = f+1 > warmup && score >= scoreBar && rms >= voiceLevel
+	}
+	return voiced
+}
+
+// Double-talk barge-in with real recorded short phrases over the agent's reply must trigger
+// audiofloor's speech gate promptly while echo alone does not trigger false barge-in.
+func (s *CallSuite) TestDoubleTalkBargeInTriggersSpeechDetectionWhileEchoAloneDoesNot() {
+	phrases := []string{"stoponly", "wait", "holdon", "okaystop"}
+	const (
+		delay    = 250 * time.Millisecond
+		bargeAt  = 10500 * time.Millisecond
+		duration = 14.0
+	)
+	calls := make([]func() talk, len(phrases))
+	clips := make([][]int16, len(phrases))
+	for i, name := range phrases {
+		clip := s.fixture(name)
+		clips[i] = clip
+		calls[i] = func() talk {
+			length := int(duration*SampleRate) / chunk * chunk
+			sent, voice := make([]int16, length), make([]int16, length)
+			for _, start := range s.replies(time.Duration(duration * float64(time.Second))) {
+				copy(sent[int(start.Seconds()*SampleRate):], s.agent)
+			}
+			copy(voice[int(bargeAt.Seconds()*SampleRate):], clip)
+			phone := newLine(delay, 10)
+			call, err := NewCall(Config{})
+			if err != nil {
+				return talk{err: err}
+			}
+			listening, err := call.Listen()
+			if err != nil {
+				return talk{err: err}
+			}
+			defer listening.Close()
+			var t talk
+			for at := 0; at < length; at += chunk {
+				call.Played(sent[at : at+chunk])
+				back, echo, said := phone.carry(sent[at:at+chunk], voice[at:at+chunk])
+				t.back, t.echo, t.voice = append(t.back, back...), append(t.echo, echo...), append(t.voice, said...)
+				t.cleaned = append(t.cleaned, listening.Clean(append([]int16(nil), back...))...)
+			}
+			return t
+		}
+	}
+
+	for i, t := range s.alongside(calls...) {
+		backVoiced := speechGate(t.back)
+		cleanVoiced := speechGate(t.cleaned)
+		voiceVoiced := speechGate(t.voice)
+
+		// From 6 s to 10 s is converged echo only: uncleaned audio triggers speech detection,
+		// while cleaned audio triggers none.
+		rawFalse, cleanFalse := 0, 0
+		for f := 6 * 50; f < 10*50; f++ {
+			if backVoiced[f] {
+				rawFalse++
+			}
+			if cleanVoiced[f] {
+				cleanFalse++
+			}
+		}
+		s.Require().Positive(rawFalse, "%s: uncleaned echo did not trigger speech gate", phrases[i])
+		s.Zero(cleanFalse, "%s: converged echo falsely triggered speech gate on %d frames", phrases[i], cleanFalse)
+
+		// Find first voiced frame of caller's barge-in and first detected frame on cleaned line.
+		callerStart, cleanStart := -1, -1
+		bargeFrame := int(bargeAt / (2 * FrameDuration))
+		bargeEnd := min(len(cleanVoiced), bargeFrame+len(clips[i])/chunk+25)
+		for f := bargeFrame; f < bargeEnd; f++ {
+			if callerStart < 0 && voiceVoiced[f] {
+				callerStart = f
+			}
+			if cleanStart < 0 && cleanVoiced[f] {
+				cleanStart = f
+			}
+		}
+		s.Require().GreaterOrEqual(callerStart, 0, "%s: caller phrase had no voiced frames", phrases[i])
+		s.Require().GreaterOrEqual(cleanStart, 0, "%s: barge-in was not detected after echo cancellation", phrases[i])
+		onsetLag := time.Duration(cleanStart-callerStart) * 20 * time.Millisecond
+		heard, overlapping := voiceHeard(t, bargeAt.Seconds(), float64(bargeEnd)/50)
+		s.T().Logf("barge-in %q over echo: raw false triggers=%d, clean false triggers=%d, onset lag=%s, voice over residual=%.1f dB (%d overlap frames)",
+			phrases[i], rawFalse, cleanFalse, onsetLag, heard, overlapping)
+		s.LessOrEqual(onsetLag, 150*time.Millisecond, "%s: barge-in onset delayed by %s", phrases[i], onsetLag)
+		s.Greater(heard, 2.0, "%s: caller barge-in voice degraded below 2 dB over residual", phrases[i])
+	}
+}

@@ -303,6 +303,126 @@ func (s *EchoSuite) TestTheVoiceSentStopsWhenPausedAndResumesAligned() {
 	s.NotEqual(make([]int16, echoFrameSamples), talker.sent[:], "resuming must report voice again")
 }
 
+// A phone caller who joins partway through an utterance started without keeping resampled
+// voice is cancelled during that same reply, by decoding each outgoing Opus frame into sent.
+func (s *EchoSuite) TestAPhoneCallerJoiningMidReplyIsCancelledDuringThatSameReply() {
+	echo, err := echocancel.NewCall(echocancel.Config{})
+	s.Require().NoError(err)
+	talker := newSpeaker(slog.New(slog.DiscardHandler), echo)
+	s.T().Cleanup(func() { _ = talker.Close() })
+	decoder, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
+	s.Require().NoError(err)
+	caller := newPhone()
+
+	var line *echocancel.Line
+	var back, cleaned []int16
+	at := 0
+	frame := make([]int16, 5760)
+	// Keep the queue non-empty for the whole 10 s so it stays one continuous utterance.
+	for i := range 10 * 50 {
+		if len(talker.frames) < 2 {
+			end := min(at+s.reply.SampleRate/50+7, len(s.reply.Samples))
+			s.Require().NoError(talker.Write(audio.PcmData{Samples: s.reply.Samples[at:end],
+				SampleRate: s.reply.SampleRate, Channels: 1}))
+			if at = end; at == len(s.reply.Samples) {
+				at = 0
+			}
+		}
+		if i == 50 {
+			// Caller joins 1 s into the reply; the utterance already began with keeping=false.
+			talker.mu.Lock()
+			s.Require().False(talker.keeping, "utterance should not have kept voice before caller arrived")
+			talker.mu.Unlock()
+			echo.Expect(1)
+		}
+		if i == 60 {
+			line, err = echo.Listen()
+			s.Require().NoError(err)
+			s.T().Cleanup(func() { line.Close() })
+		}
+		sample, err := talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		played := make([]int16, echoFrameSamples)
+		if sample.Data != nil {
+			n, err := decoder.DecodeInt16(sample.Data, frame)
+			s.Require().NoError(err)
+			copy(played, frame[:n])
+		}
+		heard := caller.back(played)
+		back = append(back, heard...)
+		if line == nil {
+			cleaned = append(cleaned, heard...)
+			continue
+		}
+		cleaned = append(cleaned, line.Clean(append([]int16(nil), heard...))...)
+	}
+
+	quieter := gone(back, cleaned, 4, 10)
+	s.T().Logf("sip caller joined 1 s into an ongoing reply: %.1f dB quieter from 4 s to 10 s of that same reply", quieter)
+	s.Greater(quieter, 25.0)
+	s.Require().NotNil(talker.fromOpus, "mid-reply decoder should have been used")
+
+	// Once the utterance drains (including the encoder's flushed tail), the temporary
+	// mid-reply decoder is released.
+	for talker.pending() {
+		_, err := talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+	}
+	_, err = talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	s.Nil(talker.fromOpus, "mid-reply decoder should be released when the utterance ends")
+}
+
+// Soft barge-in pauses and resumes playout mid-reply; echo cancellation stays locked across it.
+func (s *EchoSuite) TestTheEchoStaysCancelledAcrossAPauseAndResume() {
+	echo, err := echocancel.NewCall(echocancel.Config{})
+	s.Require().NoError(err)
+	talker := newSpeaker(slog.New(slog.DiscardHandler), echo)
+	s.T().Cleanup(func() { _ = talker.Close() })
+	echo.Expect(1)
+	line, err := echo.Listen()
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { line.Close() })
+	decoder, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
+	s.Require().NoError(err)
+	caller := newPhone()
+
+	var back, cleaned []int16
+	at := 0
+	frame := make([]int16, 5760)
+	for i := range 12 * 50 {
+		if i == 6*50 {
+			talker.pause()
+		}
+		if i == 6*50+20 {
+			talker.resume()
+		}
+		if !talker.paused && len(talker.frames) < 2 {
+			end := min(at+s.reply.SampleRate/50+7, len(s.reply.Samples))
+			s.Require().NoError(talker.Write(audio.PcmData{Samples: s.reply.Samples[at:end],
+				SampleRate: s.reply.SampleRate, Channels: 1}))
+			if at = end; at == len(s.reply.Samples) {
+				at = 0
+			}
+		}
+		sample, err := talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		played := make([]int16, echoFrameSamples)
+		if sample.Data != nil {
+			n, err := decoder.DecodeInt16(sample.Data, frame)
+			s.Require().NoError(err)
+			copy(played, frame[:n])
+		}
+		heard := caller.back(played)
+		back = append(back, heard...)
+		cleaned = append(cleaned, line.Clean(append([]int16(nil), heard...))...)
+	}
+
+	quieter := gone(back, cleaned, 6.8, 12)
+	s.T().Logf("after 400 ms soft barge-in pause and resume at 6 s: %.1f dB quieter from 6.8 s on", quieter)
+	s.Greater(quieter, 30.0)
+}
+
 // The voice kept for an utterance, once the encoder is flushed, is the whole utterance
 // resampled, the resampler's end included, behind the resampler's lead.
 func (s *EchoSuite) TestTheVoiceKeptOnceFlushedIsTheWholeUtterance() {

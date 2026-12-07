@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	webrtcmedia "github.com/pion/webrtc/v4/pkg/media"
+	"github.com/thesyncim/gopus"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
@@ -111,16 +112,27 @@ type speaker struct {
 	voice   []int16
 	voiceAt int
 	toEcho  *webrtcaudio.StreamResampler
-	// keeping is whether the voice of the utterance going out is kept. It is decided as an
-	// utterance starts, from whether the call has a line to cancel it from, or somebody who
-	// will have one: resampling costs
-	// about twice what encoding does, which a call with nobody on a phone has no use for, and
-	// voice kept from partway through an utterance would no longer line up with its frames.
+	// keeping is whether the voice of the utterance going out is kept by resampling ahead of
+	// encoding. It is decided as an utterance starts, from whether the call has a line to
+	// cancel it from, or somebody who will have one: resampling costs about twice what
+	// encoding does, which a call with nobody on a phone has no use for. If a phone caller
+	// joins mid-reply, NextSample decodes each outgoing Opus frame into sent via fromOpus
+	// for the rest of that utterance.
 	keeping bool
-	// sent is the voice of the frame the track took last, or silence. Only the track's
-	// goroutine touches it.
-	sent [echoFrameSamples]int16
+	// sent is the voice of the frame the track took last, or silence, and fromOpus decodes an
+	// outgoing Opus frame to 16 kHz when a phone caller joins mid-reply. Only the track's
+	// goroutine touches either.
+	sent     [echoFrameSamples]int16
+	fromOpus *gopus.Decoder
 }
+
+type echoAction uint8
+
+const (
+	echoKeep echoAction = iota
+	echoDecode
+	echoRelease
+)
 
 // armedMark is a reply waiting on the track, with the number of the frame to report it at. The
 // frame may not exist yet: the encoder holds back what does not fill a frame, so the first
@@ -408,19 +420,46 @@ func (s *speaker) NextSample(ctx context.Context) (webrtcmedia.Sample, error) {
 		return webrtcmedia.Sample{}, err
 	}
 
-	sample, marks, at := s.next()
+	sample, marks, at, action := s.next()
 	if marks != nil {
 		marks.FirstAudiblePulled(at)
 	}
 	if s.echo != nil {
+		switch action {
+		case echoDecode:
+			s.decodeSent(sample.Data)
+		case echoRelease:
+			s.fromOpus = nil
+		}
 		s.echo.Played(s.sent[:])
 	}
 	return sample, nil
 }
 
+// decodeSent decodes one outgoing Opus frame back to 16 kHz mono PCM into sent, for a phone
+// caller who joined after the current utterance started without keeping its resampled voice.
+// Only the track's goroutine calls it.
+func (s *speaker) decodeSent(packet []byte) {
+	if s.fromOpus == nil {
+		dec, err := gopus.NewDecoder(gopus.DefaultDecoderConfig(echocancel.SampleRate, 1))
+		if err != nil {
+			s.logger.Debug("could not build mid-reply echo decoder", "error", err)
+			return
+		}
+		s.fromOpus = dec
+	}
+	n, err := s.fromOpus.DecodeInt16(packet, s.sent[:])
+	if err != nil {
+		clear(s.sent[:])
+		s.logger.Debug("could not decode mid-reply echo frame", "error", err)
+		return
+	}
+	clear(s.sent[n:])
+}
+
 // next takes the frame to hand the track, and the reply to report if it is the first audible
 // one of a reply whose speech was not dropped since.
-func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
+func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, echoAction) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -429,7 +468,7 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.logger.Debug("the call started taking the agent's audio")
 	}
 	if s.paused {
-		return s.silenceSampleLocked(), nil, time.Time{}
+		return s.silenceSampleLocked(), nil, time.Time{}, echoKeep
 	}
 	if len(s.frames) == 0 {
 		s.flush()
@@ -439,7 +478,7 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		// the rounding of the frames: it went out with the last of them, and the utterance
 		// is over.
 		s.voice, s.voiceAt, s.keeping = s.voice[:0], 0, false
-		return s.silenceSampleLocked(), nil, time.Time{}
+		return s.silenceSampleLocked(), nil, time.Time{}, echoRelease
 	}
 	s.quiet = 0
 
@@ -449,6 +488,15 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 	}
 	s.frames = s.frames[1:]
 	s.takeVoice()
+	action := echoKeep
+	switch {
+	case s.keeping:
+		action = echoRelease
+	case s.echo != nil && !s.echo.Wanted():
+		action = echoRelease
+	case s.echo != nil && len(frame) > 0:
+		action = echoDecode
+	}
 	seq := s.head
 	s.head++
 	s.speaking = true
@@ -466,12 +514,12 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.armed = s.armed[1:]
 	}
 	if len(s.armed) == 0 || s.armed[0].seq != seq {
-		return sample, nil, time.Time{}
+		return sample, nil, time.Time{}, action
 	}
 	marked := s.armed[0]
 	s.armed[0] = armedMark{}
 	s.armed = s.armed[1:]
-	return sample, marked.marks, s.now()
+	return sample, marked.marks, s.now(), action
 }
 
 // flush pushes the end of an utterance out of the encoder. The caller must hold the lock.
