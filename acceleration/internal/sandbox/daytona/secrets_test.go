@@ -21,6 +21,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/brokertest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 func TestSecretsBrokerContract(t *testing.T) {
@@ -79,7 +80,7 @@ type SecretsSuite struct {
 }
 
 func TestSecretsSuite(t *testing.T) {
-	suite.Run(t, new(SecretsSuite))
+	parallel.RunParallelSuite(t, 8, func(int) *SecretsSuite { return new(SecretsSuite) })
 }
 
 func (s *SecretsSuite) SetupTest() {

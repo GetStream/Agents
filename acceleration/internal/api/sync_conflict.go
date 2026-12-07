@@ -83,7 +83,7 @@ func (s *Server) syncConflict(
 		return APIError{}, false, nil
 	}
 
-	writes := auditFieldsOf(auditDiff(agentConfigOf(existing), agentConfigOf(prospective)))
+	writes := toAuditFields(auditDiff(toAgentConfig(existing), toAgentConfig(prospective)))
 	var skills []store.Skill
 	var documents []store.KnowledgeDocument
 	if body.Skills != nil {
@@ -115,7 +115,7 @@ func (s *Server) syncConflict(
 	for _, change := range changes {
 		switch change.ResourceType {
 		case store.AuditAgentConfig:
-			for _, field := range auditFieldsOf(change.Changes) {
+			for _, field := range toAuditFields(change.Changes) {
 				if slices.Contains(writes, field) && !slices.Contains(lost, field) {
 					lost = append(lost, field)
 				}
@@ -144,7 +144,7 @@ func (s *Server) syncConflict(
 // it is stored, or the empty string when the sync leaves it as it is. A skill the directory
 // does not declare is safe: a sync adds and updates the skills it names and takes none away.
 func conflictingSkill(name string, body SyncAgentRequest, stored []store.Skill) string {
-	declared, found := skillNamed(skillsOf(body.Skills), name)
+	declared, found := skillNamed(derefSkills(body.Skills), name)
 	if !found {
 		return ""
 	}
@@ -165,7 +165,7 @@ func sameSkill(a, b store.Skill) bool {
 // take away. The directory is the whole of the agent's knowledge base, so a file somebody
 // added in the dashboard and the directory does not have is one this sync would delete.
 func conflictingDocument(source string, body SyncAgentRequest, stored []store.KnowledgeDocument) string {
-	for _, document := range documentsOf(body.Knowledge) {
+	for _, document := range derefDocuments(body.Knowledge) {
 		if strings.TrimSpace(document.Source) != source {
 			continue
 		}

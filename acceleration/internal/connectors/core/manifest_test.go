@@ -824,6 +824,101 @@ func (s *ManifestSuite) TestAnInputWithoutAnEnumOrAPatternIsRejected() {
 	s.ErrorContains(err, `inputs[0]: input "host" needs an enum or a pattern`)
 }
 
+// optionalInputs is a required region beside an optional account id, the shape of WhatsApp's
+// phone_number_id and waba_id.
+const optionalInputs = "inputs:\n  - name: region\n    enum: [eu, us]\n" +
+	"  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input has no value for it, not an empty one, so a
+// later reader can tell a connection without the account from one with it.
+func (s *ManifestSuite) TestAnOptionalInputTheConnectionDoesNotGiveIsLeftOut() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu"}, resolved.Inputs)
+}
+
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsKept() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": "102290129340398"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu", "account": "102290129340398"}, resolved.Inputs)
+}
+
+// Optional says only that the value may be absent: one that is sent, empty included, still has
+// to match the pattern or the enum.
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsCheckedLikeAnyOther() {
+	m, err := ParseManifest(minimal(optionalInputs +
+		"  - name: plan\n    enum: [basic, pro]\n    optional: true\n"))
+	s.Require().NoError(err)
+
+	for value, want := range map[string]string{
+		"12a":                               `input "account": "12a" does not match [0-9]{1,32}`,
+		"":                                  `input "account": "" does not match [0-9]{1,32}`,
+		"../123":                            `input "account": "../123" does not match [0-9]{1,32}`,
+		"123 456":                           `input "account": "123 456" does not match [0-9]{1,32}`,
+		"123456789012345678901234567890123": `input "account": "123456789012345678901234567890123" does not match`,
+	} {
+		_, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": value}, nil)
+		s.ErrorContains(err, want, value)
+	}
+	_, err = m.Resolve("oauth2_code", map[string]string{"region": "eu", "plan": "free"}, nil)
+	s.ErrorContains(err, `input "plan": "free" is not one of [basic pro]`)
+}
+
+// The control: an input that is not optional is still required beside one that is.
+func (s *ManifestSuite) TestARequiredInputBesideAnOptionalOneIsStillRequired() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_code", map[string]string{"account": "102290129340398"}, nil)
+
+	s.ErrorContains(err, `input "region" is required`)
+}
+
+// A default fills the value whenever the connection gives none, so the input is never absent.
+func (s *ManifestSuite) TestAnOptionalInputCannotHaveADefault() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: region\n    enum: [eu, us]\n    default: eu\n    optional: true\n"))
+	s.ErrorContains(err, `inputs[0].optional: input "region" has a default, so it is never absent`)
+}
+
+// A template, an identity and a vars entry each need a value on every connection, so none of
+// them may name an input a connection can leave out.
+func (s *ManifestSuite) TestAnEndpointCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{account}/token\n"))
+	s.ErrorContains(err, "endpoints.token: {account} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ManifestSuite) TestAnEndpointMayNameARequiredInputBesideAnOptionalOne() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{region}/token\n"))
+	s.NoError(err)
+}
+
+func (s *ManifestSuite) TestAnIdentityCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "identity: [account]\n"))
+	s.ErrorContains(err, `identity[0]: "account" is optional, and an account id cannot be`)
+}
+
+func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod, test]\n    optional: true\n" +
+		"vars:\n  host:\n    from: env\n    values:\n      prod: example.com\n      test: test.example.com\n"))
+	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
+}
+
+// An input that is not optional marshals as it did before the field existed, so the seeder
+// finds every stored built-in with inputs unchanged (store.sameManifest).
+func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
+	raw, err := json.Marshal(Input{Name: "region", Enum: []string{"eu"}})
+	s.Require().NoError(err)
+	s.JSONEq(`{"name":"region","enum":["eu"]}`, string(raw))
+}
+
 func (s *ManifestSuite) TestAHookNameThatIsNotAStringIsRejected() {
 	_, err := ParseManifest(minimal("hooks:\n  before_complete: 5\n"))
 	s.ErrorContains(err, "a hook name must be a string, not !!int")

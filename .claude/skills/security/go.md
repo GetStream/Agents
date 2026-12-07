@@ -201,7 +201,7 @@ resolver, so never quote the egress error (`createEventDestination`, AI-3575).
 - Management API routes (`/v1/manage/*`) verify an HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS`
   (requiring `kid`, `iat`, `exp` <= 15m, `actor_id`, and an allowed `scope` such as `manage` or
   `activity:read`). When `ROUTER_AUTH_MANAGE_KEYS` is empty, every `/v1/manage/*` route answers
-  404 `not_configured` (`RequireManage`, `ManageSuite`, `ManageOffSuite`, `ActivityKeySuite`).
+  400 `not_configured` (`RequireManage`, `ManageSuite`, `ManageOffSuite`, `ActivityKeySuite`).
 
 ### 8. Input that reaches SQL, the shell or the filesystem
 

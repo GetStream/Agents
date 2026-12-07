@@ -30,24 +30,58 @@ void main() {
     final at = DateTime.utc(2026);
 
     test('is another session once pinned, renamed or relabelled', () {
-      final session = Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'});
+      final session = Session(
+        id: 's1',
+        createdAt: at,
+        modality: SessionModality.text,
+        custom: const {'topic': 'billing'},
+      );
 
-      expect(Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}), session);
       expect(
-        Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}, pinnedAt: at),
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+        ),
+        session,
+      );
+      expect(
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+          pinnedAt: at,
+        ),
         isNot(session),
       );
       expect(
-        Session(id: 's1', createdAt: at, custom: const {'topic': 'billing'}, description: 'x'),
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'billing'},
+          description: 'x',
+        ),
         isNot(session),
       );
-      expect(Session(id: 's1', createdAt: at, custom: const {'topic': 'refunds'}), isNot(session));
+      expect(
+        Session(
+          id: 's1',
+          createdAt: at,
+          modality: SessionModality.text,
+          custom: const {'topic': 'refunds'},
+        ),
+        isNot(session),
+      );
     });
 
     test('labels decoded twice are the same labels', () {
       Session decoded() => Session(
         id: 's1',
         createdAt: at,
+        modality: SessionModality.text,
         custom: jsonDecode('{"tags":["a","b"],"owner":{"team":"support"}}') as Map<String, Object?>,
       );
 
@@ -59,22 +93,35 @@ void main() {
   group('AgentResponse', () {
     test('is another response once it finishes or says something else', () {
       final at = DateTime.utc(2026);
-      final running = AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi');
-
-      expect(AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi'), running);
-      expect(
-        AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hi', finishedAt: at),
-        isNot(running),
+      AgentResponse response({String said = 'hi', DateTime? finishedAt}) => AgentResponse(
+        id: 'r1',
+        sessionId: 's1',
+        createdAt: at,
+        status: AgentResponseStatus.running,
+        said: said,
+        finishedAt: finishedAt,
       );
-      expect(AgentResponse(id: 'r1', sessionId: 's1', createdAt: at, said: 'hey'), isNot(running));
+      final running = response();
+
+      expect(response(), running);
+      expect(response(finishedAt: at), isNot(running));
+      expect(response(said: 'hey'), isNot(running));
     });
   });
 
   group('Backend', () {
     test('refuses an id that is empty or a dot segment before any request', () async {
       for (final id in ['', '.', '..']) {
-        await expectLater(agents.sessions.get(id), throwsArgumentError, reason: '"$id"');
-        await expectLater(agents.scheduledTasks.get(id), throwsArgumentError, reason: '"$id"');
+        await expectLater(
+          agents.sessions.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
+        await expectLater(
+          agents.scheduledTasks.get(id),
+          throwsA(isA<ConfigurationException>()),
+          reason: '"$id"',
+        );
       }
       expect(router.arrived, isEmpty);
     });
@@ -82,11 +129,11 @@ void main() {
     test('refuses an id that is empty or a dot segment before opening a socket', () async {
       for (final id in ['', '.', '..']) {
         final session = AgentSession(
-          Session(id: id, createdAt: DateTime.utc(2026)),
+          Session(id: id, createdAt: DateTime.utc(2026), modality: SessionModality.text),
           backend: agents.backend,
           sessions: agents.sessions,
         );
-        await expectLater(session.start(), throwsArgumentError, reason: '"$id"');
+        await expectLater(session.start(), throwsA(isA<ConfigurationException>()), reason: '"$id"');
       }
       expect(router.upgrades, isEmpty);
     });
@@ -531,7 +578,7 @@ void main() {
               ],
             ),
           );
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       final socket = await router.socket();
       socket.send(
@@ -570,7 +617,7 @@ void main() {
 
       expect(response.id, 'r1');
       expect(router.upgrades, isEmpty);
-      expect(session.connection.value, Connection.notStarted);
+      expect(session.isConnected.value, isFalse);
       expect(router.last('POST /v1/agents/sessions').json, {'agent': 'support'});
       final unwatched = throwsA(
         isA<StateError>().having(
@@ -579,7 +626,6 @@ void main() {
           allOf(contains('watch: false'), contains('responses.create()')),
         ),
       );
-      expect(() => session.say('Hello.'), unwatched);
       expect(session.interrupt, unwatched);
       expect(session.events, unwatched);
       expect(session.start, unwatched);
@@ -617,8 +663,8 @@ void main() {
       expect(narrowed, {
         'memory': {
           'app_id': 'web',
+          'enabled': true,
           'filter': {'topic': 'billing'},
-          'user_id': 'ada',
         },
         'timezone': 'Europe/Amsterdam',
       });
@@ -627,11 +673,11 @@ void main() {
       expect(router.last('POST /v1/agents/sessions').json, {
         'agent': 'docs',
         'incognito': true,
-        'memory': {'user_id': 'ada'},
+        'memory': {'enabled': true},
       });
     });
 
-    test('remembering with nobody named sends no user, and no memory is none at all', () async {
+    test('remembering with nobody signed in sends no user, and no memory is none at all', () async {
       router.answer('POST /v1/agents/sessions', Answer(201, sessionJson()));
 
       await agents.sessions.create(const SessionOptions(memory: SessionMemory()));
@@ -639,7 +685,9 @@ void main() {
       agents.setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       await agents.sessions.create(const SessionOptions(timezone: ''));
 
-      expect(remembering, {'memory': <String, Object?>{}});
+      expect(remembering, {
+        'memory': {'enabled': true},
+      });
       expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
     });
 
@@ -660,7 +708,7 @@ void main() {
       expect(session.session.callId, 's1');
       expect(session.session.callType, 'agent');
       expect(session.session.isText, isFalse);
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       await session.close();
     });
 
@@ -794,10 +842,13 @@ void main() {
       });
 
       test('narrows to a project', () async {
-        await agents.agent('docs').sessions.query(filter: {'project_id': 'a'});
+        await agents.agent('docs').sessions.query(filter: const SessionFilter.projectId('a'));
 
         expect(sent(), {
-          'filter': {'agent': 'docs', 'project_id': 'a'},
+          'filter': {
+            'project_id': {r'$eq': 'a'},
+            'agent': 'docs',
+          },
         });
       });
 
@@ -808,16 +859,11 @@ void main() {
               .agent('docs')
               .sessions
               .query(
-                filter: {
-                  r'$or': [
-                    {'project_id': 'a'},
-                    {'project_id': 'b'},
-                  ],
-                },
-                sort: const [
-                  SessionSort(field: 'pinned'),
-                  SessionSort(field: 'last_message_at'),
-                ],
+                filter: const SessionFilter.or([
+                  SessionFilter.projectId('a'),
+                  SessionFilter.projectId('b'),
+                ]),
+                sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
                 limit: 20,
                 cursor: null,
               );
@@ -825,8 +871,12 @@ void main() {
           expect(sent(), {
             'filter': {
               r'$or': [
-                {'project_id': 'a'},
-                {'project_id': 'b'},
+                {
+                  'project_id': {r'$eq': 'a'},
+                },
+                {
+                  'project_id': {r'$eq': 'b'},
+                },
               ],
               'agent': 'docs',
             },
@@ -840,39 +890,23 @@ void main() {
       );
 
       test('sends a nested \$and and \$or as written', () async {
-        await agents
-            .agent('docs')
-            .sessions
-            .query(
-              filter: {
-                r'$and': [
-                  {
-                    'text': {r'$q': 'refund'},
-                  },
-                  {
-                    r'$or': [
-                      {
-                        'project_id': {r'$eq': 'a'},
-                      },
-                      {
-                        r'$and': [
-                          {'project_id': 'b'},
-                          {
-                            'agent': {r'$eq': 'docs'},
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
-              },
-            );
+        await agents.sessions.query(
+          filter: const SessionFilter.and([
+            SessionFilter.projectIdIn(['a', 'b']),
+            SessionFilter.or([
+              SessionFilter.projectId('a'),
+              SessionFilter.and([SessionFilter.projectId('b'), SessionFilter.agent('docs')]),
+            ]),
+          ]),
+        );
 
         expect(sent(), {
           'filter': {
             r'$and': [
               {
-                'text': {r'$q': 'refund'},
+                'project_id': {
+                  r'$in': ['a', 'b'],
+                },
               },
               {
                 r'$or': [
@@ -881,28 +915,21 @@ void main() {
                   },
                   {
                     r'$and': [
-                      {'project_id': 'b'},
                       {
-                        'agent': {r'$eq': 'docs'},
+                        'project_id': {r'$eq': 'b'},
                       },
+                      {'agent': 'docs'},
                     ],
                   },
                 ],
               },
             ],
-            'agent': 'docs',
           },
         });
       });
 
       test('narrows to any of several projects with \$in', () async {
-        await agents.sessions.query(
-          filter: {
-            'project_id': {
-              r'$in': ['a', 'b', 'c'],
-            },
-          },
-        );
+        await agents.sessions.query(filter: const SessionFilter.projectIdIn(['a', 'b', 'c']));
 
         expect(sent(), {
           'filter': {
@@ -913,11 +940,19 @@ void main() {
         });
       });
 
-      test("an agent's own sessions stay that agent's, whatever the filter names", () async {
-        await agents.agent('docs').sessions.query(filter: {'agent': 'billing', 'project_id': 'a'});
+      test('narrows to the sessions of one agent', () async {
+        await agents.sessions.query(filter: const SessionFilter.agent('billing'));
 
         expect(sent(), {
-          'filter': {'agent': 'docs', 'project_id': 'a'},
+          'filter': {'agent': 'billing'},
+        });
+      });
+
+      test("an agent's own sessions stay that agent's, whatever the filter names", () async {
+        await agents.agent('docs').sessions.query(filter: const SessionFilter.agent('billing'));
+
+        expect(sent(), {
+          'filter': {'agent': 'docs'},
         });
       });
 
@@ -927,13 +962,18 @@ void main() {
         final found = await agents
             .agent('docs')
             .sessions
-            .search("o'brien billing", filter: {'project_id': 'a'}, limit: 5, cursor: 'c1');
+            .search(
+              "o'brien billing",
+              filter: const SessionFilter.projectId('a'),
+              limit: 5,
+              cursor: 'c1',
+            );
 
         expect(found.items.single.id, 's2');
         expect(sent(), {
           'filter': {
+            'project_id': {r'$eq': 'a'},
             'agent': 'docs',
-            'project_id': 'a',
             'text': {r'$q': "o'brien billing"},
           },
           'limit': 5,
@@ -941,47 +981,42 @@ void main() {
         });
       });
 
-      test('a search refuses a filter that already has text', () async {
-        expect(
-          () => agents.sessions.search(
-            'refund',
-            filter: {
-              'text': {r'$q': 'billing'},
-            },
-          ),
-          throwsArgumentError,
+      test('a search puts its text beside an \$or, not inside it', () async {
+        await agents.sessions.search(
+          'refund',
+          filter: const SessionFilter.or([
+            SessionFilter.projectId('a'),
+            SessionFilter.projectId('b'),
+          ]),
         );
-        expect(
-          () => agents.sessions.search(
-            'refund',
-            filter: {
-              r'$and': [
-                {
-                  'text': {r'$q': 'billing'},
-                },
-              ],
-            },
-          ),
-          throwsArgumentError,
-        );
-        expect(router.arrived, isEmpty);
+
+        expect(sent(), {
+          'filter': {
+            r'$or': [
+              {
+                'project_id': {r'$eq': 'a'},
+              },
+              {
+                'project_id': {r'$eq': 'b'},
+              },
+            ],
+            'text': {r'$q': 'refund'},
+          },
+        });
       });
 
       test('sends each order a device may ask for', () async {
         final sorts = <List<SessionSort>, List<Map<String, Object?>>>{
-          const [SessionSort(field: 'last_message_at')]: [
+          const [SessionSort.lastMessageAt()]: [
             {'direction': -1, 'field': 'last_message_at'},
           ],
-          const [SessionSort(field: 'last_message_at', direction: 1)]: [
+          const [SessionSort.lastMessageAt(ascending: true)]: [
             {'direction': 1, 'field': 'last_message_at'},
           ],
-          const [SessionSort(field: 'pinned')]: [
+          const [SessionSort.pinned]: [
             {'direction': -1, 'field': 'pinned'},
           ],
-          const [
-            SessionSort(field: 'pinned'),
-            SessionSort(field: 'last_message_at', direction: 1),
-          ]: [
+          const [SessionSort.pinned, SessionSort.lastMessageAt(ascending: true)]: [
             {'direction': -1, 'field': 'pinned'},
             {'direction': 1, 'field': 'last_message_at'},
           ],
@@ -991,21 +1026,6 @@ void main() {
           await agents.sessions.query(sort: sort);
           expect(sent(), {'sort': wire});
         }
-
-        await agents.sessions.query(
-          filter: {
-            'text': {r'$q': 'refund'},
-          },
-          sort: const [SessionSort(field: 'relevance')],
-        );
-        expect(sent(), {
-          'filter': {
-            'text': {r'$q': 'refund'},
-          },
-          'sort': [
-            {'direction': -1, 'field': 'relevance'},
-          ],
-        });
       });
 
       test('pages with the cursor of the page before', () async {
@@ -1013,7 +1033,7 @@ void main() {
           Answer(200, pageJson([sessionJson()], nextCursor: 'c2')),
           Answer(200, pageJson([sessionJson(id: 's2')])),
         ]);
-        const sort = [SessionSort(field: 'pinned')];
+        const sort = [SessionSort.pinned];
 
         final first = await agents.sessions.query(sort: sort, limit: 1);
         final second = await agents.sessions.query(sort: sort, limit: 1, cursor: first.nextCursor);
@@ -1031,56 +1051,6 @@ void main() {
         expect(second.items.single.id, 's2');
         expect(second.hasMore, isFalse);
         expect(second.nextCursor, isNull);
-      });
-
-      test('refuses what only a backend may filter or order by, before sending anything', () async {
-        final refused = <Map<String, Object?>>[
-          {'review_score': 5},
-          {'user_id': 'jlahey'},
-          {
-            r'$and': [
-              {
-                r'$or': [
-                  {'project_id': 'a'},
-                  {
-                    'review_score': {r'$gte': 4},
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            r'$and': [
-              {'user_id': 'jlahey'},
-            ],
-          },
-        ];
-
-        for (final filter in refused) {
-          expect(() => agents.sessions.query(filter: filter), throwsArgumentError);
-          expect(() => agents.sessions.search('refund', filter: filter), throwsArgumentError);
-        }
-        expect(
-          () => agents.sessions.query(sort: const [SessionSort(field: 'review_score')]),
-          throwsArgumentError,
-        );
-        expect(router.arrived, isEmpty);
-      });
-
-      test('refuses a field sessions are no longer filtered on, rather than dropping it', () async {
-        for (final field in ['state', 'modality', 'agent_id', 'config_id', 'team', 'created_at']) {
-          expect(() => agents.sessions.query(filter: {field: 'x'}), throwsArgumentError);
-        }
-        expect(
-          () => agents.sessions.query(
-            filter: {
-              r'$or': {'project_id': 'a'},
-            },
-          ),
-          throwsArgumentError,
-        );
-        expect(() => agents.sessions.query(filter: {'text': 'refund'}), throwsArgumentError);
-        expect(router.arrived, isEmpty);
       });
     });
 
@@ -1120,7 +1090,7 @@ void main() {
         ),
       );
 
-      final page = await agents.sessions.query(sort: const [SessionSort(field: 'pinned')]);
+      final page = await agents.sessions.query(sort: const [SessionSort.pinned]);
 
       expect(page.items.first.pinnedAt, DateTime.utc(2026, 11, 11, 10));
       expect(page.items.last.pinnedAt, isNull);
@@ -1131,7 +1101,7 @@ void main() {
         ..answer('POST /v1/agents/sessions/s1/stop', const Answer(204))
         ..answer('DELETE /v1/agents/sessions/s1', const Answer(204));
 
-      await agents.sessions.stop('s1');
+      await agents.sessions.close('s1');
       await agents.sessions.delete('s1');
 
       expect(router.arrived.map((request) => '${request.method} ${request.path}'), [
@@ -1175,12 +1145,23 @@ void main() {
       expect(router.arrived[1].json, {'title': 'Again', 'messages': false});
     });
 
-    test('reads a state it has never heard of as unknown rather than failing', () async {
+    test('keeps a state it has never heard of by its name', () async {
       router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson(state: 'hibernating')));
 
       final session = await agents.sessions.get('s1');
 
-      expect(session.state, SessionState.unknown);
+      expect(session.state, const SessionState('hibernating'));
+    });
+
+    test('keeps a modality it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(200, {...sessionJson(), 'modality': 'hologram'}),
+      );
+
+      final session = await agents.sessions.get('s1');
+
+      expect(session.modality, const SessionModality('hologram'));
     });
 
     test('says which field it could not read', () async {
@@ -1195,7 +1176,7 @@ void main() {
     test("reports the router's own words and status, not a status phrase", () async {
       router.answer(
         'GET /v1/agents/sessions/s1',
-        Answer(404, errorJson('not_found', 'session_not_found', 'no such session')),
+        Answer(404, errorJson('not_found', 'not_found', 'no such session')),
       );
 
       await expectLater(
@@ -1203,7 +1184,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 404)
-              .having((e) => e.message, 'message', 'no such session')
+              .having((e) => e.reason, 'reason', 'no such session')
               .having((e) => e.operation, 'operation', 'getSession'),
         ),
       );
@@ -1222,15 +1203,35 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 500)
-              .having((e) => e.type, 'type', RouterErrorType.internal)
+              .having((e) => e.type, 'type', 'internal')
               .having((e) => e.code, 'code', 'internal_error')
-              .having((e) => e.message, 'message', 'something went wrong')
+              .having((e) => e.reason, 'reason', 'something went wrong')
               .having(
                 (e) => e.docUrl,
                 'docUrl',
-                Uri.parse('https://getstream.io/agents/docs/api/errors/#internal_error'),
+                'https://getstream.io/agents/docs/api/errors/#internal_error',
               )
               .having((e) => e.requestId, 'requestId', 'req-7f3a'),
+        ),
+      );
+    });
+
+    test('a refusal says its status, the router\'s words and the request id to quote', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1',
+        Answer(404, errorJson('not_found', 'not_found', 'no such session'), {
+          'X-Request-Id': 'req-7f3a',
+        }),
+      );
+
+      await expectLater(
+        agents.sessions.get('s1'),
+        throwsA(
+          isA<RouterException>().having(
+            (e) => e.message,
+            'message',
+            'the router answered 404: no such session (request req-7f3a)',
+          ),
         ),
       );
     });
@@ -1245,9 +1246,9 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.type, 'type', RouterErrorType.unknown)
+              .having((e) => e.type, 'type', 'teapot')
               .having((e) => e.code, 'code', 'brewing')
-              .having((e) => e.message, 'message', 'short and stout'),
+              .having((e) => e.reason, 'reason', 'short and stout'),
         ),
       );
     });
@@ -1279,7 +1280,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.isServerSideOnly, 'isServerSideOnly', true)
-              .having((e) => e.type, 'type', RouterErrorType.permission)
+              .having((e) => e.type, 'type', 'permission')
               .having((e) => e.code, 'code', 'server_side_only'),
         ),
       );
@@ -1299,7 +1300,7 @@ void main() {
         throwsA(
           isA<RouterException>()
               .having((e) => e.status, 'status', 503)
-              .having((e) => e.message, 'message', '<html>try later</html>')
+              .having((e) => e.reason, 'reason', '<html>try later</html>')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.docUrl, 'docUrl', isNull)
@@ -1316,7 +1317,7 @@ void main() {
         agents.sessions.get('s1'),
         throwsA(
           isA<RouterException>()
-              .having((e) => e.message, 'message', '{"error":"no such session"}')
+              .having((e) => e.reason, 'reason', '{"error":"no such session"}')
               .having((e) => e.type, 'type', isNull)
               .having((e) => e.code, 'code', isNull)
               .having((e) => e.requestId, 'requestId', isNull)
@@ -1333,11 +1334,11 @@ void main() {
 
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', 'Service Unavailable')),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', 'Service Unavailable')),
       );
       await expectLater(
         agents.sessions.get('s1'),
-        throwsA(isA<RouterException>().having((e) => e.message.length, 'length', 1001)),
+        throwsA(isA<RouterException>().having((e) => e.reason.length, 'length', 1001)),
       );
     });
 
@@ -1390,7 +1391,7 @@ void main() {
           );
 
       expect(response.id, 'r1');
-      expect(response.status, ResponseStatus.running);
+      expect(response.status, AgentResponseStatus.running);
       expect(router.last('POST /v1/agents/sessions/s1/responses').json, {
         'request_id': matches(RegExp(r'^[0-9a-f]{32}$')),
         'text': 'What is my name?',
@@ -1495,13 +1496,40 @@ void main() {
       final turns = await agents.sessions.responses('s1').list(limit: 5, cursor: 'c');
 
       expect(turns.items.map((turn) => turn.id), ['r1', 'r2']);
-      expect(turns.items.last.status, ResponseStatus.cancelled);
+      expect(turns.items.last.status, AgentResponseStatus.cancelled);
       expect(turns.items.first.finishedAt, DateTime.utc(2026, 9, 24, 15, 54, 57, 500));
       expect(turns.nextCursor, 'n');
       expect(router.last('GET /v1/agents/sessions/s1/responses').query, {
         'limit': '5',
         'cursor': 'c',
       });
+    });
+
+    test('keeps a status it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses',
+        Answer(200, pageJson([responseJson('r1', status: 'paused')])),
+      );
+
+      final turns = await agents.sessions.responses('s1').list();
+
+      expect(turns.items.single.status, const AgentResponseStatus('paused'));
+    });
+
+    test('keeps an item kind it has never heard of by its name', () async {
+      router.answer(
+        'GET /v1/agents/sessions/s1/responses/items',
+        Answer(
+          200,
+          pageJson([
+            {'response_id': 'r1', 'ordinal': 0, 'kind': 'image', 'at': '2026-09-24T15:54:56Z'},
+          ]),
+        ),
+      );
+
+      final items = await agents.sessions.responses('s1').unwind(responseId: 'r1').toList();
+
+      expect(items.single.kind, const ResponseItemKind('image'));
     });
 
     test('unwinds every item a page at a time, following the cursor to the last', () async {
@@ -1522,7 +1550,11 @@ void main() {
           .unwind(responseId: 'r1', pageSize: 2)
           .toList();
 
-      expect(items.map((item) => item.kind), [ItemKind.said, ItemKind.toolCall, ItemKind.toolCall]);
+      expect(items.map((item) => item.kind), [
+        ResponseItemKind.said,
+        ResponseItemKind.toolCall,
+        ResponseItemKind.toolCall,
+      ]);
       expect(router.arrived.map((request) => request.query), [
         {'response_id': 'r1', 'limit': '2'},
         {'response_id': 'r1', 'limit': '2', 'cursor': 'c2'},
@@ -1546,8 +1578,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1573,8 +1605,8 @@ void main() {
       await expectLater(
         read,
         throwsA(
-          isA<ArgumentError>().having(
-            (error) => '${error.message}',
+          isA<ConfigurationException>().having(
+            (error) => error.message,
             'message',
             startsWith('the turn has no id'),
           ),
@@ -1606,28 +1638,31 @@ void main() {
 
       await expectLater(
         agents.sessions.responses('s1').rewind('r1'),
-        throwsA(isA<RouterException>().having((e) => e.message, 'message', contains('fork'))),
+        throwsA(isA<RouterException>().having((e) => e.reason, 'reason', contains('fork'))),
       );
     });
 
     test('refuses to rewind to a response that was never recorded', () {
-      expect(() => agents.sessions.responses('s1').rewind(''), throwsArgumentError);
+      expect(
+        () => agents.sessions.responses('s1').rewind(''),
+        throwsA(isA<ConfigurationException>()),
+      );
     });
   });
 
-  group('StreamAgents.attach', () {
+  group('Sessions.attach', () {
     setUp(() => router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson())));
 
     test('with start false returns before the socket opens, and start opens it', () async {
-      final session = await agents.attach('s1', start: false);
+      final session = await agents.sessions.attach('s1', start: false);
 
       expect(session.id, 's1');
-      expect(session.connection.value, Connection.notStarted);
+      expect(session.isConnected.value, isFalse);
       expect(router.upgrades, isEmpty);
 
       await session.start();
 
-      expect(session.isConnected, isTrue);
+      expect(session.isConnected.value, isTrue);
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       await session.close();
     });
@@ -1635,7 +1670,7 @@ void main() {
     test('waits for the socket by default, and throws when it is refused', () async {
       router.refuseSockets = true;
 
-      await expectLater(agents.attach('s1'), throwsA(isA<AgentsException>()));
+      await expectLater(agents.sessions.attach('s1'), throwsA(isA<AgentsException>()));
       expect(router.upgrades.single.path, '/v1/agents/sessions/s1/events');
       // Left running for whoever else follows it.
       expect(
@@ -1695,6 +1730,19 @@ void main() {
       await agents.guestUser(store: store);
 
       expect((jsonDecode((await store.read())!) as Map)['refresh_secret'], 's1');
+    });
+
+    test('hands back a remembered guest whose token has seconds left', () async {
+      final store = MemoryGuestStore();
+      final expires = DateTime.now().add(const Duration(seconds: 30)).toUtc().toIso8601String();
+      await store.write(
+        '{"id":"guest-1","token":"t1","refresh_secret":"s1","expires_at":"$expires"}',
+      );
+
+      final guest = await agents.guestUser(store: store);
+
+      expect(guest.token, 't1');
+      expect(router.arrived, isEmpty);
     });
 
     test('a guest whose token expired comes back with their refresh secret', () async {
@@ -2003,7 +2051,9 @@ void main() {
 
       await expectLater(
         keyed.guestUser(),
-        throwsA(isA<StateError>().having((e) => e.message, 'message', contains('setGuest'))),
+        throwsA(
+          isA<ConfigurationException>().having((e) => e.message, 'message', contains('setGuest')),
+        ),
       );
       keyed.close();
     });
@@ -2627,16 +2677,20 @@ void main() {
       expect(task.createdBy, ScheduledTaskCreatedBy.agent);
     });
 
-    test('reads a state or a maker it has never heard of as unknown', () async {
-      router.answer(
-        'GET $tasks/t1',
-        Answer(200, scheduledTaskJson(state: 'snoozed', createdBy: 'workflow')),
-      );
+    test('keeps a state it has never heard of by its name', () async {
+      router.answer('GET $tasks/t1', Answer(200, scheduledTaskJson(state: 'snoozed')));
 
       final task = await agents.scheduledTasks.get('t1');
 
-      expect(task.state, ScheduledTaskState.unknown);
-      expect(task.createdBy, ScheduledTaskCreatedBy.unknown);
+      expect(task.state, const ScheduledTaskState('snoozed'));
+    });
+
+    test('keeps a maker it has never heard of by its name', () async {
+      router.answer('GET $tasks/t1', Answer(200, scheduledTaskJson(createdBy: 'workflow')));
+
+      final task = await agents.scheduledTasks.get('t1');
+
+      expect(task.createdBy, const ScheduledTaskCreatedBy('workflow'));
     });
 
     test('refuses an occurrence that is not a timestamp, naming it', () async {
@@ -2681,13 +2735,22 @@ void main() {
       expect(page.nextCursor, 'next-1');
     });
 
-    test('refuses to list by a state the router does not know, before asking', () async {
-      expect(
-        () =>
-            agents.scheduledTasks.list(const ScheduledTaskQuery(state: ScheduledTaskState.unknown)),
-        throwsArgumentError,
+    test('lists by a state it has no name for, as that state is spelled', () async {
+      router.answer('GET $tasks', Answer(200, pageJson([])));
+
+      await agents.scheduledTasks.list(
+        const ScheduledTaskQuery(state: ScheduledTaskState('snoozed')),
       );
-      expect(router.arrived, isEmpty);
+
+      expect(router.last('GET $tasks').query, {'state': 'snoozed'});
+    });
+
+    test('lists with an empty state as no state', () async {
+      router.answer('GET $tasks', Answer(200, pageJson([])));
+
+      await agents.scheduledTasks.list(const ScheduledTaskQuery(state: ScheduledTaskState('')));
+
+      expect(router.last('GET $tasks').query, isEmpty);
     });
 
     test('lists with no filters as none', () async {
@@ -2840,12 +2903,28 @@ void main() {
         ),
       );
       final missed = page.items.last;
-      expect(missed.trigger, ScheduledTaskRunTrigger.unknown);
+      expect(missed.trigger, const ScheduledTaskRunTrigger('replay'));
       expect(missed.state, ScheduledTaskRunState.missed);
       expect(missed.error, 'task_paused');
       expect(missed.startedAt, isNull);
       expect(missed.finishedAt, isNull);
       expect(page.nextCursor, 'runs-2');
+    });
+
+    test('keeps a run state it has never heard of by its name', () async {
+      router.answer(
+        'GET $tasks/t1/runs',
+        Answer(
+          200,
+          pageJson([
+            {...scheduledTaskRunJson('run-1'), 'state': 'queued'},
+          ]),
+        ),
+      );
+
+      final page = await agents.scheduledTasks.runs('t1');
+
+      expect(page.items.single.state, const ScheduledTaskRunState('queued'));
     });
   });
 }

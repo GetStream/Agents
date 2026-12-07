@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -171,15 +172,15 @@ type Code string
 const (
 	// ContentFiltered is a prompt or a picture the provider's safety filter refused. It is
 	// never retried elsewhere: asking the next vendor is shopping for a laxer filter.
-	ContentFiltered Code = "content_filtered"
+	ContentFiltered Code = errcode.ContentFiltered
 	// UnsupportedOption is a size, shape or setting nothing asked could honour.
-	UnsupportedOption Code = "unsupported_option"
+	UnsupportedOption Code = errcode.UnsupportedOption
 	// ProviderFailed is everything else a provider did wrong.
-	ProviderFailed Code = "provider_failed"
+	ProviderFailed Code = errcode.ProviderFailed
 	// Timeout is a generation that ran out of time.
-	Timeout Code = "timeout"
+	Timeout Code = errcode.Timeout
 	// Cancelled is a caller that stopped waiting.
-	Cancelled Code = "cancelled"
+	Cancelled Code = errcode.Cancelled
 )
 
 // Error is a failed generation and why.

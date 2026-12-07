@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -109,6 +110,7 @@ type logins struct {
 	finished     func(ctx context.Context, customerID, connectionID, authorizationID string)
 	watching     context.Context
 	stopWatching context.CancelFunc
+	poll         time.Duration
 	logger       *slog.Logger
 }
 
@@ -185,7 +187,7 @@ func (m *Manager) offerLogin(ctx context.Context, spec Spec, binding store.Conne
 		watching, stop := context.WithCancel(context.WithoutCancel(ctx))
 		d.logins = &logins{byAlias: map[string]*login{}, consents: m.options.Connectors.Consents,
 			open: m.openBinding, implied: m.impliedSelection, finished: m.ConnectorConsentFinished,
-			watching: watching, stopWatching: stop, logger: m.logger}
+			watching: watching, stopWatching: stop, poll: m.options.Connectors.LoginPoll, logger: m.logger}
 	}
 	d.logins.byAlias[binding.Name] = &login{binding: binding, connectionID: selection,
 		rejected: reason == unavailableCredentialRejected}
@@ -342,7 +344,7 @@ func (d *dispatcher) waitForLogin(ctx context.Context, l *login, callID string, 
 	}()
 	expiry := time.NewTimer(time.Until(expires))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {
@@ -506,7 +508,7 @@ func (d *dispatcher) offerConsent(ctx context.Context, l *login) {
 func (d *dispatcher) watchConsent(ctx context.Context, l *login, consent Consent) {
 	expiry := time.NewTimer(time.Until(consent.ExpiresAt))
 	defer expiry.Stop()
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(d.logins.poll, loginPoll))
 	defer poll.Stop()
 	for {
 		select {

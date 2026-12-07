@@ -149,7 +149,8 @@ type Call struct {
 
 	// Tags are cost labels, carried onto every request the session makes.
 	Tags map[string]string
-	// Memory is who the session's memories are about and what narrows recall.
+	// Memory is who the session's memories are about and what narrows recall. Enabled must be true, because
+	// a SessionMemory with only UserId set is sent with enabled false, and then the session has no memory.
 	Memory *acceleration.SessionMemory
 
 	Video *acceleration.SessionVideo
@@ -190,6 +191,9 @@ type Event struct {
 	PendingWork      bool
 	Interrupted      bool
 	Error            string
+	// ErrorCode is the code of the Error of an error event, for example insufficient_credits. A
+	// program can use it to select an action.
+	ErrorCode string
 	// Files are what a task_settled's code handed back, uploaded where the person can see
 	// them.
 	Files []Attachment
@@ -1358,6 +1362,7 @@ func eventOf(frame Frame) Event {
 		Interrupted:      frame.Bool("interrupted"),
 		PendingWork:      frame.Bool("pending_work"),
 		Error:            frame.String("error"),
+		ErrorCode:        frame.String("code"),
 		Frame:            frame,
 	}
 	event.ToolCall, _ = toolCallOf(frame)

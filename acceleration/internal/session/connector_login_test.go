@@ -52,6 +52,7 @@ type ConnectorLoginSuite struct {
 }
 
 func TestConnectorLoginSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorLoginSuite))
 }
 
@@ -977,9 +978,10 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolPickedUpWhileTheCallWaitsS
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.Require().Equal(3*time.Second, loginPoll)
 	s.connect(mine, "primary")
 	got := s.answerOf(answer)
-	time.Sleep(loginPoll + time.Second)
+	time.Sleep(testLoginPoll + 150*time.Millisecond)
 
 	s.Require().NoError(got.err)
 	s.JSONEq(configWhoami, got.said)

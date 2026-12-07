@@ -328,33 +328,11 @@ final readonly class Backend
     }
 
     /**
-     * The proxy has no header to read a backend's choice of user from, so with a user named
-     * the token has to be that user's.
-     */
-    private function proxyToken(): string
-    {
-        if ($this->token !== '') {
-            return $this->token;
-        }
-        return $this->userId !== '' && $this->onBehalfOf === ''
-            ? self::sign(['user_id' => $this->userId, ...$this->categoryClaims()], $this->apiSecret)
-            : self::sign(['server' => true, ...$this->categoryClaims()], $this->apiSecret);
-    }
-
-    /**
      * @return array<string, string|list<string>>
      */
     private function categoryClaims(): array
     {
         return UsageCategories::claims($this->team, $this->usageCategories);
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function categoryHeader(): array
-    {
-        return UsageCategories::header($this->team, $this->usageCategories);
     }
 
     /**

@@ -11,6 +11,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -37,6 +38,8 @@ type KnowledgeDocument struct {
 	// failed when that could not be done, and indexed otherwise. Error says why it failed.
 	State string `bun:"state,notnull"`
 	Error string `bun:"error,notnull"`
+	// ErrorCode is the code of Error, from internal/errcode. It is empty when Error is empty.
+	ErrorCode string `bun:"error_code,nullzero"`
 	// Pages is how many pages the uploaded file had, 0 for text and for a file without pages.
 	Pages int `bun:"pages,notnull"`
 	// ContentType and Bytes are what was sent: the file's type as the upload named it, and
@@ -134,6 +137,7 @@ func (r *KnowledgeDocuments) Upsert(ctx context.Context, document *KnowledgeDocu
 		Set("text = EXCLUDED.text").
 		Set("state = EXCLUDED.state").
 		Set("error = EXCLUDED.error").
+		Set("error_code = EXCLUDED.error_code").
 		Set("pages = EXCLUDED.pages").
 		Set("content_type = EXCLUDED.content_type").
 		Set("bytes = EXCLUDED.bytes").
@@ -154,7 +158,7 @@ func (r *KnowledgeDocuments) Upsert(ctx context.Context, document *KnowledgeDocu
 // passages and pages it still has.
 func (r *KnowledgeDocuments) Pend(ctx context.Context, document *KnowledgeDocument) error {
 	document.State = KnowledgeDocumentPending
-	document.Error = ""
+	document.Error, document.ErrorCode = "", ""
 	if err := document.Validate(); err != nil {
 		return stack.Wrap(err)
 	}
@@ -171,6 +175,7 @@ func (r *KnowledgeDocuments) Pend(ctx context.Context, document *KnowledgeDocume
 		On("CONFLICT (customer_id, namespace, source) DO UPDATE").
 		Set("state = EXCLUDED.state").
 		Set("error = EXCLUDED.error").
+		Set("error_code = EXCLUDED.error_code").
 		Set("content_type = EXCLUDED.content_type").
 		Set("bytes = EXCLUDED.bytes").
 		Set("object_key = EXCLUDED.object_key").
@@ -190,6 +195,7 @@ func (r *KnowledgeDocuments) Cover(ctx context.Context, customerID, id, objectKe
 	result, err := r.store.global.NewUpdate().Model((*KnowledgeDocument)(nil)).
 		Set("passages = GREATEST(passages, ?)", passages).
 		Set("error = ''").
+		Set("error_code = NULL").
 		Where("id = ?", id).
 		Where("customer_id = ?", customerID).
 		Where("object_key = ?", objectKey).
@@ -210,9 +216,9 @@ func (r *KnowledgeDocuments) Cover(ctx context.Context, customerID, id, objectKe
 func (r *KnowledgeDocuments) Finish(ctx context.Context, document *KnowledgeDocument, objectKey string) (bool, error) {
 	document.UpdatedAt = time.Now().UTC()
 	document.State = KnowledgeDocumentIndexed
-	document.Error = ""
+	document.Error, document.ErrorCode = "", ""
 	query := r.store.global.NewUpdate().Model(document).
-		Column("text", "passages", "pages", "state", "error", "content_type", "bytes", "object_key", "updated_at").
+		Column("text", "passages", "pages", "state", "error", "error_code", "content_type", "bytes", "object_key", "updated_at").
 		Where("id = ?", document.ID).
 		Where("customer_id = ?", document.CustomerID).
 		Where("object_key = ?", objectKey)
@@ -229,12 +235,13 @@ func (r *KnowledgeDocuments) Finish(ctx context.Context, document *KnowledgeDocu
 	return updatedOne(result, "finish knowledge document")
 }
 
-// Fail records why a file could not be read, as long as objectKey still holds the row. A last
-// failure marks the document failed and lets go of the file; an earlier one leaves it pending,
-// to be tried again.
-func (r *KnowledgeDocuments) Fail(ctx context.Context, customerID, id, objectKey, reason string, last bool) (bool, error) {
+// Fail records why a file could not be read, and code is the code of reason. It writes only
+// while objectKey still holds the row. A last failure marks the document failed and lets go of the
+// file; an earlier one leaves it pending, to be tried again.
+func (r *KnowledgeDocuments) Fail(ctx context.Context, customerID, id, objectKey, reason, code string, last bool) (bool, error) {
 	query := r.store.global.NewUpdate().Model((*KnowledgeDocument)(nil)).
 		Set("error = ?", reason).
+		Set("error_code = NULLIF(?, '')", code).
 		Set("updated_at = ?", time.Now().UTC()).
 		Where("id = ?", id).
 		Where("customer_id = ?", customerID).
@@ -334,6 +341,7 @@ func (r *KnowledgeDocuments) Take(ctx context.Context, customerID, id string) (k
 		Set("object_key = CASE WHEN object_key LIKE ? THEN object_key ELSE ? END", removalKey+"%", removalKey+newID()).
 		Set("state = ?", KnowledgeDocumentFailed).
 		Set("error = ?", removalUnfinished).
+		Set("error_code = ?", errcode.InternalError).
 		Set("updated_at = ?", time.Now().UTC()).
 		Where("id = ?", id).
 		Where("customer_id = ?", customerID).
@@ -356,6 +364,7 @@ func (r *KnowledgeDocuments) FailRemoval(ctx context.Context, customerID, id str
 		Set("object_key = CASE WHEN "+waitsForFile+" THEN object_key ELSE ? END", removalKey+newID()).
 		Set("state = CASE WHEN "+waitsForFile+" THEN state ELSE ? END", KnowledgeDocumentFailed).
 		Set("error = CASE WHEN "+waitsForFile+" THEN ? ELSE ? END", readAgain, removalUnfinished).
+		Set("error_code = CASE WHEN "+waitsForFile+" THEN ? ELSE ? END", errcode.Unavailable, errcode.InternalError).
 		Set("updated_at = ?", time.Now().UTC()).
 		Where("id = ?", id).
 		Where("customer_id = ?", customerID).
@@ -378,6 +387,8 @@ func (r *KnowledgeDocuments) Interrupt(ctx context.Context, customerID, id, name
 			removalKey+"%", removalKey+newID()).
 		Set("error = CASE WHEN "+waitsForFile+" THEN ? WHEN id <> ? AND state = ? THEN ? ELSE error END",
 			readAgain, id, KnowledgeDocumentIndexed, writtenOver).
+		Set("error_code = CASE WHEN "+waitsForFile+" THEN ? WHEN id <> ? AND state = ? THEN ? ELSE error_code END",
+			errcode.Unavailable, id, KnowledgeDocumentIndexed, errcode.Conflict).
 		Set("state = CASE WHEN id <> ? AND state = ? THEN ? ELSE state END", id, KnowledgeDocumentIndexed, KnowledgeDocumentFailed).
 		Set("passages = GREATEST(passages, ?)", passages).
 		Where("customer_id = ?", customerID).
@@ -477,6 +488,8 @@ func (r *KnowledgeDocuments) DeleteBase(ctx context.Context, customerID, namespa
 				bun.In(held), removalKey+"%", removalKey+newID()).
 			Set("state = CASE WHEN "+unfinished+" THEN state ELSE ? END", bun.In(held), KnowledgeDocumentFailed).
 			Set("error = CASE WHEN "+beingPosted+" THEN error WHEN "+unfinished+" THEN ? ELSE ? END", bun.In(held), readAgain, removalUnfinished).
+			Set("error_code = CASE WHEN "+beingPosted+" THEN error_code WHEN "+unfinished+" THEN ? ELSE ? END",
+				bun.In(held), errcode.Unavailable, errcode.InternalError).
 			Where("customer_id = ?", customerID).
 			Where("namespace = ?", namespace).
 			Returning("state").

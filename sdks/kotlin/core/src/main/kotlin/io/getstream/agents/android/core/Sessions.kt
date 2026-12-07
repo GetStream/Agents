@@ -56,7 +56,7 @@ public class Sessions internal constructor(
             incognito = options.incognito,
             tools = tools.ifEmpty { null }?.map { it.schema },
             returnUrl = options.returnUrl?.ifEmpty { null },
-            memory = options.memory?.schema(backend.user?.id),
+            memory = options.memory?.schema(),
             timezone = options.timezone?.ifEmpty { null },
             ui = options.ui,
         )

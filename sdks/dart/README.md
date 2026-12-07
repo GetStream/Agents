@@ -10,14 +10,13 @@ Inside it, three areas are kept apart:
 | Area | Depends on | What it is |
 | --- | --- | --- |
 | `lib/src/core/` | `http`, `web_socket` | The generated client, the session socket, and the conversation state. Pure Dart |
-| `lib/src/chat/` | `core`, `stream_chat` ^10.4.0 | The Stream Chat channel a conversation is kept in, on one shared client |
+| `lib/src/chat/` | `core`, `stream_chat` ^10.4.0, `stream_chat_flutter_ai` ^0.3.0 | The Stream Chat channel a conversation is kept in, on one shared client, and the transport Stream Chat's AI components show it through |
 | `lib/src/rtc/` | `core`, `stream_video_flutter` ^1.6.0 | Joining the call, so the conversation can be spoken |
 
 Each area has a barrel (`core.dart`, `chat.dart`, `rtc.dart`), and `lib/stream_agents.dart`, the
 only public library, exports the three. chat and rtc reach core only through its barrel and
-never each other, core and chat import only what an allowlist names, so neither picks up Flutter,
-and each test imports only its own area and the barrels it reaches. Core's and chat's tests
-import no Flutter. `test/area_boundaries_test.dart` fails on a file that breaks one of those
+never each other, core imports only what an allowlist names, so it picks up no Flutter, and each
+test imports only its own area and the barrels it reaches. Core's tests import no Flutter. `test/area_boundaries_test.dart` fails on a file that breaks one of those
 rules.
 
 An app depends on it from [pub.dev](https://pub.dev/packages/stream_agents):
@@ -184,9 +183,12 @@ turn's id is the `id` of an `AgentResponse`, not the `turnId` a socket event car
 ```dart
 final turns = (await session.responses.list()).items;
 await session.responses.rewind(turns.first.id);
-final branch = await session.fork(ForkOptions(responseId: turns.first.id));
-await branch.start();
+final fork = await session.fork(ForkOptions(responseId: turns.first.id));
+final branch = await agents.sessions.attach(fork.id, tools: [lookup]);
 ```
+
+`fork` returns the new `Session` without following it: `sessions.attach` does. The branch is
+offered the tools the original has, so attach it with them to answer their calls.
 
 A text or voice session is kept in Stream Chat unless it is `incognito`, and a conversation
 kept there cannot be rewound, since its transcript would bring the turns back; fork it at the
@@ -225,29 +227,22 @@ agents.setGuest(guest);
 final found = await agents.sessions.search('refund');
 final support = agents.agent('support').sessions;
 
-// The router's own filter, as it goes on the wire: project_id, agent, text, $and and $or.
+const billingOrReturns = SessionFilter.or([
+  SessionFilter.projectId('billing'),
+  SessionFilter.projectId('returns'),
+]);
 final pinnedFirst = await support.query(
-  filter: {
-    r'$or': [
-      {'project_id': 'billing'},
-      {'project_id': 'returns'},
-    ],
-  },
-  sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
+  filter: billingOrReturns,
+  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
   limit: 20,
 );
 final more = await support.query(
-  filter: {
-    r'$or': [
-      {'project_id': 'billing'},
-      {'project_id': 'returns'},
-    ],
-  },
-  sort: const [SessionSort(field: 'pinned'), SessionSort(field: 'last_message_at')],
+  filter: billingOrReturns,
+  sort: const [SessionSort.pinned, SessionSort.lastMessageAt()],
   limit: 20,
   cursor: pinnedFirst.nextCursor,
 );
-final refunds = await support.search('refund', filter: {'project_id': 'billing'});
+final refunds = await support.search('refund', filter: const SessionFilter.projectId('billing'));
 
 final pinned = await agents.sessions.pin(found.items.first.id); // pinned.pinnedAt is set
 await agents.sessions.unpin(pinned.id);
@@ -259,7 +254,7 @@ final answer = await agents.router(config: 'healthcare').search('perioperative a
 
 `StreamAgents(apiKey: ...)` with no user set asks for a guest anonymously and may do nothing else
 until `setGuest` or `setUser`. A router that admits no anonymous callers, Stream's hosted one
-for now, throws a `StateError`, and your backend mints the guest instead.
+for now, throws a `ConfigurationException`, and your backend mints the guest instead.
 
 A guest is kept in the `GuestStore` you hand it (shared preferences, secure storage) and reused
 until it expires, then comes back as the same guest with the refresh secret kept beside it. It
@@ -269,11 +264,10 @@ token, which it does a day after minting, so a long-running app keeps working. L
 at a time: ask again with the page's `nextCursor`, which is null on the last one.
 
 A query is ordered by when the agent last answered, newest first, unless `sort` says otherwise:
-`last_message_at` either way, `pinned` to list the pinned conversations first (alone, or followed
-by `last_message_at`), or `relevance` when the filter has `text`. A cursor only continues the
-filter and sort it came from. Filtering on `review_score` or `user_id` and sorting by
-`review_score` are a backend's: here they throw an `ArgumentError` before anything is sent, as
-does a key the router would refuse.
+`SessionSort.lastMessageAt(ascending: true)` for oldest first, or `SessionSort.pinned` to list
+the pinned conversations first (alone, or followed by `lastMessageAt`). A cursor only continues
+the filter and sort it came from. A `SessionFilter` is `projectId`, `projectIdIn` or `agent`,
+put together with `and` and `or`; words are searched for with `search`.
 
 ## What is deliberately not here
 

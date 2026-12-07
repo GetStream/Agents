@@ -1,6 +1,7 @@
 package providers_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -59,10 +60,11 @@ func (s *WhatsAppSuite) TestTextMessagesAndAPhotoWithoutACaptionAreRead() {
 // Revision 3 (AI-2740) reads a photo with its file, by its id and mime type, with or without
 // a caption, in a batch of every kind Meta's webhook reference shows
 // (core/testdata/recorded/whatsapp.kinds.json); a video and a document with a caption are read
-// by it alone, with no file, as on revision 2. A video and a document with no caption, a
-// sticker (an image/webp file of another type), a reaction, audio, location, button,
-// interactive reply, an unsupported message and the statuses are not read.
-func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndNothingElseNew() {
+// by it alone, with no file, as on revision 2. Revision 5 reads a tap on a quick-reply button by
+// its label. A video and a document with no caption, a sticker (an image/webp file of another
+// type), a reaction, audio, location, interactive reply, an unsupported message and the
+// statuses are not read.
+func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndATapByItsLabel() {
 	read, err := s.manifest.Channel.Read("whatsapp", s.kinds())
 
 	s.Require().NoError(err)
@@ -71,11 +73,68 @@ func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndNothingElseNew() {
 		{"wamid.synthetic-kind-2", "Is this tooth chipped?", "300000000000001 image/jpeg"},
 		{"wamid.synthetic-kind-3", "", "300000000000002 image/jpeg"},
 		{"wamid.synthetic-kind-4", "", "300000000000003 image/jpeg"},
+		{"wamid.synthetic-kind-9", "Yes", ""},
 		{"wamid.synthetic-kind-11", "And this one?", ""},
 		{"wamid.synthetic-kind-12", "My x-ray", ""},
 		{"wamid.synthetic-kind-14", "Last", ""},
 	}, s.messagesOf(read))
-	s.Len(read.Skipped, 9)
+	s.Len(read.Skipped, 8)
+}
+
+// A tap is read by the button's label, which the person saw, and not by its payload, and only a
+// connection with a waba_id takes it. Defects caught: the payload read as the person's words, so
+// the agent gets an id it never wrote; a tap taken on a line that sends no templates.
+func (s *WhatsAppSuite) TestATapIsReadByItsLabelNotItsPayload() {
+	read, err := s.manifest.Channel.Read("whatsapp", s.tap(map[string]any{"payload": "CONFIRM_ORDER", "text": "Yes, confirm"}))
+
+	s.Require().NoError(err)
+	s.Equal([][]string{{"wamid.synthetic-tap", "Yes, confirm", ""}}, s.messagesOf(read))
+	s.Equal("waba_id", read.Messages[0].Requires)
+}
+
+// A tap with no label to read is not read, as a video without a caption is not: the agent
+// would get an empty message. A label Meta writes in another shape, such as an object, leaves
+// the tap out and does not fail the delivery. Defect caught: such a tap read with empty text,
+// or a delivery refused for one tap's odd shape.
+func (s *WhatsAppSuite) TestATapWithoutALabelIsNotRead() {
+	for name, button := range map[string]any{
+		"no text":       map[string]any{"payload": "Yes"},
+		"empty text":    map[string]any{"payload": "Yes", "text": ""},
+		"null text":     map[string]any{"payload": "Yes", "text": nil},
+		"text object":   map[string]any{"payload": "Yes", "text": map[string]any{"body": "Yes"}},
+		"button string": "Yes",
+		"null button":   nil,
+	} {
+		s.Run(name, func() {
+			read, err := s.manifest.Channel.Read("whatsapp", s.tap(button))
+
+			s.Require().NoError(err)
+			s.Empty(read.Messages)
+			s.Equal([]string{"match $.entry[*].changes[*].value.messages[*].type"}, read.Skipped)
+		})
+	}
+}
+
+// tap is a delivery of one quick-reply button tap with button as its button member, shaped as
+// the example in Meta's button webhook reference (whatsapp.yaml, [button]).
+func (s *WhatsAppSuite) tap(button any) []byte {
+	raw, err := json.Marshal(map[string]any{
+		"object": "whatsapp_business_account",
+		"entry": []any{map[string]any{"id": "100000000000001", "changes": []any{map[string]any{
+			"field": "messages",
+			"value": map[string]any{
+				"messaging_product": "whatsapp",
+				"metadata":          map[string]any{"display_phone_number": "15550000001", "phone_number_id": "200000000000001"},
+				"messages": []any{map[string]any{
+					"context": map[string]any{"from": "15550000001", "id": "wamid.synthetic-template"},
+					"from":    "15550001111", "id": "wamid.synthetic-tap", "timestamp": "1762250000",
+					"type": "button", "button": button,
+				}},
+			},
+		}}}},
+	})
+	s.Require().NoError(err)
+	return raw
 }
 
 // A build before kind media (a rollback) reads a stored revision 3 as revision 2: encoding/json
@@ -84,9 +143,13 @@ func (s *WhatsAppSuite) TestAPhotoIsReadWithItsFileAndNothingElseNew() {
 // test there (TestAPhotoIsReadByItsCaptionAndNothingElseNew), with no file. The old build is
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
-	s.Require().Equal(3, s.manifest.Revision)
+	// Revision 5 added the button kind, the last also entry; without it the channel block is
+	// revision 3's.
+	s.Require().Equal(5, s.manifest.Revision)
 	older := *s.manifest.Channel
-	older.Messages.Also = append([]core.MessageKind(nil), older.Messages.Also...)
+	last := older.Messages.Also[len(older.Messages.Also)-1]
+	s.Require().Equal(map[string]string{"$.entry[*].changes[*].value.messages[*].type": "button"}, last.Match)
+	older.Messages.Also = append([]core.MessageKind(nil), older.Messages.Also[:len(older.Messages.Also)-1]...)
 	for i := range older.Messages.Also {
 		older.Messages.Also[i].Media = nil
 	}
@@ -143,10 +206,10 @@ func (s *WhatsAppSuite) messagesOf(read core.ChannelEvent) [][]string {
 	return got
 }
 
-// A build before also (a rollback) reads a stored revision 2 or 3 as revision 1: encoding/json
+// A build before also (a rollback) reads a stored revision 2, 3 or 5 as revision 1: encoding/json
 // drops the also key it does not know from the stored row, and the rule left reads the two
-// text messages alone, as base did. The old build is this rule without Also.
-func (s *WhatsAppSuite) TestABuildWithoutAlsoReadsRevision3AsRevision1() {
+// text messages alone, as base did, and no tap. The old build is this rule without Also.
+func (s *WhatsAppSuite) TestABuildWithoutAlsoReadsRevision5AsRevision1() {
 	s.Require().NotEmpty(s.manifest.Channel.Messages.Also)
 	older := *s.manifest.Channel
 	older.Messages.Also = nil
@@ -181,4 +244,34 @@ func (s *WhatsAppSuite) TestAReplyIsTextFromTheBusinessNumberToThePerson() {
 func (s *WhatsAppSuite) TestTheEventsURLAnswersMetasHandshake() {
 	s.Equal(core.HandshakeHubChallenge, s.manifest.Channel.Handshake)
 	s.Equal(core.SecretProviderApp, s.manifest.Channel.Verifier.Secret)
+}
+
+// Revision 5 takes the WhatsApp Business Account's id beside the number, or no id at all. The
+// account id stays the number either way, so the bridge finds the same connection for an
+// event to that number.
+func (s *WhatsAppSuite) TestRevision5TakesAWABAIDOrNone() {
+	s.Equal(5, s.manifest.Revision)
+
+	without, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001"}, nil)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"phone_number_id": "200000000000001"}, without.Inputs)
+
+	with, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001", "waba_id": "400000000000001"}, nil)
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"phone_number_id": "200000000000001", "waba_id": "400000000000001"}, with.Inputs)
+
+	for _, resolved := range []core.ResolvedManifest{without, with} {
+		account, err := resolved.Apply(nil, nil)
+		s.Require().NoError(err)
+		s.Equal("200000000000001", account.AccountID)
+	}
+}
+
+// A WABA id is digits in Meta's pages, so anything else is refused when the connection is made.
+// "abc123" and the 33 digits keep the pattern at digits and at most 32 of them.
+func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
+	for _, value := range []string{"", "waba-1", "4000 0001", "../4000", "abc123", strings.Repeat("4", 33)} {
+		_, err := s.manifest.Resolve("bearer", map[string]string{"phone_number_id": "200000000000001", "waba_id": value}, nil)
+		s.ErrorContains(err, `input "waba_id"`, value)
+	}
 }

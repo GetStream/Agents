@@ -12,6 +12,7 @@ import {
   reportListenerError,
 } from "./errors/index.js";
 import { CameraFrames } from "./frames.js";
+import { agentsLoggerSystem, described, type ScopedLogger } from "./logger.js";
 import {
   type ConnectionState,
   deviceNetwork,
@@ -26,7 +27,7 @@ import {
   wait,
   Watchdog,
 } from "./reconnect.js";
-import { Responses, createResponse, type CreateResponseOptions } from "./responses.js";
+import { Responses, createResponse, randomUUID, type CreateResponseOptions } from "./responses.js";
 import { Socket, type Frame, flag, nested, number, text } from "./socket.js";
 import { SessionFold, isLive, type SessionInput } from "./session-state.js";
 import { Speech } from "./speech.js";
@@ -259,6 +260,8 @@ export interface SessionVideo {
   /** The call the agent is in, ready to be joined. */
   call: unknown;
 }
+
+const sessionLogger = agentsLoggerSystem.getLogger("agents:session");
 
 /**
  * One conversation, held in the acceleration backend.
@@ -494,7 +497,7 @@ export class Session {
       (asked, options) => {
         this.awaiting = options.requestId;
         this.question = { text: asked, options, at: Date.now() };
-        const id = crypto.randomUUID();
+        const id = randomUUID();
         this.apply({ type: "said", id, text: asked });
         return () => this.apply({ type: "unsaid", id });
       },
@@ -698,6 +701,11 @@ export class Session {
   /** The backend's id for the session. */
   get id(): string {
     return this.fold.state.session.id;
+  }
+
+  /** Where this session's lines are logged: the `agents:session` scope, tagged with its id. */
+  private get log(): ScopedLogger {
+    return sessionLogger.withExtraTags(this.id);
   }
 
   /** The conversation replies are written into, typed or spoken. Empty for an incognito session. */
@@ -1285,6 +1293,9 @@ export class Session {
     this.unfollowRewinds = undefined;
     this.detachStop?.();
     this.detachStop = undefined;
+    if (this.socket && !this.ended) {
+      this.log.info(`letting the socket go, as ${this.letGo}`);
+    }
     this.socket?.close();
     await this.finished.catch(() => undefined);
     // One never watched has no socket whose end says so, and nothing else lets go of it.
@@ -1308,6 +1319,7 @@ export class Session {
     this.detachStop?.();
     this.detachStop = undefined;
     if (this.socket) {
+      this.log.info("letting the socket go, as signed_out");
       // The read loop ends with the socket, and says why.
       this.socket.close();
     } else {
@@ -1383,7 +1395,10 @@ export class Session {
       try {
         await this.client.post("/v1/agents/sessions/{id}/stop", { path: { id: this.id } });
       } catch (cause) {
-        if (!(cause instanceof RouterError) || cause.status !== 404 || cause.code !== "session_not_found") {
+        // A router that is not updated sends session_not_found for a session that does not exist.
+        const gone = cause instanceof RouterError && cause.status === 404 &&
+          (cause.code === "not_found" || cause.code === "session_not_found");
+        if (!gone) {
           // The conversation may still be going, and closing again asks again. But a session
           // told to close stops watching now: one whose socket is away would otherwise keep
           // dialling, and come back, after the app was done with it. Its socket then says this
@@ -1457,6 +1472,9 @@ export class Session {
           ended = { kind: "disconnected", reason: "ended", ...(dropped && !this.restartEndedCall(socket) ? { cause: dropped } : {}) };
           break;
         }
+        // A close the router sent says why in its own words. A failure has only the transport's
+        // message, which can name the router's URL, so it goes as its name alone.
+        this.log.info(`socket dropped: ${dropped.code !== undefined ? dropped.message : described(dropped)}`);
         const next = await this.redial(dropped);
         if (!(next instanceof Socket)) {
           ended = next;
@@ -1510,6 +1528,7 @@ export class Session {
     let now = false;
     while (!stopping.aborted) {
       if (Date.now() >= deadline) {
+        this.log.warn(`stopped reconnecting, no attempt got through within ${windowMs} ms (${described(cause)})`);
         return { kind: "disconnected", reason: "gave_up", cause };
       }
       const hurried = new AbortController();
@@ -1519,6 +1538,7 @@ export class Session {
       try {
         if (this.network.offline()) {
           // Nothing to dial while the device has no network: wait for it.
+          this.log.debug("reconnect held until the network is back");
           this.apply({ type: "connection", connection: { kind: "offline", since, cause } });
           await wait(deadline - Date.now(), until);
           now = hurried.signal.aborted;
@@ -1527,6 +1547,7 @@ export class Session {
         this.attempts += 1;
         const delay = now ? 0 : Math.min(reconnectDelay(this.attempts, baseDelayMs, maxDelayMs), deadline - Date.now());
         now = false;
+        this.log.debug(`reconnect attempt ${this.attempts} in ${Math.round(delay)} ms`);
         this.apply({
           type: "connection",
           connection: { kind: "reconnecting", attempt: this.attempts, retryAt: Date.now() + delay, since, cause },
@@ -1554,7 +1575,7 @@ export class Session {
       if (onCall) {
         const gone = await lookUp();
         if (gone) {
-          return confirmedGone(gone, cause);
+          return this.confirmedGone(gone, cause);
         }
         if (stopping.aborted) {
           break;
@@ -1579,6 +1600,7 @@ export class Session {
           : failure instanceof Error
             ? failure
             : new Error(String(failure));
+        this.log.info(`reconnect attempt ${this.attempts} failed (${described(cause)})`);
         // Said now, not once the look-up below is answered, which can take as long as a dial.
         this.apply({
           type: "connection",
@@ -1588,13 +1610,23 @@ export class Session {
         // is looked up before its next dial anyway.
         const gone = onCall ? undefined : await lookUp();
         if (gone) {
-          return confirmedGone(gone, cause);
+          return this.confirmedGone(gone, cause);
         }
       } finally {
         late.clear();
       }
     }
     return { kind: "disconnected", reason: "closed" };
+  }
+
+  /** Where the connection ends up once the router said the conversation is gone, said in the log. */
+  private confirmedGone(gone: "ended" | "refused", cause: Error): Disconnected {
+    this.log.warn(
+      gone === "ended"
+        ? "stopped reconnecting, the router says the conversation ended"
+        : `stopped reconnecting, the router refused it (${described(cause)})`,
+    );
+    return confirmedGone(gone, cause);
   }
 
   /** What a socket dialled again asks for: what came after the last frame, and the last question's receipt. */
@@ -1645,6 +1677,7 @@ export class Session {
     };
     this.fold.apply({ type: "connection", connection: { kind: "connected", resumed: resumption } });
     this.fold.apply({ type: "resumed", complete: resumption.complete });
+    this.log.info(`resumed, complete=${resumption.complete}`);
     if (!resumption.complete) {
       this.speechClock.release();
       // The router sends the calls still waiting to a socket that attaches, which asks again.
@@ -1669,7 +1702,7 @@ export class Session {
       return;
     }
     this.question = undefined;
-    const options = { ...question.options, requestId: crypto.randomUUID() };
+    const options = { ...question.options, requestId: randomUUID() };
     this.awaiting = options.requestId;
     const stop = new AbortController();
     // Nobody waits on this request to be told it failed: the reply stays interrupted, as the
@@ -2389,7 +2422,7 @@ export class Session {
         handler(event);
       } catch (cause) {
         // A handler runs on the socket's read, which one mistake must not stop.
-        reportListenerError(cause);
+        reportListenerError(cause, this.log, `${event.kind} events`);
       }
     }
     if (this.readers.size === 0) {

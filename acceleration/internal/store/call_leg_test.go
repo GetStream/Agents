@@ -665,7 +665,7 @@ func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
 	organization := newID()
 	client := router.cache.Client()
 	slots := map[int64]bool{}
-	for _, key := range []string{openLegsKey(organization), openLegsShardKey(router.ShardName())} {
+	for _, key := range []string{router.redisKey(openLegsKey(organization)), router.redisKey(openLegsShardKey(router.ShardName()))} {
 		slot, err := client.Do(s.ctx, client.B().ClusterKeyslot().Key(key).Build()).AsInt64()
 		s.Require().NoError(err)
 		slots[slot] = true
@@ -674,12 +674,12 @@ func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
 
 	s.Require().NoError(s.placeWithin(router, organization, 2))
 	s.Require().NoError(s.placeWithin(router, organization, 2))
-	count, err := client.Do(s.ctx, client.B().Hget().Key(openLegsKey(organization)).Field(router.ShardName()).Build()).ToString()
+	count, err := client.Do(s.ctx, client.B().Hget().Key(router.redisKey(openLegsKey(organization))).Field(router.ShardName()).Build()).ToString()
 	s.Require().NoError(err)
 	s.True(strings.HasPrefix(count, "2 "), "other shards read the two placed legs, not %q", count)
 	s.Require().ErrorIs(s.placeWithin(router, organization, 2), ErrCallsAtOnce)
 
-	held, err := client.Do(s.ctx, client.B().Smembers().Key(openLegsShardKey(router.ShardName())).Build()).AsStrSlice()
+	held, err := client.Do(s.ctx, client.B().Smembers().Key(router.redisKey(openLegsShardKey(router.ShardName()))).Build()).AsStrSlice()
 	s.Require().NoError(err)
 	s.Contains(held, organization, "Heal finds the organization")
 }
@@ -689,7 +689,7 @@ func (s *StoreSuite) TestARouterOnAClusterKeepsToItsOrganizationsCallsAtOnce() {
 func (s *ShardedStoreSuite) TestAPlacementWhoseShardSetFailsLeavesItsCountUntilItIsStale() {
 	s.requireRedis()
 	client := s.store.cache.Client()
-	held := openLegsShardKey(s.store.ShardName())
+	held := s.store.redisKey(openLegsShardKey(s.store.ShardName()))
 	s.Require().NoError(client.Do(s.ctx, client.B().Del().Key(held).Build()).Error())
 	// A string where Redis expects a set makes the SADD fail.
 	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(held).Value("not a set").Build()).Error())
@@ -703,13 +703,14 @@ func (s *ShardedStoreSuite) TestAPlacementWhoseShardSetFailsLeavesItsCountUntilI
 	total, _, err := s.store.CallLegs.CountOpen(s.ctx, organization, s.base.Add(-time.Minute), "", "")
 	s.Require().NoError(err)
 	s.Zero(total, "the leg is not placed")
-	count, err := client.Do(s.ctx, client.B().Hget().Key(openLegsKey(organization)).Field(s.store.ShardName()).Build()).ToString()
+	countKey := s.store.redisKey(openLegsKey(organization))
+	count, err := client.Do(s.ctx, client.B().Hget().Key(countKey).Field(s.store.ShardName()).Build()).ToString()
 	s.Require().NoError(err)
 	s.True(strings.HasPrefix(count, "1 "), "the count stands, not %q", count)
 	s.Require().ErrorIs(s.placeWithin(s.other, organization, 1), ErrCallsAtOnce, "the other shard counts it")
 
 	stale := strconv.FormatInt(time.Now().Add(-openLegsStale-time.Second).Unix(), 10)
-	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(openLegsKey(organization)).FieldValue().
+	s.Require().NoError(client.Do(s.ctx, client.B().Hset().Key(countKey).FieldValue().
 		FieldValue(s.store.ShardName(), "1 "+stale).Build()).Error())
 	s.NoError(s.placeWithin(s.other, organization, 1), "a stale count no longer holds the call")
 }
@@ -720,12 +721,14 @@ func (s *ShardedStoreSuite) TestHealReportsACountItCouldNotWrite() {
 	organization := newID()
 	s.Require().NoError(s.placeWithin(s.store, organization, 2))
 	client := s.store.cache.Client()
+	countKey := s.store.redisKey(openLegsKey(organization))
+	shardKey := s.store.redisKey(openLegsShardKey(s.store.ShardName()))
 	// A string where Redis expects a hash makes the HSET fail. The SADD after it succeeds.
-	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(openLegsKey(organization)).Value("not a hash").Build()).Error())
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(countKey).Value("not a hash").Build()).Error())
 	s.T().Cleanup(func() {
 		ctx := context.WithoutCancel(s.ctx)
-		client.Do(ctx, client.B().Del().Key(openLegsKey(organization)).Build())
-		client.Do(ctx, client.B().Srem().Key(openLegsShardKey(s.store.ShardName())).Member(organization).Build())
+		client.Do(ctx, client.B().Del().Key(countKey).Build())
+		client.Do(ctx, client.B().Srem().Key(shardKey).Member(organization).Build())
 	})
 
 	s.Error(s.store.OpenLegs.Heal(s.ctx, s.base.Add(-time.Minute)))

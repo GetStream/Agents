@@ -79,6 +79,12 @@ func appToken(claims jwt.MapClaims) string {
 // only with the key it was signed for.
 func keySecret(apiKey string) string { return ownAppSecret + ":" + apiKey }
 
+// refuseMintFor makes the suite's fake gatewayMint refuse mint requests for app with 404,
+// simulating a customer that has no Stream app of its own.
+func (s *RouterSuite) refuseMintFor(app int64) {
+	s.refusedMintApps.Store(strconv.FormatInt(app, 10), struct{}{})
+}
+
 // gatewayMint is the gateway's internal mint endpoint, signing every app's server tokens with
 // ownAppSecret and a user token with the secret of the key it is asked for.
 func (s *RouterSuite) gatewayMint() *httptest.Server {
@@ -86,6 +92,13 @@ func (s *RouterSuite) gatewayMint() *httptest.Server {
 		if r.Header.Get("Authorization") != "Bearer "+suiteMintBearer {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
+		}
+		if rest, ok := strings.CutPrefix(r.URL.Path, "/internal/v1/apps/"); ok {
+			appPart, _, _ := strings.Cut(rest, "/")
+			if _, refused := s.refusedMintApps.Load(appPart); refused {
+				http.Error(w, "no such app", http.StatusNotFound)
+				return
+			}
 		}
 		var body struct {
 			APIKey     string `json:"api_key"`

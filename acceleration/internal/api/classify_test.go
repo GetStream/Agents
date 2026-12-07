@@ -3,6 +3,7 @@
 package api
 
 import (
+	"log/slog"
 	"net/http"
 	"testing"
 
@@ -187,6 +188,17 @@ func (s *ClassifySuite) TestOnlyTheCustomersOwnBackendMayClassify() {
 		status, _ := as.call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
 		return status
 	})
+}
+
+func (s *ClassifySuite) TestARouterWithNoClassifierIsNotConfigured() {
+	streams := *s.streams
+	streams.DecisionModel = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 // complaint is a support message of this test's own, since the classifiers are shared.

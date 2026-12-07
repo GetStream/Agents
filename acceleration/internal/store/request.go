@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -166,12 +167,12 @@ type InputParts struct {
 // provider answered or by closing the stream it had opened. It is not a success, but it is no
 // failure either, so the rollups count it as a request and for what it cost and leave it out
 // of errors, uptime and latency.
-const ErrorCancelled = "cancelled"
+const ErrorCancelled = errcode.Cancelled
 
 // ErrorRefused is the error code of a response the router's prompt injection screen refused.
 // The provider answered as asked, so like a cancelled request it is no failure of the
 // provider's, and the rollups leave it out of errors, uptime and latency.
-const ErrorRefused = "refused"
+const ErrorRefused = errcode.Refused
 
 // measured is the SQL condition that a request says something about its provider, neither
 // cancelled nor refused, on the request row the prefix names.
@@ -773,12 +774,13 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 		return 0, nil
 	}
 	db := r.store.shard
+	limit := r.store.currentWriteBatch()
 	var renamed int64
 	for _, left := range []*bun.SelectQuery{
 		db.NewSelect().Model((*Request)(nil)).Column("id").
-			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(writeBatch),
+			Where("customer_id = ?", appID).Where("user_id = ?", userID).Limit(limit),
 		db.NewSelect().Model((*dataChange)(nil)).ColumnExpr("(payload->>'id')::bigint").
-			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(writeBatch),
+			Where("customer_id = ? AND table_name = 'requests' AND payload->>'user_id' = ?", appID, userID).Limit(limit),
 	} {
 		for {
 			// Read first and sent as literals: the planner expects few values of a subquery's
@@ -809,7 +811,7 @@ func (r *Requests) RenameUser(ctx context.Context, appID, userID, replacement st
 			if err != nil {
 				return renamed, stack.Wrap(fmt.Errorf("store: rename user requests: %w", err))
 			}
-			if len(ids) < writeBatch {
+			if len(ids) < limit {
 				break
 			}
 		}

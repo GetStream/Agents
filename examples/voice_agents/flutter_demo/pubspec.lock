@@ -1048,7 +1048,7 @@ packages:
       path: "../../../sdks/dart/stream_agents"
       relative: true
     source: path
-    version: "0.7.0"
+    version: "0.8.0"
   stream_channel:
     dependency: transitive
     description:

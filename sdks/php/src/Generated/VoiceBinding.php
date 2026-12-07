@@ -20,6 +20,8 @@ final readonly class VoiceBinding
         // When this provider last came back with a voice that can be spoken in, absent until one does. It is not upda...
         public ?\DateTimeImmutable $syncedAt = null,
         public ?\DateTimeImmutable $updatedAt = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -35,6 +37,7 @@ final readonly class VoiceBinding
             externalId: array_key_exists('external_id', $data) && $data['external_id'] !== null ? Json::string($data, 'external_id') : null,
             syncedAt: array_key_exists('synced_at', $data) && $data['synced_at'] !== null ? Json::date($data, 'synced_at') : null,
             updatedAt: array_key_exists('updated_at', $data) && $data['updated_at'] !== null ? Json::date($data, 'updated_at') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -59,6 +62,9 @@ final readonly class VoiceBinding
         }
         if ($this->updatedAt !== null) {
             $out['updated_at'] = Json::dateValue($this->updatedAt);
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

@@ -336,6 +336,59 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 	s.False(broken)
 }
 
+// TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDatabaseHolds: a branch build had
+// already stored its own whatsapp.yaml as revision 4 in the database, and the seeder refuses a
+// revision that is stored with other content, so the router did not start. The shipped file is
+// revision 5, which is stored beside that revision 4 and becomes the latest; the revision 4
+// stays for the connections pinned to it, and every other built-in stays too. The other
+// revision 4 is the shipped file with a different description.
+func (s *StoreSuite) TestWhatsAppRevisionFiveSeedsBesideAnotherRevisionFourTheDatabaseHolds() {
+	before := fstest.MapFS{}
+	files, err := fs.ReadDir(providers.FS, ".")
+	s.Require().NoError(err)
+	for _, file := range files {
+		raw, err := fs.ReadFile(providers.FS, file.Name())
+		s.Require().NoError(err)
+		before[file.Name()] = &fstest.MapFile{Data: raw}
+	}
+	const otherDescription = "Reach people on WhatsApp from a business number."
+	other := string(before["whatsapp.yaml"].Data)
+	other = strings.Replace(other, "\nrevision: 5\n", "\nrevision: 4\n", 1)
+	other = strings.Replace(other, "\ndescription: Answer people on WhatsApp from the customer's own business number.\n",
+		"\ndescription: "+otherDescription+"\n", 1)
+	s.Require().Contains(other, "\nrevision: 4\n")
+	s.Require().Contains(other, otherDescription)
+	before["whatsapp.yaml"] = &fstest.MapFile{Data: []byte(other)}
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
+	latest := func() map[string]int {
+		revisions := map[string]int{}
+		for name := range before {
+			definition, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, strings.TrimSuffix(name, ".yaml"))
+			s.Require().NoError(err)
+			revisions[definition.ID] = definition.Revision
+		}
+		return revisions
+	}
+	was := latest()
+	s.Require().Equal(4, was["whatsapp"])
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "revision 5 is new, not an edit of revision 4")
+
+	now := latest()
+	s.Equal(5, now["whatsapp"])
+	delete(was, "whatsapp")
+	delete(now, "whatsapp")
+	s.Equal(was, now)
+	var stored []string
+	for _, definition := range s.revisions("whatsapp") {
+		stored = append(stored, fmt.Sprintf("%d: %s", definition.Revision, definition.Manifest.Description))
+	}
+	s.Equal([]string{
+		"4: " + otherDescription,
+		"5: Answer people on WhatsApp from the customer's own business number.",
+	}, stored)
+}
+
 // acmeMarking is acme at revision 3, marking revisions 1 and 2 broken.
 var acmeMarking = strings.Replace(acmeManifest, "revision: 1", "revision: 3", 1) +
 	"broken_revisions:\n  - revisions: [1, 2]\n    reason: the first reason\n"

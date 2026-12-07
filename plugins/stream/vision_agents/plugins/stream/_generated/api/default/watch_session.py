@@ -138,8 +138,11 @@ def sync_detailed(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
-    and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. A failed
+    database or network is `unavailable`. Any other failure of the router is `internal_error`. An
+    `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`, and
+    the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
     the reply is written into, the one whose turn_id names the turn, from message_start up to
     message_end. They are left out where the router does not know them.
@@ -401,8 +404,11 @@ def sync(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
-    and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. A failed
+    database or network is `unavailable`. Any other failure of the router is `internal_error`. An
+    `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`, and
+    the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
     the reply is written into, the one whose turn_id names the turn, from message_start up to
     message_end. They are left out where the router does not know them.
@@ -659,8 +665,11 @@ async def asyncio_detailed(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
-    and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. A failed
+    database or network is `unavailable`. Any other failure of the router is `internal_error`. An
+    `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`, and
+    the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
     the reply is written into, the one whose turn_id names the turn, from message_start up to
     message_end. They are left out where the router does not know them.
@@ -920,8 +929,11 @@ async def asyncio(
     cut, how many milliseconds of it had been, and where all it had been sent is in the reply's message,
     when any of it had), `overlap_decided`, `conversation_compacted`, `models_changed`, `error` and
     `left`.
-    An `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`,
-    and the turn's `responded` has empty text: what streamed before the verdict is not the answer.
+    Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. They have
+    the values of the HTTP answer to the same failure. A failed model is `model_failed`. A failed
+    database or network is `unavailable`. Any other failure of the router is `internal_error`. An
+    `error` frame for a turn the prompt injection screen refused carries `code` `prompt_injection`, and
+    the turn's `responded` has empty text: what streamed before the verdict is not the answer.
     message_start and message_end are offsets in Unicode code points into the text of the Chat message
     the reply is written into, the one whose turn_id names the turn, from message_start up to
     message_end. They are left out where the router does not know them.

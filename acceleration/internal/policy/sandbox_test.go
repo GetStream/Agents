@@ -4,6 +4,7 @@ package policy
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -30,7 +31,7 @@ type sandboxed struct {
 
 func (s *PolicySuite) sandboxed(change ...func(*Settings)) *sandboxed {
 	service := usagetest.Start(s.T(), usagetest.Options{
-		DSN: usagetest.Database(s.T(), "usage_policy_sandbox"), ManageKey: "manage-" + uuid.NewString(),
+		DSN: usagetest.Database(s.T(), fmt.Sprintf("usage_policy_sandbox_%d", s.workerID)), ManageKey: "manage-" + uuid.NewString(),
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	file, err := ledger.ReadTierFile(devTiers)

@@ -13,6 +13,7 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -25,7 +26,7 @@ var ErrSandboxLimit = errors.New("policy: the sandbox is beyond the organization
 
 // SandboxLimitCode is the code a sandbox refusal is known by in logs and answers, and the
 // reason the would-refuse counter gives it.
-const SandboxLimitCode = "sandbox_limit"
+const SandboxLimitCode = errcode.SandboxLimit
 
 const reasonSandbox = SandboxLimitCode
 

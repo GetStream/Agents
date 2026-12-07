@@ -1,5 +1,8 @@
 import type { Backend, StreamCredentials, StreamUser } from "./backend.js";
 import { ConfigurationError } from "./errors/index.js";
+import { agentsLoggerSystem, described } from "./logger.js";
+
+const logger = agentsLoggerSystem.getLogger("agents:stream");
 
 /** The parts of a `StreamChat` this package touches. */
 export interface ChatClient {
@@ -188,17 +191,23 @@ export class StreamPeers {
     // Nobody now after somebody, or still nobody after a sign-out.
     this.signedOut = !user && (this.followed !== "" || this.signedOut);
     this.followed = user;
-    const left = [...leave(this.chats, user), ...leave(this.videos, user)];
+    const left = [
+      ...leave(this.chats, user).map((built) => ({ what: "chat", built })),
+      ...leave(this.videos, user).map((built) => ({ what: "video", built })),
+    ];
     if (left.length === 0) {
       return;
     }
     this.generationValue += 1;
     const gone = Promise.all(
-      left.map(async ({ opening }) => {
+      left.map(async ({ what, built: { opening } }) => {
         // One that never opened has nothing to disconnect, and its opener was told why. A
-        // goodbye that fails leaves nothing to retry, and must not keep the next user waiting.
+        // goodbye that fails leaves nothing to retry, and must not keep the next user waiting:
+        // nobody waits to hear of it, so it is said in the log.
         const client = await opening.catch(() => undefined);
-        await client?.disconnectUser().catch(() => undefined);
+        await client?.disconnectUser().catch((cause: unknown) => {
+          logger.warn(`the Stream ${what} client could not be disconnected (${described(cause)})`);
+        });
       }),
     ).then(() => undefined);
     const { timeoutMs } = this.backend;
@@ -310,7 +319,7 @@ export function streamTokens(
   what: string,
 ): () => Promise<string> {
   let unused: string | undefined = credentials.token;
-  return async () => {
+  const provide = async () => {
     if (backend.userId !== credentials.user.id) {
       throw new ConfigurationError(
         `the ${what} connection belongs to ${credentials.user.id}; disconnect it after changing users`,
@@ -322,6 +331,15 @@ export function streamTokens(
     }
     unused = undefined;
     return token;
+  };
+  return async () => {
+    try {
+      return await provide();
+    } catch (cause) {
+      // Thrown to Stream's own client, which may log nothing of it: said here too.
+      logger.warn(`a token for the Stream ${what} connection could not be had (${described(cause)})`);
+      throw cause;
+    }
   };
 }
 

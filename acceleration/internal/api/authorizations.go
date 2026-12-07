@@ -18,11 +18,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -158,9 +159,9 @@ type createAuthorizationRequest struct {
 	Body *AuthorizationRequest
 }
 
-// maxReturnURLBytes bounds return_url: 2048 is the length the router takes for every other URL
-// it keeps (ConnectorEventDestinationRequest.url).
-const maxReturnURLBytes = 2048
+// The return_url rules live in returnurl, so a payload package can use them too. This delegate spares the call sites
+// here.
+func checkReturnURL(raw string) error { return returnurl.Check(raw) }
 
 // AuthorizationRequest is what a backend may tell a consent it starts.
 type AuthorizationRequest struct {
@@ -199,11 +200,9 @@ type attempt struct {
 // server-side only, like every connection operation: a user-owned connection's consent is
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
-func (s *Server) registerAuthorizations(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerAuthorizations(route *apirouting.Router) {
+	route.Post("/v1/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createAuthorization",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/connections/{id}/authorizations",
 		Summary:       "Start a consent",
 		DefaultStatus: http.StatusCreated,
 		Description: "Starts the provider's consent for a connection: a consent for a pending one, " +
@@ -225,7 +224,7 @@ func (s *Server) registerAuthorizations(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"201": {Description: "The consent is waiting for its browser"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createAuthorization)
+	}, s.createAuthorization))
 }
 
 // createAuthorization begins a consent for a connection the caller may have.
@@ -483,7 +482,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, err
 	}
 	sealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(ctx, c.secrets, c.dataKeys,
-		attemptOf(connection.CustomerID, connection.ID, id), string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
+		newAuthAttemptRecord(connection.CustomerID, connection.ID, id), string(raw), attemptAAD(connection.CustomerID, connection.ID, id))
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -668,11 +667,11 @@ func (s *Server) launchOpener(ctx context.Context, id string) (launchOpening, er
 				return launchOpening{returnsToApp: true, fromFragment: true}, nil
 			}
 			// checkReturnURL took it, so a scheme that is not an app's has an http(s) origin.
-			origin, err := originOf(sealed.ReturnURL)
+			origin, err := parseOrigin(sealed.ReturnURL)
 			return launchOpening{origin: origin, returnsToApp: true}, err
 		}
 	}
-	dashboard, err := originOf(s.dashboardURL)
+	dashboard, err := parseOrigin(s.dashboardURL)
 	if err != nil {
 		return launchOpening{}, fmt.Errorf("consents cannot be launched: DASHBOARD_BASE_URL is not an http(s) URL: %w", err)
 	}
@@ -697,7 +696,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 		writeError(w, errNoAttempt)
 		return
 	}
-	public, err := originOf(s.publicURL)
+	public, err := parseOrigin(s.publicURL)
 	if err != nil || r.Header.Get("Origin") != public {
 		writeError(w, forbidden("the handoff must come from the launch page"))
 		return
@@ -739,7 +738,7 @@ func (s *Server) handOffConnectorLaunch(w http.ResponseWriter, r *http.Request) 
 	// The handoff writes a new blob, so it seals under the data key as a new attempt does, and
 	// falls back to the router's key when KMS is down.
 	resealed, kekVersion, dataKeyVersion, err := sealOAuthSecret(r.Context(), s.connectorSecrets, s.connectorDataKeys,
-		attemptOf(row.CustomerID, row.ConnectionID, row.ID), string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
+		newAuthAttemptRecord(row.CustomerID, row.ConnectionID, row.ID), string(raw), attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
 	if err != nil {
 		writeFailure(w, r, err)
 		return
@@ -1217,7 +1216,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 	if err != nil {
 		return row, attempt{}, err
 	}
-	plain, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, attemptOf(row.CustomerID, row.ConnectionID, row.ID),
+	plain, err := openOAuthSecret(ctx, s.connectorSecrets, s.connectorDataKeys, newAuthAttemptRecord(row.CustomerID, row.ConnectionID, row.ID),
 		row.AttemptSealed, row.KEKVersion, row.AttemptDataKeyVersion, attemptAAD(row.CustomerID, row.ConnectionID, row.ID))
 	if errors.Is(err, core.ErrKeyUnavailable) ||
 		err != nil && row.AttemptDataKeyVersion != nil && !errors.Is(err, appkeys.ErrDoesNotOpen) {
@@ -1231,7 +1230,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 }
 
 // attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
-func attemptOf(customerID, connectionID, id string) appkeys.Record {
+func newAuthAttemptRecord(customerID, connectionID, id string) appkeys.Record {
 	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
 }
@@ -1273,7 +1272,7 @@ func authorizeState(authorizeURL string) (string, error) {
 // originOf is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
-func originOf(raw string) (string, error) {
+func parseOrigin(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User != nil || parsed.Host == "" {
 		return "", errors.New("api: not an http(s) URL with a host")
@@ -1292,75 +1291,10 @@ func originOf(raw string) (string, error) {
 	return scheme + "://" + host, nil
 }
 
-// checkReturnURL is why raw cannot be a consent's return_url, or nil. The launch page posts
-// the handoff to its origin's opener and the callback sends the browser to it, so it must be
-// a page a browser opens: an http(s) URL with a host. Or it is a native app's own scheme,
-// which the callback's redirect hands back to the app, and whose launch page reads its fragment
-// rather than an opener, so it needs no host and no origin.
-func checkReturnURL(raw string) error {
-	if len(raw) > maxReturnURLBytes {
-		return fmt.Errorf("longer than %d bytes", maxReturnURLBytes)
-	}
-	parsed, err := url.Parse(raw)
-	app := err == nil && nativeAppScheme(parsed.Scheme)
-	if err != nil || !parsed.IsAbs() || (!app && parsed.Hostname() == "") {
-		return errors.New("not an absolute URL with a host")
-	}
-	// A browser's Origin holds the host in punycode (URL Standard, host parsing), so the origin
-	// the launch page would name for a Unicode host never matches event.origin.
-	host := parsed.Hostname()
-	for _, r := range host {
-		if r > unicode.MaxASCII && !app {
-			return errors.New("a host with non-ASCII characters is refused; write it in punycode (xn--)")
-		}
-	}
-	// A browser writes an IPv4-mapped address in its hexadecimal form ([::ffff:7f00:1]), not as
-	// written here, so the origin the launch page names would never match.
-	if ip := net.ParseIP(host); ip != nil && strings.Contains(host, ":") && ip.To4() != nil && !app {
-		return errors.New("an IPv4-mapped IPv6 address is refused; write the IPv4 address")
-	}
-	if parsed.User != nil {
-		return errors.New("a URL carrying a user name or password is refused")
-	}
-	// An empty fragment ("…#") leaves parsed.Fragment empty, so the string is what is checked.
-	if strings.Contains(raw, "#") {
-		return errors.New("a URL with a fragment is refused (RFC 6749 section 3.1.2)")
-	}
-	// The callback adds connection_id and status to the query (finishConnectorConsent); a pair
-	// that does not parse would be dropped there rather than kept.
-	if _, err := url.ParseQuery(parsed.RawQuery); err != nil {
-		return errors.New("a query that is not key=value pairs is refused, since the callback adds to it")
-	}
-	switch parsed.Scheme {
-	case "https":
-		return nil
-	case "http":
-		// RFC 8252 sections 7.3 and 8.3: plain http is for the loopback interface alone,
-		// which never leaves the machine.
-		if loopbackHost(parsed.Hostname()) {
-			return nil
-		}
-		return errors.New("http is taken for a loopback host alone (localhost, 127.0.0.0/8 or [::1]); use https")
-	}
-	if app {
-		return nil
-	}
-	return errors.New("the scheme must be https, or a native app's own in reverse domain form, " +
-		"such as com.example.app (RFC 8252 section 7.1)")
-}
-
-// nativeAppScheme is whether scheme is a native app's private-use one: RFC 8252 section 7.1
-// has an app use a domain name it controls, in reverse order, which is what keeps it from
-// colliding with another app's. Requiring that dot is also what leaves out javascript, data,
-// file and every other scheme a browser runs or reads rather than hands to an app.
-func nativeAppScheme(scheme string) bool {
-	return strings.Contains(scheme, ".") && scheme != "http" && scheme != "https"
-}
-
 // returnsToNativeApp is whether a return_url checkReturnURL took is a native app's own scheme.
 func returnsToNativeApp(raw string) bool {
 	parsed, err := url.Parse(raw)
-	return err == nil && nativeAppScheme(parsed.Scheme)
+	return err == nil && returnurl.NativeAppScheme(parsed.Scheme)
 }
 
 // randomToken is size bytes from crypto/rand, base64url without padding, which is safe in a

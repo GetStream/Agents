@@ -8,15 +8,61 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"testing"
 	"time"
 
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/database"
+	"github.com/stretchr/testify/suite"
 	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
-func (s *ShardedStoreSuite) TestTheSchemaFilesAreCurrent() {
-	global, shard, err := s.store.Schema(s.ctx)
+// MigrateSuite covers migrations, schema files, and historical upgrades on dedicated databases.
+// It runs once in parallel with StoreSuite and ShardedStoreSuite rather than twice.
+type MigrateSuite struct {
+	suite.Suite
+	ctx context.Context
+}
+
+func TestMigrateSuite(t *testing.T) {
+	t.Parallel()
+	suite.Run(t, new(MigrateSuite))
+}
+
+func (s *MigrateSuite) SetupSuite() {
+	if os.Getenv(DSNEnvVar) == "" {
+		s.T().Skipf("%s not set", DSNEnvVar)
+	}
+	s.ctx = context.Background()
+}
+
+func (s *MigrateSuite) emptyDatabase(name string) string {
+	var helper StoreSuite
+	helper.SetT(s.T())
+	helper.ctx = s.ctx
+	return helper.emptyDatabase(name)
+}
+
+func (s *MigrateSuite) cleanMigratedDatabase(name, kind string) string {
+	dsn := os.Getenv(DSNEnvVar)
+	tpl, err := storeTemplate(s.ctx, dsn, kind, false)
+	s.Require().NoError(err)
+	own, err := testenv.CloneDatabase(s.ctx, dsn, name, tpl, true)
+	s.Require().NoError(err)
+	return own
+}
+
+func (s *MigrateSuite) TestTheSchemaFilesAreCurrent() {
+	split, err := OpenShards(Options{
+		DSN:      s.cleanMigratedDatabase("schema_global", "global"),
+		ShardDSN: s.cleanMigratedDatabase("schema_shard", "shard"),
+	})
+	s.Require().NoError(err)
+	defer split.Close()
+
+	global, shard, err := split.Schema(s.ctx)
 	s.Require().NoError(err)
 
 	for name, described := range map[string]string{"global.sql": global, "shard.sql": shard} {
@@ -26,17 +72,24 @@ func (s *ShardedStoreSuite) TestTheSchemaFilesAreCurrent() {
 	}
 }
 
-func (s *ShardedStoreSuite) TestEachDatabaseHoldsOnlyItsOwnSet() {
+func (s *MigrateSuite) TestEachDatabaseHoldsOnlyItsOwnSet() {
+	split, err := OpenShards(Options{
+		DSN:      s.cleanMigratedDatabase("set_global", "global"),
+		ShardDSN: s.cleanMigratedDatabase("set_shard", "shard"),
+	})
+	s.Require().NoError(err)
+	defer split.Close()
+
 	var configs, requests bool
-	s.Require().NoError(s.store.shard.QueryRowContext(s.ctx, "SELECT to_regclass('agent_configs') IS NOT NULL").Scan(&configs))
-	s.Require().NoError(s.store.global.QueryRowContext(s.ctx, "SELECT to_regclass('requests') IS NOT NULL").Scan(&requests))
+	s.Require().NoError(split.shard.QueryRowContext(s.ctx, "SELECT to_regclass('agent_configs') IS NOT NULL").Scan(&configs))
+	s.Require().NoError(split.global.QueryRowContext(s.ctx, "SELECT to_regclass('requests') IS NOT NULL").Scan(&requests))
 	s.False(configs, "a shard keeps no agent configs")
 	s.False(requests, "the shared database keeps no requests")
 }
 
 // record_data_change locks the one data_change_starts row on a repeatable read write, on either
 // set, so a new database of each starts with it.
-func (s *ShardedStoreSuite) TestARepeatableReadWriteOnANewDatabaseIsRecorded() {
+func (s *MigrateSuite) TestARepeatableReadWriteOnANewDatabaseIsRecorded() {
 	split, err := OpenShards(Options{DSN: s.emptyDatabase("fresh_global"), ShardDSN: s.emptyDatabase("fresh_shard")})
 	s.Require().NoError(err)
 	defer split.Close()
@@ -58,9 +111,16 @@ func (s *ShardedStoreSuite) TestARepeatableReadWriteOnANewDatabaseIsRecorded() {
 // ranHistory is a database of the suite's own that recorded, besides each set's initial
 // migration, the version given of the history squashed into it.
 func (s *StoreSuite) ranHistory(name string, global, shard int64) *Store {
-	db, err := Open(s.emptyDatabase(name))
+	dsn := os.Getenv(DSNEnvVar)
+	if dsn == "" {
+		s.T().Skipf("%s not set", DSNEnvVar)
+	}
+	tpl, err := storeTemplate(s.ctx, dsn, "all", false)
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	own, err := testenv.CloneDatabase(s.ctx, dsn, name, tpl, true)
+	s.Require().NoError(err)
+	db, err := Open(own)
+	s.Require().NoError(err)
 	for _, ran := range []struct {
 		set     migrationSet
 		version int64
@@ -71,7 +131,14 @@ func (s *StoreSuite) ranHistory(name string, global, shard int64) *Store {
 	return db
 }
 
-func (s *StoreSuite) TestTheSessionLogAndCampaignAttemptIndexesStepBackAndForward() {
+func (s *MigrateSuite) ranHistory(name string, global, shard int64) *Store {
+	var helper StoreSuite
+	helper.SetT(s.T())
+	helper.ctx = s.ctx
+	return helper.ranHistory(name, global, shard)
+}
+
+func (s *MigrateSuite) TestTheSessionLogAndCampaignAttemptIndexesStepBackAndForward() {
 	stepped := s.shardTo("stepped_indexes", math.MaxInt64)
 	defer stepped.Close()
 	versions, err := database.NewStore(database.DialectPostgres, globalSet.table)
@@ -99,21 +166,21 @@ func (s *StoreSuite) TestTheSessionLogAndCampaignAttemptIndexesStepBackAndForwar
 
 // Every database deployed before the squash ran the whole history, so it holds the initial
 // migration's schema and starts as it is.
-func (s *StoreSuite) TestADatabaseThatRanTheSquashedHistoryStartsAsItIs() {
+func (s *MigrateSuite) TestADatabaseThatRanTheSquashedHistoryStartsAsItIs() {
 	db := s.ranHistory("squashed", globalSet.squashed, shardSet.squashed)
 	defer db.Close()
 
 	s.Require().NoError(db.Migrate(s.ctx))
 }
 
-func (s *StoreSuite) TestADatabaseThatRanPartOfTheSquashedHistoryIsRefused() {
+func (s *MigrateSuite) TestADatabaseThatRanPartOfTheSquashedHistoryIsRefused() {
 	db := s.ranHistory("behind", globalSet.squashed-1, shardSet.squashed)
 	defer db.Close()
 
 	s.ErrorContains(db.Migrate(s.ctx), "has not applied migration 20270124093000")
 }
 
-func (s *StoreSuite) TestADatabaseFromBeforeTheSplitIsRefused() {
+func (s *MigrateSuite) TestADatabaseFromBeforeTheSplitIsRefused() {
 	db, err := Open(s.emptyDatabase("unsplit"))
 	s.Require().NoError(err)
 	defer db.Close()
@@ -125,11 +192,10 @@ func (s *StoreSuite) TestADatabaseFromBeforeTheSplitIsRefused() {
 
 // A version counts by its latest row, so one recorded and then rolled back is not applied: a
 // database holding such a version with no file is no history the squash left out.
-func (s *StoreSuite) TestARolledBackVersionWithNoFileIsNotRefused() {
-	db, err := Open(s.emptyDatabase("rolled_back"))
+func (s *MigrateSuite) TestARolledBackVersionWithNoFileIsNotRefused() {
+	db, err := Open(s.cleanMigratedDatabase("rolled_back", "all"))
 	s.Require().NoError(err)
 	defer db.Close()
-	s.Require().NoError(db.Migrate(s.ctx))
 	_, err = db.global.ExecContext(s.ctx, "INSERT INTO goose_global_version (version_id, is_applied) VALUES (20270105090000, true), (20270105090000, false)")
 	s.Require().NoError(err)
 
@@ -139,11 +205,10 @@ func (s *StoreSuite) TestARolledBackVersionWithNoFileIsNotRefused() {
 // A database a later release migrated holds versions this one has no file for, after the
 // squashed history and before any of it is recorded once the cleanup has run: rolling back to
 // this release starts on it.
-func (s *StoreSuite) TestADatabaseALaterReleaseMigratedStartsAfterTheCleanup() {
-	db, err := Open(s.emptyDatabase("later_release"))
+func (s *MigrateSuite) TestADatabaseALaterReleaseMigratedStartsAfterTheCleanup() {
+	db, err := Open(s.cleanMigratedDatabase("later_release", "all"))
 	s.Require().NoError(err)
 	defer db.Close()
-	s.Require().NoError(db.Migrate(s.ctx))
 	for _, set := range []migrationSet{globalSet, shardSet} {
 		_, err = db.global.ExecContext(s.ctx, "INSERT INTO ? (version_id, is_applied) VALUES (29991231000000, true)", bun.Ident(set.table))
 		s.Require().NoError(err)
@@ -154,7 +219,7 @@ func (s *StoreSuite) TestADatabaseALaterReleaseMigratedStartsAfterTheCleanup() {
 
 // shardTo opens an empty database of the suite's own with the shared set applied and the shard
 // set up to version, the order Migrate runs them in.
-func (s *StoreSuite) shardTo(name string, version int64) *Store {
+func (s *MigrateSuite) shardTo(name string, version int64) *Store {
 	opened, err := Open(s.emptyDatabase(name))
 	s.Require().NoError(err)
 	s.upTo(opened, globalSet, math.MaxInt64)
@@ -164,7 +229,7 @@ func (s *StoreSuite) shardTo(name string, version int64) *Store {
 
 // An index built concurrently waits for every write open on its table, which may be longer than
 // the serving pool's read timeout; the migration still finishes.
-func (s *StoreSuite) TestAMigrationThatWaitsPastTheReadTimeoutFinishes() {
+func (s *MigrateSuite) TestAMigrationThatWaitsPastTheReadTimeoutFinishes() {
 	split := s.shardTo("migrate_waits", 20270127000100-1)
 	defer split.Close()
 	writing, err := split.shard.BeginTx(s.ctx, nil)
@@ -180,7 +245,7 @@ func (s *StoreSuite) TestAMigrationThatWaitsPastTheReadTimeoutFinishes() {
 
 // A database that ran 20270117000400 while its function still refused writes through old
 // triggers ends with the function that records them, on the shared database and the shard.
-func (s *StoreSuite) TestADatabaseThatRanTheRefusingFunctionGetsTheOneThatRecords() {
+func (s *MigrateSuite) TestADatabaseThatRanTheRefusingFunctionGetsTheOneThatRecords() {
 	opened, err := OpenShards(Options{DSN: s.emptyDatabase("refusing_global"), ShardDSN: s.emptyDatabase("refusing_shard")})
 	s.Require().NoError(err)
 	defer opened.Close()
@@ -194,10 +259,9 @@ BEGIN RAISE EXCEPTION 'record_data_change: % was attached without its secret col
 
 	s.Require().NoError(opened.Migrate(s.ctx))
 
-	fresh, err := OpenShards(Options{DSN: s.emptyDatabase("recording_global"), ShardDSN: s.emptyDatabase("recording_shard")})
+	fresh, err := OpenShards(Options{DSN: s.cleanMigratedDatabase("recording_global", "global"), ShardDSN: s.cleanMigratedDatabase("recording_shard", "shard")})
 	s.Require().NoError(err)
 	defer fresh.Close()
-	s.Require().NoError(fresh.Migrate(s.ctx))
 	body := func(db *bun.DB) string {
 		var body string
 		s.Require().NoError(db.QueryRowContext(s.ctx, "SELECT pg_get_functiondef('record_data_change'::regproc)").Scan(&body))
@@ -210,8 +274,8 @@ BEGIN RAISE EXCEPTION 'record_data_change: % was attached without its secret col
 // A trigger attached by the release before passes no secret columns, and stays in place from
 // the migration that replaces the function until Migrate attaches the triggers again. A write
 // in between is recorded without its secrets rather than refused.
-func (s *StoreSuite) TestAWriteThroughATriggerAttachedBeforeIsRecordedWithoutItsSecrets() {
-	opened, err := Open(s.emptyDatabase("old_trigger"))
+func (s *MigrateSuite) TestAWriteThroughATriggerAttachedBeforeIsRecordedWithoutItsSecrets() {
+	opened, err := Open(s.cleanMigratedDatabase("old_trigger", "all"))
 	s.Require().NoError(err)
 	defer opened.Close()
 	s.writeThroughAnOldTrigger(opened)
@@ -219,8 +283,11 @@ func (s *StoreSuite) TestAWriteThroughATriggerAttachedBeforeIsRecordedWithoutIts
 
 // The shared database of a deployment with shards runs the shared set's copy of the function
 // alone, where a database of one runs the shard set's copy last.
-func (s *StoreSuite) TestAWriteThroughATriggerAttachedBeforeOnTheSharedDatabaseIsRecordedWithoutItsSecrets() {
-	opened, err := OpenShards(Options{DSN: s.emptyDatabase("old_trigger_global"), ShardDSN: s.emptyDatabase("old_trigger_shard")})
+func (s *MigrateSuite) TestAWriteThroughATriggerAttachedBeforeOnTheSharedDatabaseIsRecordedWithoutItsSecrets() {
+	opened, err := OpenShards(Options{
+		DSN:      s.cleanMigratedDatabase("old_trigger_global", "global"),
+		ShardDSN: s.cleanMigratedDatabase("old_trigger_shard", "shard"),
+	})
 	s.Require().NoError(err)
 	defer opened.Close()
 	s.writeThroughAnOldTrigger(opened)
@@ -228,7 +295,7 @@ func (s *StoreSuite) TestAWriteThroughATriggerAttachedBeforeOnTheSharedDatabaseI
 
 // writeThroughAnOldTrigger migrates opened, attaches triggers of the release before to two
 // shared tables and checks what a captured write through them records.
-func (s *StoreSuite) writeThroughAnOldTrigger(opened *Store) {
+func (s *MigrateSuite) writeThroughAnOldTrigger(opened *Store) {
 	s.Require().NoError(opened.Migrate(s.ctx))
 	// provider_keys carries no trigger of its own: one there shows a secret column the release
 	// before did not know of is left out too.
@@ -262,12 +329,12 @@ AFTER INSERT OR UPDATE OR DELETE ON provider_keys FOR EACH ROW EXECUTE FUNCTION 
 }
 
 // upTo applies set's migrations to the store's one database up to version.
-func (s *StoreSuite) upTo(opened *Store, set migrationSet, version int64) {
+func (s *MigrateSuite) upTo(opened *Store, set migrationSet, version int64) {
 	s.upToOn(opened.global, set, version)
 }
 
 // upToOn applies set's migrations to db up to version.
-func (s *StoreSuite) upToOn(db *bun.DB, set migrationSet, version int64) {
+func (s *MigrateSuite) upToOn(db *bun.DB, set migrationSet, version int64) {
 	versions, err := database.NewStore(database.DialectPostgres, set.table)
 	s.Require().NoError(err)
 	provider, err := goose.NewProvider("", db.DB, set.files, goose.WithStore(versions))

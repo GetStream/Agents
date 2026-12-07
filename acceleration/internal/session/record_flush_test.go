@@ -47,7 +47,7 @@ func (s *RecordFlushSuite) SetupSuite() {
 	s.dsn = testenv.Database(dsn, "record_flush")
 	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -376,7 +376,7 @@ func (s *RecordFlushSuite) TestTheItemsOfATurnWhoseIdIsAnotherCustomersAreNotWri
 
 	s.records.Responding(store.AgentResponse{ID: turn, SessionID: row.ID, CustomerID: s.customer})
 	s.records.Item(store.AgentResponseItem{ResponseID: turn, SessionID: row.ID, Kind: "message", Text: "app's answer"})
-	s.records.Responded(s.customer, turn, store.ResponseCompleted, "", time.Now().UTC())
+	s.records.Responded(s.customer, turn, store.ResponseCompleted, "", "", time.Now().UTC())
 	s.Require().NoError(s.records.Flush(s.bounded()))
 
 	written, err := s.store.ResponseItems.Select(s.ctx, other, row.ID, store.ItemFilter{ResponseID: turn})
@@ -524,12 +524,14 @@ func (s *RecordFlushSuite) TestAnItemWhoseResponseIsMissingDoesNotStopItsSession
 }
 
 func (s *RecordFlushSuite) TestEndsThatCannotBeStoredAreCountedOnceTheRetriesRunOut() {
+	s.Require().Equal(10*time.Second, recordRetryFor)
 	// Nothing listens on port 1, so every try is refused, the way a database that stays
 	// down refuses it.
 	down, err := store.Open("postgres://postgres:postgres@127.0.0.1:1/router?sslmode=disable")
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(down.Close()) })
 	records := s.recorderLogging(down, &syncBuffer{})
+	records.retryFor, records.retryFirst, records.retryMost = 300*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond
 	sessionsLost := testutil.ToFloat64(recordsLost.WithLabelValues(lostSessionEnd))
 	callsLost := testutil.ToFloat64(recordsLost.WithLabelValues(lostCallEnd))
 
@@ -539,16 +541,16 @@ func (s *RecordFlushSuite) TestEndsThatCannotBeStoredAreCountedOnceTheRetriesRun
 	records.Closed("", rand.Text(), time.Now().UTC(), time.Now().UTC(), TimeoutHangup)
 	(&callRecorder{records: records}).Ended(s.customer, rand.Text(), time.Now().UTC())
 	// Bounded well past one retry budget, so a slow runner is not read as a hang.
-	ctx, cancel := context.WithTimeout(s.ctx, 3*recordRetryFor)
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
 	defer cancel()
 	s.Require().NoError(records.Flush(ctx))
 
 	// The first end is retried until its budget is all but spent, the last wait being at
-	// most recordRetryMost; tried once, it would be refused within milliseconds. Once it ran
+	// most retryMost; tried once, it would be refused within milliseconds. Once it ran
 	// out, the next is tried once: one budget in all.
 	took := time.Since(start)
-	s.GreaterOrEqual(took, recordRetryFor-recordRetryMost, "the session end was not tried again")
-	s.Less(took, recordRetryFor*3/2, "the writer retried each write for a budget of its own")
+	s.GreaterOrEqual(took, records.retryFor-records.retryMost, "the session end was not tried again")
+	s.Less(took, records.retryFor*3/2, "the writer retried each write for a budget of its own")
 	s.InDelta(sessionsLost+2, testutil.ToFloat64(recordsLost.WithLabelValues(lostSessionEnd)), 0,
 		"the session ends that were never stored are not counted")
 	s.InDelta(callsLost+1, testutil.ToFloat64(recordsLost.WithLabelValues(lostCallEnd)), 0,
@@ -603,7 +605,7 @@ func (s *RecordFlushSuite) TestEveryWriteCutOffByADroppedConnectionIsStored() {
 	}, {
 		name: "a turn ending",
 		queue: func(r *sessionRecorder, rows cutRows) {
-			r.Responded(s.customer, rows.response.ID, store.ResponseCompleted, "", time.Now().UTC())
+			r.Responded(s.customer, rows.response.ID, store.ResponseCompleted, "", "", time.Now().UTC())
 		},
 		check: func(rows cutRows) {
 			got, err := s.store.Responses.Get(s.ctx, s.customer, rows.session.ID, rows.response.ID)
@@ -698,6 +700,7 @@ func (s *RecordFlushSuite) TestAnEndQueuedWhileTheDatabaseIsBrieflyDownAfterAnOu
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(db.Close()) })
 	records := s.recorderLogging(db, &syncBuffer{})
+	records.retryFor, records.retryFirst, records.retryMost = 300*time.Millisecond, 10*time.Millisecond, 50*time.Millisecond
 	row := s.row()
 	s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &row))
 	long := func() context.Context {
@@ -809,7 +812,7 @@ func (s *RecordFlushSuite) TestTheItemsOfATurnWhoseRowIsMissingDoNotFailEveryLat
 		"each item of the missing turn is not counted, one by one")
 
 	// Once the turn ended its id is tried again, as any other turn's is.
-	records.Responded(s.customer, missing, store.ResponseCompleted, "", time.Now().UTC())
+	records.Responded(s.customer, missing, store.ResponseCompleted, "", "", time.Now().UTC())
 	batch(2, "Anything else?")
 	s.Equal(2, strings.Count(logged.String(), "its response was never recorded"),
 		"the turn found missing is still kept after it ended")

@@ -12,6 +12,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -28,10 +30,7 @@ var errConnectorsOff = notConfigured("connections cannot be created: connectors 
 // made, it is another app's, another user's, or it was deleted. One answer, so a guessed id
 // learns nothing (architecture doc, PolicyContract: «a guessed connection id gives
 // not-found»).
-var errNoSuchConnection = APIError{
-	Type: ErrorTypeNotFound, Code: codeConnectionNotFound,
-	Message: "no such connection",
-}
+var errNoSuchConnection = notFound("no such connection")
 
 // Connection is one account at one connector, as a caller is shown it. Its stored
 // credentials are never part of it.
@@ -167,7 +166,7 @@ type ConnectionRequest struct {
 	ConnectorID string            `json:"connector_id" minLength:"1" doc:"A built-in, such as slack, or one of the app's own."`
 	Owner       ConnectionOwner   `json:"owner"`
 	AuthScheme  string            `json:"auth_scheme,omitempty" doc:"One of the connector's schemes. Omitted is its only one, or else its only one that is not a static token or key (bearer, api_key), such as oauth2_code for github; a connector with several others needs it named."`
-	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern."`
+	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern."`
 	Label       string            `json:"label,omitempty" maxLength:"120" doc:"A name to tell connections apart by."`
 }
 
@@ -218,11 +217,9 @@ type connectionResponse struct {
 // a user-owned connection is made by the app's backend for the user it acts for, and the
 // end user's device only ever sees the consent that backend sends it to (architecture doc,
 // one-way door 7: owner identity comes only from the trusted principal).
-func (s *Server) registerConnections(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnections(route *apirouting.Router) {
+	route.Post("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createConnection",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/connections",
 		Summary:       "Create a connection",
 		DefaultStatus: http.StatusCreated,
 		Description: "A pending connection to one account at a connector, made from the " +
@@ -234,11 +231,9 @@ func (s *Server) registerConnections(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"201": {Description: "The pending connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.createConnection)
-	register(api, huma.Operation{
+	}, s.createConnection))
+	route.Get("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnections",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connections",
 		Summary:     "List connections",
 		Description: "Connections, newest first: the app's own, those of the user the backend " +
 			"acts for, or every user's when it acts for none.\n\n" +
@@ -246,11 +241,9 @@ func (s *Server) registerConnections(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connections"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listConnections)
-	register(api, huma.Operation{
+	}, s.listConnections))
+	route.Get("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnection",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connections/{id}",
 		Summary:     "Read a connection",
 		Description: "An app-owned connection, or a user-owned one of the user the backend " +
 			"acts for. Another user's is not found, the same as one that does not exist.\n\n" +
@@ -258,11 +251,9 @@ func (s *Server) registerConnections(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getConnection)
-	register(api, huma.Operation{
+	}, s.getConnection))
+	route.Post("/v1/agents/connections/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "exportConnectionToken",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connections/{id}/token",
 		Summary:     "Export a connection's access token",
 		Description: "The connection's current access credential, for the app's backend to call the " +
 			"provider with directly: an OAuth access token, renewed first when it is about to " +
@@ -278,11 +269,9 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The access credential"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
-	}, s.exportConnectionToken)
-	register(api, huma.Operation{
+	}, s.exportConnectionToken))
+	route.Delete("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnection",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connections/{id}",
 		Summary:       "Delete a connection",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Disconnects the account and drops its credentials at once, so nothing " +
@@ -294,7 +283,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The connection is deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.deleteConnection)
+	}, s.deleteConnection))
 }
 
 // createConnection records a pending connection for the app or the user the
@@ -304,7 +293,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if failure, refused := refuseReservedActingFor(ctx, "CreateConnection"); refused {
+	if failure, refused := actingfor.Refuse(ctx, "CreateConnection"); refused {
 		return nil, failure
 	}
 	if s.store == nil {
@@ -316,7 +305,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		return nil, errConnectorsOff
 	}
 	sent := request.Body
-	ownerID, err := ownerOf(ctx, sent.Owner)
+	ownerID, err := resolveConnectionOwner(ctx, sent.Owner)
 	if err != nil {
 		return nil, invalidRequest(err.Error()).Because("the owner is not one a connection can have")
 	}
@@ -373,7 +362,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		return nil, err
 	}
 	// A new connection is bound by nothing yet.
-	return &connectionResponse{Body: connectionOf(connection, nil, definitions[connection.ID], nil, nil)}, nil
+	return &connectionResponse{Body: toConnection(connection, nil, definitions[connection.ID], nil, nil)}, nil
 }
 
 // defaultScheme is the scheme a connection to m gets when nobody names one: m's only scheme,
@@ -456,8 +445,8 @@ func (s *Server) listConnections(ctx context.Context, request *listConnectionsRe
 	}
 	listed := ConnectionPage{Items: make([]Connection, 0, len(kept)), HasMore: more}
 	for _, connection := range kept {
-		listed.Items = append(listed.Items, connectionOf(connection, uses[connection.ID], definitions[connection.ID],
-			clientOf(connection.Client), lastValidationOf(connection)))
+		listed.Items = append(listed.Items, toConnection(connection, uses[connection.ID], definitions[connection.ID],
+			toConnectionClient(connection.Client), toLastValidation(connection)))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -480,8 +469,8 @@ func (s *Server) getConnection(ctx context.Context, request *connectionRequest) 
 	if err != nil {
 		return nil, err
 	}
-	return &connectionResponse{Body: connectionOf(connection, uses[connection.ID], definitions[connection.ID],
-		clientOf(connection.Client), lastValidationOf(connection))}, nil
+	return &connectionResponse{Body: toConnection(connection, uses[connection.ID], definitions[connection.ID],
+		toConnectionClient(connection.Client), toLastValidation(connection))}, nil
 }
 
 // deleteConnection soft deletes one connection the caller may have, unless an
@@ -732,7 +721,7 @@ func mayReach(ctx context.Context, connection store.ConnectorConnection) bool {
 }
 
 // ownerOf is the owner id a new connection is filed under, or why the owner cannot be it.
-func ownerOf(ctx context.Context, owner ConnectionOwner) (string, error) {
+func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string, error) {
 	userID := strings.TrimSpace(owner.UserID)
 	switch owner.Type {
 	case store.OwnerApp:
@@ -773,7 +762,7 @@ func actingUser(ctx context.Context) string {
 // connector's (store.ConnectorDefinitions.Statuses), and client the OAuth client its grant was
 // issued to, nil when none is recorded (store.ConnectorConnection.Client), and validation what
 // its last validate found, nil before the first (store.ConnectorConnection.Validation).
-func connectionOf(connection store.ConnectorConnection, uses []store.ConnectionUse, definition store.DefinitionStatus,
+func toConnection(connection store.ConnectorConnection, uses []store.ConnectionUse, definition store.DefinitionStatus,
 	client *ConnectionClient, validation *ConnectionLastValidation) Connection {
 	usedBy := make([]ConnectionUse, 0, len(uses))
 	for _, use := range uses {
@@ -813,7 +802,7 @@ func connectionOf(connection store.ConnectorConnection, uses []store.ConnectionU
 // after it ran. The second is a token saved again as it was, which leaves the revision
 // (pgsealed's commit seals only changed credentials anew) but connects a connection that was
 // not connected from then on (ConnectedAt), and a consent, which always begins a grant.
-func lastValidationOf(connection store.ConnectorConnection) *ConnectionLastValidation {
+func toLastValidation(connection store.ConnectorConnection) *ConnectionLastValidation {
 	validation := connection.Validation
 	if validation.CheckedAt.IsZero() || validation.Revision < connection.Revision ||
 		connection.ConnectedAt != nil && validation.CheckedAt.Before(*connection.ConnectedAt) {
@@ -824,7 +813,7 @@ func lastValidationOf(connection store.ConnectorConnection) *ConnectionLastValid
 }
 
 // clientOf is the recorded client of a connection, nil when there is none.
-func clientOf(client store.ConnectorConnectionClient) *ConnectionClient {
+func toConnectionClient(client store.ConnectorConnectionClient) *ConnectionClient {
 	if client.ClientID == "" {
 		return nil
 	}

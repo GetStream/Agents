@@ -37,29 +37,40 @@ func RenderedFloorControl(stored store.FloorControl) *schema.FloorControl {
 }
 
 // FloorRefusal is why a floor control sent is refused, if it is: end_of_turn, which it
-// replaced; what the schema says, held here too for the socket's start frame, which no schema
-// checks; and stream/chorus-asr on a router without a chorus-asr server. Only what is sent is
-// held to the router: a stored choice a write leaves out stays as it is, and its sessions ask
-// nothing of a router without a server.
+// replaced; the input rules in schema.FloorControl.Validate; and stream/chorus-asr on a router
+// without a chorus-asr server. Only what is sent is held to the router: a stored choice a write
+// leaves out stays as it is, and its sessions ask nothing of a router without a server.
 func FloorRefusal(audioFloor *audiofloor.Client, sent *schema.FloorControl, endOfTurn any) (apierr.APIError, bool) {
 	if endOfTurn != nil {
 		return apierr.ErrEndOfTurn, true
 	}
+	if err := sent.Validate(); err != nil {
+		return apierr.InvalidRequest(err.Error()), true
+	}
+	return FloorDeploymentRefusal(audioFloor, sent)
+}
+
+// FloorDeploymentRefusal refuses floor_control when the deployment lacks the chorus-asr server
+// it asks for. Pure input rules live in schema.FloorControl.Validate.
+func FloorDeploymentRefusal(audioFloor *audiofloor.Client, sent *schema.FloorControl) (apierr.APIError, bool) {
+	if sent != nil && session.FloorModeOf(FloorControlOr(store.FloorControl{}, sent)).Asks() && audioFloor == nil {
+		return apierr.ErrNoChorusASR, true
+	}
+	return apierr.APIError{}, false
+}
+
+// SessionFloorRuntimeRefusal checks what only this deployment and its chorus-asr server can
+// decide about a session's floor_control. Callers whose request already passed
+// CreateSessionRequest.Validate call this; legacy callers that did not call SessionFloorRefusal.
+func SessionFloorRuntimeRefusal(ctx context.Context, audioFloor *audiofloor.Client, logger *slog.Logger, sent *schema.FloorControl) (apierr.APIError, bool) {
+	if failure, refused := FloorDeploymentRefusal(audioFloor, sent); refused {
+		return failure, true
+	}
 	if sent == nil {
 		return apierr.APIError{}, false
 	}
-	chosen := FloorControlOr(store.FloorControl{}, sent)
-	switch {
-	case chosen.Model == "" && sent.MaxWaitMs != nil:
-		return apierr.InvalidRequest("floor_control.model is required: name stream/chorus-asr, or flow-controller, or send {} for the router's default"), true
-	case chosen.Model != "" && chosen.Model != store.FloorControlChorusASR && chosen.Model != store.FloorControlFlowController:
-		return apierr.InvalidRequest(fmt.Sprintf("floor_control.model is %q: stream/chorus-asr is the one model there is, and flow-controller keeps the flow controller", chosen.Model)), true
-	case chosen.Model == store.FloorControlFlowController && sent.MaxWaitMs != nil:
-		return apierr.InvalidRequest("floor_control.max_wait_ms is stream/chorus-asr's: the flow controller has no wait to choose"), true
-	case sent.MaxWaitMs != nil && *sent.MaxWaitMs < 1:
-		return apierr.InvalidRequest("floor_control.max_wait_ms is a number of milliseconds above 0"), true
-	case session.FloorModeOf(chosen).Asks() && audioFloor == nil:
-		return apierr.ErrNoChorusASR, true
+	if _, message, ok := FloorComplaint(ctx, audioFloor, logger, FloorControlOr(store.FloorControl{}, sent), store.FloorControl{}); !ok {
+		return apierr.InvalidRequest(message), true
 	}
 	return apierr.APIError{}, false
 }
@@ -70,13 +81,7 @@ func SessionFloorRefusal(ctx context.Context, audioFloor *audiofloor.Client, log
 	if failure, refused := FloorRefusal(audioFloor, sent, endOfTurn); refused {
 		return failure, true
 	}
-	if sent == nil {
-		return apierr.APIError{}, false
-	}
-	if _, message, ok := FloorComplaint(ctx, audioFloor, logger, FloorControlOr(store.FloorControl{}, sent), store.FloorControl{}); !ok {
-		return apierr.InvalidRequest(message), true
-	}
-	return apierr.APIError{}, false
+	return SessionFloorRuntimeRefusal(ctx, audioFloor, logger, sent)
 }
 
 // maxWaitCheck bounds asking the chorus-asr server what it publishes while an agent is

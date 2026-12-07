@@ -1762,7 +1762,12 @@ class TestActingForAUser:
         await docs.sessions.get(session.id)
         await session.close()
 
-        assert _jwt_claims(router.headers["POST /v1/agents/sessions"]["Authorization"])["user_id"] == "alice"
+        assert (
+            _jwt_claims(router.headers["POST /v1/agents/sessions"]["Authorization"])[
+                "user_id"
+            ]
+            == "alice"
+        )
         get = f"GET /v1/agents/sessions/{session.id}"
         assert _jwt_claims(router.headers[get]["Authorization"])["user_id"] == "alice"
         # The client's own agent stays the client's.
@@ -1798,7 +1803,10 @@ class TestActingForAUser:
             sent = router.headers[line]
             assert sent["X-Stream-Client"] == "sdk"
             assert "X-Customer-Id" not in sent
-            assert _jwt_claims(sent["Authorization"]) == {"kind": "server", "app_id": "acme"}
+            assert _jwt_claims(sent["Authorization"]) == {
+                "kind": "server",
+                "app_id": "acme",
+            }
 
     async def test_an_agent_without_a_user_keeps_the_user_the_client_was_built_for(
         self, router: Router
@@ -2340,7 +2348,10 @@ class TestBackendCredentials:
         headers = backend.headers
         assert headers["X-Stream-Client"] == "sdk"
         assert "X-Customer-Id" not in headers
-        assert _jwt_claims(headers["Authorization"]) == {"kind": "server", "app_id": "acme"}
+        assert _jwt_claims(headers["Authorization"]) == {
+            "kind": "server",
+            "app_id": "acme",
+        }
         assert backend.server_side
         assert backend.stream_credentials() is None
 

@@ -196,7 +196,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notFound("message events are not configured"))
+		writeError(w, notConfigured("message events are not configured"))
 		return
 	}
 
@@ -429,7 +429,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 					_, err := s.dispatchText(ctx, found, dispatch.Message{
 						ChannelType: event.ChannelType,
 						ChannelID:   event.ChannelID,
-						Custom:      customOf(event.ChannelCustom),
+						Custom:      extractCustomFields(event.ChannelCustom),
 						Text:        s.heardText(ctx, found.Spec(), origin, event),
 						Images:      event.dispatchedPhotos(),
 						MessageID:   event.Message.ID,
@@ -469,7 +469,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 
 	// Nothing is running, so this has to be given to a worker, and that needs to know
 	// whose channel it is and which agent answers in it.
-	customerID, configID, declared, found, err := s.ownerOf(ctx, origin, event)
+	customerID, configID, declared, found, err := s.resolveMessageOwner(ctx, origin, event)
 	if err != nil {
 		return false
 	}
@@ -511,7 +511,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		ChannelID:   event.ChannelID,
 		AgentID:     event.ChannelID,
 		ConfigID:    configID,
-		Custom:      customOf(event.ChannelCustom),
+		Custom:      extractCustomFields(event.ChannelCustom),
 		Text:        event.Message.Text,
 		Images:      event.dispatchedPhotos(),
 		MessageID:   event.Message.ID,
@@ -567,7 +567,7 @@ func (s *Server) handOn(ctx context.Context, origin hookOrigin, recorded bool, h
 		return hand(ctx)
 	}
 	origin.answer(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		hand(ctx)
 	})
@@ -621,7 +621,7 @@ func (s *Server) heardText(ctx context.Context, spec session.Spec, origin hookOr
 		var refused APIError
 		errors.As(err, &refused)
 		s.logger.Warn("could not hear the voice recording of a message",
-			"channel", event.ChannelID, "host", hostOf(source), "code", refused.Code)
+			"channel", event.ChannelID, "host", parseHost(source), "code", refused.Code)
 		return withPhotoNote(event.Message.Text, event.photos(), unheardRecording, unheardRecordingWithMore)
 	}
 	if origin.queuedMessage != "" {
@@ -655,7 +655,7 @@ func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event mes
 		if !running {
 			return nil, false, nil
 		}
-		stored, known, err := s.storedOwnerOf(ctx, origin, event)
+		stored, known, err := s.resolveStoredOwner(ctx, origin, event)
 		if err != nil {
 			return nil, false, err
 		}
@@ -699,7 +699,7 @@ func (s *Server) writesElsewhere(ctx context.Context, agentID string, admits fun
 
 // storedOwnerOf is the customer the store says a channel in the hook's app is: its last call's,
 // else the one holding the config it names. known is false when it says neither.
-func (s *Server) storedOwnerOf(ctx context.Context, origin hookOrigin, event messageEvent) (owner string, known bool, err error) {
+func (s *Server) resolveStoredOwner(ctx context.Context, origin hookOrigin, event messageEvent) (owner string, known bool, err error) {
 	if s.store == nil {
 		return "", false, nil
 	}
@@ -707,7 +707,7 @@ func (s *Server) storedOwnerOf(ctx context.Context, origin hookOrigin, event mes
 	if err != nil || held {
 		return previous.CustomerID, held, err
 	}
-	config, named, err := s.declaredConfigOf(ctx, origin, event)
+	config, named, err := s.loadDeclaredConfig(ctx, origin, event)
 	return config.CustomerID, named, err
 }
 
@@ -740,17 +740,17 @@ const ConfigField = "agent_config_id"
 // a row, that config again when the row ran under it (heldConfigOf).
 //
 // err is a read that failed, which a later try may get through: the queue's worker tries again.
-func (s *Server) ownerOf(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, configID string,
+func (s *Server) resolveMessageOwner(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, configID string,
 	declared *store.AgentConfig, found bool, err error) {
 	previous, held, err := s.lastCallOn(ctx, origin, event.ChannelID)
 	if err != nil && !errors.Is(err, store.ErrAmbiguousHook) {
 		return "", "", nil, false, err
 	}
 	if held && (origin.deployment || previous.CustomerID == origin.customer) {
-		return previous.CustomerID, previous.ConfigID, s.heldConfigOf(ctx, origin, event, previous), true, nil
+		return previous.CustomerID, previous.ConfigID, s.loadHeldConfig(ctx, origin, event, previous), true, nil
 	}
 
-	config, named, err := s.declaredConfigOf(ctx, origin, event)
+	config, named, err := s.loadDeclaredConfig(ctx, origin, event)
 	if err != nil || !named {
 		return "", "", nil, false, err
 	}
@@ -764,14 +764,14 @@ func (s *Server) ownerOf(ctx context.Context, origin hookOrigin, event messageEv
 // not known without it. A channel naming no config, or another one than the row's, is not
 // read, nor one with a voice recording, which unopenedSpec reads. A read that fails costs the
 // card, not the answer: nil.
-func (s *Server) heldConfigOf(ctx context.Context, origin hookOrigin, event messageEvent, previous store.HeldCall) *store.AgentConfig {
+func (s *Server) loadHeldConfig(ctx context.Context, origin hookOrigin, event messageEvent, previous store.HeldCall) *store.AgentConfig {
 	if _, recorded := event.recording(); recorded {
 		return nil
 	}
 	if named, _ := event.ChannelCustom[ConfigField].(string); named != previous.ConfigID {
 		return nil
 	}
-	config, named, err := s.declaredConfigOf(ctx, origin, event)
+	config, named, err := s.loadDeclaredConfig(ctx, origin, event)
 	if err != nil || !named {
 		return nil
 	}
@@ -780,7 +780,7 @@ func (s *Server) heldConfigOf(ctx context.Context, origin hookOrigin, event mess
 
 // declaredConfigOf is the config a channel names, when the store says a customer of the hook's
 // app holds it.
-func (s *Server) declaredConfigOf(ctx context.Context, origin hookOrigin, event messageEvent) (config store.AgentConfig, found bool, err error) {
+func (s *Server) loadDeclaredConfig(ctx context.Context, origin hookOrigin, event messageEvent) (config store.AgentConfig, found bool, err error) {
 	declared, _ := event.ChannelCustom[ConfigField].(string)
 	if declared == "" {
 		s.logger.Debug("an arriving message's channel has held no call, and it names no config",
@@ -788,7 +788,7 @@ func (s *Server) declaredConfigOf(ctx context.Context, origin hookOrigin, event 
 		return store.AgentConfig{}, false, nil
 	}
 
-	if owner, scoped := s.configOwnerOf(origin); scoped {
+	if owner, scoped := s.resolveConfigOwner(origin); scoped {
 		config, err = s.store.AgentConfigs.Get(ctx, owner, declared)
 	} else {
 		config, err = s.store.AgentConfigs.GetUnscoped(ctx, declared)
@@ -833,7 +833,7 @@ func (s *Server) lastCallOn(ctx context.Context, origin hookOrigin, channelID st
 // registered app's own customer, or in app mode the deployment's own customer for a hook
 // from the deployment's app, so a channel there never starts a fallback tenant's agent. In
 // deployment mode every customer shares the app, and a channel may name any config.
-func (s *Server) configOwnerOf(origin hookOrigin) (string, bool) {
+func (s *Server) resolveConfigOwner(origin hookOrigin) (string, bool) {
 	switch {
 	case !origin.deployment:
 		return origin.customer, true
@@ -847,7 +847,7 @@ func (s *Server) configOwnerOf(origin hookOrigin) (string, bool) {
 // customer's dispatch worker rather than the model. Only an end user's does: the server is
 // how the worker answers, so what it sends always reaches the model.
 func leftToDispatch(found *session.Session, kind auth.Kind) bool {
-	return found.Spec().DispatchText && kind != auth.KindServer
+	return found.Spec().DispatchText && !kind.IsServer()
 }
 
 // dispatchText hands text an end user wrote to a session to one of the customer's dispatch
@@ -904,7 +904,7 @@ func (s *Server) assignMessage(ctx context.Context, customerID string, message d
 // session answers one (answerClaimed): with what its voice recording says and its photos, read
 // once for every try.
 func (s *Server) followUpMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	followUpID := "message_" + store.NewID()
 	text, images := s.messagePhotos(ctx, found.SeesImages(), s.heardText(ctx, found.Spec(), origin, event), event)
@@ -928,7 +928,7 @@ func (s *Server) followUpMessage(ctx context.Context, origin hookOrigin, found *
 // it, and saying a reply to something they never said would interrupt them with an answer
 // to somebody else's question.
 func (s *Server) answerMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Ask refuses a speech-to-speech agent, which answers only on the call (Mode), so a

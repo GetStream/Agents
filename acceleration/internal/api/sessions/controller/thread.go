@@ -43,7 +43,7 @@ import (
 // Thread channel ids are always lower case (channelbridge: thread- and uuid.NewString), so
 // the row is read by the folded id. The bar is on the id exactly as the session is keyed
 // under it, which is where its transcript goes.
-func ThreadConversation(ctx context.Context, st *store.Store, logger *slog.Logger, appID string, spec *session.Spec) context.Context {
+func ThreadConversation(ctx context.Context, st *store.Store, logger *slog.Logger, identity reqctx.Identity, spec *session.Spec) context.Context {
 	keyed := spec.KeyedAgentID()
 	folded := strings.ToLower(strings.TrimSpace(keyed))
 	if st == nil || spec.ConversationID != "" || !strings.HasPrefix(folded, conversation.ThreadChannelPrefix) {
@@ -54,15 +54,15 @@ func ThreadConversation(ctx context.Context, st *store.Store, logger *slog.Logge
 	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 		// Whether it is a thread channel is not known, so a device is kept out of it.
 		logger.Error("could not tell whether an agent id names a thread channel", "channel", keyed, "error", err)
-		if !reqctx.ServerSideFrom(ctx) {
+		if !identity.ServerSide {
 			return conversation.BarThread(ctx, cid)
 		}
 		return ctx
 	}
-	if err != nil || thread.CustomerID != appID {
+	if err != nil || thread.CustomerID != identity.AppID {
 		return ctx
 	}
-	if !reqctx.ServerSideFrom(ctx) {
+	if !identity.ServerSide {
 		return conversation.BarThread(ctx, cid)
 	}
 	// The backend opens the thread channel by its exact id, as at base.

@@ -60,10 +60,10 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
+    if response.status_code == 409:
+        response_409 = ErrorResponse.from_dict(response.json())
 
-        return response_404
+        return response_409
 
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
@@ -100,16 +100,24 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Answer a call waiting for a person's approval
 
-     Allows or declines a connector call whose binding sets `require_approval`, held on its
-    `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the
-    session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a
-    channel of a type an agent config answers in (`chat_channels`), the person whose message the reply
-    answers, with their own user token while they are a member of the channel. The app's backend may
-    answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-    In such a channel the writer has two minutes when the Router opened the session for the message: it
-    answers one message for at most two minutes and then closes that session, which stops the call.
-    A call held for another person to allow is a 403. A call nobody waits on, answered or stopped
-    already, or in a channel the caller is not a member of, is a 404.
+     Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call
+    in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the
+    conversation. The `tool_approval` frame on the session socket does the same.
+
+    The `target_user_id` of the step is the person who can answer. Usually this person is the user of
+    the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote
+    the message is the target. That person uses their own user token. That person must be a member of
+    the channel. The backend of the app can answer each call.
+
+    If the answer allows the call, the router sends the call. If the answer declines the call, the
+    router does not send it. The router tells the model that the call was declined.
+
+    In such a channel, the router opens a session for the message. The writer can answer for two
+    minutes. After two minutes the router closes the session and stops the call.
+
+    If the call waits for another person, the router answers 403. If no call waits for this approval,
+    the router answers 409 `conflict`. The router gives the same answer for a call that is answered or
+    stopped. It gives the same answer when the caller is not a member of the channel.
 
     Args:
         cid (str): The conversation's channel, type:id.
@@ -144,16 +152,24 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Answer a call waiting for a person's approval
 
-     Allows or declines a connector call whose binding sets `require_approval`, held on its
-    `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the
-    session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a
-    channel of a type an agent config answers in (`chat_channels`), the person whose message the reply
-    answers, with their own user token while they are a member of the channel. The app's backend may
-    answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-    In such a channel the writer has two minutes when the Router opened the session for the message: it
-    answers one message for at most two minutes and then closes that session, which stops the call.
-    A call held for another person to allow is a 403. A call nobody waits on, answered or stopped
-    already, or in a channel the caller is not a member of, is a 404.
+     Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call
+    in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the
+    conversation. The `tool_approval` frame on the session socket does the same.
+
+    The `target_user_id` of the step is the person who can answer. Usually this person is the user of
+    the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote
+    the message is the target. That person uses their own user token. That person must be a member of
+    the channel. The backend of the app can answer each call.
+
+    If the answer allows the call, the router sends the call. If the answer declines the call, the
+    router does not send it. The router tells the model that the call was declined.
+
+    In such a channel, the router opens a session for the message. The writer can answer for two
+    minutes. After two minutes the router closes the session and stops the call.
+
+    If the call waits for another person, the router answers 403. If no call waits for this approval,
+    the router answers 409 `conflict`. The router gives the same answer for a call that is answered or
+    stopped. It gives the same answer when the caller is not a member of the channel.
 
     Args:
         cid (str): The conversation's channel, type:id.
@@ -183,16 +199,24 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Answer a call waiting for a person's approval
 
-     Allows or declines a connector call whose binding sets `require_approval`, held on its
-    `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the
-    session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a
-    channel of a type an agent config answers in (`chat_channels`), the person whose message the reply
-    answers, with their own user token while they are a member of the channel. The app's backend may
-    answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-    In such a channel the writer has two minutes when the Router opened the session for the message: it
-    answers one message for at most two minutes and then closes that session, which stops the call.
-    A call held for another person to allow is a 403. A call nobody waits on, answered or stopped
-    already, or in a channel the caller is not a member of, is a 404.
+     Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call
+    in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the
+    conversation. The `tool_approval` frame on the session socket does the same.
+
+    The `target_user_id` of the step is the person who can answer. Usually this person is the user of
+    the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote
+    the message is the target. That person uses their own user token. That person must be a member of
+    the channel. The backend of the app can answer each call.
+
+    If the answer allows the call, the router sends the call. If the answer declines the call, the
+    router does not send it. The router tells the model that the call was declined.
+
+    In such a channel, the router opens a session for the message. The writer can answer for two
+    minutes. After two minutes the router closes the session and stops the call.
+
+    If the call waits for another person, the router answers 403. If no call waits for this approval,
+    the router answers 409 `conflict`. The router gives the same answer for a call that is answered or
+    stopped. It gives the same answer when the caller is not a member of the channel.
 
     Args:
         cid (str): The conversation's channel, type:id.
@@ -225,16 +249,24 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Answer a call waiting for a person's approval
 
-     Allows or declines a connector call whose binding sets `require_approval`, held on its
-    `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the
-    session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a
-    channel of a type an agent config answers in (`chat_channels`), the person whose message the reply
-    answers, with their own user token while they are a member of the channel. The app's backend may
-    answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-    In such a channel the writer has two minutes when the Router opened the session for the message: it
-    answers one message for at most two minutes and then closes that session, which stops the call.
-    A call held for another person to allow is a 403. A call nobody waits on, answered or stopped
-    already, or in a channel the caller is not a member of, is a 404.
+     Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call
+    in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the
+    conversation. The `tool_approval` frame on the session socket does the same.
+
+    The `target_user_id` of the step is the person who can answer. Usually this person is the user of
+    the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote
+    the message is the target. That person uses their own user token. That person must be a member of
+    the channel. The backend of the app can answer each call.
+
+    If the answer allows the call, the router sends the call. If the answer declines the call, the
+    router does not send it. The router tells the model that the call was declined.
+
+    In such a channel, the router opens a session for the message. The writer can answer for two
+    minutes. After two minutes the router closes the session and stops the call.
+
+    If the call waits for another person, the router answers 403. If no call waits for this approval,
+    the router answers 409 `conflict`. The router gives the same answer for a call that is answered or
+    stopped. It gives the same answer when the caller is not a member of the channel.
 
     Args:
         cid (str): The conversation's channel, type:id.

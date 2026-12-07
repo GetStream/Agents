@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
@@ -27,14 +28,14 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		return nil, errMissingCustomer
 	}
 	if s.streams == nil || s.streams.Search == nil {
-		return nil, notFound("this deployment does not route search")
+		return nil, notConfigured("this deployment does not route search")
 	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))
 	if err != nil {
 		return nil, err
 	}
-	held := config.Search.Merge(searchOptionsOf(request.Body.Options))
+	held := config.Search.Merge(toSearchOptions(request.Body.Options))
 	tags := tagsSent(request.Body.Tags)
 
 	hold, status, err := s.quota.Reserve(ctx, customerID, CallerFrom(ctx), 0)
@@ -117,11 +118,9 @@ func searchFailed(ctx context.Context, err error) error {
 var errSearchAbandoned = invalidRequest("the request ended before the search was answered")
 
 // registerSearch declares the operations served in search.go.
-func (s *Server) registerSearch(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSearch(route *apirouting.Router) {
+	route.Post("/v1/search", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "search",
-		Method:      http.MethodPost,
-		Path:        "/v1/search",
 		Summary:     "Answer a question out of what is true now",
 		Description: "The fourth routed modality, reachable on its own rather than only as a tool an agent " +
 			"reaches for. One question, one answer: routed, failed over and billed like the rest, " +
@@ -134,7 +133,7 @@ func (s *Server) registerSearch(api huma.API) {
 			"200": {Description: "What the provider found"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.search)
+	}, s.search))
 }
 
 type searchRequest struct {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -234,7 +235,7 @@ const ErrorCancelled = store.ErrorCancelled
 // had said nothing when the other answered included, which counts against its provider's
 // health as a stall but is counted under its own outcome (Stat.HedgeLost). It failed, and what
 // the provider generated until then is billed.
-const ErrorTimeout = "timeout"
+const ErrorTimeout = errcode.Timeout
 
 // ErrorRefused is the ErrorCode of a response the prompt injection screen refused. The
 // provider answered as asked, so it is kept out of its health as a cancelled request is.
@@ -243,7 +244,7 @@ const ErrorRefused = store.ErrorRefused
 // ErrorKeyRefused is the ErrorCode of work on a customer's own key (BYOK) that the vendor refused
 // the key for: revoked, mistyped, or without access to the model. It is the customer's to fix,
 // and like every failure on their key it is kept out of the vendor's health.
-const ErrorKeyRefused = "key_refused"
+const ErrorKeyRefused = errcode.KeyRefused
 
 // Recorder prices stats and hands them to a Writer, which writes them to Postgres and Redis
 // off the request path. A conversation must never wait on a database, so recording only

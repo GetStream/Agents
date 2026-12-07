@@ -38,17 +38,19 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/concurrency"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -103,7 +105,8 @@ const clientAccessibleExtension = humabind.ClientAccessibleExtension
 // Options configures a Server. The store and live client are optional; endpoints that
 // need them report the dependency as unavailable rather than panicking.
 type Options struct {
-	// Routers is the router serving each modality. A modality that is absent is a 404.
+	// Routers is the router for each modality. A request for a modality without a router gets a
+	// 400 not_configured.
 	Routers map[routing.Modality]routing.Inspector
 	// Pricer is what the providers' rates are read from. Nil is Prices when it is set, else
 	// routing.Prices of the routers' configs.
@@ -174,7 +177,7 @@ type Options struct {
 	// Gate is what the sandbox and opt-out paths read. Nil enforces nothing.
 	Gate *dlc.Gate
 	// ManageKeys holds the HS256 signing keys (kid -> secret) for Management API JWTs.
-	// Empty turns off /v1/manage/*: every management operation answers 404 not_configured.
+	// Empty turns off /v1/manage/*: every management operation answers 400 not_configured.
 	ManageKeys auth.KeySet
 	// ManageAuth optionally overrides the Management API authenticator built from ManageKeys.
 	ManageAuth auth.ManageAuthenticator
@@ -215,8 +218,8 @@ type Options struct {
 	// Without it the Telnyx call webhook answers nothing, since anyone could ask it for a
 	// number's trunk credentials.
 	TelnyxPublicKey ed25519.PublicKey
-	// ChatInboundKeys check that a message delivered to the Stream Chat delivery endpoint
-	// came from Stream (ROUTER_CHAT_INBOUND_KEYS). Without one that endpoint answers 404.
+	// ChatInboundKeys check that a message at the Stream Chat delivery endpoint came from Stream
+	// (ROUTER_CHAT_INBOUND_KEYS). Without a key, that endpoint answers 400 not_configured.
 	ChatInboundKeys []ed25519.PublicKey
 	// TwilioAuthToken checks that a webhook came from Twilio (TWILIO_WEBHOOK_AUTH_TOKEN).
 	// Without it no Twilio webhook is believed.
@@ -392,18 +395,19 @@ type Server struct {
 	corsOrigins      []string
 	publicURL        string
 	dashboardURL     string
-	channels      *channels.Service
-	dlc           *dlc.Service
-	gate          *dlc.Gate
-	manageAuth    auth.ManageAuthenticator
-	authenticator auth.Authenticator
-	authMode      auth.Mode
+	channels         *channels.Service
+	dlc              *dlc.Service
+	gate             *dlc.Gate
+	manageAuth       auth.ManageAuthenticator
+	authenticator    auth.Authenticator
+	authMode         auth.Mode
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
 	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
 	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
@@ -515,10 +519,10 @@ type Server struct {
 	// handOpNames maps "METHOD pattern" -> operation_type for hand-written chi routes so
 	// access logs still carry operation_type when auth rejects a request before the handler runs.
 	handOpNames map[string]string
-	upgrader   websocket.Upgrader
-	popularity *popularity
-	userTeams  *userteams.Resolver
-	logger     *slog.Logger
+	upgrader    websocket.Upgrader
+	popularity  *popularity
+	userTeams   *userteams.Resolver
+	logger      *slog.Logger
 	// release is Options.Release.
 	release string
 
@@ -661,6 +665,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
 		relayRefreshEvery:  pingEvery,
 		relayQuietWait:     pongWait,
@@ -690,11 +695,11 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		operatorApps:       options.OperatorProviderApps,
 		trusted:            options.TrustedProxies,
 		upgrader:           newUpgrader(authMode),
-		channels:   options.Channels,
-		dlc:        options.DLC,
-		gate:       options.Gate,
-		manageAuth: manageAuth,
-		popularity: newPopularity(options.Store, logger),
+		channels:           options.Channels,
+		dlc:                options.DLC,
+		gate:               options.Gate,
+		manageAuth:         manageAuth,
+		popularity:         newPopularity(options.Store, logger),
 		userTeams:          options.UserTeams,
 		logger:             logger,
 		release:            options.Release,
@@ -830,22 +835,15 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	writeError(w, newAPIError(ErrorTypeMethodNotAllowed, r.Method+" is not served on this route"))
 }
 
-// Handler returns the HTTP handler for the whole API.
-//
-// The routes served by hand are registered first, on the router the Huma operations are then
-// added to. The sockets are written by hand because an operation returns a response and an
-// upgrade returns a connection, and the logs, exports and imports because they stream;
-// documentHandWritten declares them in the spec. The answer host serves a vendor's XML rather
-// than this API's JSON, and the call and message hooks are reached by somebody other than a
-// customer, a telephony vendor and Stream, so those three are not in the spec at all.
-func (s *Server) Handler() http.Handler {
+// NewRouter creates a *routing.Router configured with this Server's OpenAPI
+// schema, validators, 404/405 handlers, operation naming, and post-mount hooks.
+// Callers (such as cmd/router) mount route groups from internal/api/routes onto
+// it and call router.Bind(srv, server.WrapHTTP(router), ...) to attach it to an
+// *http.Server.
+func (s *Server) NewRouter() *apirouting.Router {
 	mux := chi.NewRouter()
 	s.mux = mux
-	s.handOpNames = map[string]string{}
-	recordHandle := func(r chi.Router, pattern, name string, handler http.HandlerFunc) {
-		s.handOpNames[pattern] = name
-		handle(r, pattern, name, handler)
-	}
+
 	notFoundHandler := s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, notFound("no such route"))
 	}))
@@ -854,103 +852,59 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, notFound("no such route"))
 	}))
 	forwardMethodNotAllowed := s.wrapAppHTTP(false, http.HandlerFunc(methodNotAllowed))
-	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
-			forwardNotFound.ServeHTTP(w, r)
-			return
-		}
-		notFoundHandler.ServeHTTP(w, r)
-	})
-	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
-			forwardMethodNotAllowed.ServeHTTP(w, r)
-			return
-		}
-		methodNotAllowedHandler.ServeHTTP(w, r)
-	})
 
-	wrapLog := func(next http.Handler) http.Handler {
-		return s.withRequestLog(mux, next)
-	}
-	appAuth := s.appAuthMiddleware()
-
-	routes.MountRouterAPI(nil, mux, appAuth, routes.RouterAPIHandlers{
-		RegisterClientSockets: func(r chi.Router) {
-			recordHandle(r, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-			recordHandle(r, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-		},
-		RegisterServerStreams: func(r chi.Router) {
-			recordHandle(r, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-			recordHandle(r, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-			recordHandle(r, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-			recordHandle(r, "GET /v1/data/export", "ExportData", s.exportData)
-			recordHandle(r, "POST /v1/data/import", "ImportData", s.importData)
-			recordHandle(r, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-			recordHandle(r, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-			recordHandle(r, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-			recordHandle(r, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-			// With connectors off (no transports) the proxy is no route at all, as before it existed.
-			if s.connectorTransports != nil {
-				for _, method := range proxyMethods {
-					recordHandle(r, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
+	return apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithOpenAPI(s.openAPIConfig(), validators...),
+		apirouting.WithOperationNamer(nameOperation),
+		apirouting.WithNotFound(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardNotFound.ServeHTTP(w, r)
+				return
+			}
+			notFoundHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithMethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardMethodNotAllowed.ServeHTTP(w, r)
+				return
+			}
+			methodNotAllowedHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			s.handOpNames = r.OperationNames()
+			if humaAPI := r.HumaAPI(); humaAPI != nil {
+				documentHandWritten(humaAPI)
+				s.operations = map[string]operationSummary{}
+				for _, operation := range specifiedOperations(humaAPI.OpenAPI()) {
+					s.operations[operation.method+" "+operation.path] = operation
 				}
 			}
-		},
-	})
+		}),
+	)
+}
 
-	routes.MountPeers(mux, wrapLog, func(r chi.Router) {
-		handle(r, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-		handle(r, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-		handle(r, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
-		handle(r, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
-		handle(r, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-		handle(r, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-		handle(r, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	})
-
-	routes.MountWebhooks(mux, wrapLog, func(r chi.Router) {
-		handle(r, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-		handle(r, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-		handle(r, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-		handle(r, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-		handle(r, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-		handle(r, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-		handle(r, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-		handle(r, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-		handle(r, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-		handle(r, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-		handle(r, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-		handle(r, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-		handle(r, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-		handle(r, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-		handle(r, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-		handle(r, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
-		handle(r, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-		handle(r, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-		handle(r, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-		handle(r, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
-	})
-
-	routes.MountConsent(mux, wrapLog, func(r chi.Router) {
-		handle(r, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-		handle(r, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-		handle(r, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-		handle(r, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	})
-
-	s.operations = map[string]operationSummary{}
-	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
-		s.operations[operation.method+" "+operation.path] = operation
+// WrapHTTP returns the server-level HTTP middleware chain (CORS, timing,
+// metrics, tracing, request ID, Sentry, and peer transport auth) for router.
+func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Handler {
+	return func(handler http.Handler) http.Handler {
+		mux := router.Mux()
+		served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
+		if s.directory == nil {
+			return served
+		}
+		// Peers reach this node on the same port its callers do, so what they forward is
+		// served beside everything else rather than on a listener of its own.
+		return node.Serve(served, s.peerCredentials)
 	}
+}
 
-	var handler http.Handler = mux
-	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
-	if s.directory == nil {
-		return served
-	}
-	// Peers reach this node on the same port its callers do, so what they forward is
-	// served beside everything else rather than on a listener of its own.
-	return node.Serve(served, s.peerCredentials)
+// Handler returns the HTTP handler for the whole API with all route surfaces
+// mounted.
+func (s *Server) Handler() http.Handler {
+	router := s.NewRouter()
+	routes.All(router, s.RouteDeps())
+	return router.Handler(s.WrapHTTP(router))
 }
 
 // withSentry reports what goes wrong serving a request to Sentry.
@@ -1355,16 +1309,6 @@ func (l *loggedResponse) Unwrap() http.ResponseWriter {
 	return l.ResponseWriter
 }
 
-// handle registers handler for pattern on mux, naming its operation for the access line as a
-// huma operation is named (nameHumaOperation): with the id the spec declares for it, its first
-// letter upper-cased, or, for a route the spec leaves out, a name of its own.
-func handle(mux chi.Router, pattern, name string, handler http.HandlerFunc) {
-	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		nameOperation(r.Context(), name)
-		handler(w, r)
-	})
-}
-
 // pascalCase is id with its first letter upper-cased, the way the Stream platform's access logs
 // name a handler: getSession is GetSession.
 func pascalCase(id string) string {
@@ -1479,8 +1423,8 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			})
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
-			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
-			ctx = routing.WithAttribution(ctx, attributionOf(principal))
+			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
 			if recordsActingFor(principal) {
@@ -1552,9 +1496,10 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
-func attributionOf(principal auth.Principal) routing.Attribution {
+func toAttribution(principal auth.Principal) routing.Attribution {
 	attribution := routing.Attribution{
 		OrganizationID:  principal.OrganizationID,
+		OrganizationKYC: principal.OrganizationKYC,
 		APIKey:          principal.APIKey,
 		UsageCategories: principal.UsageCategories,
 	}
@@ -1599,16 +1544,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || principal.UserID == "" {
 		return
 	}
-	var err error
-	switch principal.Kind {
-	case auth.KindAnonymous:
+	userKind, ok := principal.Kind.UserRecordKind()
+	if !ok {
 		return
-	case auth.KindAuthenticated:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindAuthenticated)
-	case auth.KindGuest:
-		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, store.UserKindGuest)
-	default:
+	}
+	var err error
+	if principal.Kind.IsServer() {
 		err = s.store.Users.Named(ctx, principal.AppID, principal.UserID)
+	} else {
+		err = s.store.Users.Seen(ctx, principal.AppID, principal.UserID, userKind)
 	}
 	if err != nil {
 		s.logger.Error("could not record an end user",
@@ -1617,15 +1561,15 @@ func (s *Server) recordUser(ctx context.Context, principal auth.Principal) {
 }
 
 // recordsActingFor reports whether a request's user is written down (recordUser, recordEmail).
-// A backend acting for a user id Stream keeps for itself (!) is not, once reservedIDsSwitch is
-// on: no session, run, task or connection is made for such an id then (refuseReservedActingFor),
+// A backend acting for a user id Stream keeps for itself (!) is not, once actingfor.Switch is
+// on: no session, run, task or connection is made for such an id then (actingfor.Refuse),
 // and the reads left open to it should not leave a users row behind either. Off, it is recorded
 // as before. Not counted here: the switch's count is of requests it would refuse, and a read is not one.
 func recordsActingFor(principal auth.Principal) bool {
-	if !principal.ServerSide || !strings.HasPrefix(strings.TrimSpace(principal.UserID), reservedUserIDPrefix) {
+	if !principal.ServerSide || !validation.ReservedUserID(principal.UserID) {
 		return true
 	}
-	return !reservedIDsSwitch.On(principal.AppID)
+	return !actingfor.Switch.On(principal.AppID)
 }
 
 // recordShard keeps the shard that served a request the user's own client sent, which the load
@@ -1636,7 +1580,7 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if s.store == nil || s.directory == nil || s.directory.Shard() == "" || node.Forwarded(ctx) {
 		return
 	}
-	if principal.Kind != auth.KindAuthenticated && principal.Kind != auth.KindGuest {
+	if !principal.Kind.IsEndUser() {
 		return
 	}
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
@@ -1747,11 +1691,10 @@ type healthResponse struct {
 	Body   HealthStatus
 }
 
-func (s *Server) registerHealth(api huma.API) {
-	register(api, huma.Operation{
+// healthController declares GET /health via LegacyHumaController.
+func (s *Server) healthController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getHealth",
-		Method:      http.MethodGet,
-		Path:        healthPath,
 		Summary:     "Liveness and dependency check",
 		Security:    []map[string][]string{},
 		Responses: map[string]*huma.Response{
@@ -1845,20 +1788,20 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 			Languages:   candidate.Config.Languages,
 			Realtime:    candidate.Config.Realtime,
 			Region:      cmp.Or(candidate.Config.Region, pricing.DefaultRegion),
-			Supports:    supportsOf(candidate.Config.Terms),
-			Tier:        tierOf(candidate.Config),
+			Supports:    supportedTerms(candidate.Config.Terms),
+			Tier:        toTier(candidate.Config),
 			Health:      providerHealth(candidate.Health),
 			UsageShare:  &share,
 			Benchmark:   providerBenchmark(candidate.Config.Benchmark),
 			Price:       s.providerPrice(request.Modality, candidate.Config),
-			Voices:      voicesOf(candidate.Config.Voices),
+			Voices:      toModelVoices(candidate.Config.Voices),
 		})
 	}
 	return &listProvidersResponse{Body: providers}, nil
 }
 
 // voicesOf renders a model's built-in voices for the wire, nil when it declares none.
-func voicesOf(voices []routing.ModelVoice) []ModelVoice {
+func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
 	}
@@ -1879,7 +1822,7 @@ func voicesOf(voices []routing.ModelVoice) []ModelVoice {
 }
 
 // supportsOf is the terms a model declared, as the names a request's options use.
-func supportsOf(terms []options.Term) []string {
+func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
 		names = append(names, string(term))
@@ -1910,7 +1853,7 @@ func (s *Server) listRoutes(ctx context.Context, request *listRoutesRequest) (*l
 			Id:          name,
 			Title:       alias.Title,
 			Description: alias.Description,
-			Candidates:  s.candidatesOf(request.Modality, candidates),
+			Candidates:  s.renderCandidates(request.Modality, candidates),
 		})
 	}
 	return &listRoutesResponse{Body: routes}, nil
@@ -1936,12 +1879,12 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 		return nil, notFound(err.Error())
 	}
 
-	return &resolveTargetResponse{Body: s.candidatesOf(request.Modality, candidates)}, nil
+	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
 // candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
-func (s *Server) candidatesOf(modality Modality, candidates []routing.Candidate) []Candidate {
+func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		var canRecord *bool
@@ -1970,7 +1913,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
@@ -1981,7 +1924,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.Buckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.Buckets.Shipped
@@ -2024,14 +1967,14 @@ func (s *Server) getTagStats(ctx context.Context, request *getTagStatsRequest) (
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
 		return nil, invalidRequest("statistics are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TagBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TagBuckets.Shipped
@@ -2074,7 +2017,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	if s.store == nil {
@@ -2086,7 +2029,7 @@ func (s *Server) getTurnStats(ctx context.Context, request *getTurnStatsRequest)
 		agentID = *request.AgentId.ptr()
 	}
 
-	granularity := granularityOf(request.Granularity.ptr())
+	granularity := toStoreGranularity(request.Granularity.ptr())
 	read := s.store.TurnBuckets.Select
 	if s.store.StatsShipped() {
 		read = s.store.TurnBuckets.Shipped
@@ -2128,14 +2071,14 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	if !request.To.After(request.From) {
 		return nil, invalidRequest("to must be after from")
 	}
-	if err := checkStatsSpan(granularityOf(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
+	if err := checkStatsSpan(toStoreGranularity(request.Granularity.ptr()), request.From, request.To, time.Now()); err != nil {
 		return nil, err
 	}
 	tags, err := parseTagFilter(request.Tag.ptr())
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	who, failure := usageFilterOf(request)
+	who, failure := buildUsageFilter(request)
 	if failure != nil {
 		return nil, failure
 	}
@@ -2166,7 +2109,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	}
 
 	buckets, err := s.store.Requests.Spend(ctx, customerID, groupBy,
-		granularityOf(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
+		toStoreGranularity(request.Granularity.ptr()), request.From, request.To, limit, tags, who)
 	if err != nil {
 		return nil, err
 	}
@@ -2186,7 +2129,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 
 // usageFilterOf is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
-func usageFilterOf(request *getSpendRequest) (store.UsageFilter, error) {
+func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
 	if request.APIKeyID != "" {
 		return store.UsageFilter{}, errOriginRenamed
@@ -2269,7 +2212,7 @@ func (s *Server) getActivity(ctx context.Context, request *getActivityRequest) (
 	}
 
 	buckets, err := s.store.CustomerActivity(ctx, customerID,
-		activityGranularityOf(request.Granularity.ptr()), request.From, request.To)
+		toStoreActivityGranularity(request.Granularity.ptr()), request.From, request.To)
 	if err != nil {
 		return nil, err
 	}
@@ -2327,16 +2270,16 @@ func (s *Server) getAgentStats(ctx context.Context, request *getAgentStatsReques
 		PeakAt:                 peak.At,
 		Sessions:               turns.Sessions,
 		AvgTurns:               share(turns.Turns, turns.Sessions),
-		ToolCalls:              toolStatsOf(overall, turns.Sessions),
+		ToolCalls:              toToolStats(overall, turns.Sessions),
 		Tools:                  make([]ToolStats, 0, len(tools)),
 	}
 	for _, tool := range tools {
-		stats.Tools = append(stats.Tools, toolStatsOf(tool, turns.Sessions))
+		stats.Tools = append(stats.Tools, toToolStats(tool, turns.Sessions))
 	}
 	return &getAgentStatsResponse{Body: stats}, nil
 }
 
-func toolStatsOf(usage store.ToolUsage, sessions int64) ToolStats {
+func toToolStats(usage store.ToolUsage, sessions int64) ToolStats {
 	return ToolStats{
 		Tool:              usage.Tool,
 		Calls:             usage.Calls,
@@ -2372,7 +2315,7 @@ func (s *Server) runRollup(ctx context.Context, request *runRollupRequest) (*run
 		return nil, invalidRequest("rollups are not available: no database configured")
 	}
 
-	granularity := granularityOf(request.Body.Granularity)
+	granularity := toStoreGranularity(request.Body.Granularity)
 	written, err := s.store.Buckets.Rollup(ctx, granularity, request.Body.From, request.Body.To)
 	if err != nil {
 		return nil, err
@@ -2401,7 +2344,7 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 }
 
 // granularityOf defaults to hourly, matching the spec.
-func granularityOf(requested *Granularity) store.Granularity {
+func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
 	}
@@ -2446,7 +2389,7 @@ const (
 const spendGroupByOldOrigin = "who:api_key"
 
 // activityGranularityOf defaults to daily, matching the spec.
-func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranularity {
+func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
 	}
@@ -2454,7 +2397,7 @@ func activityGranularityOf(requested *ActivityGranularity) store.ActivityGranula
 }
 
 // tierOf reports the effective tier, which is low-latency for a model that declares none.
-func tierOf(config routing.ProviderConfig) Tier {
+func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
 	}
@@ -2524,28 +2467,21 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return APIError{
-		Type: ErrorTypeNotFound, Code: codeModalityNotRouted,
-		Message: "this deployment does not route " + string(modality),
-	}
+	return notConfigured("this deployment does not route " + string(modality))
 }
 
 // registerServer declares the operations served in server.go.
-func (s *Server) registerServer(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerServer(route *apirouting.Router) {
+	route.Get("/v1/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/providers",
 		Summary:     "List the providers configured for a modality and their live health",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The configured providers"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listProviders)
-	register(api, huma.Operation{
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
+	}, s.listProviders))
+	route.Get("/v1/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes",
 		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
 		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
 			"them, so the first is the one a conversation gets by default. Shortcuts that exist only " +
@@ -2553,32 +2489,26 @@ func (s *Server) registerServer(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The offered shortcuts, default first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listRoutes)
-	register(api, huma.Operation{
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
+	}, s.listRoutes))
+	route.Get("/v1/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/routes/{target}",
 		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Candidates in preference order, best first"},
 		},
-		Errors: []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.resolveTarget)
-	register(api, huma.Operation{
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+	}, s.resolveTarget))
+	route.Get("/v1/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats",
 		Summary:     "Aggregated usage for the calling customer",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "One row per bucket, provider and model"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getStats)
-	register(api, huma.Operation{
+	}, s.getStats))
+	route.Get("/v1/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/{modality}/stats/tags",
 		Summary:     "Aggregated usage broken down by the values of one cost label",
 		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
 			"so asking for key=project returns one row per project per bucket.",
@@ -2586,11 +2516,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and label value"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTagStats)
-	register(api, huma.Operation{
+	}, s.getTagStats))
+	route.Get("/v1/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/turns/stats",
 		Summary:     "Conversational latency for the calling customer",
 		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
 			"what the caller felt, from finishing a sentence to hearing the answer start, with the " +
@@ -2600,11 +2528,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and agent"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTurnStats)
-	register(api, huma.Operation{
+	}, s.getTurnStats))
+	route.Get("/v1/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/spend",
 		Summary:     "What the calling customer spent, grouped",
 		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
 			"series are: \"modality\" for where the money went, who asked for it (\"who:app\", " +
@@ -2623,8 +2549,6 @@ func (s *Server) registerServer(api huma.API) {
 			"value, so the rows still add up to the total.\n" +
 			"Reads the request rows rather than the rollups, so today's spend is there without a " +
 			"rollup having run.",
-		// Declared rather than read off the input, so the default is documented without
-		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "group_by", In: "query", Description: "\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
 			{Name: "limit", In: "query", Description: "How many values keep a series of their own.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},
@@ -2633,11 +2557,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket and group, oldest bucket first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getSpend)
-	register(api, huma.Operation{
+	}, s.getSpend))
+	route.Get("/v1/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/tags/keys",
 		Summary:     "Which cost labels the calling customer's spend carries",
 		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
 			"broken down by product, by environment or by the end customer it was incurred for. This " +
@@ -2649,11 +2571,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per label key, largest spend first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getTagKeys)
-	register(api, huma.Operation{
+	}, s.getTagKeys))
+	route.Get("/v1/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/activity",
 		Summary:     "Who used the calling customer's agents, and how much",
 		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
 			"many distinct people were behind them.\n" +
@@ -2665,11 +2585,9 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "One row per bucket, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getActivity)
-	register(api, huma.Operation{
+	}, s.getActivity))
+	route.Get("/v1/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
-		Method:      http.MethodGet,
-		Path:        "/v1/stats/agents",
 		Summary:     "How the calling customer's agents ran, across all of them",
 		Description: "The most agents that were running at once, and which tools they called: how often, " +
 			"in how many sessions and after how many turns, how much each call put in front of the model, " +
@@ -2682,14 +2600,12 @@ func (s *Server) registerServer(api huma.API) {
 			"200": {Description: "The window's figures"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentStats)
+	}, s.getAgentStats))
 }
 
-func (s *Server) registerManageRollup(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerManageRollup(route *apirouting.Router) {
+	route.Post("/stats/rollup", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runRollup",
-		Method:      http.MethodPost,
-		Path:        "/v1/manage/stats/rollup",
 		Summary:     "Aggregate request rows into a rollup table",
 		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
 			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +
@@ -2700,7 +2616,7 @@ func (s *Server) registerManageRollup(api huma.API) {
 			"200": {Description: "The rollup completed"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.runRollup)
+	}, s.runRollup))
 }
 
 type listProvidersRequest struct {

@@ -259,7 +259,7 @@ func (s *ManageOffSuite) TestManagementIsOffWithoutKeys() {
 
 		for _, path := range []string{"/v1/manage/status", "/v1/manage/use-cases"} {
 			status, body := caller.call(http.MethodGet, path, nil)
-			s.Equal(http.StatusNotFound, status, path)
+			s.Equal(http.StatusBadRequest, status, path)
 			var answered ErrorResponse
 			s.Require().NoError(json.Unmarshal(body, &answered))
 			s.Equal(codeNotConfigured, answered.Error.Code)

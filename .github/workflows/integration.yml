@@ -1,6 +1,6 @@
 name: Integration (router)
 # The router's `-tags integration` suites that need Postgres, in six jobs: each runs its group of
-# packages one at a time on its own Postgres and Redis. Groups, not a job per package, because each
+# packages in parallel (`-p 4 -parallel 12`) on its own Postgres and Redis. Groups, not a job per package, because each
 # job spends about 35 s on setup; the groups are balanced by test time on CI, so a new package goes
 # in the lightest one. CI (Go) runs `go test ./...` without the tag, so only this workflow runs
 # these suites on CI. Not a required check. Vendor suites (tts, stt, llm, sts, search, imagegen, detection)
@@ -54,7 +54,7 @@ jobs:
         # It applies to every package in the group.
         include:
           - group: agent
-            packages: ./internal/agent ./internal/tasks ./internal/tasks/asynqbackend
+            packages: ./internal/agent ./internal/session ./internal/tasks ./internal/tasks/asynqbackend
           - group: store
             packages: >-
               ./internal/store ./internal/concurrency ./internal/connectors/core ./internal/usage
@@ -66,14 +66,14 @@ jobs:
             mem0: true
             ffmpeg: true
           - group: router
-            packages: ./cmd/router ./internal/session ./cmd/usage
+            packages: ./cmd/router ./cmd/usage
           - group: routers
             packages: >-
               ./internal/routing ./internal/channels ./internal/sandbox/daytona ./internal/phone
-              ./internal/sttrouter ./internal/harness ./internal/ttsrouter
+              ./internal/sttrouter ./internal/harness ./internal/ttsrouter ./internal/policy
           - group: rest
             packages: >-
-              ./internal/channelbridge ./internal/tts/voices ./internal/llmrouter ./internal/policy
+              ./internal/channelbridge ./internal/tts/voices ./internal/llmrouter
               ./internal/stsrouter ./internal/sandbox/egress ./internal/knowledge/urls
               ./internal/metered ./internal/quota ./internal/scheduling ./internal/limitnotice
               ./internal/decisionrouter ./internal/eventforward
@@ -84,17 +84,21 @@ jobs:
             skip: '^TestResolverSuite$/^TestAConnectedConnectionResolvesToACredentialTheProviderTakes$'
     # Each service listens on a host port the runner picks: a fixed one is sometimes already
     # held on the runner, and the job then fails before its first test.
-    # Postgres keeps its data in memory: the suites truncate their tables before every test,
-    # and on disk each TRUNCATE waits on fsync.
+    # Postgres keeps its data in memory: the suites clone template databases and clean tables
+    # across parallel workers, so tmpfs + shm avoid disk fsyncs and shared-memory exhaustion.
     services:
       postgres:
         image: postgres:19-alpine
         env:
           POSTGRES_PASSWORD: postgres
+          # Parallel package execution (-p > 1) plus parallel suites within each package
+          # easily exceed Postgres's default max_connections=100; 500 gives ample headroom.
+          POSTGRES_INITDB_ARGS: "-c max_connections=500"
         ports:
           - 5432
         options: >-
           --tmpfs /var/lib/postgresql
+          --shm-size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 3s
@@ -127,19 +131,17 @@ jobs:
             sdks/go/go.sum
             tui/go.sum
 
-      # acceleration/internal/config/testing.yaml wins over the environment and is embedded at
-      # build time, so the suites reach the services only through the ports written into it.
-      - name: Point testing.yaml at this job's services
+      - name: Tune Postgres for tests
         run: |
-          [[ "$POSTGRES_PORT" =~ ^[0-9]+$ && "$REDIS_PORT" =~ ^[0-9]+$ ]]
-          sed -i -e "s/localhost:55432\//localhost:$POSTGRES_PORT\//" -e "s/localhost:56379\$/localhost:$REDIS_PORT/" internal/config/testing.yaml
-          grep -q "localhost:$POSTGRES_PORT/" internal/config/testing.yaml
-          grep -q "localhost:$REDIS_PORT\$" internal/config/testing.yaml
           echo "postgres on $POSTGRES_PORT, redis on $REDIS_PORT"
+          if command -v psql >/dev/null 2>&1; then
+            PGPASSWORD=postgres psql -h 127.0.0.1 -p "$POSTGRES_PORT" -U postgres -v ON_ERROR_STOP=1 \
+              -c "ALTER SYSTEM SET synchronous_commit = off;" \
+              -c "SELECT pg_reload_conf();"
+          fi
         env:
           POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
           REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
-        working-directory: acceleration
 
       # internal/api sends a video to a response, whose frames are cut with ffmpeg, and fails
       # on CI without it.
@@ -147,11 +149,18 @@ jobs:
         if: matrix.ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
-      # -p 1 runs the group's packages one at a time: they share this job's Postgres and Redis.
+      # Pre-compile test binaries across all cores first, then run packages in parallel (-p 4)
+      # alongside parallel tests within each package (-parallel 12).
+      # ROUTER_TEST_*_PORT redirects embedded testing.yaml at runtime without editing it,
+      # keeping the Go build cache warm across jobs.
       - name: Test ${{ matrix.group }}
-        run: go test -tags integration -p 1 -count=1 -timeout 30m -skip "$SKIP" $PACKAGES
+        run: |
+          go test -tags integration -exec=true $PACKAGES
+          go test -tags integration -p 4 -parallel 12 -count=1 -timeout 30m -skip "$SKIP" $PACKAGES
         env:
           GOEXPERIMENT: simd
+          ROUTER_TEST_POSTGRES_PORT: ${{ job.services.postgres.ports['5432'] }}
+          ROUTER_TEST_REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
           PACKAGES: ${{ matrix.packages }}
           SKIP: ${{ matrix.skip }}
           MEM0_API_KEY: ${{ github.event_name == 'push' && matrix.mem0 && secrets.MEM0_API_KEY || '' }}

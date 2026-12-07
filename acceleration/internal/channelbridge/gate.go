@@ -21,36 +21,52 @@ var (
 	// ErrHeldBack is a reply the sandbox gate holds back, such as one past a sandboxed
 	// customer's daily limit or to a number outside its recipients.
 	ErrHeldBack = errors.New("channelbridge: the sandbox gate holds replies to this person back")
-	// ErrOutsideWindow is a person who last wrote longer ago than the provider takes free text
-	// (episodeSource.window), on a manifest with no after_window template.
-	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, and the manifest has no template for after it")
+	// ErrOutsideWindow means the person last wrote longer ago than the provider allows free text
+	// (episodeSource.window), and the manifest has no after_window template. Reachable returns it
+	// when the agent has no template to send either (Templates). Send and Reply return it for a
+	// reply's free text, which they do not send.
+	ErrOutsideWindow = errors.New("channelbridge: the person last wrote outside the reply window, so free text does not reach them; send an approved template instead")
 )
 
-// Reachable says whether a reply on a thread would go out now, the words aside, so a reply
-// nobody asked for, such as a scheduled task's, is refused before the turn that writes it is
-// paid for. It asks what Reply asks (refusesReply), and what the provider would refuse: a
-// connection that was removed (store.ErrNoConnectorConnection), and free text past the
-// provider's window (ErrOutsideWindow, pastWindow).
-func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread) error {
+// Reachable says whether a reply on a thread would go out now. A reply nobody asked for, such
+// as a scheduled task's, is refused before the turn that writes it is paid for. It checks that
+// the connection still exists (store.ErrNoConnectorConnection), then what Reply checks
+// (refusesReply), then the provider's window (ErrOutsideWindow, pastWindow).
+// bindings reads the connector bindings of the agent that would write the reply. Past the window
+// the thread is still reachable when the bindings let the agent send a template (Templates), and
+// templateOnly is then true: only a template reaches the person. Reachable calls bindings only
+// then, and only on a connection with a waba_id, since most lines send no template and the read
+// can fail.
+func (b *Bridge) Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error) {
 	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := b.refusesReply(ctx, thread); err != nil {
-		return err
+		return false, err
 	}
-	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	resolved, err := b.resolve(ctx, connection)
+	if err != nil || !windowClosed(thread, resolved) {
+		return false, err
+	}
+	if !sendsTemplates(connection) {
+		return false, stack.Wrap(ErrOutsideWindow)
+	}
+	listed, err := bindings(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
-	if err != nil {
-		return stack.Wrap(err)
+	if len(lineTemplates(connection, listed)) == 0 {
+		return false, stack.Wrap(ErrOutsideWindow)
 	}
-	if resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt)) {
-		return stack.Wrap(ErrOutsideWindow)
-	}
-	return nil
+	return true, nil
+}
+
+// windowClosed says whether free text to the person of a thread is past the provider's window.
+// The window length comes from the episode source of the thread's connector (see pastWindow). It is
+// false when the manifest of the thread's connection has a template to send past the window instead.
+func windowClosed(thread store.ChannelThread, resolved core.ResolvedManifest) bool {
+	return resolved.Channel != nil && pastWindow(thread.ConnectorID, resolved.Channel.Reply, time.Since(thread.LastInboundAt))
 }
 
 // pastWindow is whether free text to a person who last wrote since ago is past the

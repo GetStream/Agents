@@ -33,19 +33,20 @@ import type { ClientState } from "./state-types.js";
 import { StreamPeers, type StreamClients } from "./stream.js";
 import { Teams } from "./teams.js";
 import { anySignal, Tools } from "./tools.js";
-
-/** Where a client's log lines go. `console` is one. */
-export interface Logger {
-  info(line: string): void;
-  warn(line: string): void;
-}
+import { agentsLoggerSystem, type AgentsLoggerScope, type ConfigureLoggersOptions } from "./logger.js";
 
 export interface ClientOptions extends BackendOptions {
   /**
-   * Whether this client logs what its workers do, such as the tools `runDispatch` runs and how
-   * their calls went: on unless `false`, to the console unless given a `Logger`.
+   * Where the SDK's log lines go and from which level, by scope, with `default` for every scope
+   * not named: handed to `agentsLoggerSystem.configureLoggers`. Without it the SDK logs at
+   * `info` and above to the console. It configures the SDK, not this client alone: every
+   * client logs the same way, and a client given none leaves the configuration as it is.
+   *
+   * ```ts
+   * new Client({ logOptions: { default: { level: "warn" }, "agents:dispatch": { level: "info" } } });
+   * ```
    */
-  logging?: boolean | Logger;
+  logOptions?: ConfigureLoggersOptions<AgentsLoggerScope>;
 }
 
 /** The schemas from the spec, so callers can name a request or a response they build. */
@@ -171,15 +172,6 @@ export class Client {
    * offered one only where a tool group of its agent.yaml names it.
    */
   readonly tools = new Tools();
-  /**
-   * Whether this client logs what its workers do, as the `logging` option says. Set it on a
-   * client built from a `Backend`, or to turn the log off or on later:
-   *
-   * ```ts
-   * client.logging = false;
-   * ```
-   */
-  logging: boolean | Logger = true;
   /** @internal The chat and video clients this client's sessions share. */
   readonly peers: StreamPeers;
   /**
@@ -205,9 +197,11 @@ export class Client {
     if (options instanceof Backend) {
       this.backend = options;
     } else {
-      const { logging, ...backend } = options;
+      const { logOptions, ...backend } = options;
       this.backend = new Backend(backend);
-      this.logging = logging ?? true;
+      if (logOptions) {
+        agentsLoggerSystem.configureLoggers(logOptions);
+      }
     }
     this.memories = new Memories(this);
     this.simulations = new Simulations(this);
@@ -399,8 +393,8 @@ export class Client {
    * hosts the tools with `dispatch.host(client)` instead.
    *
    * It logs the tools it runs as it starts, a tool that throws, and every minute that saw
-   * calls, how many it has handled, how long they took and how many failed. `logging: false`
-   * on the client keeps it quiet.
+   * calls, how many it has handled, how long they took and how many failed, under the
+   * `agents:dispatch` scope of `agentsLoggerSystem`.
    *
    * ```ts
    * const client = new Client();
