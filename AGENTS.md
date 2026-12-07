@@ -153,8 +153,9 @@ is never edited by hand.
     or the like to a published field is a `Validate` when the spec must not move.
   - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
     `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
-    body tagged `required`, `SkipValidateBody`, and a `validate` tag with an unknown rule, on a
-    field that is not a `string` or `*string`, or on a parameter.
+    body tagged `required`, `SkipValidateBody`, and a wrong `validate` tag. A `validate` tag is wrong
+    when it names an unknown rule, or sits on a parameter, on a field that has a `pattern` tag too, or
+    on a field that is not a `string` or `*string`.
 - Fail with an `APIError` (`internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
