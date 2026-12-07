@@ -445,7 +445,9 @@ export class Backend {
     // credential that has yet to arrive.
     if (this.authenticate && !this.apiKey) {
       throw new ConfigurationError(
-        `a router behind the proxy is reached with a credential; pass apiKey, or ${API_KEY_ENV}`,
+        env(API_KEY_ENV)
+          ? `${API_KEY_ENV} is not read when appId or customerId is passed: pass apiKey`
+          : `${API_KEY_ENV} is not set: pass apiKey or set the ${API_KEY_ENV} environment variable`,
       );
     }
   }
@@ -658,7 +660,8 @@ export class Backend {
     }
     if (!this.byCustomer && !this.apiSecret && !this.token) {
       throw new ConfigurationError(
-        "apiKey needs the secret it belongs to, a token minted with it, or a setUser call",
+        `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
+          "variable, or pass a token minted with apiKey, or call setUser",
       );
     }
   }

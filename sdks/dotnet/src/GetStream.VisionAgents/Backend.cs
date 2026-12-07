@@ -220,13 +220,17 @@ internal sealed class Backend
 
         if (ApiKey == "" && CustomerId == "")
         {
-            throw new ConfigurationException(
-                $"who is calling is not set; pass CustomerId or {CustomerEnv} for a router that trusts one, "
-                + $"or ApiKey with ApiSecret or Token");
+            // A router behind the proxy takes no customer id, so the key is all there is to name.
+            throw new ConfigurationException(Authenticate
+                ? $"{ApiKeyEnv} is not set: pass ApiKey or set the {ApiKeyEnv} environment variable"
+                : $"who is calling is not set; pass CustomerId or {CustomerEnv} for a router that trusts one, "
+                    + $"or ApiKey with ApiSecret or Token");
         }
         if (ApiKey != "" && ApiSecret == "" && Token == "")
         {
-            throw new ConfigurationException("ApiKey needs the secret it belongs to, or a token minted with it");
+            throw new ConfigurationException(
+                $"{ApiSecretEnv} is not set: pass ApiSecret or set the {ApiSecretEnv} environment variable, "
+                + "or pass a Token minted with ApiKey");
         }
     }
 

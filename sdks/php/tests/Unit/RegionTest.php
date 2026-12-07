@@ -118,6 +118,31 @@ final class RegionTest extends TestCase
         new Client(new Backend(url: Backend::DEFAULT_URL, region: 'us-east4.evil.com/x'), $this->http);
     }
 
+    public function testTheHostedRouterWithoutAKeyNamesTheVariable(): void
+    {
+        $this->setEnv(Backend::API_KEY_ENV, null);
+
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('STREAM_API_KEY is not set: pass apiKey or set the STREAM_API_KEY environment variable');
+        new Backend();
+    }
+
+    public function testAKeyInTheEnvironmentBesideACustomerIdIsSaidToBeUnread(): void
+    {
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('STREAM_API_KEY is not read when customerId is passed: pass apiKey');
+        new Backend(customerId: 'acme');
+    }
+
+    public function testAKeyWithoutASecretNamesTheSecret(): void
+    {
+        $this->setEnv(Backend::API_SECRET_ENV, null);
+
+        $this->expectException(ConfigurationException::class);
+        $this->expectExceptionMessage('STREAM_API_SECRET is not set: pass apiSecret or set the STREAM_API_SECRET environment variable, or pass a token minted with apiKey');
+        (new Backend(apiKey: 'test-key'))->requestToken();
+    }
+
     public function testARegionalClientCanActForAUser(): void
     {
         $client = new Client(new Backend(region: 'us-east4'), $this->http);

@@ -121,6 +121,26 @@ public sealed class ClientTests
     }
 
     [Fact]
+    public void TheHostedRouterWithoutAKeyNamesTheVariable()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() => new Backend(new VisionAgentsOptions(), Env(new())));
+
+        Assert.Equal("STREAM_API_KEY is not set: pass ApiKey or set the STREAM_API_KEY environment variable", refused.Message);
+    }
+
+    [Fact]
+    public void AKeyWithoutASecretNamesTheSecret()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() =>
+            new Backend(new VisionAgentsOptions(), Env(new() { [Backend.ApiKeyEnv] = "key" })));
+
+        Assert.Equal(
+            "STREAM_API_SECRET is not set: pass ApiSecret or set the STREAM_API_SECRET environment variable, "
+            + "or pass a Token minted with ApiKey",
+            refused.Message);
+    }
+
+    [Fact]
     public void ARegionIsTheHostedRouterThere()
     {
         var backend = new Backend(new VisionAgentsOptions { Region = "us-east4" }, Env(Credential));
