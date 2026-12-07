@@ -1,6 +1,6 @@
 import StreamAgentsUI
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
 
 /// One conversation: the messages, the composer, and the way into voice mode.
 ///

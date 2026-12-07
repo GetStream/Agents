@@ -2,7 +2,7 @@ import Foundation
 import StreamCore
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 import StreamAgentsVoice
 
 /// The conversation as `AgentSessionState` shows it: each message's parts read from what the

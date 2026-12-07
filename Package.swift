@@ -12,21 +12,23 @@ let package = Package(
     // iOS only, because Stream Video is, and Stream Chat's macOS build does not compile under
     // Swift 6.
     platforms: [.iOS(.v15)],
-    // Products of one package. `StreamAgents` is every app's: the conversation comes off the
-    // session socket, and a text session's channel opens on Stream Chat as the user `setUser`
-    // named. `StreamAgentsVoice` is for an app that talks to an agent too: `VoiceSession` joins
-    // the agent's call on Stream Video, so only an app that takes it links Stream Video.
+    // Products of one package. `StreamAgentsCore` is every app's: the conversation comes off the
+    // session socket, a text session's channel opens on Stream Chat as the user `setUser` named,
+    // and `AIAppearance` styles the views of the others. `StreamAgentsVoice` is for an app that
+    // talks to an agent too: `VoiceSession` joins the agent's call on Stream Video, so only an
+    // app that takes it links Stream Video, and the views that show a voice agent are there too.
     // `StreamAgentsUI` is the views, which show an `AgentSessionState`, and `StreamAgentsA2UI`
     // and `StreamAgentsOpenUI` show the UI an agent writes in those formats.
     products: [
-        .library(name: "StreamAgents", targets: ["StreamAgents"]),
+        .library(name: "StreamAgentsCore", targets: ["StreamAgentsCore"]),
         .library(name: "StreamAgentsVoice", targets: ["StreamAgentsVoice"]),
         .library(name: "StreamAgentsUI", targets: ["StreamAgentsUI"]),
         .library(name: "StreamAgentsA2UI", targets: ["StreamAgentsA2UI"]),
         .library(name: "StreamAgentsOpenUI", targets: ["StreamAgentsOpenUI"]),
     ],
     // StreamCore is what Chat and Video stand on: the generated client runs on its runtime, as
-    // theirs does, and `User` and `RawJSON` are its own. The views stand on its StreamCoreUI.
+    // theirs does, and `User` and `RawJSON` are its own. `AIAppearance` and the views stand on
+    // its StreamCoreUI.
     // 5.17 is the first stream-chat-swift that builds with Xcode 26 over SwiftPM.
     dependencies: [
         .package(url: "https://github.com/GetStream/stream-core-swift.git", from: "0.18.0"),
@@ -35,17 +37,19 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "StreamAgents",
+            name: "StreamAgentsCore",
             dependencies: [
                 .product(name: "StreamCore", package: "stream-core-swift"),
+                .product(name: "StreamCoreUI", package: "stream-core-swift"),
                 .product(name: "StreamChat", package: "stream-chat-swift"),
             ],
-            path: "sdks/swift/core/Sources/StreamAgents"
+            path: "sdks/swift/core/Sources/StreamAgentsCore",
+            resources: [.process("Resources")]
         ),
         .target(
             name: "StreamAgentsVoice",
             dependencies: [
-                "StreamAgents",
+                "StreamAgentsCore",
                 .product(name: "StreamVideo", package: "stream-video-swift"),
             ],
             path: "sdks/swift/voice/Sources/StreamAgentsVoice"
@@ -53,13 +57,12 @@ let package = Package(
         .target(
             name: "StreamAgentsUI",
             dependencies: [
-                "StreamAgents",
+                "StreamAgentsCore",
                 "StreamAgentsCMark",
                 .product(name: "StreamCore", package: "stream-core-swift"),
                 .product(name: "StreamCoreUI", package: "stream-core-swift"),
             ],
-            path: "sdks/swift/ui/Sources/StreamAgentsUI",
-            resources: [.process("Resources")]
+            path: "sdks/swift/ui/Sources/StreamAgentsUI"
         ),
         .target(name: "StreamAgentsCMark", path: "sdks/swift/ui/Sources/StreamAgentsCMark"),
         .target(
@@ -77,7 +80,7 @@ let package = Package(
         // fixtures the core tests define.
         .testTarget(
             name: "StreamAgentsTests",
-            dependencies: ["StreamAgents", "StreamAgentsVoice"],
+            dependencies: ["StreamAgentsCore", "StreamAgentsVoice"],
             path: "sdks/swift/core/Tests/StreamAgentsTests"
         ),
     ]

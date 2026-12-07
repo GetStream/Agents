@@ -6,8 +6,8 @@ import Foundation
 
 @available(iOS 15.0, macOS 12.0, *)
 extension Bundle {
-    /// The bundle with the AI components' resources, such as their strings.
-    static let streamAgentsUI: Bundle = {
+    /// The bundle with the AI components' strings, which `AIAppearance` reads.
+    static let streamAgentsCore: Bundle = {
         #if SWIFT_PACKAGE
         return .module
         #else

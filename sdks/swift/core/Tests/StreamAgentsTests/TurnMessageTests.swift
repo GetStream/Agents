@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// Frames exactly as `frameOf` in the router writes them.
 private func event(_ json: String) throws -> AgentEvent {

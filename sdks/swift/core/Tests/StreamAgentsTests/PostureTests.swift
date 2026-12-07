@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// What a phone holding this SDK can reach: a conversation, and nothing that is the app's
 /// backend's to do.
@@ -10,7 +10,7 @@ struct PostureTests {
     static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().appendingPathComponent("../../../../..").standardized
     static let generated = repo.appendingPathComponent(
-        "sdks/swift/core/Sources/StreamAgents/Generated/DefaultAPI.swift")
+        "sdks/swift/core/Sources/StreamAgentsCore/Generated/DefaultAPI.swift")
     static let spec = repo.appendingPathComponent("acceleration/api/openapi.yaml")
 
     /// The generated client is committed, so a stale or hand-edited one would ship a method

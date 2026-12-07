@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 @testable import StreamAgentsVoice
 
 /// A call as `VoiceState` shows it: its phase from the audio and the conversation, settled so it

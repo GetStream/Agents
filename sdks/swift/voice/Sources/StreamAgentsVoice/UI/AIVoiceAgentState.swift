@@ -3,6 +3,7 @@
 //
 
 import Foundation
+import StreamAgentsCore
 
 // What a voice agent is doing as ``AIVoiceGlowView`` and ``AIVoiceWaveView`` show it, as
 // motion.

@@ -1,11 +1,14 @@
 # Swift SDK
 
-One iOS package for talking to an agent from a phone. `StreamAgents` (`core/`) is the
-generated client, the session socket and the conversation state, and the Stream Chat channel a
-text conversation is kept in. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
-`StreamCore` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`, which joins the
-agent's call over Stream Video, and is the only module that depends on `stream-video-swift`
-(`StreamVideo`). `User` and `RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
+One iOS package for talking to an agent from a phone. `StreamAgentsCore` (`core/`) is the
+generated client, the session socket and the conversation state, the Stream Chat channel a
+text conversation is kept in, and `AIAppearance`, the colors, fonts, icons and texts every view
+here is drawn with. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
+`StreamCore` and `StreamCoreUI` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`,
+which joins the agent's call over Stream Video, and the views that show a voice agent
+(`AIVoiceGlowView`, `AIVoiceWaveView`). It is the only module that depends on
+`stream-video-swift` (`StreamVideo`). `User` and `RawJSON` are StreamCore's, and
+`import StreamAgentsCore` brings them in.
 
 The views are `StreamAgentsUI` (`ui/`): Stream Chat's AI components on this SDK's own types,
 which render what the router writes into a conversation: the reply streaming in, each round of
@@ -20,9 +23,11 @@ conversation too. It is iOS only, because Stream Video is and Stream Chat's macO
 not compile under Swift 6.
 
 An app adds it with Swift Package Manager from this repository,
-`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgents` product,
-`StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An app that only writes to an agent
-takes `StreamAgents` alone, and does not link Stream Video. Its
+`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgentsCore` product,
+`StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An
+app that only writes to an agent takes `StreamAgentsCore`, and `StreamAgentsUI` if it shows the
+conversation, and does not compile or link Stream Video. SwiftPM still downloads
+`stream-video-swift` for it, since the package declares it. Its
 manifest is the `Package.swift` at the root of the repository, the only place SwiftPM looks, and
 its versions are the repository's `v` tags, which release the Python packages too. The tags from
 before the first one with Swift in it (0.7.0 or later) have no manifest, so keep them out of the
@@ -32,7 +37,7 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
-import StreamAgents
+import StreamAgentsCore
 import StreamChat   // for Token
 
 let agents = StreamAgents(apiKey: "your_api_key")
@@ -352,23 +357,17 @@ Stream's hosted one for now, throws `.configuration`, and your backend mints the
 
 ### When the app has a type of the same name
 
-The module and its client are both `StreamAgents`, as Stream Video's module and client are both
-`StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
-which has none of that name, and does not compile. That matters only when the app has a type of
-its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
-`Turn`: the app's type wins everywhere in its own module. An app that wrote its own
-`AgentMessage` and `AgentTransport`, as the quickstart had it before 0.9.0, keeps building on
-them. With Swift 6.4 (Xcode 27), a module
-selector names the SDK's:
+The module is `StreamAgentsCore` and its client `StreamAgents`. That matters only when the app
+has a type of its own named like one of the SDK's, such as `Session`, `Page`, `Response`,
+`Router`, `Agent` or `Turn`: the app's type wins everywhere in its own module, and the module's
+name picks the SDK's. An app that wrote its own `AgentMessage` and `AgentTransport`, as the
+quickstart had it before 0.9.0, keeps building on them.
 
 ```swift
 struct Session { /* the app's own */ }
 
-let page: StreamAgents::Page<StreamAgents::Session> = try await agents.sessions.query()
+let page: StreamAgentsCore.Page<StreamAgentsCore.Session> = try await agents.sessions.query()
 ```
-
-With an older compiler, rename the app's type, or keep the code that uses the SDK's in a module of
-its own that does not see the app's.
 
 ## What is deliberately not here
 

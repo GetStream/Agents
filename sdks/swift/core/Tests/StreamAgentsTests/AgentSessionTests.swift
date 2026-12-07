@@ -5,7 +5,7 @@ import Network
 import Testing
 import os
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 @MainActor
 @Suite struct AgentSessionTests {

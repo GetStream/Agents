@@ -1,4 +1,4 @@
-import StreamAgents
+import StreamAgentsCore
 
 extension AgentSessionState {
     /// The same conversation carried on over a call: `voice.start()` puts the agent on the

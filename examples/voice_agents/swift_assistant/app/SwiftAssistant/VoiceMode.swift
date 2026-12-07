@@ -4,7 +4,7 @@ import StreamVideo
 import StreamVideoSwiftUI
 import StreamWebRTC
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
 import StreamAgentsVoice
 
 /// Talking to Juno, full screen, in the conversation that was open.

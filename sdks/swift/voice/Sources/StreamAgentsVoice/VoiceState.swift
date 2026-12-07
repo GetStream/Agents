@@ -1,7 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
-import StreamAgents
+import StreamAgentsCore
 import StreamCore
 import StreamVideo
 import StreamWebRTC

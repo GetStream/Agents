@@ -42,7 +42,7 @@ public final class AIAppearance {
     /// Returns the text for a key of a strings table. Replace it to change or translate the
     /// components' texts.
     public nonisolated(unsafe) static var localizationProvider: @Sendable (_ key: String, _ table: String) -> String = { key, table in
-        Bundle.streamAgentsUI.localizedString(forKey: key, value: nil, table: table)
+        Bundle.streamAgentsCore.localizedString(forKey: key, value: nil, table: table)
     }
 
     public nonisolated init(

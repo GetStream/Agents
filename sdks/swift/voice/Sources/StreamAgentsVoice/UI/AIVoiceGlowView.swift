@@ -2,6 +2,7 @@
 // Copyright © 2026 Stream.io Inc. All rights reserved.
 //
 
+import StreamAgentsCore
 import SwiftUI
 
 /// A soft, airy globe of drifting color that shows what a voice agent is doing.

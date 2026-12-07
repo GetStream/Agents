@@ -2,6 +2,7 @@
 // Copyright © 2026 Stream.io Inc. All rights reserved.
 //
 
+import StreamAgentsCore
 import SwiftUI
 
 /// A single waveform line that shows what a voice agent is doing.

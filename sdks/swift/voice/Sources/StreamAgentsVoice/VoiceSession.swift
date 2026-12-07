@@ -1,6 +1,6 @@
 import Combine
 import Foundation
-import StreamAgents
+import StreamAgentsCore
 import StreamVideo
 
 private let kind = "video"

@@ -3,6 +3,9 @@ import StreamChat
 // `User` and `RawJSON` cross the public API, so an app importing this has them, as Stream Chat
 // and Stream Video hand over theirs.
 @_exported import StreamCore
+// `AIAppearance` is made from these. Only the tokens: StreamCoreUI's other names, such as
+// `ImageResize` and `BoxShadow`, would clash with StreamChatCommonUI's for apps that import both.
+@_exported import class StreamCoreUI.DesignSystemTokens
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///
