@@ -11,12 +11,20 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// documentHandWritten declares the routes served by hand rather than by Huma: the four
-// sockets, which an operation cannot express past the upgrade, the logs, exports and imports,
-// which stream, and the consent flow's browser routes, which a browser arrives at. They
-// are in the spec so a reader and a client generator know they exist, and so withServerSide
-// reads their marks the way it reads every other operation's: a route nothing declares is
-// the one place a default that refuses could fail open. Handler registers what serves them.
+// documentHandWritten declares the hand-written routes. Huma does not serve them. They are:
+//   - the four sockets, which an operation cannot express past the upgrade
+//   - the logs, exports and imports, which stream
+//   - the consent flow's browser routes, which a browser arrives at
+//
+// The spec lists them, so a reader and a client generator know they exist.
+//
+// The x-client-accessible mark of these routes decides nothing. A hand-written route is
+// server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite
+// walks the spec and asks every route that takes an app credential as a device. A route that
+// answers a device differently from its mark fails there. PostureSuite does not ask a route
+// that this file does not declare.
+//
+// Handler registers what serves them.
 func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()
 	registry := document.Components.Schemas
@@ -106,7 +114,8 @@ func documentHandWritten(api huma.API) {
 			"Persistent text sessions also emit `conversation_updated` with conversation_id and a " +
 			"complete message snapshot: id, request_id, question_id, role, text, state, " +
 			"response_started_at, state_started_at, finished_at, duration_ms, saved, " +
-			"persistence_error, refused (true on a reply the prompt injection screen refused) and " +
+			"persistence_error, refused (true on a reply the prompt injection screen refused), " +
+			"blocked (on a reply that is a guardrail's refusal: the guardrail's kind) and " +
 			"attachments. Each tool_calling attachment has tool_call_id, name, " +
 			"title, status, phase, summary, immutable started_at, execution_started_at, finished_at " +
 			"and duration_ms. " +

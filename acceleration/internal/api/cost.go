@@ -50,7 +50,7 @@ func leaveUncosted(ctx context.Context) {
 //
 // Money is the organization's business, not its end users', so an end user's device is told
 // none of it. A socket is told in its frames, so its writer is left alone; its context still
-// adds up what it spent. It sits inside withCustomer, which says who the caller is.
+// adds up what it spent. It sits inside wrapAppHTTP, which says who the caller is.
 func (s *Server) withCost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, known := CustomerFrom(r.Context()); !known || !ServerSideFrom(r.Context()) {

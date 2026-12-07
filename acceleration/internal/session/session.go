@@ -2005,6 +2005,8 @@ func turnIDOf(event Event) string {
 		return typed.TurnID
 	case agent.Interrupted:
 		return typed.TurnID
+	case agent.Blocked:
+		return typed.TurnID
 	case agent.Speaking:
 		return typed.TurnID
 	case agent.Spoke:
@@ -2351,7 +2353,7 @@ func (s *Session) write(event Event) {
 	case agent.Blocked:
 		s.blockTurn(typed.TurnID)
 		s.item(typed.TurnID, store.ItemBlocked, "", "", map[string]any{
-			"reason": typed.Reason, "probability": typed.Probability,
+			"reason": typed.Reason, "probability": typed.Probability, "kind": typed.Kind,
 		})
 	case agent.Responded:
 		// A reply followed by tools or delegated work is not the end of the turn, so the

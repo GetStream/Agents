@@ -321,7 +321,7 @@ func (s *RecordSuite) TestAnInterruptedTurnIsCancelledRatherThanFailed() {
 func (s *RecordSuite) TestARefusedTurnIsRecordedAsTheRefusalItIs() {
 	s.took(
 		agent.Responding{TurnID: "turn-1", Prompt: "something against the policy"},
-		agent.Blocked{TurnID: "turn-1", Reason: "off topic", Probability: 0.9},
+		agent.Blocked{TurnID: "turn-1", Reason: "off topic", Probability: 0.9, Kind: "llm"},
 		agent.Responded{TurnID: "turn-1", Text: "I cannot help with that."},
 	)
 
@@ -329,6 +329,8 @@ func (s *RecordSuite) TestARefusedTurnIsRecordedAsTheRefusalItIs() {
 	// agent's answer: a conversation read back should not show the agent agreeing.
 	s.Equal([]string{store.ItemSaid, store.ItemBlocked, store.ItemBlocked}, s.held.kinds())
 	s.Equal("off topic", s.held.items[1].Payload["reason"])
+	s.Equal("llm", s.held.items[1].Payload["kind"])
+	s.NotContains(s.held.items[1].Payload, "model", "the guardrail's model is internal to Stream")
 }
 
 func (s *RecordSuite) TestAFailureFailsWhateverWasInFlight() {

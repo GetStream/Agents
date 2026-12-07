@@ -50,9 +50,13 @@ func (s *PostureSuite) TestTheCommittedSpecIsRenderedFromTheOperations() {
 }
 
 func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice() {
-	// The middleware reads the spec, so this is what proves the default reaches every
-	// operation rather than only the ones a test happened to name. It is the whole point
-	// of the inverted default: an operation nobody thought about is refused here.
+	// The spec lists every operation, the hand-written routes included. So this test reaches
+	// each one that takes an app credential, not only those a test named. It catches a route
+	// that a device can reach although the spec does not mark it x-client-accessible.
+	// It does not catch a route that lacks a mark it should have.
+	// It skips the routes with Security: [], which take no app credential.
+	// A hand-written handler can refuse a device itself, as ExportData does. Such a route
+	// passes even when it is outside the ServerOnly group.
 	devices, refused := s.devices(), 0
 	for _, operation := range s.operations() {
 		if operation.public || operation.open {
@@ -90,8 +94,9 @@ func (s *PostureSuite) TestEveryOperationTheSpecOpensIsReachableByEveryDevice() 
 }
 
 func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAuthenticateFirst() {
-	// Opened operations and the routes served by hand, sockets among them, as well as the
-	// server-side ones: withServerSide leaves this caller to each handler's own 401.
+	// This covers opened operations, hand-written routes with their sockets, and server-side
+	// operations. The server-side check refuses only a caller it knows. So a caller without
+	// both credentials gets a 401 before that check.
 	tokenOnly := *s.serverClient
 	tokenOnly.apiKey = ""
 	keyOnly := s.serverClient.without("Authorization")
@@ -249,8 +254,8 @@ func (c *testClient) without(header string) *testClient {
 	return &less
 }
 
-// operations are the ones the spec describes, which is what the middleware reads. The routes
-// served by hand are among them, declared so that nothing is open because nothing saw it.
+// operations are the ones the spec describes. They include the hand-written routes. So the
+// tests below ask those routes too. For those routes, the mark in the spec decides nothing.
 func (s *PostureSuite) operations() []operationSummary {
 	return specifiedOperations((&Server{}).newAPI(chi.NewRouter()).OpenAPI())
 }
