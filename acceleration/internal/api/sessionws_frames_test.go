@@ -47,6 +47,17 @@ func TestAnAgentHoldingTheConversationInWritingJoinsOnNoCall(t *testing.T) {
 	require.Equal(t, false, sent["on_call"])
 }
 
+func TestABlockedFrameNamesTheGuardrailsKindAndNotItsModel(t *testing.T) {
+	sent, ok := toSessionFrame(agent.Blocked{TurnID: "turn-1", Reason: "off topic", Probability: 0.98, Kind: "decision_model"})
+
+	require.True(t, ok)
+	require.Equal(t, "blocked", sent["type"])
+	require.Equal(t, "turn-1", sent["turn_id"])
+	require.Equal(t, "decision_model", sent["kind"])
+	// The model that answered is internal to Stream, and this socket reaches end users.
+	require.NotContains(t, sent, "model")
+}
+
 func TestASettledTaskListsTheFilesItsCodeHandedBack(t *testing.T) {
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.example/teapot.png", Size: 3}
 

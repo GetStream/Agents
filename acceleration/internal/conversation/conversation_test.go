@@ -1473,13 +1473,13 @@ func TestARefusalOfTheGuardrailIsMarkedAsBlocked(t *testing.T) {
 	c.Attach(func(u Updated) { mu.Lock(); published = append(published, u); mu.Unlock() })
 	require.NoError(t, c.Begin("What is the weather on Mars?"))
 	c.Observe(agent.Responding{TurnID: "turn-1"})
-	c.Observe(agent.Blocked{TurnID: "turn-1", Reason: "off topic", Kind: "decision_model", Model: "typesafe/jev-1.14.0"})
+	c.Observe(agent.Blocked{TurnID: "turn-1", Reason: "off topic", Kind: "decision_model"})
 	c.Observe(agent.ResponseDelta{TurnID: "turn-1", Text: "I can only help with Acme Corp."})
 	c.Observe(agent.Responded{TurnID: "turn-1"})
 	saved(t, c)
 	blocked := current(c)
 	require.Equal(t, "completed", blocked.State)
-	require.Equal(t, &Blocked{Kind: "decision_model", Model: "typesafe/jev-1.14.0"}, blocked.Blocked)
+	require.Equal(t, &Blocked{Kind: "decision_model"}, blocked.Blocked)
 	answered(t, c, "How do I sign up?", "turn-2", "Sign up on the website.")
 	c.Release()
 
@@ -1496,7 +1496,7 @@ func TestARefusalOfTheGuardrailIsMarkedAsBlocked(t *testing.T) {
 	require.Nil(t, last.Blocked)
 	encoded, err := json.Marshal(shown)
 	require.NoError(t, err)
-	require.Contains(t, string(encoded), `"blocked":{"kind":"decision_model","model":"typesafe/jev-1.14.0"}`)
+	require.Contains(t, string(encoded), `"blocked":{"kind":"decision_model"}`)
 
 	db.mu.Lock()
 	stored := db.messages[blocked.ID]
@@ -1508,6 +1508,15 @@ func TestARefusalOfTheGuardrailIsMarkedAsBlocked(t *testing.T) {
 	require.Equal(t, blocked.ID, page.Messages[1].ID)
 	require.Equal(t, blocked.Blocked, page.Messages[1].Blocked)
 	require.Nil(t, page.Messages[3].Blocked)
+}
+
+// A person's message can carry its own custom field named blocked: only one with the kind the
+// router writes reads back as a guardrail's refusal.
+func TestABlockedFieldWithNoKindIsNotAGuardrailsRefusal(t *testing.T) {
+	require.Nil(t, blockedFrom(map[string]any{BlockedField: map[string]any{"reason": "spam"}}))
+	require.Nil(t, blockedFrom(map[string]any{BlockedField: true}))
+	require.Nil(t, blockedFrom(map[string]any{}))
+	require.Equal(t, &Blocked{Kind: "webhook"}, blockedFrom(map[string]any{BlockedField: map[string]any{"kind": "webhook"}}))
 }
 
 // A reply that failed for any other reason, or failed while another turn was refused, is

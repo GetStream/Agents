@@ -168,8 +168,8 @@ def sync_detailed(
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
     prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
-    kind and model) and attachments. Each tool_calling attachment has tool_call_id, name, title, status,
-    phase, summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
     connector_authorization attachment asks the end user to connect a connector binding the reply needed
     with their own account, with name (the binding's alias), connector_id, connection_id,
     authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
@@ -435,8 +435,8 @@ def sync(
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
     prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
-    kind and model) and attachments. Each tool_calling attachment has tool_call_id, name, title, status,
-    phase, summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
     connector_authorization attachment asks the end user to connect a connector binding the reply needed
     with their own account, with name (the binding's alias), connector_id, connection_id,
     authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
@@ -697,8 +697,8 @@ async def asyncio_detailed(
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
     prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
-    kind and model) and attachments. Each tool_calling attachment has tool_call_id, name, title, status,
-    phase, summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
     connector_authorization attachment asks the end user to connect a connector binding the reply needed
     with their own account, with name (the binding's alias), connector_id, connection_id,
     authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's
@@ -962,8 +962,8 @@ async def asyncio(
     message snapshot: id, request_id, question_id, role, text, state, response_started_at,
     state_started_at, finished_at, duration_ms, saved, persistence_error, refused (true on a reply the
     prompt injection screen refused), blocked (on a reply that is a guardrail's refusal: the guardrail's
-    kind and model) and attachments. Each tool_calling attachment has tool_call_id, name, title, status,
-    phase, summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
+    kind) and attachments. Each tool_calling attachment has tool_call_id, name, title, status, phase,
+    summary, immutable started_at, execution_started_at, finished_at and duration_ms. A
     connector_authorization attachment asks the end user to connect a connector binding the reply needed
     with their own account, with name (the binding's alias), connector_id, connection_id,
     authorization_id, title, launch_url, handoff_token and expires_at: a page of the session's

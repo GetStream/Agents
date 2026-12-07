@@ -162,7 +162,6 @@ func (s *AgentSuite) TestARefusedTurnIsReportedAsATurnAndAsARefusal() {
 	s.InDelta(0.93, refused.Probability, 0.001)
 	s.NotEmpty(refused.TurnID)
 	s.Equal(string(guardrail.KindDecisionModel), refused.Kind)
-	s.Equal("stub/judge", refused.Model)
 
 	responding, ok := firstOf[Responding](s.reported())
 	s.Require().True(ok, "a refused turn never reported that the agent was answering")
@@ -359,7 +358,6 @@ func (s *AgentSuite) TestAWrittenAsideIsScreenedToo() {
 		"the aside was never reported as refused")
 	refused, _ := firstOf[Blocked](s.reported())
 	s.Equal(string(guardrail.KindDecisionModel), refused.Kind)
-	s.Equal("stub/judge", refused.Model)
 }
 
 func (s *AgentSuite) TestATurnThePolicyPermitsReportsItsCheck() {

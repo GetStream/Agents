@@ -934,7 +934,6 @@ func toSessionFrame(event session.Event) (frame, bool) {
 			"probability": typed.Probability,
 			"held_ms":     typed.HeldMs,
 			"kind":        typed.Kind,
-			"model":       typed.Model,
 		}, true
 
 	case agent.Speaking:

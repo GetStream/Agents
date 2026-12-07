@@ -578,22 +578,21 @@ const RefusedField = "refused"
 // refused turn completes as any other does, so without it the refusal reads as an answer.
 const BlockedField = "blocked"
 
-// Blocked is the guardrail that refused a turn: its kind (decision_model, llm or webhook) and
-// the "provider/model" that answered, empty from a webhook.
+// Blocked is the guardrail that refused a turn, by its kind: decision_model, llm or webhook.
+// The model that answered is internal to Stream and is not written where end users read.
 type Blocked struct {
-	Kind  string `json:"kind"`
-	Model string `json:"model,omitempty"`
+	Kind string `json:"kind"`
 }
 
-// blockedFrom reads BlockedField back as Chat returns it, a JSON object.
+// blockedFrom reads BlockedField back as Chat returns it, a JSON object. One with no kind is
+// not the router's: a person's message can carry a custom field of the same name.
 func blockedFrom(custom map[string]any) *Blocked {
-	field, ok := custom[BlockedField].(map[string]any)
-	if !ok {
+	field, _ := custom[BlockedField].(map[string]any)
+	kind, _ := field["kind"].(string)
+	if kind == "" {
 		return nil
 	}
-	kind, _ := field["kind"].(string)
-	model, _ := field["model"].(string)
-	return &Blocked{Kind: kind, Model: model}
+	return &Blocked{Kind: kind}
 }
 
 // moneyRefusalField keeps, on a reply that failed on a refusal for money, the refusal's code
@@ -2243,7 +2242,7 @@ func (c *Conversation) Observe(event agent.Event) {
 		if !c.acceptTurn(e.TurnID, false) {
 			return
 		}
-		m.Blocked = &Blocked{Kind: e.Kind, Model: e.Model}
+		m.Blocked = &Blocked{Kind: e.Kind}
 	default:
 		return
 	}

@@ -1421,7 +1421,6 @@ func (a *Agent) refuseWritten(turnID string, verdict guardrail.Verdict) string {
 		Reason:      verdict.Reason,
 		Probability: verdict.Probability,
 		Kind:        string(a.options.Guardrail.Policy().Kind),
-		Model:       verdict.Model,
 	})
 	return refusal
 }
@@ -3763,7 +3762,6 @@ func (a *Agent) refuse(turnID string, verdict guardrail.Verdict, heldMs float64)
 		Probability: verdict.Probability,
 		HeldMs:      heldMs,
 		Kind:        string(a.options.Guardrail.Policy().Kind),
-		Model:       verdict.Model,
 	})
 
 	a.mu.Lock()

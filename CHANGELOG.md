@@ -32,7 +32,7 @@
 
 ### Router: a guardrail's refusal says it is one
 
-A reply that is a guardrail's refusal carries `blocked: {kind, model}`, the guardrail that refused the turn, in the persistent text conversation's messages (`conversation_updated` and `GET /v1/agents/conversations/{cid}/messages`) and as `custom.blocked` on its Stream Chat message. It completes as an answer does, so without it a client showed the refusal as the agent's answer. The session socket's `blocked` frame and the `blocked` response item (`GET /v1/agents/sessions/{id}/responses/items`) carry `kind` and `model` too (AI-4821).
+A reply that is a guardrail's refusal carries `blocked: {kind}`, how the guardrail that refused the turn checked it (`decision_model`, `llm` or `webhook`), in the persistent text conversation's messages (`conversation_updated` and `GET /v1/agents/conversations/{cid}/messages`) and as `custom.blocked` on its Stream Chat message. It completes as an answer does, so without it a client showed the refusal as the agent's answer. The session socket's `blocked` frame and the `blocked` response item (`GET /v1/agents/sessions/{id}/responses/items`) carry `kind` too. A turn typed into a call that keeps a transcript is marked as well; a spoken refusal on a voice call is not (AI-4821).
 
 ### Kotlin: a conversation in one call, and the voice state from the session
 
