@@ -346,8 +346,9 @@ const SourceKindMCP = "mcp"
 
 // CredentialCheck is the endpoint role of a GET that a validate sends with the connection's
 // credential, for a connector whose sources send nothing with it (a channel). The provider
-// answers it 2xx only for a credential it takes, so a 4xx refuses a token or key as a tool
-// source's refusal does. It must only read: it is sent on every validate.
+// answers it 2xx only for a credential it takes; a 401 or 403 refuses a token or key as a tool
+// source's refusal does, and any other answer fails the validate. It must only read: it is
+// sent on every validate.
 const CredentialCheck = "credential_check"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick

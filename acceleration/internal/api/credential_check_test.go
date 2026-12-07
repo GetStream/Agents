@@ -105,11 +105,11 @@ func (s *CredentialCheckSuite) TestATokenTheProviderTakesIsConnected() {
 	}
 }
 
-// TestATokenTheProviderRefusesIsRejected: a 401, a 403 or a 400 to the check is the provider
-// refusing the token, so the connection needs a new one and the validate says so with the code
-// the CLI deletes a just-made connection on.
+// TestATokenTheProviderRefusesIsRejected: a 401 or a 403 to the check is the provider refusing
+// the token, so the connection needs a new one and the validate says so with the code the CLI
+// deletes a just-made connection on.
 func (s *CredentialCheckSuite) TestATokenTheProviderRefusesIsRejected() {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest} {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
 		for _, line := range s.lines() {
 			id, _ := s.connection(line)
 			s.reset(status)
@@ -123,10 +123,11 @@ func (s *CredentialCheckSuite) TestATokenTheProviderRefusesIsRejected() {
 	}
 }
 
-// TestAnAnswerThatSaysNothingOfTheTokenLeavesItConnected: a 429 says to wait and a 503 is the
-// provider's own fault, so the validate fails and the connection stays connected.
+// TestAnAnswerThatSaysNothingOfTheTokenLeavesItConnected: a 429 says to wait, a 503 is the
+// provider's own fault, and a 400 or a 404 may be the read's (a moved path, a number the token
+// cannot reach), so the validate fails and the connection stays connected.
 func (s *CredentialCheckSuite) TestAnAnswerThatSaysNothingOfTheTokenLeavesItConnected() {
-	for _, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusTooManyRequests, http.StatusServiceUnavailable} {
 		for _, line := range s.lines() {
 			id, _ := s.connection(line)
 			s.reset(status)

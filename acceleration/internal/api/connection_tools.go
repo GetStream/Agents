@@ -503,7 +503,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	// checked by the read it names, so a token the provider refuses is caught now rather than at
 	// the first reply.
 	if err := checkCredential(observed, &client, manifest); err != nil {
-		return s.afterRefusal(ctx, connection, credential, err, answered, exchange)
+		refused := refusedCheck(s.connectors.Schemes, connection.AuthScheme, answered.status())
+		return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 	}
 	for _, kind := range sourceKinds(manifest) {
 		source, found := s.connectors.ToolSources[kind]
@@ -520,7 +521,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 			listed, err = source.Discover(observed, binding)
 		}
 		if err != nil {
-			return s.afterRefusal(ctx, connection, credential, err, answered, exchange)
+			refused := refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status())
+			return s.afterRefusal(ctx, connection, credential, err, answered, exchange, refused)
 		}
 		specs = append(specs, listed...)
 		if says {
@@ -602,10 +604,11 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 }
 
 // afterRefusal is what a validate reports after a request it sent with credential failed with
-// err: a static credential the provider refused is moved to needs_reauthorization first.
+// err: when refused, the provider refused a static credential, which is moved to
+// needs_reauthorization first.
 func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorConnection, credential core.AccessCredential,
-	err error, answered *lastAnswer, exchange *core.Exchange) (*validationResponse, error) {
-	if refusedStatic(s.connectors.Schemes, connection.AuthScheme, answered.status()) {
+	err error, answered *lastAnswer, exchange *core.Exchange, refused bool) (*validationResponse, error) {
+	if refused {
 		// validationAfter answers a fixed sentence with none of the provider's words, so this line keeps them.
 		s.logger.Warn("a validate's credential was refused by the provider", "connection", connection.ID,
 			"connector", connection.ConnectorID, "provider_status", answered.status(),
@@ -621,6 +624,16 @@ func (s *Server) afterRefusal(ctx context.Context, connection store.ConnectorCon
 		}
 	}
 	return s.validationAfter(ctx, connection, err, answered)
+}
+
+// refusedCheck says the provider refused a bearer or api_key credential when it answered the
+// credential check (core.CredentialCheck) with 401 or 403 (RFC 9110 sections 15.5.2 and 15.5.4).
+// Narrower than refusedStatic: the check's path is a read the manifest names, not the server
+// the tools come from, so a 400 or a 404 may be the read's own fault (a moved path, a value the
+// read does not take) rather than the token's, and fails the validate without moving a
+// connection that sends fine.
+func refusedCheck(schemes map[string]core.Scheme, scheme string, status int) bool {
+	return core.IsStatic(schemes, scheme) && (status == http.StatusUnauthorized || status == http.StatusForbidden)
 }
 
 // maxCheckedBytes is how much of the credential check's answer is read before the connection
