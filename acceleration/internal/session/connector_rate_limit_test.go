@@ -31,6 +31,7 @@ type RateLimitSuite struct {
 }
 
 func TestRateLimitSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RateLimitSuite))
 }
 
@@ -338,7 +339,7 @@ identity: [account]
 rate_limit:
   per: %s
   max_concurrent_calls: %d
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `, s.connectorID, s.provider.URL, per, calls)))

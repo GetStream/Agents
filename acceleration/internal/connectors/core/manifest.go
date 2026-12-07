@@ -49,8 +49,8 @@ type Manifest struct {
 	// every manifest stored before it stays as it was.
 	Internal bool `yaml:"internal,omitempty" json:"internal,omitempty"`
 	// Sensitive is a connector whose tools read private data. An agent config that binds one
-	// binds no tool that sends data out with no person's approval (sensitiveBindingsComplaint in
-	// internal/api/configs.go), since a model that reads untrusted text could be steered into
+	// binds no tool that sends data out with no person's approval (sensitive.ConfigComplaint in
+	// internal/connectors/sensitive), since a model that reads untrusted text could be steered into
 	// sending out what it read («Nessy as a connector» on AI-1538, change 13). Left out of the
 	// JSON when false, so the JSON of every manifest stored before it stays as it was.
 	Sensitive bool `yaml:"sensitive,omitempty" json:"sensitive,omitempty"`
@@ -80,12 +80,16 @@ type Manifest struct {
 	Scopes      ScopePolicy       `yaml:"scopes,omitempty" json:"scopes,omitzero"`
 	// Identity names the inputs and captured values that make the account id, in order,
 	// joined by ":". Empty means the provider gives no id and the account stays unverified.
-	Identity  []string            `yaml:"identity,omitempty" json:"identity,omitempty"`
-	Capture   []CaptureRule       `yaml:"capture,omitempty" json:"capture,omitempty"`
-	Refresh   RefreshPolicy       `yaml:"refresh,omitempty" json:"refresh,omitzero"`
-	RateLimit RateLimitRule       `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
-	Sources   []SourceRule        `yaml:"sources,omitempty" json:"sources,omitempty"`
-	Hooks     map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
+	Identity  []string      `yaml:"identity,omitempty" json:"identity,omitempty"`
+	Capture   []CaptureRule `yaml:"capture,omitempty" json:"capture,omitempty"`
+	Refresh   RefreshPolicy `yaml:"refresh,omitempty" json:"refresh,omitzero"`
+	RateLimit RateLimitRule `yaml:"rate_limit,omitempty" json:"rate_limit,omitzero"`
+	// ToolSources are where the connector's tools come from. A manifest file names them
+	// tool_sources, and a stored definition keeps the JSON key sources, its old name, so a build
+	// from before the rename, an older pod in a rolling deploy or a rollback, still reads every
+	// row. Each decoder also takes the other name (UnmarshalYAML, UnmarshalJSON).
+	ToolSources []SourceRule        `yaml:"tool_sources,omitempty" json:"sources,omitempty"`
+	Hooks       map[string]HookName `yaml:"hooks,omitempty" json:"hooks,omitempty"`
 	// OwnerEmail makes the first consent of a user-owned connection sign in as its owner: the
 	// email captured from the id_token must be the one the app's backend last said that user
 	// signs in with, or the grant is refused and nothing is stored. It needs a capture rule
@@ -119,11 +123,12 @@ type Manifest struct {
 // Those are the revision's own number; broken_revisions, which the seeder alone reads;
 // category, description and setup, which only the catalog shows, from the connector's latest
 // revision (connectorOf, internal/api/connectors.go); and sensitive and each source's outbound
-// and read_only_tools, which only the sensitive-connector check and a connection's tools'
-// read_only read, from the connector's latest revision whatever a connection pins
-// (SensitiveBindingsComplaint, internal/api/configs.go; listConnectionTools,
-// internal/api/connection_tools.go); and sandbox.reads, which a session reads from the connector's latest
-// revision (sandboxGrant, internal/session/sandbox_grants.go). Any other field counts, the name
+// and read_only_tools and each http tool's read_only, which only the sensitive-connector check
+// and a connection's tools' read_only read, from the connector's latest revision whatever a
+// connection pins (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
+// internal/api/connection_tools.go); sandbox.reads, which a session reads from the connector's latest
+// revision (sandboxGrant, internal/session/sandbox_grants.go); and channel.reply.flags, which a
+// reply reads from the connector's latest revision (Bridge.send, internal/channelbridge). Any other field counts, the name
 // among them: a consent shows the pinned name (ConnectorConsents, internal/api/authorizations.go).
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
 	return reflect.DeepEqual(m.connectionReads(), other.connectionReads())
@@ -133,14 +138,23 @@ func (m Manifest) ReadsAsConnection(other Manifest) bool {
 func (m Manifest) connectionReads() Manifest {
 	m.Revision, m.BrokenRevisions, m.Sensitive = 0, nil, false
 	m.Category, m.Description, m.Setup = "", "", Setup{}
-	m.Sources = slices.Clone(m.Sources)
-	for i := range m.Sources {
-		m.Sources[i].Outbound, m.Sources[i].ReadOnlyTools = nil, nil
+	m.ToolSources = slices.Clone(m.ToolSources)
+	for i := range m.ToolSources {
+		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools = nil, nil
+		m.ToolSources[i].HTTPTools = slices.Clone(m.ToolSources[i].HTTPTools)
+		for j := range m.ToolSources[i].HTTPTools {
+			m.ToolSources[i].HTTPTools[j].ReadOnly = false
+		}
 	}
 	if m.Sandbox != nil {
 		sandbox := *m.Sandbox
 		sandbox.Reads = nil
 		m.Sandbox = &sandbox
+	}
+	if m.Channel != nil {
+		channel := *m.Channel
+		channel.Reply.Flags = nil
+		m.Channel = &channel
 	}
 	return m
 }
@@ -184,8 +198,12 @@ type Input struct {
 	// Pattern is a Go regexp the whole value must match.
 	Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	// Default is used when the connection gives no value. An input without one is
-	// required.
+	// required, unless it is optional.
 	Default string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Optional lets a connection be created without the value, such as an id that only some
+	// features need. A connection without it has no such input, so no template, identity or
+	// vars entry may name one: each of them needs a value on every connection.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
 }
 
 // Var is a fixed string per value of one enum input. Its values are written by the
@@ -284,6 +302,10 @@ type SourceRule struct {
 	// beside it in the manifest. A tool left out may write. Left out of the JSON when empty,
 	// so the JSON of every manifest stored before it stays as it was.
 	ReadOnlyTools []string `yaml:"read_only_tools,omitempty" json:"read_only_tools,omitempty"`
+	// HTTPTools are the tools an http source (SourceKindHTTP) offers: it has no server that lists
+	// them, so the manifest does. No other kind sets them. Left out of the JSON when empty, so
+	// the JSON of every manifest stored before it stays as it was.
+	HTTPTools []HTTPTool `yaml:"http_tools,omitempty" json:"http_tools,omitempty"`
 }
 
 // SendsOut reports whether a tool of the source may send data out of the conversation.
@@ -292,16 +314,18 @@ func (r SourceRule) SendsOut() bool {
 }
 
 // SendsOutTool reports whether the source's tool called name may send data out of the
-// conversation: unless the source says outbound: false or lists it in read_only_tools.
+// conversation: unless the source says outbound: false, lists it in read_only_tools or has it
+// as an http tool that says read_only.
 func (r SourceRule) SendsOutTool(name string) bool {
-	return r.SendsOut() && !slices.Contains(r.ReadOnlyTools, name)
+	return r.SendsOut() && !slices.Contains(r.ReadOnlyTools, name) &&
+		!slices.ContainsFunc(r.HTTPTools, func(tool HTTPTool) bool { return tool.Name == name && tool.ReadOnly })
 }
 
 // SendsOutTool reports whether a tool granted by the name name may send data out of the
 // conversation: whether any of m's sources may send it (SourceRule.SendsOutTool), as a grant
 // by name does not say which source the tool comes from. A manifest with no source sends none.
 func (m Manifest) SendsOutTool(name string) bool {
-	return slices.ContainsFunc(m.Sources, func(source SourceRule) bool { return source.SendsOutTool(name) })
+	return slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool { return source.SendsOutTool(name) })
 }
 
 // ToolRule is what a manifest says about one tool of a source.
@@ -316,7 +340,7 @@ type ToolRule struct {
 	NeedsScopes []string `yaml:"needs_scopes" json:"needs_scopes"`
 }
 
-// SourceKindMCP is the sources[].kind of the mcp source.
+// SourceKindMCP is the tool_sources[].kind of the mcp source.
 const SourceKindMCP = "mcp"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick
@@ -349,7 +373,7 @@ func (r SourceRule) UnaskedScopes(scopes ScopePolicy, tool string) []string {
 func (m Manifest) checkCoveredBy(fail func(field, format string, args ...any)) {
 	for _, scope := range slices.Sorted(maps.Keys(m.Scopes.CoveredBy)) {
 		field := "scopes.covered_by." + scope
-		if !slices.ContainsFunc(m.Sources, func(source SourceRule) bool {
+		if !slices.ContainsFunc(m.ToolSources, func(source SourceRule) bool {
 			return slices.ContainsFunc(source.Tools, func(tool ToolRule) bool { return slices.Contains(tool.NeedsScopes, scope) })
 		}) {
 			fail(field, "%q is a scope no tool needs", scope)
@@ -477,7 +501,7 @@ var (
 	// may use: PS256 is what Microsoft requires for certificate credentials (architecture
 	// doc, stress-test row 8), RS256 the common default for the rest.
 	assertionAlgs = []string{"RS256", "PS256"}
-	// sourceHeaderOwned are the request headers, lowercase, that sources[].headers may not
+	// sourceHeaderOwned are the request headers, lowercase, that tool_sources[].headers may not
 	// set, because something else writes them: the credential (Authorization and
 	// Proxy-Authorization, RFC 9110 sections 11.6.2 and 11.7.2; Cookie, RFC 6265 section
 	// 5.4), the HTTP connection (Host, Content-Length, and the hop-by-hop headers of RFC 9110
@@ -574,6 +598,64 @@ func ParseManifest(raw []byte) (Manifest, error) {
 	return m, nil
 }
 
+// manifestFields is Manifest without its decoders, so they can decode into it.
+type manifestFields Manifest
+
+// manifestWithOtherName is a manifest as it may be written: with its tool sources under
+// tool_sources or under sources. A manifest file says tool_sources, and one written before the
+// rename says sources. Stored JSON says sources, the key a build from before the rename reads,
+// and the decoder takes tool_sources too.
+type manifestWithOtherName struct {
+	manifestFields `yaml:",inline"`
+	// OtherName holds the same list under the other name: `sources` in a manifest file, `tool_sources` in stored JSON.
+	OtherName []SourceRule `yaml:"sources" json:"tool_sources"`
+}
+
+// manifest is the decoded manifest, its tool sources taken from whichever name holds them. A
+// field given under both names is refused, since nothing says which of the two lists is meant.
+func (m manifestWithOtherName) manifest() (Manifest, error) {
+	decoded := Manifest(m.manifestFields)
+	if m.OtherName == nil {
+		return decoded, nil
+	}
+	if decoded.ToolSources != nil {
+		return Manifest{}, errors.New("sources and tool_sources are both set: sources is the old name, so keep only tool_sources")
+	}
+	decoded.ToolSources = m.OtherName
+	return decoded, nil
+}
+
+// UnmarshalYAML reads a manifest with its tool sources under either name. It takes the
+// decode function rather than the node, since that function keeps ParseManifest's refusal of
+// a field the schema does not know, which a node's own Decode drops.
+func (m *Manifest) UnmarshalYAML(decode func(any) error) error {
+	var written manifestWithOtherName
+	if err := decode(&written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
+}
+
+// UnmarshalJSON reads a stored manifest with its tool sources under either name. Marshal
+// writes sources.
+func (m *Manifest) UnmarshalJSON(raw []byte) error {
+	var written manifestWithOtherName
+	if err := json.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	decoded, err := written.manifest()
+	if err != nil {
+		return err
+	}
+	*m = decoded
+	return nil
+}
+
 // Validate reports every problem at once, each naming the field and, for a template, the
 // variable.
 func (m Manifest) Validate() error {
@@ -626,6 +708,9 @@ func (m Manifest) Validate() error {
 			if err := in.check(in.Default); err != nil {
 				fail(field+".default", "%v", err)
 			}
+			if in.Optional {
+				fail(field+".optional", "input %q has a default, so it is never absent: remove optional or the default", in.Name)
+			}
 		}
 	}
 
@@ -642,6 +727,9 @@ func (m Manifest) Validate() error {
 		if !ok || len(from.Enum) == 0 {
 			fail(field+".from", "%q is not a declared enum input", v.From)
 			continue
+		}
+		if from.Optional {
+			fail(field+".from", "%q is optional, and a connection made without it has no value for this entry: remove optional or the entry", v.From)
 		}
 		for _, value := range from.Enum {
 			if _, ok := v.Values[value]; !ok {
@@ -709,9 +797,10 @@ func (m Manifest) Validate() error {
 	for i, name := range m.Identity {
 		field := fmt.Sprintf("identity[%d]", i)
 		rule, ok := captures[name]
-		if _, input := inputs[name]; !ok && !input {
+		in, input := inputs[name]
+		if !ok && !input {
 			fail(field, "%q is not an input or a captured name", name)
-		} else if rule.Optional {
+		} else if rule.Optional || in.Optional {
 			fail(field, "%q is optional, and an account id cannot be", name)
 		}
 		if slices.Index(m.Identity, name) != i {
@@ -777,8 +866,8 @@ func (m Manifest) Validate() error {
 		fail("rate_limit.max_concurrent_calls", "cannot be negative")
 	}
 
-	for i, source := range m.Sources {
-		field := fmt.Sprintf("sources[%d]", i)
+	for i, source := range m.ToolSources {
+		field := fmt.Sprintf("tool_sources[%d]", i)
 		if !identifier.MatchString(source.Kind) {
 			fail(field+".kind", "%q is not a lowercase identifier", source.Kind)
 		}
@@ -814,6 +903,19 @@ func (m Manifest) Validate() error {
 			if len(tool.NeedsScopes) == 0 {
 				fail(field+".needs_scopes", "is required: a tool that needs no scope is left out")
 			}
+		}
+		if source.Kind == SourceKindHTTP {
+			// The http source reads only the first one (HTTPSource), as the mcp source does.
+			if HTTPSource(m.ToolSources) != &m.ToolSources[i] {
+				fail(field+".kind", "is http a second time: a manifest has at most one http source")
+			}
+			checkHTTPSource(fail, field, source)
+			// An import has no request schema to cap it (maxLength on CustomHTTPAPI.base_url).
+			if endpoint := m.Endpoints[source.Endpoint]; len(endpoint) > maxHTTPPath {
+				fail("endpoints."+source.Endpoint, "is over %d bytes", maxHTTPPath)
+			}
+		} else if len(source.HTTPTools) > 0 {
+			fail(field+".http_tools", "is set only on a source of kind %s", SourceKindHTTP)
 		}
 		readOnly := map[string]bool{}
 		for j, tool := range source.ReadOnlyTools {
@@ -872,9 +974,9 @@ func (m Manifest) Validate() error {
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. An endpoint that needs a value
-// not captured yet, such as an API base read from the token response, is left out until
-// it is.
+// applied, and the values captured when it was connected. An optional input the connection
+// does not give is left out of its inputs. An endpoint that needs a value not captured yet,
+// such as an API base read from the token response, is left out until it is.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
 		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: scheme %q is not one of %v", m.ID, scheme, m.Schemes))
@@ -887,10 +989,14 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 	}
 	for _, in := range m.Inputs {
 		value, ok := inputs[in.Name]
+		if !ok && in.Optional {
+			continue
+		}
 		if !ok {
 			value = in.Default
 		}
-		if value == "" {
+		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
+		if value == "" && !in.Optional {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
 		}
 		if err := in.check(value); err != nil {
@@ -938,7 +1044,7 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		OwnerEmail:      m.OwnerEmail,
 		Refresh:         m.Refresh,
 		RateLimit:       m.RateLimit,
-		Sources:         slices.Clone(m.Sources),
+		ToolSources:     slices.Clone(m.ToolSources),
 	}, nil
 }
 
@@ -1091,10 +1197,13 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 		if extra != nil && (strings.HasPrefix(name, threadPrefix) || name == replyProviderUnitID) {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared thread key part or provider_unit_id", name))
 		}
-		_, input := inputs[name]
+		in, input := inputs[name]
 		_, isVar := m.Vars[name]
 		if !input && !isVar {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared input, a vars entry or a captured name", name))
+		}
+		if in.Optional {
+			return stack.Wrap(fmt.Errorf("{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name))
 		}
 		if match[0] == 0 {
 			return stack.Wrap(fmt.Errorf("{%s}: only a captured value with host_suffixes can be the whole origin; write https://{%s}", name, name))

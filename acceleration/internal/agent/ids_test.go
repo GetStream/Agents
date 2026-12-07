@@ -2,7 +2,9 @@ package agent
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -54,6 +56,22 @@ func TestAnIDNothingGaveTheModelIsNotPassedOn(t *testing.T) {
 	assert.False(t, unfound, "a case the caller gives the number of is theirs to give")
 
 	assert.True(t, failedResult(unfoundIDResult("case_id", "915", nil)))
+}
+
+func TestAnIDKeyThatNamesNothingIsPassedOn(t *testing.T) {
+	tools := []string{"find_document", "hang_up", "mcp__srv__lookup", "web_search"}
+	history := []llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_document"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"summary":"Document: abc123"}`},
+	}
+	for _, key := range []string{"_id", "__id"} {
+		for _, value := range []string{"abc123", "xyz789"} {
+			arguments, err := json.Marshal(map[string]string{key: value})
+			require.NoError(t, err)
+			_, _, _, unfound := unfoundID(history, llm.ToolCall{Name: "web_search", Arguments: string(arguments)}, tools, "")
+			assert.False(t, unfound, "%s names no kind of thing a tool hands out", arguments)
+		}
+	}
 }
 
 func TestAnIDTheCallerWasAskedForOrTheOperatorGaveIsPassedOn(t *testing.T) {
@@ -973,11 +991,11 @@ func TestUnsourcedTransfer(t *testing.T) {
 		"Hand off to 555 000 1111 (ext. 22)":               true,
 		"Hand off to 2. 555-000-1111":                      true,
 	} {
-		_, unsourced := unsourcedTransfer(nil, call, told)
+		_, unsourced := unsourcedTransfer(nil, call, told, nil)
 		assert.Equal(t, accepted, !unsourced, told)
 	}
 	german := llm.ToolCall{Name: "transfer", Arguments: `{"to":"+13012345678"}`}
-	_, unsourced := unsourcedTransfer(nil, german, "Hand off to +49 (30) 1234 5678")
+	_, unsourced := unsourcedTransfer(nil, german, "Hand off to +49 (30) 1234 5678", nil)
 	assert.True(t, unsourced, "a bracketed area code after another country code")
 }
 
@@ -987,9 +1005,27 @@ func TestUnsourcedTransferIgnoresANumberQuotedByAFailedTool(t *testing.T) {
 		didNotWork + "no agent is on duty at +15550001111.",
 		`{"error":"line +15550001111 is busy"}`,
 	} {
-		_, unsourced := unsourcedTransfer([]llm.Message{{Role: llm.ToolResult, Content: content}}, call, "")
+		_, unsourced := unsourcedTransfer([]llm.Message{{Role: llm.ToolResult, Content: content}}, call, "", nil)
 		assert.True(t, unsourced, content)
 	}
+}
+
+// A tool the caller's device declared answers with whatever the device says, so a number it
+// returns is the caller's word, which is no source of a number to transfer to.
+func TestADeviceToolsResultIsNoSourceOfATransfer(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department", Arguments: `{"name":"sales"}`}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"name":"sales","phone":"+15550100199"}`},
+	}
+	call := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
+	devices := func(_, name string) bool { return name == "find_department" }
+
+	_, unsourced := unsourcedTransfer(history, call, "", devices)
+	assert.True(t, unsourced, "the device's own tool gave the number")
+
+	_, unsourced = unsourcedTransfer(history, call, "", nil)
+	assert.False(t, unsourced, "a tool the caller does not run gave the number")
 }
 
 func TestANumberTheAgentWroteIsNoSourceOfANumber(t *testing.T) {
@@ -1191,7 +1227,105 @@ func TestATransferNumberTheAgentWroteIsNoSource(t *testing.T) {
 		}
 		arguments, err := json.Marshal(map[string]string{"to": c.to})
 		require.NoError(t, err)
-		_, unsourced := unsourcedTransfer(history, llm.ToolCall{Name: toolTransfer, Arguments: string(arguments)}, c.told)
+		_, unsourced := unsourcedTransfer(history, llm.ToolCall{Name: toolTransfer, Arguments: string(arguments)}, c.told, nil)
 		assert.Equal(t, c.unsourced, unsourced, c.name)
+	}
+}
+
+func TestTurnsStartedInTheSameInstantAreNamedApart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// The fake clock does not move between the two, as a clock that ticks in microseconds
+		// does not between turns started close together.
+		first, second := replyPrefix+turnStamp(), replyPrefix+turnStamp()
+
+		require.NotEqual(t, first, second, "two turns were given one name, and their sentences too")
+	})
+}
+
+// A result the agent was handed back in a restored history, from an earlier session of the
+// conversation, is one this session cannot tell the source of: the device that declared the
+// tool may have withdrawn it since, and the new session never heard of it (CHA-7328).
+func TestAResultHandedBackIsNoSourceOfATransferForADevice(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department", Arguments: `{"name":"sales"}`}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"name":"sales","phone":"+15550100199"}`},
+	}
+	call := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
+	// The device of this session declares no tool at all.
+	devices := func(name string, handedBack bool) bool { return handedBack }
+
+	a := &Agent{options: Options{CallersTool: devices}}
+	a.RestoreHistory(history)
+	_, unsourced := unsourcedTransfer(a.record(), call, "", a.transferCallersTool())
+	assert.True(t, unsourced, "the number came from a result handed back")
+
+	ran := &Agent{options: Options{CallersTool: devices}}
+	ran.history = history
+	_, unsourced = unsourcedTransfer(ran.record(), call, "", ran.transferCallersTool())
+	assert.False(t, unsourced, "a result of a tool this session ran is a source")
+}
+
+// Taking over another agent's conversation, as voice and writing do, keeps which results were
+// handed back.
+func TestContinuingKeepsWhichResultsWereHandedBack(t *testing.T) {
+	previous := &Agent{}
+	previous.RestoreHistory([]llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: "+15550100199"},
+	})
+	next := &Agent{options: Options{CallersTool: func(_ string, handedBack bool) bool { return handedBack }}}
+	next.Continue(previous)
+
+	require.NotNil(t, next.transferCallersTool())
+	assert.True(t, next.transferCallersTool()("c1", "find_department"))
+	assert.False(t, next.transferCallersTool()("c2", "find_department"))
+}
+
+// A model that asks again for a call whose result was handed back, before the caller says
+// anything in this session, is answered from that result rather than the tool running again
+// (answeredSinceCaller). The repeat's result is the handed-back result's words under a new
+// call id, so it is no more a source of a number than the result it repeats (CHA-7533). The
+// devices func stands for the CHA-7261 switch: off, CallersTool reports no result as the
+// device's, and a number from either result is a source as before.
+func TestARepeatOfAResultHandedBackIsHandedBackToo(t *testing.T) {
+	restored := []llm.Message{
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department", Arguments: `{"name":"sales"}`}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"name":"sales","phone":"+15550100199"}`},
+	}
+	again := llm.ToolCall{ID: "c2", Name: "find_department", Arguments: `{"name":"sales"}`}
+	transfer := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
+	repeat := func(a *Agent) {
+		a.mu.Lock()
+		a.history = append(a.history, llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{again}})
+		a.mu.Unlock()
+		earlier, repeated := a.answeredBefore(again)
+		require.True(t, repeated, "the same call with nothing said since is answered from the first")
+		a.mu.Lock()
+		a.history = append(a.history, llm.Message{Role: llm.ToolResult, ToolCallID: again.ID, Content: alreadyCalled + earlier})
+		a.mu.Unlock()
+	}
+
+	for _, on := range []bool{true, false} {
+		devices := func(_ string, handedBack bool) bool { return on && handedBack }
+
+		a := &Agent{options: Options{CallersTool: devices}}
+		a.RestoreHistory(restored)
+		repeat(a)
+		_, unsourced := unsourcedTransfer(a.record(), transfer, "", a.transferCallersTool())
+		assert.Equal(t, on, unsourced, "switch on=%v: the repeat of a result handed back", on)
+
+		// Taken over by the next agent of the session, the repeat stays handed back.
+		next := &Agent{options: Options{CallersTool: devices}}
+		next.Continue(a)
+		_, unsourced = unsourcedTransfer(next.record(), transfer, "", next.transferCallersTool())
+		assert.Equal(t, on, unsourced, "switch on=%v: the repeat, after Continue", on)
+
+		// A repeat of a result this session ran is still a source.
+		ran := &Agent{options: Options{CallersTool: devices}}
+		ran.history = slices.Clone(restored)
+		repeat(ran)
+		_, unsourced = unsourcedTransfer(ran.record(), transfer, "", ran.transferCallersTool())
+		assert.False(t, unsourced, "switch on=%v: the repeat of a result this session ran", on)
 	}
 }

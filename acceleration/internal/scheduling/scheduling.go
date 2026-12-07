@@ -6,6 +6,7 @@ package scheduling
 
 import (
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/teambition/rrule-go"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -46,11 +48,13 @@ const (
 )
 
 // MinMove is the soonest a moved run (a snooze, or a next set by hand) may
-// land from now, unless it lands no earlier than the run it moves. Without it
-// a caller re-arming a task a minute ahead, again and again, buys a turn a
-// minute per task: 25 tasks are 25 turns a minute for one user. It is its own
-// constant; the doc of the next field of UpdateScheduledTaskRequest
-// (api/scheduled_tasks.go) says the same 15 minutes in words.
+// land from now, unless it lands no earlier than the run it moves, and the
+// soonest the agent may set a new task's first run. Without it a caller
+// re-arming a task a minute ahead, again and again, buys a turn a minute per
+// task: 25 tasks are 25 turns a minute for one user. It is its own constant;
+// the doc of the next field of UpdateScheduledTaskRequest
+// (api/scheduled_tasks.go) and the schedule_task tool's description
+// (session/schedule_tools.go) say the same 15 minutes in words.
 const MinMove = 15 * time.Minute
 
 // CheckMove refuses a moved run that is both earlier than the run it moves
@@ -69,12 +73,57 @@ func CheckMove(next time.Time, current *time.Time, now time.Time) error {
 	return nil
 }
 
+// CheckLater is what an end user's device is held to beside CheckMove: a run
+// pending (current, nil when none is) may be moved only to or past itself. A
+// current run already due is no obstacle: no new time lands before it. Without
+// this a device re-arms a task a quarter hour ahead after every run, a turn
+// that no daily limit of the user counts.
+func CheckLater(next time.Time, current *time.Time) error {
+	if current != nil && next.Before(*current) {
+		return fail(CodeIntervalTooShort, "a run can be moved only to or past the run already pending")
+	}
+	return nil
+}
+
+// CheckPending refuses a device's move of a run when none is pending: with
+// nothing to move later than, any new time is a re-arm.
+func CheckPending(current *time.Time, now time.Time) error {
+	if current == nil || !current.After(now) {
+		return fail(CodeIntervalTooShort, "there is no pending run to move; a run can be moved only to or past the run pending")
+	}
+	return nil
+}
+
+// CheckFirst refuses a new task whose first run is sooner than MinMove from
+// now, read to the second as CheckMove reads it.
+func CheckFirst(first, now time.Time) error {
+	if first.Sub(now.Truncate(time.Second)) < MinMove {
+		return fail(CodeIntervalTooShort, "a task's first run can be %d minutes from now at the soonest; give a later at or in", int(MinMove/time.Minute))
+	}
+	return nil
+}
+
 // MaxActivePerUser is the default cap on a user's active tasks, used when the
 // agent config does not set one.
 const MaxActivePerUser = store.DefaultMaxActiveTasks
 
 const (
 	maxCount = 1000
+	// maxInterval is far past any useful gap (1000 months is 83 years). It holds
+	// a repeat being created or updated, not one read back from the store.
+	maxInterval = 1000
+	// maxStoredInterval is the most a stored repeat's INTERVAL may be, so a task
+	// written before maxInterval keeps running. rrule-go steps a WEEKLY repeat by
+	// INTERVAL*7 days and a MONTHLY one by adding INTERVAL to the month, which it
+	// then divides through a float64: near the integer limit the month sum
+	// overflows and indexes its month tables out of range (a panic), and past a
+	// seventh of it the weekly step wraps round to a week. With a 64-bit int,
+	// as on the amd64 and arm64 the router is built for, every such sum stays
+	// exact up to MaxInt32; a 32-bit int holds no more than MaxInt32, so there
+	// the weekly step and the month sum would overflow below it. No more is
+	// needed: rrule-go ends at the year 9999, under 3.7 million days from any
+	// start, so a larger INTERVAL would name no further occurrence anyway.
+	maxStoredInterval = math.MaxInt32
 	// maxInHours is a leap year: the most a year ahead can be.
 	maxInHours = 366 * 24
 	maxSteps   = 20000
@@ -82,13 +131,16 @@ const (
 
 // Input is a schedule as a caller wrote it, before anything is resolved. The
 // zone is the one already chosen for the task (see ResolveZone); Parse refuses
-// an empty or unknown one rather than guessing.
+// an empty or unknown one rather than guessing. StoredRepeat is the repeat the
+// task already has, on an edit: a Repeat that is the same rule is not a repeat
+// being written, so it is read as FromStored reads it.
 type Input struct {
-	At       string
-	In       string
-	Repeat   string
-	Until    string
-	Timezone string
+	At           string
+	In           string
+	Repeat       string
+	Until        string
+	Timezone     string
+	StoredRepeat string
 }
 
 // Schedule is a validated schedule. StartLocal is the first occurrence as the
@@ -144,7 +196,7 @@ func (s *Schedule) Location() *time.Location { return s.location }
 func LoadZone(name string) (*time.Location, error) {
 	loc, err := time.LoadLocation(strings.TrimSpace(name))
 	if err != nil || loc == time.Local {
-		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", name)
+		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", quote.Value(name))
 	}
 	return loc, nil
 }
@@ -182,7 +234,7 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 		return nil, fail(CodeInvalidSchedule, "give exactly one of at (a local date and time) and in (how long from now)")
 	}
 
-	rule, err := parseRepeat(input.Repeat)
+	rule, err := parseRepeat(input.Repeat, input.mostInterval())
 	if err != nil {
 		return nil, err
 	}
@@ -255,6 +307,22 @@ func Parse(input Input, now time.Time) (*Schedule, error) {
 	return schedule, nil
 }
 
+// mostInterval is the INTERVAL the input's repeat may carry: maxInterval for a
+// repeat being written, maxStoredInterval for the task's stored one sent back
+// unchanged, so an edit of a task stored before the cap (a new time, zone or
+// until) does not refuse the repeat it leaves as it is.
+func (input Input) mostInterval() int {
+	stored, err := parseRepeat(input.StoredRepeat, maxStoredInterval)
+	if err != nil || stored == nil {
+		return maxInterval
+	}
+	sent, err := parseRepeat(input.Repeat, maxStoredInterval)
+	if err != nil || sent == nil || sent.String() != stored.String() {
+		return maxInterval
+	}
+	return maxStoredInterval
+}
+
 // FromStored rebuilds the schedule a stored task describes, without the
 // future checks Parse makes: a stored task may legitimately be due.
 func FromStored(task store.ScheduledTask) (*Schedule, error) {
@@ -277,7 +345,7 @@ func FromStored(task store.ScheduledTask) (*Schedule, error) {
 		schedule.start = task.NextRunAt.UTC()
 	}
 	if strings.TrimSpace(task.RRule) != "" {
-		rule, err := parseRepeat(task.RRule)
+		rule, err := parseRepeat(task.RRule, maxStoredInterval)
 		if err != nil {
 			return nil, err
 		}
@@ -520,7 +588,9 @@ func parseDuration(in string) (int, time.Duration, error) {
 	return days, clock, nil
 }
 
-func parseRepeat(repeat string) (*repeatRule, error) {
+// parseRepeat reads an RRULE whose INTERVAL is at most mostInterval: maxInterval
+// for a repeat being written, maxStoredInterval for one read back.
+func parseRepeat(repeat string, mostInterval int) (*repeatRule, error) {
 	repeat = strings.TrimSpace(repeat)
 	if repeat == "" {
 		return nil, nil
@@ -548,8 +618,8 @@ func parseRepeat(repeat string) (*repeatRule, error) {
 			}
 		case "INTERVAL":
 			interval, err := strconv.Atoi(value)
-			if err != nil || interval < 1 {
-				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1", value)
+			if err != nil || interval < 1 || interval > mostInterval {
+				return nil, fail(CodeInvalidRepeat, "INTERVAL=%s is not a whole number from 1 to %d", value, mostInterval)
 			}
 			rule.interval = interval
 		case "COUNT":

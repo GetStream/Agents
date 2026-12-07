@@ -3,6 +3,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -33,6 +34,7 @@ type StepUpSuite struct {
 }
 
 func TestStepUpSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(StepUpSuite))
 }
 
@@ -135,7 +137,7 @@ func (s *StepUpSuite) TestAStepUpShownOnAnEarlierReplyIsAskedForAgain() {
 	s.Require().Len(s.events, 1)
 	first := s.events[0].(ConnectorScopeRequired).AuthorizationID
 	// What handOffConnectorLaunch does: the sealed blob is replaced, and the row stays open.
-	s.Require().NoError(s.store.ConnectorAuthorizationAttempts.HandOff(s.ctx, first, []byte("sealed"), []byte("handed-off"), 1))
+	s.Require().NoError(s.store.ConnectorAuthorizationAttempts.HandOff(s.ctx, first, []byte("sealed"), []byte("handed-off"), 1, nil))
 
 	read, err := s.guarded(d, "turn-2", `{"scope":"crm:write"}`)
 
@@ -193,6 +195,38 @@ func (s *StepUpSuite) TestWithoutConsentsAScopeChallengeFailsAsBefore() {
 	s.Nil(parts)
 	s.Empty(s.events)
 	s.Equal(store.ConnectionConnected, s.status(mine))
+}
+
+func (s *StepUpSuite) TestAStepUpWhoseEndpointIsRefusedLogsWhy() {
+	mine := s.connection("alice", "primary")
+	d := s.attachWithStepUps(s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine}))
+	var logged bytes.Buffer
+	d.stepUps = newStepUps(func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, &core.EndpointError{Endpoint: "https://crm.example/token", Err: errors.New("the test's reason")}
+	}, s.notify, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	_, err := d.Run(s.ctx, s.toolCall("crm__guarded", `{"scope":"crm:write"}`))
+
+	s.Require().Error(err)
+	s.NotContains(err.Error(), "the test's reason")
+	s.Contains(logged.String(), "that resolves: the test's reason")
+}
+
+func (s *StepUpSuite) TestAStepUpRefusedWithAReasonLogsTheReasonNotTheMessage() {
+	mine := s.connection("alice", "primary")
+	d := s.attachWithStepUps(s.spec(s.config(s.chosen("crm", "guarded")), "alice", map[string]string{"crm": mine}))
+	var logged bytes.Buffer
+	d.stepUps = newStepUps(func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, refusedWithReason{}
+	}, s.notify, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	_, err := d.Run(s.ctx, s.toolCall("crm__guarded", `{"scope":"crm:write"}`))
+
+	s.Require().Error(err)
+	s.Contains(logged.String(), "could not begin a step-up consent")
+	s.Contains(logged.String(), "connector=crm")
+	s.Contains(logged.String(), "the router's own reason")
+	s.NotContains(logged.String(), "secret-from-the-provider")
 }
 
 // TestAStepUpThatCannotBeBegunFailsAsBefore: the router could not begin the consent, so the

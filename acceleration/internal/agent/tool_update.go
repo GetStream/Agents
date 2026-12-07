@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 )
 
@@ -81,7 +82,7 @@ func (a *Agent) sayToolUpdate() {
 		id, update = queued, waiting
 		break
 	}
-	if id == "" || a.composing || a.tts == nil {
+	if id == "" || a.closed || a.switching.Load() || a.composing || a.tts == nil {
 		a.mu.Unlock()
 		return
 	}
@@ -96,7 +97,7 @@ func (a *Agent) sayToolUpdate() {
 	a.composing = true
 	a.mu.Unlock()
 
-	go func() {
+	goroutine.Go(a.ctx, func() {
 		defer func() {
 			a.mu.Lock()
 			a.composing = false
@@ -114,7 +115,7 @@ func (a *Agent) sayToolUpdate() {
 			return
 		}
 		a.sayComposed(participant, line, statusPurpose, asked)
-	}()
+	})
 }
 
 // sayNativeToolUpdate asks a speech-to-speech model to say one update waiting for the line,
@@ -125,8 +126,8 @@ func (a *Agent) sayNativeToolUpdate() {
 		return
 	}
 	a.mu.Lock()
-	if a.closed || a.switching.Load() || a.interrupting || a.sts == nil || a.generating || a.utterances > 0 ||
-		a.nativeAwaiting || a.nativeListening || !a.waitingSince.IsZero() || len(a.toolUpdates) == 0 {
+	if a.closed || a.switching.Load() || a.sts == nil || a.turnPhaseLocked().talking() ||
+		a.nativeListening || !a.waitingSince.IsZero() || len(a.toolUpdates) == 0 {
 		a.mu.Unlock()
 		return
 	}

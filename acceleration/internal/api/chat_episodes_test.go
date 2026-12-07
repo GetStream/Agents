@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -64,10 +66,9 @@ func (s *ChatEpisodesSuite) SetupSuite() {
 	s.chatInbounds.keys(&s.RouterSuite)
 	s.deploymentKnown = true
 	s.database = "chatcards"
-	s.RouterSuite.SetupSuite()
-	s.wake(&s.RouterSuite)
 	s.configReads = &configReads{}
-	s.store.GlobalDB().AddQueryHook(s.configReads)
+	s.queryHooks = append(s.queryHooks, s.configReads)
+	s.RouterSuite.SetupSuite()
 }
 
 func (s *ChatEpisodesSuite) SetupTest() {
@@ -250,17 +251,25 @@ func (s *ChatEpisodesSuite) TestAMessageToARunningSessionInAChannelWithAThirdMem
 func (s *ChatEpisodesSuite) TestAQueuedMessageTriedAgainOpensNoSecondEpisode() {
 	worker := s.worker()
 	config := s.config(true, "llm-flow")
-	s.Require().Equal(http.StatusOK, s.writes(config.ID, "where is my order?"))
+	body := s.written(config.ID, "where is my order?")
+	s.Require().Equal(http.StatusOK, s.delivers(&s.RouterSuite, body, s.current))
 	s.True(s.handedOn(worker))
 	omni := s.omniChannel()
 	s.cards(omni, 1)
-	var seq int64
-	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
-		"SELECT seq FROM chat_inbound WHERE position(? in body) > 0", []byte(s.channelID)).Scan(&seq))
-	row, err := s.store.ChatInbounds.Get(context.Background(), seq)
-	s.Require().NoError(err)
+	var parsed struct {
+		Message struct {
+			ID string `json:"id"`
+		} `json:"message"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(body), &parsed))
+	s.Require().NotEmpty(parsed.Message.ID)
 
-	s.Require().NoError(s.router.AnswerChatInbound(context.Background(), row))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(context.Background(), chatinboundtasks.DispatchMessage{
+		StreamAppPK: suiteStreamApp,
+		MessageID:   parsed.Message.ID,
+		Deployment:  true,
+		Body:        []byte(body),
+	}))
 
 	s.False(s.reachesWorker(worker), "one delivery is one answer")
 	s.Never(func() bool { return len(s.chat.Stored(omni)) > 1 }, dropped, 20*time.Millisecond, "a second card")
@@ -755,7 +764,14 @@ func (s *ChatEpisodesSuite) TestAnotherUsersMessageLetsThePersonsSessionFinishIt
 	first, second := "when is my cleaning? "+s.utils.uuid(), "and the price? "+s.utils.uuid()
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, first))
 	s.True(carded(s.askedWith(first)), "her first question is answered by her session")
+	// A 200 only means the message is queued, and queued messages are handled in parallel, so Bob's
+	// could be processed before her second one and send that one to the worker. So we wait until her
+	// session has finished her first reply, then until it has taken her second, before Bob writes.
+	hers := session.Key{CustomerID: s.customerID(), ID: anyas.Id}
+	owes := func() bool { return s.router.owing.owes(hers) }
+	s.Require().Eventually(func() bool { return !owes() }, settleFor, 10*time.Millisecond, "her first question never began")
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, second))
+	s.Require().Eventually(owes, settleFor, 10*time.Millisecond, "her second question is never handed to her session")
 
 	s.user = "bob-" + s.utils.uuid()
 	question := "what is Anya's address? " + s.utils.uuid()
@@ -833,6 +849,43 @@ func (s *ChatEpisodesSuite) TestTheUsersOwnTokenOpensASessionThatReadsTheirChatC
 			return strings.Contains(m.Content, "my appointment is Friday at 3")
 		}), c.name)
 	}
+}
+
+// Defect (S1.1): a config naming an agent id gives every device session under it that id, and a
+// message hook in agent:<that id> found the newest of them and closed it for holding another
+// person's episode cards, though a session keeping its conversation answers nothing there. Bob's
+// message there leaves Anya's session running, with her cards, and is handed to no session.
+func (s *ChatEpisodesSuite) TestAMessageInAConfigsAgentChannelRetiresNoDeviceSessionKeepingItsConversation() {
+	worker := s.worker()
+	agentID := "agent-" + s.utils.uuid()
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "chat-" + s.utils.uuid(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "noted/noted-model"}, Dispatch: store.AgentDispatch{Text: true},
+		EpisodeCards: store.AgentEpisodeCards{On: true}, Identity: store.AgentIdentity{AgentID: agentID}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	s.says(config.ID, "my appointment is Friday at 3", worker)
+	s.cards(s.omniChannel(), 1)
+	anya := s.data.signedInAs(s.user)
+	opened := anya.createSession(CreateSessionRequest{ConfigId: &config.ID})
+	s.Require().Equal(agentID, opened.AgentId)
+	ask := func(text string) {
+		s.Require().Equal(http.StatusAccepted, anya.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+			CreateResponseRequest{Text: text, RequestId: pointerTo(s.utils.uuid())}, nil))
+		s.Require().True(carded(s.askedWith(text)), "her session reads her card")
+	}
+	ask("when is my appointment? " + s.utils.uuid())
+
+	s.channelID, s.user = agentID, "bob-"+s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.writes(config.ID, "what is Anya's appointment? "+s.utils.uuid()))
+
+	select {
+	case handed := <-worker:
+		s.Failf("Bob's message is handed on", "to session %q", handed.SessionID)
+	case <-time.After(dropped):
+	}
+	var read Session
+	s.Require().Equal(http.StatusOK, anya.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil, &read))
+	s.Nil(read.ClosedAt, "Bob's message closed her session")
+	ask("and the time? " + s.utils.uuid())
 }
 
 // slow has every reply of the "noted" models opened so far take d.

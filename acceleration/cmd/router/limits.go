@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/limitnotice"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 	usageservice "github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -71,10 +72,9 @@ func newPolicies(settings config.Config, configs *store.Store, usageClient *usag
 		}
 	}
 	policySettings := policy.Settings{
-		Mode: settings.Limits.Mode, Usage: usageClient, Counters: counters, Holds: holds, Notified: notified,
-	}
-	if notices != nil {
-		policySettings.LimitHit = notices.Hit
+		Mode: settings.Limits.Mode, Usage: usageClient, Counters: counters, Holds: holds,
+		BalanceNotices: balanceNoticeEnqueuer(configs, notified, logger),
+		LimitHits:      limitHitPublisher(notices),
 	}
 	enforcer, err := policy.New(configs, policySettings, logger)
 	if err != nil {
@@ -87,10 +87,15 @@ func newPolicies(settings config.Config, configs *store.Store, usageClient *usag
 // noticeSender is what posts the notices to ROUTER_LIMITS_SLACK_CHANNEL, or nil when that or
 // its token is unset or there is no Postgres to keep the notices in.
 func noticeSender(settings config.Config, db *store.Store, logger *slog.Logger) *limitnotice.Sender {
+	return noticeSenderWithTasks(settings, db, nil, logger)
+}
+
+func noticeSenderWithTasks(settings config.Config, db *store.Store, taskManager tasks.Manager, logger *slog.Logger) *limitnotice.Sender {
 	options, ok := noticeSenderOptions(settings, db, logger)
 	if !ok {
 		return nil
 	}
+	options.Tasks = taskManager
 	return limitnotice.NewSender(options)
 }
 
@@ -118,13 +123,25 @@ func limitNotices(settings config.Config, sender *limitnotice.Sender, logger *sl
 }
 
 // costAnomalies is what posts through sender when an organization's spend today jumps past its
-// own baseline, or nil when there is no sender or no Postgres to read the spend from. It runs
-// whatever the limits' mode: work is priced and recorded with limits off too.
+// own baseline, and each day the day before's activity digest, and deletes the activity past its
+// keep, or nil when there is no Postgres. With no sender it posts nothing and still deletes. It
+// runs whatever the limits' mode: work is priced and recorded with limits off too.
 func costAnomalies(db *store.Store, sender *limitnotice.Sender, logger *slog.Logger) *limitnotice.Anomalies {
-	if db == nil || sender == nil {
+	options, ok := costAnomalyOptions(db, sender, logger)
+	if !ok {
 		return nil
 	}
-	return limitnotice.NewAnomalies(limitnotice.AnomalyOptions{Store: db, Sender: sender, Logger: logger})
+	return limitnotice.NewAnomalies(options)
+}
+
+// costAnomalyOptions is how costAnomalies configures the check, and false when it does not run.
+// Without a sender, which needs a Slack token and channel, the check only deletes old activity:
+// the retention does not depend on Slack.
+func costAnomalyOptions(db *store.Store, sender *limitnotice.Sender, logger *slog.Logger) (limitnotice.AnomalyOptions, bool) {
+	if db == nil {
+		return limitnotice.AnomalyOptions{}, false
+	}
+	return limitnotice.AnomalyOptions{Store: db, Sender: sender, Logger: logger, Digest: sender != nil}, true
 }
 
 // usageCounters connects to the Redis the usage service keeps its spend counters in, or nil

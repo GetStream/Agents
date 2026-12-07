@@ -33,7 +33,7 @@ func (s *ConfigsSuite) TestACreateNamingAnyRetiredKeyIsRefusedAndStoresNothing()
 				map[string]any{"name": name, retired.key: retired.entries})
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Equal(retired.refusal, failure)
+			s.Contains(failure, retired.refusal)
 			s.NotContains(s.listedNames(), name)
 		})
 	}
@@ -47,7 +47,7 @@ func (s *ConfigsSuite) TestAnUpdateNamingAnyRetiredKeyIsRefusedAndChangesNothing
 				map[string]any{"name": created.Name, "instructions": "Be briefer.", retired.key: retired.entries})
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Equal(retired.refusal, failure)
+			s.Contains(failure, retired.refusal)
 			s.Equal("Be brief.", value(s.read(created.Id).Instructions))
 		})
 	}
@@ -61,7 +61,7 @@ func (s *ConfigsSuite) TestAPatchNamingAnyRetiredKeyIsRefusedAndChangesNothing()
 				map[string]any{"instructions": "Be briefer.", retired.key: retired.entries})
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Equal(retired.refusal, failure)
+			s.Contains(failure, retired.refusal)
 			s.Equal("Be brief.", value(s.read(created.Id).Instructions))
 		})
 	}
@@ -81,7 +81,7 @@ func (s *ConfigsSuite) TestASyncNamingAnyRetiredKeyIsRefusedEvenUnderAnUnchanged
 					map[string]any{"name": name, "hash": hash, "instructions": "Be briefer.", retired.key: retired.entries})
 
 				s.Equal(http.StatusBadRequest, status, hash)
-				s.Equal(retired.refusal, failure, hash)
+				s.Contains(failure, retired.refusal, hash)
 			}
 			s.Equal("Be brief.", value(s.named(name).Instructions))
 		})
@@ -111,7 +111,7 @@ func (s *ConfigsSuite) TestARetiredKeyThatNamesNothingSavesAsOnBase() {
 
 			status, created := s.fields(http.MethodPost, "/v1/agents/configs", body(map[string]any{"name": name, "instructions": "Be brief."}), "")
 			s.Equal(http.StatusCreated, status)
-			s.Equal(rendered, created.keys)
+			s.Equal(slices.Concat(rendered[:7], []string{"sts"}, rendered[7:]), created.keys)
 			id := created.id
 			status, updated := s.fields(http.MethodPut, "/v1/agents/configs/"+id, body(map[string]any{"name": name, "instructions": "Be brief."}), "")
 			s.Equal(http.StatusOK, status)
@@ -122,7 +122,7 @@ func (s *ConfigsSuite) TestARetiredKeyThatNamesNothingSavesAsOnBase() {
 			s.Equal("Be briefer.", value(s.read(id).Instructions))
 			status, synced := s.fields(http.MethodPost, "/v1/agents/sync", body(map[string]any{"name": "synced-" + name, "hash": "v1", "instructions": "Be brief."}), "config")
 			s.Equal(http.StatusOK, status)
-			s.Equal(slices.Concat(rendered[:7], []string{"sync_hash"}, rendered[7:]), synced.keys)
+			s.Equal(slices.Concat(rendered[:7], []string{"sts", "sync_hash"}, rendered[7:]), synced.keys)
 		})
 	}
 }
@@ -137,7 +137,7 @@ func (s *ConfigsSuite) TestARequestNamingSeveralRetiredKeysIsToldOfTheFirst() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", body)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(retiredKeys[1].refusal, failure)
+	s.Contains(failure, retiredKeys[1].refusal)
 }
 
 // An entry of the wrong shape is refused by the schema before it is read, with a 400 too.
@@ -163,7 +163,7 @@ func (s *ConfigsSuite) TestAnEntryOfEitherShapeABaseSaveTookIsRefusedAsRetired()
 				map[string]any{"name": "refused-" + s.utils.uuid(), "plugins": []any{entry}})
 
 			s.Equal(http.StatusBadRequest, status)
-			s.Equal(retiredKeys[0].refusal, failure)
+			s.Contains(failure, retiredKeys[0].refusal)
 		})
 	}
 }

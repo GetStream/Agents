@@ -27,10 +27,13 @@ abstract interface class Wire {
 
 /// The wire over `package:http`.
 final class HttpWire implements Wire {
-  HttpWire(this.backend, this.client);
+  HttpWire(this.backend, this.client, {this.answering = const Duration(seconds: 30)});
 
   final Backend backend;
   final http.Client client;
+
+  /// How long a request has to be answered, body included.
+  final Duration answering;
 
   @override
   Future<Object?> send(
@@ -42,6 +45,9 @@ final class HttpWire implements Wire {
   }) async {
     final anonymously = operation == 'createGuestUser' && backend.anonymous;
     final encoded = body == null ? null : jsonEncode(body);
+    // Read before the first attempt, which takes its token for this same user before it
+    // awaits anything: a refusal is sent again only while they are still the one set.
+    final sentFor = backend.user?.id;
     var response = await _attempt(
       method,
       path,
@@ -51,9 +57,11 @@ final class HttpWire implements Wire {
       anonymously: anonymously,
     );
     if (anonymously && response.statusCode == 401) {
-      throw StateError(_anonymousGuestRefused);
+      throw const ConfigurationException(_anonymousGuestRefused);
     }
-    if (!anonymously && response.statusCode == 401 && expireBackendToken(backend)) {
+    if (!anonymously &&
+        response.statusCode == 401 &&
+        expireBackendToken(backend, response.request!.headers, sentFor: sentFor)) {
       response = await _attempt(
         method,
         path,
@@ -72,7 +80,9 @@ final class HttpWire implements Wire {
     try {
       return jsonDecode(utf8.decode(response.bodyBytes));
     } on FormatException catch (error) {
-      throw UnreadableException('$operation answered with something other than JSON: $error');
+      throw UnreadableException(
+        '$operation answered with something other than JSON: ${error.message}',
+      );
     }
   }
 
@@ -86,10 +96,23 @@ final class HttpWire implements Wire {
   }) async {
     // A redirect is answered as the refusal it is rather than followed, so the credential
     // never goes to another origin.
-    final request = http.Request(method, backend.requestUri(path, query))..followRedirects = false;
-    request.headers.addAll(
-      anonymously ? const {'Stream-Auth-Type': 'anonymous'} : await backend.headers(),
-    );
+    final request = _Watched(method, backend.requestUri(path, query))..followRedirects = false;
+    try {
+      request.headers.addAll(
+        anonymously
+            ? const {
+                'Stream-Auth-Type': 'anonymous',
+                'X-Stream-Client': streamClient,
+                'User-Agent': ?userAgent,
+              }
+            : await backend.headers(),
+      );
+    } on TransportException catch (error, stack) {
+      // The token's own request failed, so this one never left.
+      Error.throwWithStackTrace(TransportException.internal(error.cause, sent: false), stack);
+    } on UnreadableException catch (error, stack) {
+      Error.throwWithStackTrace(UnreadableException.internal(error.what, sent: false), stack);
+    }
     if (body != null) {
       request.headers['Content-Type'] = 'application/json';
       request.body = body;
@@ -104,17 +127,80 @@ final class HttpWire implements Wire {
           reasonPhrase: streamed.reasonPhrase,
           request: request,
         );
-      }().timeout(_answering);
-    } on http.ClientException catch (error) {
-      throw TransportException(error);
+      }().timeout(answering);
+    } on AgentsException {
+      rethrow;
+    } on http.ClientException catch (error, stack) {
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     } on TimeoutException {
-      throw TransportException('$operation got no answer within ${_answering.inSeconds} seconds');
+      request.abandon();
+      throw TransportException.internal(
+        '$operation got no answer within ${answering.inSeconds} seconds',
+        sent: request.sent,
+      );
+    } on Exception catch (error, stack) {
+      // A request the HTTP client refused to build, such as a header value with a newline,
+      // which asking again cannot fix. One thrown once the request was sent, such as by an
+      // app's client decoding the answer, is a transport failure like any other.
+      if (error is FormatException && !request.sent) {
+        rethrow;
+      }
+      // Anything else the HTTP client throws, such as a failed TLS handshake, which it does not
+      // wrap.
+      Error.throwWithStackTrace(TransportException.internal(error, sent: request.sent), stack);
     }
   }
 }
 
-/// How long a request has to be answered, body included.
-const _answering = Duration(seconds: 30);
+/// A request that knows whether the HTTP client started writing it.
+///
+/// The default client outside a browser writes it only once the connection is open, its TLS
+/// handshake included, so one that failed before then never reached the router. A client that
+/// reads it before connecting, as a browser does, or sends a copy of it, counts as started.
+final class _Watched extends http.Request {
+  _Watched(super.method, super.url);
+
+  var _written = false;
+  var _copied = false;
+
+  /// Whether the HTTP client may have sent this request: it started writing it, or read its
+  /// body without finalizing it, as a client that sends a copy does.
+  ///
+  /// One the client failed before reading, such as a closed one, or the wire gave up on before
+  /// then, was never sent.
+  bool get sent => _written || _copied;
+
+  @override
+  Uint8List get bodyBytes {
+    if (!finalized) {
+      _copied = true;
+    }
+    return super.bodyBytes;
+  }
+
+  var _abandoned = false;
+
+  /// Keeps a request the wire gave up on from being written when its connection opens late,
+  /// so one reported as never sent stays unsent.
+  void abandon() => _abandoned = true;
+
+  @override
+  http.ByteStream finalize() {
+    final body = super.finalize();
+    return http.ByteStream(
+      Stream.multi((out) {
+        if (_abandoned) {
+          out
+            ..addError(http.RequestAbortedException(url))
+            ..close();
+          return;
+        }
+        _written = true;
+        out.addStream(body).whenComplete(out.close);
+      }),
+    );
+  }
+}
 
 /// The largest body read, far past anything the router answers.
 const _largestBody = 16 * 1024 * 1024;
@@ -139,7 +225,7 @@ Future<Uint8List> _bodyOf(http.StreamedResponse response, String operation) asyn
 /// in front of it, admits no anonymous callers.
 const _anonymousGuestRefused =
     'this router admits no anonymous callers, so a device cannot mint its own guest: mint it '
-    "on your backend with the server SDK's guestUser and pass it to withGuest";
+    "on your backend with the server SDK's guestUser and pass it to setGuest";
 
 /// The most of a body that is not the router's kept as a message: a proxy's error page can
 /// run to pages, and a message is for a log line.
@@ -150,26 +236,22 @@ const _bodyLimit = 1000;
 /// Every failure the router answers is `{"error": {"message", "type", "code", "doc_url"}}`.
 /// A proxy's page, an empty body or an older router's `{"error": "..."}` is not, so it keeps
 /// its own text as the message, or the status phrase when it has none, and leaves the type,
-/// code and doc url null rather than failing to read. The request id is read either way,
-/// since a proxy may still pass it on.
+/// code and doc url null rather than failing to read. The request id and the wait in
+/// `Retry-After` are read either way, since a proxy may still pass them on.
 RouterException _refusalOf(http.Response response, String operation) {
   final requestId = _text(response.headers['x-request-id']);
+  final retryAfterSeconds = int.tryParse(response.headers['retry-after']?.trim() ?? '');
   final text = utf8.decode(response.bodyBytes, allowMalformed: true);
   if (_envelopeOf(text) case final error? when _text(error['message']) != null) {
     return RouterException(
       response.statusCode,
       error['message'] as String,
       operation: operation,
-      type: switch (_text(error['type'])) {
-        null => null,
-        final String type => _errorTypeOf(type),
-      },
+      type: _text(error['type']),
       code: _text(error['code']),
-      docUrl: switch (_text(error['doc_url'])) {
-        null => null,
-        final String url => Uri.tryParse(url),
-      },
+      docUrl: _text(error['doc_url']),
       requestId: requestId,
+      retryAfterSeconds: retryAfterSeconds,
     );
   }
   final trimmed = text.trim();
@@ -181,6 +263,7 @@ RouterException _refusalOf(http.Response response, String operation) {
     message.isEmpty ? response.reasonPhrase ?? '' : message,
     operation: operation,
     requestId: requestId,
+    retryAfterSeconds: retryAfterSeconds,
   );
 }
 
@@ -196,23 +279,6 @@ Map<String, Object?>? _envelopeOf(String text) {
   }
   return null;
 }
-
-RouterErrorType _errorTypeOf(String wire) => switch (wire) {
-  'invalid_request' => RouterErrorType.invalidRequest,
-  'authentication' => RouterErrorType.authentication,
-  'permission' => RouterErrorType.permission,
-  'not_found' => RouterErrorType.notFound,
-  'method_not_allowed' => RouterErrorType.methodNotAllowed,
-  'not_acceptable' => RouterErrorType.notAcceptable,
-  'conflict' => RouterErrorType.conflict,
-  'gone' => RouterErrorType.gone,
-  'payload_too_large' => RouterErrorType.payloadTooLarge,
-  'unsupported_media_type' => RouterErrorType.unsupportedMediaType,
-  'rate_limited' => RouterErrorType.rateLimited,
-  'internal' => RouterErrorType.internal,
-  'unavailable' => RouterErrorType.unavailable,
-  _ => RouterErrorType.unknown,
-};
 
 /// A string with something in it, or null.
 String? _text(Object? value) => value is String && value.isNotEmpty ? value : null;

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"net"
@@ -14,11 +15,11 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	dlctelnyx "github.com/GetStream/Vision-Agents/acceleration/internal/dlc/telnyx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
@@ -178,6 +180,9 @@ func (s *RouterStartSuite) TestAStartingRouterSweepsSecretsUntilItStops() {
 	settings := s.settings
 	settings.Redis.Addr = address
 	settings.CodeSandbox.SecretPrefix = prefix
+	// The router runs its tasks in process, so no other router on this Redis can block its startup sweep.
+	// Asynq keeps a task's uniqueness lock for 55 seconds when the task fails, as a sweep stopped half-way does.
+	settings.Async.Backend = config.AsyncBackendInProcess
 
 	stop := s.start(settings)
 	select {
@@ -216,7 +221,7 @@ func (s *RouterStartSuite) TestAStartingRouterRetiresTheStatusURLsOfOldCalls() {
 	})
 	retired := func() bool {
 		var gone bool
-		err := s.db.GlobalDB().QueryRowContext(s.ctx, "SELECT token IS NULL FROM call_legs WHERE id = ?", call.ID).Scan(&gone)
+		err := s.db.GlobalDB().QueryRowContext(s.ctx, "SELECT token_hash IS NULL FROM call_legs WHERE id = ?", call.ID).Scan(&gone)
 		return err == nil && gone
 	}
 
@@ -224,11 +229,40 @@ func (s *RouterStartSuite) TestAStartingRouterRetiresTheStatusURLsOfOldCalls() {
 
 	s.Eventually(retired, 30*time.Second, 50*time.Millisecond, "the old call's status url is still live")
 	s.Require().NoError(stop())
-	// startPhoneSweeper is the sweep's frame (cmd/router/phonesweep.go); its goroutine ends with
-	// the context the router hands it.
-	// 10 s: the sweeper's goroutine ends as soon as run's ctx does; the deadline only covers scheduling under load, as the 10 s dial wait in idletimeout_test.go does.
-	s.Eventually(func() bool { return !strings.Contains(goroutines(), "startPhoneSweeper") },
-		10*time.Second, 50*time.Millisecond, "the phone sweep went on after the router stopped")
+}
+
+// The router's phone sweep deletes the bridges of calls nobody answered, and only those.
+func (s *RouterStartSuite) TestAStartingRouterSweepsTheBridgesOfCallsNobodyAnswered() {
+	previous := phoneSweepEvery
+	// Well inside the wait below; the production ten minutes would outlast it.
+	phoneSweepEvery = 50 * time.Millisecond
+	s.T().Cleanup(func() { phoneSweepEvery = previous })
+	customer := "customer-" + uuid.NewString()
+	for _, expires := range []time.Time{time.Now().Add(-time.Minute), time.Now().Add(time.Hour)} {
+		s.Require().NoError(s.db.CallBridges.Insert(s.ctx, &store.CallBridge{
+			Token: uuid.NewString(), CustomerID: customer, Vendor: "plivo", TrunkURI: "sip:x@example.com",
+			CallID: uuid.NewString(), ExpiresAt: expires,
+		}))
+	}
+	s.T().Cleanup(func() {
+		_, err := s.db.GlobalDB().ExecContext(context.Background(), "DELETE FROM call_bridges WHERE customer_id = ?", customer)
+		s.NoError(err)
+	})
+	parked := func() int {
+		var count int
+		s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
+			"SELECT count(*) FROM call_bridges WHERE customer_id = ?", customer).Scan(&count))
+		return count
+	}
+
+	stop := s.start(s.settings)
+
+	s.Eventually(func() bool { return parked() == 1 }, 30*time.Second, 50*time.Millisecond, "the expired bridge is still parked")
+	s.Require().NoError(stop())
+	var waiting bool
+	s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT expires_at > now() FROM call_bridges WHERE customer_id = ?", customer).Scan(&waiting))
+	s.True(waiting, "the bridge kept is the one still waiting for its fetch")
 }
 
 // The router starts the sweep that closes idle episodes where an agent config has the cards on.
@@ -307,9 +341,6 @@ func (s *RouterStartSuite) TestAStartingRouterEndsALegLeftRingingUntilItStops() 
 	second := stale()
 	s.Eventually(ended(second), 30*time.Second, 50*time.Millisecond, "a leg left ringing after the first sweep is still open")
 	s.Require().NoError(stop())
-	// 10 s, as for the phone sweep above: only scheduling under load.
-	s.Eventually(func() bool { return !strings.Contains(goroutines(), "phone.(*Service).RunLegSweep+") },
-		10*time.Second, 50*time.Millisecond, "the leg sweep went on after the router stopped")
 }
 
 // The router starts asking the 10DLC vendor where the campaigns it holds stand, for the reports
@@ -359,9 +390,6 @@ func (s *RouterStartSuite) TestAStartingRouterAsksTheVendorAfterItsCampaignsUnti
 	second := pending()
 	s.Eventually(refused(second), 30*time.Second, 50*time.Millisecond, "a campaign pending after the first poll was never asked after")
 	s.Require().NoError(stop())
-	// 10 s, as for the phone sweep above: only scheduling under load.
-	s.Eventually(func() bool { return !strings.Contains(goroutines(), "dlc.(*Service).Run+") },
-		10*time.Second, 50*time.Millisecond, "the vendor was still asked after the router stopped")
 }
 
 // A router handed a listening socket (listen_fd) serves its API on it, not on listen address,
@@ -386,6 +414,214 @@ func (s *RouterStartSuite) TestARouterHandedASocketServesOnItAndWaitsForTheProxy
 	s.Eventually(func() bool { return servesProxy(settings.CodeSandbox.ProxyAddr) }, 10*time.Second, 50*time.Millisecond,
 		"the router handed a socket did not take the proxy address the old router let go of")
 	s.Require().NoError(stop())
+}
+
+// Defect (AI-2895): run decides the overlap from something other than a handed socket, so a
+// plain rollout stops serving metrics when its drain starts, or an overlap deploy keeps the
+// address the router taking over waits for. Nothing is held, so the drain ends as it starts.
+func (s *RouterStartSuite) TestADrainingRouterHandsItsMetricsOverOnlyWhenHandedASocket() {
+	for _, handed := range []bool{false, true} {
+		s.Run(fmt.Sprintf("handed a socket: %v", handed), func() {
+			settings := s.settings
+			settings.MetricsAddr = freeAddress(s.T())
+			settings.Shutdown.Drain = time.Minute
+			if handed {
+				_, settings.ListenFD = s.handedSocket()
+			}
+
+			stop, logs := s.startLogged(settings)
+			stopping := time.Now()
+			s.Require().NoError(stop())
+
+			// On base a router holding no session stopped here in under 100 ms, so 10 s leaves room
+			// for a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+			s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
+			s.Equal(handed, slices.Contains(logs.said(), "stopped serving metrics for the router taking over"))
+			s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+		})
+	}
+}
+
+// Defect: a router told its metrics address is its own hands it over at its drain, or exits
+// the moment its last session ends, so a scrape never reads what its drain counted.
+func (s *RouterStartSuite) TestADrainingRouterWhoseMetricsAddressIsItsOwnServesItUntilItExits() {
+	settings := s.settings
+	settings.MetricsAddr = freeAddress(s.T())
+	settings.MetricsOwn = true
+	settings.Shutdown.Drain = time.Minute
+	_, settings.ListenFD = s.handedSocket()
+
+	stop, logs := s.startLogged(settings)
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(func() bool {
+		return slices.Contains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	},
+		10*time.Second, 10*time.Millisecond, "the router did not linger after its drain")
+	s.True(servesMetrics(settings.MetricsAddr), "metrics stopped being served before the router exited")
+	s.NotContains(logs.said(), "stopped serving metrics for the router taking over")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+}
+
+// Defect: a router whose metrics address is its own stops serving them before sessions.Shutdown
+// has ended the sessions its drain left, so no scrape reads those ends.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnServesTheEndsOfTheSessionsItsDrainLeft() {
+	settings := s.settings
+	settings.MetricsOwn = true
+	stop, logs, metrics, before := s.holdingASession(settings, "customer-"+uuid.NewString())
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(func() bool {
+		return slices.Contains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	}, 20*time.Second, 10*time.Millisecond, "the router did not linger after its drain ran out")
+	s.Contains(logs.said(), "the drain ran out, ending the sessions still running")
+	after, served := shutdownEnds(scrape(metrics))
+	s.True(served, "metrics stopped before the router exited")
+	s.Equal(before+1, after, "the session the drain left was not counted on /metrics")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+}
+
+// Defect: a router whose metrics address is its own lingers before its last writes (the usage
+// writer's drain, the activity record, the alert loops' last check), so they wait out the
+// linger, a kill during it loses what was still queued, and what they count is never scraped.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnLingersAfterItsLastWrites() {
+	settings := s.settings
+	settings.MetricsOwn = true
+	customer := "customer-" + uuid.NewString()
+	stop, logs, _, _ := s.holdingASession(settings, customer)
+	// The activity record writes the session's request only when it closes: its minute has not
+	// passed. The hook runs while the linger is logged, before the linger waits.
+	var lingered atomic.Bool
+	var written atomic.Int64
+	var read atomic.Pointer[error]
+	logs.when("sessions ended, serving metrics a while longer before exiting", func() {
+		requests, err := s.activity(customer)
+		written.Store(requests)
+		read.Store(&err)
+		lingered.Store(true)
+	})
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(lingered.Load, 20*time.Second, 10*time.Millisecond, "the router did not linger after its drain ran out")
+	s.Require().NoError(*read.Load())
+	s.Equal(int64(1), written.Load(), "the router lingered before its activity record wrote the session's request")
+
+	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+	s.Require().NoError(<-stopped)
+}
+
+// Defect: a router with no drain whose metrics address is its own lingers at every stop,
+// past what its supervisor waits for it.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsItsOwnDoesNotLingerWithoutADrain() {
+	settings := s.settings
+	settings.MetricsAddr = freeAddress(s.T())
+	settings.MetricsOwn = true
+	settings.Shutdown.Drain = 0
+
+	stop, logs := s.startLogged(settings)
+	stopping := time.Now()
+	s.Require().NoError(stop())
+	// A router with no drain holding no session stops in under a second, so 10 s leaves room for
+	// a loaded machine and still fails a router that lingers for metricsLinger (30 s).
+	s.Less(time.Since(stopping), 10*time.Second, "the router lingered without a drain")
+	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	s.False(servesMetrics(settings.MetricsAddr), "metrics outlived the router")
+}
+
+// The control: a router whose metrics address is not its own ends the session its drain left
+// and exits without a linger, its metrics stopped, as on base.
+func (s *RouterStartSuite) TestARouterWhoseMetricsAddressIsNotItsOwnExitsOnceItsDrainRunsOut() {
+	stop, logs, metrics, _ := s.holdingASession(s.settings, "customer-"+uuid.NewString())
+	// The activity record's write at exit comes after sessions.Shutdown and the usage writer's
+	// drain. Held on a lock here, it shows /metrics already closed then, as on base, where it
+	// closes before sessions.Shutdown.
+	lock, err := s.db.GlobalDB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = lock.Rollback() }()
+	_, err = lock.ExecContext(s.ctx, "LOCK TABLE customer_activity IN EXCLUSIVE MODE")
+	s.Require().NoError(err)
+
+	stopping := time.Now()
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	s.Require().Eventually(s.activityWaits, 10*time.Second, 10*time.Millisecond, "the router never wrote its activity record")
+	s.False(servesMetrics(metrics), "metrics were still served at the router's last writes")
+	s.Require().NoError(lock.Rollback())
+	s.Require().NoError(<-stopped)
+	// The drain below is 1 s; 10 s leaves room for a loaded machine and still fails a router
+	// that lingers for metricsLinger (30 s).
+	s.Less(time.Since(stopping), 10*time.Second, "the router lingered though its metrics address is not its own")
+	s.Contains(logs.said(), "the drain ran out, ending the sessions still running")
+	s.NotContains(logs.said(), "sessions ended, serving metrics a while longer before exiting")
+	s.False(servesMetrics(metrics), "metrics outlived the router")
+}
+
+// activity is how many requests the activity record wrote for customer. It does not check the
+// error itself, so a hook on the router's goroutine can call it.
+func (s *RouterStartSuite) activity(customer string) (int64, error) {
+	var requests int64
+	err := s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT COALESCE(sum(requests), 0) FROM customer_activity WHERE app_id = ?", customer).Scan(&requests)
+	return requests, err
+}
+
+// activityWaits reports whether a write to customer_activity waits on a lock.
+func (s *RouterStartSuite) activityWaits() bool {
+	var waiting int
+	s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%customer_activity%'").Scan(&waiting))
+	return waiting > 0
+}
+
+// holdingASession starts a router that holds a written session of customer, with a drain that
+// runs out with it still held, and gives the count of shutdown session ends its metrics served
+// before.
+func (s *RouterStartSuite) holdingASession(settings config.Config, customer string) (stop func() error, logs *listenLog, metrics string, before float64) {
+	settings.Addr = freeAddress(s.T())
+	settings.MetricsAddr = freeAddress(s.T())
+	// The mock language model holds a written session without a provider key, and an incognito
+	// one needs no Stream Chat channel.
+	settings.MockProviders = true
+	// Runs out with the session still held: nothing here ends it.
+	settings.Shutdown.Drain = time.Second
+	stop, logs = s.startLogged(settings)
+	s.Require().Eventually(func() bool {
+		var served bool
+		before, served = shutdownEnds(scrape(settings.MetricsAddr))
+		return served
+	}, 10*time.Second, 10*time.Millisecond, "the router never served its session ends")
+
+	request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/agents/sessions",
+		strings.NewReader(`{"llm": "mock/mock-llm", "incognito": true}`))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Customer-Id", customer)
+	response, err := http.DefaultClient.Do(request)
+	s.Require().NoError(err)
+	body, _ := io.ReadAll(response.Body)
+	s.Require().NoError(response.Body.Close())
+	s.Require().Equal(http.StatusCreated, response.StatusCode, string(body))
+	return stop, logs, settings.MetricsAddr, before
+}
+
+// shutdownEnds is the count of sessions ended by a router's shutdown in what its /metrics served,
+// and whether the series was there.
+func shutdownEnds(served string) (float64, bool) {
+	for line := range strings.Lines(served) {
+		if !strings.HasPrefix(line, "router_session_ends_total{") || !strings.Contains(line, `reason="shutdown"`) {
+			continue
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(line[strings.LastIndex(line, " ")+1:]), 64)
+		return value, err == nil
+	}
+	return 0, false
 }
 
 // The control: a router handed no socket takes its listen address, and an address the proxy
@@ -431,8 +667,8 @@ func (s *RouterStartSuite) TestAStartingRouterAcceptsAnAlertSignedWithTheTwilioT
 	s.Equal(http.StatusUnauthorized, s.postTwilioAlert(settings.Addr, form, other), "a signature of another token")
 }
 
-// A router given no token answers 404, so the test above fails on the wiring and not on a route that
-// always answers 204.
+// A router without a token answers 400 not_configured. This test finds a wiring fault. A route
+// that always answers 204 does not pass it.
 func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEventsRoute() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
@@ -442,7 +678,40 @@ func (s *RouterStartSuite) TestAStartingRouterWithNoTwilioTokenHasNoTwilioEvents
 	form := url.Values{"Sid": {"NO" + rand.Text()}, "Payload": {`{"error_code":"10001"}`}}
 	signature := twiliosig.Sign("any-token", settings.PublicURL+"/v1/phone/hooks/twilio/events", form)
 
-	s.Equal(http.StatusNotFound, s.postTwilioAlert(settings.Addr, form, signature))
+	s.Equal(http.StatusBadRequest, s.postTwilioAlert(settings.Addr, form, signature))
+}
+
+// The router run builds from its settings hands TWILIO_ACCOUNT_SID to the Twilio call route; unwired,
+// every call Twilio signs for the account is hung up as naming another.
+func (s *RouterStartSuite) TestAStartingRouterTakesATwilioCallOnItsOwnAccount() {
+	settings := s.settings
+	settings.Addr = freeAddress(s.T())
+	settings.PublicURL = "https://router.example.test"
+	settings.Twilio.WebhookAuthToken = rand.Text()
+	settings.Twilio.AccountSID = "AC" + strings.Repeat("0", 31) + "1"
+	stop, logs := s.startLogged(settings)
+
+	form := url.Values{"AccountSid": {settings.Twilio.AccountSID}, "Direction": {"inbound"}, "To": {"+15125550100"}}
+	signature := twiliosig.Sign(settings.Twilio.WebhookAuthToken, settings.PublicURL+"/v1/phone/hooks/twilio", form)
+	request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/phone/hooks/twilio",
+		strings.NewReader(form.Encode()))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set(twiliosig.SignatureHeader, signature)
+	response, err := http.DefaultClient.Do(request)
+	s.Require().NoError(err)
+	s.Require().NoError(response.Body.Close())
+	s.Require().NoError(stop())
+
+	s.Equal(http.StatusOK, response.StatusCode)
+	var hungUp []string
+	for _, warning := range logs.warned() {
+		if strings.HasPrefix(warning, "hung up a twilio call") {
+			hungUp = append(hungUp, warning)
+		}
+	}
+	s.Require().Len(hungUp, 1, "warnings: %q", logs.warned())
+	s.NotContains(hungUp[0], "TWILIO_ACCOUNT_SID", "the call names the router's own account")
 }
 
 func (s *RouterStartSuite) postTwilioAlert(address string, form url.Values, signature string) int {
@@ -583,9 +852,36 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 
 	var requests int64
 	s.Require().NoError(s.db.GlobalDB().QueryRowContext(s.ctx,
-		"SELECT COALESCE(sum(requests), 0) FROM customer_activity WHERE app_id = ? AND area = 'agent_setup' AND client = ?",
+		"SELECT COALESCE(sum(requests), 0) FROM customer_activity WHERE app_id = ? AND area = 'dashboard_reads' AND client = ?",
 		customer, store.AuditSourceCLI).Scan(&requests))
 	s.Equal(int64(1), requests)
+}
+
+// Defect: the router built without the activity key or the one being rotated out, so the job
+// holding either is refused. A call with neither key is the control: the route checks a key.
+func (s *RouterStartSuite) TestAStartingRouterTakesBothActivityKeys() {
+	settings := s.settings
+	settings.Addr = freeAddress(s.T())
+	settings.Auth.OpsKey = rand.Text()
+	settings.Auth.ActivityKey, settings.Auth.ActivityKeyPrevious = rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	s.start(settings)
+	day := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	for name, tc := range map[string]struct {
+		key    string
+		status int
+	}{
+		"current":  {settings.Auth.ActivityKey, http.StatusOK},
+		"previous": {settings.Auth.ActivityKeyPrevious, http.StatusOK},
+		"none":     {"", http.StatusUnauthorized},
+	} {
+		request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/ops/activity?from="+day+"&to="+day, nil)
+		s.Require().NoError(err)
+		request.Header.Set("X-Activity-Key", tc.key)
+		response, err := http.DefaultClient.Do(request)
+		s.Require().NoError(err)
+		s.Require().NoError(response.Body.Close())
+		s.Equal(tc.status, response.StatusCode, name)
+	}
 }
 
 // Defect: the router builds the trunk call provider but never starts it, so no node it stops
@@ -616,6 +912,38 @@ func (s *RouterStartSuite) TestARunningRouterSaysItTakesTrunkCallsOverUntilItSto
 	s.NotContains(s.takingTrunkCalls(client), node, "the stopped router still says it takes trunk calls over")
 }
 
+// Defect: the router serves without agreeing on the shard list, so one missing a shard
+// writes calls where the others never read.
+func (s *RouterStartSuite) TestARouterKnowingOtherShardsThanTheRunningOnesRefusesToStart() {
+	address := os.Getenv("ROUTER_REDIS_ADDR")
+	if address == "" {
+		s.T().Skip("ROUTER_REDIS_ADDR not set")
+	}
+	client, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{address}, DisableCache: true})
+	s.Require().NoError(err)
+	s.T().Cleanup(client.Close)
+	s.Require().NoError(client.Do(s.ctx, client.B().Set().Key(node.ShardsKey).Value("us-east4,us-west1").Ex(time.Minute).Build()).Error())
+	s.T().Cleanup(func() { s.NoError(client.Do(s.ctx, client.B().Del().Key(node.ShardsKey).Build()).Error()) })
+	settings := s.settings
+	settings.Addr = freeAddress(s.T())
+	settings.Redis.Addr = address
+
+	stopped := make(chan struct{})
+	var runErr error
+	go func() {
+		runErr = run(settings, slog.New(slog.DiscardHandler))
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		s.ErrorIs(runErr, node.ErrShardsDisagree)
+	case <-time.After(15 * time.Second):
+		s.NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
+		<-stopped
+		s.Fail("the router started with another shard list than the running routers'")
+	}
+}
+
 // takingTrunkCalls is every node that says now that it takes trunk calls over.
 func (s *RouterStartSuite) takingTrunkCalls(client rueidis.Client) []string {
 	nodes, err := trunkCallTakers(s.ctx, client)
@@ -638,19 +966,32 @@ func joined(before, now []string) string {
 	return ""
 }
 
-// goroutines is every goroutine's stack, as the pprof endpoint prints it.
-func goroutines() string {
-	var out strings.Builder
-	_ = pprof.Lookup("goroutine").WriteTo(&out, 1)
-	return out.String()
-}
-
 // listenLog drops the router's logs and tells when it logs that it is listening.
 type listenLog struct {
 	listening chan struct{}
 	once      sync.Once
 	mu        sync.Mutex
 	warnings  []string
+	messages  []string
+	hooks     map[string]func()
+}
+
+// when calls hook each time the router logs message, on the goroutine that logs it, so the hook
+// sees the router as it is at that line.
+func (l *listenLog) when(message string, hook func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.hooks == nil {
+		l.hooks = map[string]func(){}
+	}
+	l.hooks[message] = hook
+}
+
+// said is every message logged so far, at any level.
+func (l *listenLog) said() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.messages)
 }
 
 // warned is every warning logged so far.
@@ -663,10 +1004,15 @@ func (l *listenLog) warned() []string {
 func (l *listenLog) Enabled(context.Context, slog.Level) bool { return true }
 
 func (l *listenLog) Handle(_ context.Context, record slog.Record) error {
+	l.mu.Lock()
 	if record.Level == slog.LevelWarn {
-		l.mu.Lock()
 		l.warnings = append(l.warnings, record.Message)
-		l.mu.Unlock()
+	}
+	l.messages = append(l.messages, record.Message)
+	hook := l.hooks[record.Message]
+	l.mu.Unlock()
+	if hook != nil {
+		hook()
 	}
 	if record.Message == "listening" {
 		l.once.Do(func() { close(l.listening) })

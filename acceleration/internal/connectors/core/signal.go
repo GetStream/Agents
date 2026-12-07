@@ -40,6 +40,9 @@ type VerifiedEvent struct {
 	// says it. The endpoint logs it at debug, so a skipped message is told apart from a
 	// delivery that held none (AI-990 F21, F30).
 	Skipped []string
+	// Unread are the skipped messages a person wrote, as ChannelEvent.Unread says them. They go
+	// to the channel bridge, which records that the person wrote on their thread.
+	Unread []InboundMessage
 }
 
 // SignalKind is what an inbound event says happened to a grant. Each one ends it: the stored

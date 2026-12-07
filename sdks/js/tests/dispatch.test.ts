@@ -19,7 +19,7 @@ describe("Dispatch", () => {
 
   beforeEach(async () => {
     router = await TestRouter.start();
-    api = new Client({ url: router.url, customerId: "local" });
+    api = new Client({ url: router.url, customerId: "local", logging: false });
   });
 
   afterEach(async () => {
@@ -46,7 +46,7 @@ describe("Dispatch", () => {
 
     assert.equal(connection.query.get("capacity"), "2");
     assert.equal(connection.query.get("customer_id"), "local");
-    assert.equal(dispatch.workerId, "worker_7");
+    assert.equal(dispatch.state.getLatestValue().workerId, "worker_7");
 
     dispatch.stop();
     await running;
@@ -212,7 +212,7 @@ describe("Dispatch", () => {
     connection.send({ type: "call", call_id: "call_1" });
     await connection.next();
 
-    assert.equal(answered[0]?.callType, "default");
+    assert.equal(answered[0]?.callType, "agent", "the type the router places its calls as");
     assert.deepEqual(answered[0]?.custom, {});
     assert.equal(answered[0]?.at, undefined);
 
@@ -252,13 +252,13 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was not waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();
     }
     await settle();
-    assert.equal(dispatch.active, 0);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 0);
 
     dispatch.stop();
     await running;
@@ -345,6 +345,30 @@ describe("Dispatch", () => {
       assert.deepEqual(written[index]?.images, read, name);
       assert.equal(written[index]?.text, "is this the right part", name);
     });
+
+    dispatch.stop();
+    await running;
+  });
+
+  it("keeps the router's word that it dropped a frame from here, and stays connected", async () => {
+    const dispatch = new Dispatch({ client: api }).onCall(() => undefined);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "ready", worker_id: "worker_7" });
+    connection.send({
+      type: "error",
+      error: "frame too large",
+      code: "payload_too_large",
+      error_type: "payload_too_large",
+    });
+    await settle();
+
+    assert.deepEqual(dispatch.state.getLatestValue().refusal, {
+      code: "payload_too_large",
+      message: "frame too large",
+    });
+    assert.equal(dispatch.state.getLatestValue().connection.kind, "connected");
 
     dispatch.stop();
     await running;
@@ -533,7 +557,7 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(held.length, 2, "the second call was waiting behind the first");
-    assert.equal(dispatch.active, 2);
+    assert.equal(dispatch.state.getLatestValue().activeCount, 2);
 
     for (const finish of held) {
       finish();
@@ -544,6 +568,52 @@ describe("Dispatch", () => {
 
     dispatch.stop();
     await running;
+  });
+
+  it("sends the result of a hosted call still running when stop is asked, since the model waits on it", async () => {
+    let finish: (() => void) | undefined;
+    api.tools.register({
+      name: "slow",
+      description: "Takes a while",
+      run: () => new Promise<string>((resolve) => (finish = () => resolve("done"))),
+    });
+    const dispatch = new Dispatch({ client: api }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "slow", arguments: "" });
+    await settle();
+    dispatch.stop();
+    await settle();
+    finish?.();
+
+    assert.deepEqual(await connection.next(), { type: "tool_result", tool_call_id: "call_1", id: "call_1", output: "done" });
+    await running;
+  });
+
+  it("gives up on a hosted call that outlasts the stop's grace, and cancels it", async () => {
+    let cancelled = false;
+    api.tools.register({
+      name: "stuck",
+      description: "Never answers",
+      run: (_input, context) =>
+        new Promise<string>((_resolve, reject) =>
+          context.signal.addEventListener("abort", () => {
+            cancelled = true;
+            reject(new Error("cancelled"));
+          }),
+        ),
+    });
+    const dispatch = new Dispatch({ client: api }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "stuck", arguments: "" });
+    await settle();
+    dispatch.stop({ graceMs: 20 });
+
+    await running;
+    assert.equal(cancelled, true);
   });
 
   it("tells the router what the client's tools onError says of a hosted tool's failure", async () => {
@@ -727,6 +797,57 @@ describe("Dispatch", () => {
     assert.equal((await connection.next())["output"], "found");
     stop.abort();
     await running;
+  });
+
+  it("logs the tools it runs, a tool that fails, and how its calls went", async () => {
+    const lines: string[] = [];
+    api.logging = { info: (line) => lines.push(line), warn: (line) => lines.push(line) };
+    api.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+    api.tools.register({
+      name: "broken",
+      description: "Fail",
+      run: () => {
+        throw new Error("no such order");
+      },
+    });
+    const dispatch = new Dispatch({ client: api, logEveryMs: 20 }).host(api);
+
+    const running = dispatch.run();
+    const connection = await router.socket();
+    assert.deepEqual(lines, ["[stream-agents] running tool dispatch for tools: [lookup, broken]"]);
+
+    connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
+    await connection.next();
+    connection.send({ type: "tool_call", id: "call_2", name: "broken", arguments: "{}" });
+    await connection.next();
+    assert.equal(lines[1], "[stream-agents] tool broken failed: no such order");
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const summaries = lines.filter((line) => line.includes("so far"));
+    assert.equal(summaries.length, 1, "a quiet worker does not repeat its summary");
+    assert.match(
+      summaries[0] ?? "",
+      /^\[stream-agents\] so far handled 2 tool calls: [\d.]+ m?s average, [\d.]+ m?s p99, 50% success rate, 1 error$/,
+    );
+    dispatch.stop();
+    await running;
+  });
+
+  it("logs nothing once the client's logging is off", async () => {
+    const lines: string[] = [];
+    const logger = { info: (line: string) => lines.push(line), warn: (line: string) => lines.push(line) };
+    const quiet = new Client({ url: router.url, customerId: "local", logging: logger });
+    quiet.logging = false;
+    quiet.tools.register({ name: "lookup", description: "Look up", run: () => "found" });
+    const stop = new AbortController();
+
+    const running = quiet.runDispatch(stop.signal);
+    const connection = await router.socket();
+    connection.send({ type: "tool_call", id: "call_1", name: "lookup", arguments: "{}" });
+    await connection.next();
+    stop.abort();
+    await running;
+    assert.deepEqual(lines, []);
   });
 
   it("answers the second message on a channel from the session that answered the first", async () => {

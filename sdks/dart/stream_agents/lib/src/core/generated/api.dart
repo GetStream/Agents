@@ -2011,6 +2011,7 @@ final class Session {
     this.modelOverwrites,
     this.pinnedAt,
     this.projectId,
+    this.region,
     this.reviewNotes,
     this.reviewScore,
     required this.state,
@@ -2117,6 +2118,10 @@ final class Session {
         null => null,
         final Object value => _string(value, 'Session.project_id'),
       },
+      region: switch (json['region']) {
+        null => null,
+        final Object value => _string(value, 'Session.region'),
+      },
       reviewNotes: switch (json['review_notes']) {
         null => null,
         final Object value => _string(value, 'Session.review_notes'),
@@ -2200,6 +2205,7 @@ final class Session {
   final ModelOverwrites? modelOverwrites;
   final DateTime? pinnedAt;
   final String? projectId;
+  final String? region;
   final String? reviewNotes;
   final int? reviewScore;
   final String state;
@@ -2243,6 +2249,7 @@ final class Session {
     if (modelOverwrites case final value?) 'model_overwrites': value.toJson(),
     if (pinnedAt case final value?) 'pinned_at': value.toUtc().toIso8601String(),
     'project_id': ?projectId,
+    'region': ?region,
     'review_notes': ?reviewNotes,
     'review_score': ?reviewScore,
     'state': state,
@@ -2427,9 +2434,9 @@ final class SessionFilter {
   };
 }
 
-/// Who the session's memories are about.
+/// The memory of a session: whether it is on, and whose memories the session keeps.
 final class SessionMemory {
-  const SessionMemory({this.appId, this.filter, this.userId});
+  const SessionMemory({this.appId, required this.enabled, this.filter, this.userId});
 
   factory SessionMemory.fromJson(Object? value) {
     final json = _object(value, 'SessionMemory');
@@ -2438,6 +2445,7 @@ final class SessionMemory {
         null => null,
         final Object value => _string(value, 'SessionMemory.app_id'),
       },
+      enabled: _bool(json['enabled'], 'SessionMemory.enabled'),
       filter: switch (json['filter']) {
         null => null,
         final Object value => _strings(value, 'SessionMemory.filter'),
@@ -2450,10 +2458,16 @@ final class SessionMemory {
   }
 
   final String? appId;
+  final bool enabled;
   final Map<String, String>? filter;
   final String? userId;
 
-  Map<String, Object?> toJson() => {'app_id': ?appId, 'filter': ?filter, 'user_id': ?userId};
+  Map<String, Object?> toJson() => {
+    'app_id': ?appId,
+    'enabled': enabled,
+    'filter': ?filter,
+    'user_id': ?userId,
+  };
 }
 
 final class SessionPage {

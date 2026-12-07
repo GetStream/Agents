@@ -41,11 +41,15 @@ func readRTF(ctx context.Context, data []byte) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	r := &rtfReader{headings: headings, decoder: charmap.Windows1252, state: rtfState{uc: 1}}
+	r := &rtfReader{writer: newWriter(ctx, RTF), headings: headings, decoder: charmap.Windows1252, state: rtfState{uc: 1}}
 	if err := r.read(ctx, data); err != nil {
 		return Document{}, unreadable(ctx, RTF, err)
 	}
-	return Document{Pages: r.pages()}, nil
+	pages, err := r.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages}, nil
 }
 
 type rtfReader struct {
@@ -136,7 +140,7 @@ func rtfTokens(data []byte, each func(rtfToken) error) error {
 				i++
 			}
 			if token.word == "bin" && token.parameter > 0 {
-				i = min(len(data), i+token.parameter)
+				i += min(len(data)-i, token.parameter)
 				continue
 			}
 			if err := each(token); err != nil {

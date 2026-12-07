@@ -12,6 +12,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -31,10 +32,22 @@ func (s *RouterSuite) socketEnd(connection *websocket.Conn) ([]frame, error) {
 	}
 }
 
+// afterJoined drops the joined frame that may open a session's events socket. The session sends
+// joined once, when its agent has started, and it does so on its own goroutine, so a socket
+// opened right after the session was created may or may not get it before the frame it is testing.
+// A second joined frame stays in the result, so a session that sends it twice fails the test.
+func afterJoined(read []frame) []frame {
+	if len(read) > 0 && read[0]["type"] == "joined" {
+		read = read[1:]
+	}
+	return read
+}
+
 // refusedAsUnreadable checks a socket answered a frame it could not read with one error
-// frame and then a close with 1008.
+// frame and then a close with 1008. A joined frame may come first (afterJoined).
 func (s *RouterSuite) refusedAsUnreadable(connection *websocket.Conn) {
 	read, ended := s.socketEnd(connection)
+	read = afterJoined(read)
 
 	s.Require().Len(read, 1)
 	s.Equal(frame{
@@ -115,7 +128,26 @@ func TestSocketHangUpSuite(t *testing.T) {
 func (s *SocketHangUpSuite) SetupSuite() {
 	s.logged = &lockedLog{}
 	s.logs = s.logged
+	// A call that ends is reviewed on multilingual-high-accuracy, the session package's default review target.
+	// router.yaml routes it and reasoningConfig does not, so here the review would fail with an error of its own.
+	// The summarising stub answers as a reviewer does, so the review lands and the test can wait for it.
+	s.llmAliases = map[string]routing.Alias{
+		"multilingual-high-accuracy": {Only: []string{"summarising/summarising-model"}},
+	}
 	s.RouterSuite.SetupSuite()
+}
+
+// TestAfterJoinedDropsOnlyOneLeadingJoinedFrame checks the helper that tolerates the joined
+// frame does not hide a session that sends it twice, or one that sends another frame first.
+func (s *SocketHangUpSuite) TestAfterJoinedDropsOnlyOneLeadingJoinedFrame() {
+	joined, failure := frame{"type": "joined"}, frame{"type": "error"}
+
+	s.Equal([]frame{failure}, afterJoined([]frame{joined, failure}))
+	s.Equal([]frame{failure}, afterJoined([]frame{failure}))
+	s.Equal([]frame{joined, failure}, afterJoined([]frame{joined, joined, failure}))
+	s.Equal([]frame{failure, joined}, afterJoined([]frame{failure, joined}))
+	s.Empty(afterJoined([]frame{joined}))
+	s.Empty(afterJoined(nil))
 }
 
 func (s *SocketHangUpSuite) SetupTest() {
@@ -137,6 +169,7 @@ func (s *SocketHangUpSuite) TestACallerHangingUpMidGreetingIsNoFailure() {
 	var answered frame
 	s.Require().NoError(connection.ReadJSON(&answered))
 	s.Require().Equal("session", answered["type"], "the socket answered %v", answered)
+	id := answered["session"].(map[string]any)["id"].(string)
 	// Ten seconds of greeting, far more than the socket's 400 ms of queue, so the agent is
 	// still publishing when the caller goes.
 	voice := s.greetingVoice()
@@ -166,6 +199,13 @@ func (s *SocketHangUpSuite) TestACallerHangingUpMidGreetingIsNoFailure() {
 	s.Require().Eventually(func() bool {
 		return strings.Contains(s.logged.String(), "has been left")
 	}, settleFor, 20*time.Millisecond, "the agent never published into the call that was left")
+	// The review runs in a goroutine of its own after the call ends. We read the log once the review has landed, so
+	// the read holds the review's lines on every run and not only when the review is quick. The check reads the
+	// store and requires nothing, since Eventually may still run it after the test has ended.
+	s.Require().Eventually(func() bool {
+		latest, err := s.store.Calls.Latest(s.T().Context(), s.customerID(), []string{id})
+		return err == nil && strings.Contains(latest[id].Summary, "hello there")
+	}, settleFor, 20*time.Millisecond, "the call that was left was never reviewed")
 	var failures []string
 	for line := range strings.Lines(s.logged.String()) {
 		// The suite's stub voice and runtime have no price, which pricing reports on its own.

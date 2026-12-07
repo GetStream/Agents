@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // asking is an agent that has its transcriber ask about each pause, ending turns by hearer's
@@ -33,6 +35,58 @@ type asking struct {
 	hearing int
 	// reply is the turn the agent is saying, which a ruling to stop over it ends.
 	reply string
+	// onSpeaking, when set, runs once when Speaking() is polled.
+	onSpeaking func()
+	// preSpeculated records pre-EOT texts handed to PreSpeculate, and preCancelled counts
+	// CancelPreSpeculate calls.
+	preSpeculated []string
+	preCancelled  int
+	// pausedCh and resumedCh record PlayoutPauser lifecycle signals in tests.
+	pausedCh  chan struct{}
+	resumedCh chan struct{}
+}
+
+func (a *asking) PausePlayout() {
+	a.mu.Lock()
+	speaking, ch := a.speaking, a.pausedCh
+	a.mu.Unlock()
+	if !speaking || ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+func (a *asking) ResumePlayout() {
+	a.mu.Lock()
+	ch := a.resumedCh
+	a.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (a *asking) PreSpeculate(_ stt.Participant, text string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.preSpeculated = append(a.preSpeculated, text)
+}
+
+func (a *asking) CancelPreSpeculate(stt.Participant) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.preCancelled++
+}
+
+func (a *asking) preSpecs() ([]string, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.preSpeculated...), a.preCancelled
 }
 
 func (a *asking) Hearing(stt.Participant) {
@@ -51,8 +105,13 @@ func (a *asking) Hearer() *Hearer { return a.hearer }
 
 func (a *asking) Speaking() bool {
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.speaking
+	speaking, hook := a.speaking, a.onSpeaking
+	a.onSpeaking = nil
+	a.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return speaking
 }
 
 func (a *asking) Overheard(_ stt.Participant, ruled Ruled) {
@@ -127,7 +186,22 @@ type PausesSuite struct {
 }
 
 func TestPausesSuite(t *testing.T) {
-	suite.Run(t, new(PausesSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *PausesSuite { return new(PausesSuite) })
+}
+
+func (s *PausesSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACheckOverTheAgentHasTheDeploymentsWait":                            true,
+		"TestACheckOverTheAgentPastTheWaitIsADeadlineMissed":                     true,
+		"TestALateSecondCheckAfterAwaitFailsIsNotReportedAsActed":                true,
+		"TestALateSecondCheckStoppingOverAgentAfterAwaitFailsDoesNotStrandStop":  true,
+		"TestANoisyWordlessTailEndsTheTurnWithinTheBound":                        true,
+		"TestAPausesCheckKeepsItsOwnDeadline":                                    true,
+		"TestAPausesWordsAnsweredBusyAreBusyNotAConnection":                      true,
+		"TestARetryAfterHoldsTheInterimsAndTheChecksOverTheAgentButNotThePauses": true,
+		"TestAwaitFailingDuringStandsOverPollDoesNotLaunchRecheck":               true,
+		"TestSpeechResumingBeforeAwaitFailsResetsTheNextPause":                   true,
+	}
 }
 
 func (s *PausesSuite) SetupTest() {
@@ -206,6 +280,40 @@ func (s *PausesSuite) TestAPauseIsOneRequestAndItsWordsTheFinal() {
 	s.none()
 	decisions, _, _ = s.counts()
 	s.Equal(1, decisions, "an ended utterance is asked about no more")
+}
+
+func (s *PausesSuite) TestAPauseCheckAboveTheSoftBarStartsPreSpeculationAndCancelsOnResume() {
+	s.ending(0.70)
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	s.Eventually(func() bool {
+		specs, _ := s.agent.preSpecs()
+		return len(specs) == 1
+	}, 2*time.Second, 10*time.Millisecond, "soft p_eot with words in hand starts pre-EOT speculation")
+
+	specs, cancelled := s.agent.preSpecs()
+	s.Require().Equal([]string{"Two tickets to Bilbao, please."}, specs)
+	s.Zero(cancelled)
+	s.Empty(s.agent.rulings(), "turn has not reached the official end-of-turn bar yet")
+
+	// Caller resumes speaking: pre-EOT speculation is cancelled.
+	s.say(100, true)
+	_, cancelled = s.agent.preSpecs()
+	s.Equal(1, cancelled, "resuming speech cancels pre-EOT speculation")
+}
+
+func (s *PausesSuite) TestAPauseCheckBelowTheSoftBarDoesNotStartPreSpeculation() {
+	s.ending(0.40)
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+	s.say(40, false)
+
+	specs, cancelled := s.agent.preSpecs()
+	s.Empty(specs, "p_eot below the soft bar must not pre-speculate")
+	s.Zero(cancelled)
 }
 
 // A check over the agent is about the reply it was asked over, which its stop ends: it is
@@ -987,7 +1095,10 @@ func (s *PausesSuite) handedOver() {
 	s.T().Helper()
 	s.Require().Eventually(func() bool { return len(s.agent.overheardSoFar()) > 0 }, 2*time.Second, time.Millisecond,
 		"the stop was thrown away with the pause")
-	s.Never(func() bool { return len(s.agent.overheardSoFar()) > 1 }, 100*time.Millisecond, time.Millisecond, "handed over twice")
+	// Never returns without waiting for its last check, so the check reads agent: the next
+	// test's SetupTest replaces s.agent.
+	agent := s.agent
+	s.Never(func() bool { return len(agent.overheardSoFar()) > 1 }, 100*time.Millisecond, time.Millisecond, "handed over twice")
 	ruled := s.agent.overheardSoFar()[0]
 	s.Equal(harness.Stop, ruled.Ruling.Floor)
 	s.Equal(overEcho, ruled.Words, "the pause's words, which the agent tells its own echo by")
@@ -1034,7 +1145,8 @@ func (s *PausesSuite) TestAStopAtAPauseWithNoWordsIsNotHandedOver() {
 	s.stopAtAPause("")
 	s.answered()
 	s.say(200, true)
-	s.Never(func() bool { return len(s.agent.overheardSoFar()) > 0 }, 600*time.Millisecond, time.Millisecond,
+	agent := s.agent
+	s.Never(func() bool { return len(agent.overheardSoFar()) > 0 }, 600*time.Millisecond, time.Millisecond,
 		"a stop with no words was handed over")
 }
 
@@ -1065,7 +1177,8 @@ func (s *PausesSuite) TestAStopAtAPauseIsNotHandedOverOnceItsUtteranceHasEnded()
 	s.Require().Len(s.agent.rulings(), 1)
 	s.say(20, false)
 	release()
-	s.Never(func() bool { return len(s.agent.overheardSoFar()) > 0 }, 300*time.Millisecond, time.Millisecond,
+	agent := s.agent
+	s.Never(func() bool { return len(agent.overheardSoFar()) > 0 }, 300*time.Millisecond, time.Millisecond,
 		"a stop about an utterance that has ended was handed over")
 }
 
@@ -1229,6 +1342,408 @@ func (s *PausesSuite) TestAPauseTheServerCantRuleOnIsLeftToTheWordsAlone() {
 	s.Empty(s.agent.rulings())
 }
 
+// A second check that returns after the first check's words failed is ignored: it does not
+// report Acted=true, and the pause falls back to ending on the words alone.
+func (s *PausesSuite) TestALateSecondCheckAfterAwaitFailsIsNotReportedAsActed() {
+	var mu sync.Mutex
+	var reported []Checked
+	s.agent.hearer.OnCheck(func(c Checked) {
+		mu.Lock()
+		defer mu.Unlock()
+		reported = append(reported, c)
+	})
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.ending(0.1)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.wordsBusy = true
+	s.server.mu.Unlock()
+
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	decideGate := make(chan struct{})
+	releaseDecide := sync.OnceFunc(func() { close(decideGate) })
+	s.T().Cleanup(releaseDecide)
+	s.ending(0.999)
+	s.server.mu.Lock()
+	s.server.decideGate = decideGate
+	s.server.mu.Unlock()
+	s.say(300, false)
+	s.Require().Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 5*time.Second, time.Millisecond, "the second check never reached the server")
+
+	beforeBusy := testutil.ToFloat64(transcribeFailures.WithLabelValues("busy"))
+	releaseWords()
+	s.Require().Eventually(func() bool {
+		return testutil.ToFloat64(transcribeFailures.WithLabelValues("busy")) > beforeBusy
+	}, 5*time.Second, time.Millisecond, "await did not record the words failure")
+
+	releaseDecide()
+	s.Require().Eventually(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(reported) == 2
+	}, 5*time.Second, time.Millisecond, "the late second check was never reported")
+
+	mu.Lock()
+	second := reported[1]
+	mu.Unlock()
+	s.False(second.Acted, "a late check returning after await failed must not report Acted=true")
+
+	s.say(int(endAfter/time.Millisecond), false)
+	for _, mode := range []stt.Mode{stt.ModeReplacement, stt.ModeFinal} {
+		s.Equal(mode, next[stt.Transcript](&s.transcribing).Mode)
+	}
+	s.Empty(s.agent.rulings())
+}
+
+// A second check over the agent that rules a stop after the first check's words already failed
+// must not strand the stop in t.stopping and must report Acted=false immediately.
+func (s *PausesSuite) TestALateSecondCheckStoppingOverAgentAfterAwaitFailsDoesNotStrandStop() {
+	var mu sync.Mutex
+	var reported []Checked
+	s.agent.hearer.OnCheck(func(c Checked) {
+		mu.Lock()
+		defer mu.Unlock()
+		reported = append(reported, c)
+	})
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.ending(0.1)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.wordsBusy = true
+	s.server.mu.Unlock()
+
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	s.agent.speaks(true)
+	decideGate := make(chan struct{})
+	releaseDecide := sync.OnceFunc(func() { close(decideGate) })
+	s.T().Cleanup(releaseDecide)
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.9,"options":[],"decide_ms":1,"ruling":{"disposition":"wait","floor":"stop"}}`
+	s.server.decideGate = decideGate
+	s.server.mu.Unlock()
+	s.say(300, false)
+	s.Require().Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 5*time.Second, time.Millisecond, "the second check never reached the server")
+
+	beforeBusy := testutil.ToFloat64(transcribeFailures.WithLabelValues("busy"))
+	releaseWords()
+	s.Require().Eventually(func() bool {
+		return testutil.ToFloat64(transcribeFailures.WithLabelValues("busy")) > beforeBusy
+	}, 5*time.Second, time.Millisecond, "await did not record the words failure")
+
+	releaseDecide()
+	s.Require().Eventually(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(reported) == 2
+	}, 5*time.Second, time.Millisecond, "the late second check was never reported")
+
+	mu.Lock()
+	second := reported[1]
+	mu.Unlock()
+	s.False(second.Acted, "a late stop returning after await failed must report Acted=false")
+	s.transcriber.mu.Lock()
+	s.Empty(s.transcriber.stopping, "no stop may be stranded after await exited")
+	s.Empty(s.transcriber.stoppingChecked, "no checked stop may be stranded after await exited")
+	s.transcriber.mu.Unlock()
+	s.Empty(s.agent.overheardSoFar())
+}
+
+// Clearing the asker with AskOnPauses(nil) while an ended pause is waiting for its words must
+// not panic in finish(), and the utterance's final transcript is still delivered.
+func (s *PausesSuite) TestClearingAskerWhileEndedPauseAwaitsWordsDoesNotPanic() {
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.ending(0.999)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.mu.Unlock()
+
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	s.transcriber.AskOnPauses(nil)
+	releaseWords()
+
+	end := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, end.Mode)
+	s.Equal("Two tickets to Bilbao, please.", end.Text)
+	s.Empty(s.agent.rulings())
+}
+
+// If speech resumes while a second check is in flight and the first check's words fail, the
+// epoch advances to idle so the late second check is ignored and the next pause is checked
+// afresh rather than stuck in failed fallback.
+func (s *PausesSuite) TestSpeechResumingBeforeAwaitFailsResetsTheNextPause() {
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.ending(0.1)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.wordsBusy = true
+	s.server.mu.Unlock()
+
+	s.say(1000, true)
+	s.say(220, false)
+	s.answered()
+
+	decideGate := make(chan struct{})
+	releaseDecide := sync.OnceFunc(func() { close(decideGate) })
+	s.T().Cleanup(releaseDecide)
+	s.ending(0.999)
+	s.server.mu.Lock()
+	s.server.decideGate = decideGate
+	s.server.mu.Unlock()
+	s.say(300, false)
+	s.Require().Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 5*time.Second, time.Millisecond)
+
+	// Speech resumes while check #2 is in flight, then await(c1) fails.
+	s.say(100, true)
+	beforeBusy := testutil.ToFloat64(transcribeFailures.WithLabelValues("busy"))
+	releaseWords()
+	s.Require().Eventually(func() bool {
+		return testutil.ToFloat64(transcribeFailures.WithLabelValues("busy")) > beforeBusy
+	}, 5*time.Second, time.Millisecond)
+	releaseDecide()
+
+	// Next pause in the same utterance is checked afresh and ends immediately (not at endAfter).
+	s.server.mu.Lock()
+	s.server.wordsBusy = false
+	s.server.mu.Unlock()
+	s.say(240, false)
+	end := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, end.Mode)
+	s.Equal("Two tickets to Bilbao, please.", end.Text)
+	s.Len(s.agent.rulings(), 1)
+}
+
+// A check still in flight when cap+checkGrace elapses (before endAfter) must be ignored when
+// it returns: checksPause marks the pause failed, so the late check reports Acted=false and
+// the pause ends on the words alone.
+func (s *PausesSuite) TestALateCheckAfterCapAndGraceFailsIsNotReportedAsActed() {
+	var mu sync.Mutex
+	var reported []Checked
+	s.agent.hearer.OnCheck(func(c Checked) {
+		mu.Lock()
+		defer mu.Unlock()
+		reported = append(reported, c)
+	})
+	decideGate := make(chan struct{})
+	releaseDecide := sync.OnceFunc(func() { close(decideGate) })
+	s.T().Cleanup(releaseDecide)
+	s.ending(0.999)
+	s.server.mu.Lock()
+	// cap_ms=1000 so cap+checkGrace (2000ms) fires before endAfter (2500ms), keeping the epoch
+	// alive while the in-flight check is still pending.
+	s.server.info = `{"template":"t","end_of_turn":{"first_check_ms":200,"first_pause_logit":0.5,"interval_ms":300,"cap_ms":1000,` +
+		`"default":"safe","presets":{"safe":1100,"fast":500},"frontier":[` + testFrontier + `]}}`
+	s.server.decideGate = decideGate
+	s.server.mu.Unlock()
+
+	s.say(1000, true)
+	s.say(220, false)
+	s.Require().Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 5*time.Second, time.Millisecond)
+
+	// Advance past cap + checkGrace (2000ms) but before endAfter (2500ms).
+	s.say(1820, false)
+	releaseDecide()
+	s.Require().Eventually(func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(reported) == 1
+	}, 5*time.Second, time.Millisecond)
+	mu.Lock()
+	first := reported[0]
+	mu.Unlock()
+	s.False(first.Acted, "a late check returning after cap+checkGrace must not report Acted=true")
+
+	// Finish the pause at endAfter: falls back to words alone, no agent ruling.
+	s.say(int(endAfter/time.Millisecond), false)
+	for _, mode := range []stt.Mode{stt.ModeReplacement, stt.ModeFinal} {
+		s.Equal(mode, next[stt.Transcript](&s.transcribing).Mode)
+	}
+	s.Empty(s.agent.rulings())
+}
+
+// Clearing the asker while standsOver is polling Speaking() must not launch a recheck with a
+// nil asker; the pause falls back to ending on the words alone.
+func (s *PausesSuite) TestClearingAskerDuringStandsOverPollDoesNotPanic() {
+	s.agent.speaks(true)
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.9,"options":[],"decide_ms":1,"ruling":{"disposition":"wait","floor":"stop"}}`
+	s.server.mu.Unlock()
+	s.say(280, true)
+	s.say(240, false)
+	s.answered()
+
+	// Next poll of Speaking() reports false and clears the asker concurrently.
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.onSpeaking = func() { s.transcriber.AskOnPauses(nil) }
+	s.agent.mu.Unlock()
+
+	s.say(120, false)
+	s.transcriber.mu.Lock()
+	checks := s.transcriber.pause.checks
+	s.transcriber.mu.Unlock()
+	s.Equal(1, checks, "no recheck may be launched after AskOnPauses(nil) during standsOver")
+
+	s.say(int(endAfter/time.Millisecond), false)
+	for _, mode := range []stt.Mode{stt.ModeReplacement, stt.ModeFinal} {
+		said := next[stt.Transcript](&s.transcribing)
+		s.Equal(mode, said.Mode)
+		s.Equal("Two tickets to Bilbao, please.", said.Text)
+	}
+	s.Empty(s.agent.rulings())
+}
+
+// Clearing the asker while checksHeld is polling Speaking() must not launch checkHeld with a
+// nil asker; the utterance falls back to ending on the words alone without panicking.
+func (s *PausesSuite) TestClearingAskerDuringChecksHeldPollDoesNotPanic() {
+	s.say(1080, true)
+
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.onSpeaking = func() { s.transcriber.AskOnPauses(nil) }
+	s.agent.mu.Unlock()
+
+	s.say(40, true)
+	s.transcriber.mu.Lock()
+	asked := s.transcriber.still.asked
+	s.transcriber.mu.Unlock()
+	s.Zero(asked, "no held check may be launched after AskOnPauses(nil) during Speaking() poll")
+
+	s.say(int(endAfter/time.Millisecond)+40, false)
+	for _, mode := range []stt.Mode{stt.ModeReplacement, stt.ModeFinal} {
+		said := next[stt.Transcript](&s.transcribing)
+		s.Equal(mode, said.Mode)
+		s.Equal("Two tickets to Bilbao, please.", said.Text)
+	}
+	s.Empty(s.agent.rulings())
+}
+
+// If await fails while standsOver is polling Speaking(), standsOver must not overwrite
+// pauseFailedFallback with pauseWaitingNextCheck or launch a recheck.
+func (s *PausesSuite) TestAwaitFailingDuringStandsOverPollDoesNotLaunchRecheck() {
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.agent.speaks(true)
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.9,"options":[],"decide_ms":1,"ruling":{"disposition":"wait","floor":"stop"}}`
+	s.server.wordsGate = wordsGate
+	s.server.wordsBusy = true
+	s.server.mu.Unlock()
+
+	s.say(280, true)
+	s.say(240, false)
+	s.answered()
+
+	beforeBusy := testutil.ToFloat64(transcribeFailures.WithLabelValues("busy"))
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.onSpeaking = func() {
+		releaseWords()
+		s.Require().Eventually(func() bool {
+			return testutil.ToFloat64(transcribeFailures.WithLabelValues("busy")) > beforeBusy
+		}, 5*time.Second, time.Millisecond)
+	}
+	s.agent.mu.Unlock()
+
+	s.say(120, false)
+	s.transcriber.mu.Lock()
+	checks, state := s.transcriber.pause.checks, s.transcriber.pause.state
+	s.transcriber.mu.Unlock()
+	s.Equal(1, checks, "no recheck may be launched after await failed during standsOver poll")
+	s.Equal(pauseFailedFallback, state, "standsOver must not overwrite pauseFailedFallback")
+}
+
+// Speech that begins and ends while the previous utterance is in pauseEndedAwaitingWords
+// must be carried into the next utterance rather than wiped when endedOnCheck runs.
+func (s *PausesSuite) TestShortSpeechDuringPauseEndedAwaitingWordsIsNotDropped() {
+	wordsGate := make(chan struct{})
+	releaseWords := sync.OnceFunc(func() { close(wordsGate) })
+	s.T().Cleanup(releaseWords)
+	s.server.mu.Lock()
+	s.server.wordsGate = wordsGate
+	s.server.mu.Unlock()
+	s.ending(0.999)
+
+	// Utterance 1 speaks and pauses: check ends utterance 1 and blocks in await() on wordsGate.
+	s.say(300, true)
+	s.say(240, false)
+	s.Require().Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, time.Millisecond)
+
+	// Caller says a short utterance ("Yes", 260ms) and stops while utterance 1 still awaits words.
+	s.say(260, true)
+	s.say(80, false)
+
+	// Release utterance 1's words; utterance 1 finishes, then utterance 2 must still be heard.
+	s.server.mu.Lock()
+	s.server.wordsGate = nil
+	s.server.mu.Unlock()
+	releaseWords()
+
+	first := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, first.Mode)
+	s.Equal(int64(1), first.Utterance)
+
+	// Quiet frames complete utterance 2's pause; utterance 2 must be emitted rather than dropped.
+	s.say(300, false)
+	second := next[stt.Transcript](&s.transcribing)
+	s.Equal(stt.ModeFinal, second.Mode)
+	s.Equal(int64(2), second.Utterance)
+}
+
+// A stale checkOver from an earlier utterance finishing after a new utterance has started
+// its own checkOver must not clear the newer utterance's inFlight flag.
+func (s *PausesSuite) TestStaleCheckOverDoesNotClearNextUtteranceInFlight() {
+	s.agent.speaks(false) // causes checkOver to return immediately without hitting the server
+	s.transcriber.mu.Lock()
+	s.transcriber.over = overChecks{utterance: 2, inFlight: true}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.running.Add(1)
+	s.transcriber.checkOver(s.agent, overCheck{participant: stt.Participant{ID: "p"}, utterance: 1})
+
+	s.transcriber.mu.Lock()
+	inFlight := s.transcriber.over.inFlight
+	s.transcriber.mu.Unlock()
+	s.True(inFlight, "checkOver for utterance 1 must not clear utterance 2's inFlight flag")
+}
+
 // AloneSuite is a transcriber no agent asks on behalf of: transcription alone, or an agent
 // that acts on nothing the model says. It asks about each pause for an agent of its own.
 type AloneSuite struct{ transcribing }
@@ -1349,4 +1864,77 @@ func (s *AloneSuite) TestACheckThatFailsLeavesThePauseToTheWordsAloneAndTheNextA
 	defer s.server.mu.Unlock()
 	s.Len(s.server.turns, 1, "the second utterance's check, answered")
 	s.Equal(1, s.server.withWords)
+}
+
+func (s *PausesSuite) TestSoftPauseDecisionsAndErrorRecovery() {
+	initPaused := func() {
+		s.agent.mu.Lock()
+		s.agent.pausedCh, s.agent.resumedCh = make(chan struct{}, 4), make(chan struct{}, 4)
+		s.agent.speaking, s.agent.reply = true, "reply-1"
+		s.agent.mu.Unlock()
+	}
+
+	// Continue resumes immediately on line 1 while words remain gated.
+	initPaused()
+	gate := make(chan struct{})
+	closeGate := func() {
+		select {
+		case <-gate:
+		default:
+			close(gate)
+		}
+	}
+	defer closeGate()
+	s.server.mu.Lock()
+	s.server.wordsGate, s.server.words = gate, "Uh huh."
+	s.server.unfinishedDecision = `{"answer":"continue","answer_probability":0.95,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+	s.server.mu.Unlock()
+	s.say(220, false)
+	s.say(20, true)
+	<-s.agent.pausedCh
+	s.say(340, true)
+	<-s.agent.resumedCh
+	closeGate()
+	s.Empty(s.agent.overheardSoFar())
+
+	// Stop stays muted while line-2 words arrive for Overheard; errors resume with raw PCM intact.
+	s.SetupTest()
+	initPaused()
+	stopGate := make(chan struct{})
+	closeStop := func() {
+		select {
+		case <-stopGate:
+		default:
+			close(stopGate)
+		}
+	}
+	defer closeStop()
+	s.server.mu.Lock()
+	s.server.wordsGate, s.server.words = stopGate, "Stop right there."
+	s.server.unfinishedDecision = `{"answer":"stop","answer_probability":0.95,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+	s.say(220, false)
+	s.say(360, true)
+	<-s.agent.pausedCh
+	s.answered()
+	select {
+	case <-s.agent.resumedCh:
+		s.Require().Fail("premature resume while Stop awaits words")
+	case <-time.After(40 * time.Millisecond):
+	}
+	closeStop()
+	s.Require().Eventually(func() bool { return len(s.agent.overheardSoFar()) == 1 }, 2*time.Second, time.Millisecond)
+	s.Empty(s.agent.resumedCh)
+
+	s.SetupTest()
+	initPaused()
+	s.server.mu.Lock()
+	s.server.failDecide = true
+	s.server.mu.Unlock()
+	before := s.transcriber.heard.Frames()
+	s.say(220, false)
+	s.say(360, true)
+	<-s.agent.pausedCh
+	<-s.agent.resumedCh
+	s.Equal(before+int64((220+360)/20), s.transcriber.heard.Frames())
 }

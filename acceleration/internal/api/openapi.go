@@ -9,13 +9,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
@@ -28,7 +36,7 @@ An end user comes at one of three levels â€” anonymous, guest or authenticated â
 
 A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side caller may send X-Stream-User-Id to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
 
-An end user's device is capped at a number of model responses and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
+An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
 `
 
 // Either the customer header, or an API key and the token signed with its secret. Which of
@@ -46,6 +54,14 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Name: opsKeyHeader,
 		Description: "Stream staff's own key, for reviewing 10DLC use cases across apps. It is " +
 			"held by Stream's internal tools and never by an app or a browser.",
+	},
+	"ActivityKey": {
+		Type: "apiKey",
+		In:   "header",
+		Name: activityKeyHeader,
+		Description: "Stream staff's read-only key for organizations' activity, held by the job that " +
+			"reads it. It reaches listActivity and getOrganizationActivity and nothing else, and is " +
+			"never held by an app or a browser.",
 	},
 	"ManageKey": {
 		Type: "apiKey",
@@ -117,7 +133,9 @@ var sharedResponses = map[string]string{
 }
 
 var responseDescriptions = map[string]string{
-	"BadRequest":   "The request was malformed",
+	"BadRequest": "The router refused the request. The code gives the reason. For a field that is " +
+		"not valid, the code is validation_failed. For a feature that this deployment does not " +
+		"have, the code is not_configured. The description of ErrorDetail.code gives the other codes.",
 	"Unauthorized": "The customer header is missing",
 	"PaymentRequired": "The organization may not spend money now, so work that costs money is " +
 		"refused: its credit is spent (insufficient_credits), its spend hard limit for the day " +
@@ -129,7 +147,7 @@ var responseDescriptions = map[string]string{
 		"which means it cannot be reached from an end user's device. With code " +
 		"account_suspended, the organization is suspended, and every request is refused until " +
 		"it is restored; the message says to contact support.",
-	"NotFound": "No such modality, provider or shortcut",
+	"NotFound": "The resource does not exist. The code is not_found.",
 	"InternalError": "Something went wrong that is not the caller's doing. The body says " +
 		"only that: quote the response's X-Request-Id to find out more.",
 	"Unavailable": "The request cannot be served now and may be retried. With code " +
@@ -208,14 +226,16 @@ func init() {
 }
 
 // withoutRefusedValues is errs as an answer or the request log may repeat them. A detail names
-// the value it refused. The value of a secret is the secret, and for a field missing or
-// unexpected the value is the whole object around it, whatever else it carries. Only a single
-// value at a field that is not a secret, and short enough to read, is repeated back.
+// the value it refused. The value of a secret is the secret, for a field missing or
+// unexpected the value is the whole object around it, and for the body as a whole (of a
+// content type not read, JSON of the wrong type, or text that does not parse) it is the body,
+// whatever else they carry. Only a single value at a field that is not a secret, and short
+// enough to read, is repeated back.
 func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || detail.Location == "body" || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}
@@ -224,15 +244,10 @@ func withoutRefusedValues(errs []error) []error {
 	return kept
 }
 
-// refusedValueLimit is the longest refused value an error repeats. A body that is not JSON
-// at all is refused as one string, and an upload's is megabytes of a customer's document
-// that would go back in the answer and into the request log.
-const refusedValueLimit = 200
-
 // long reports whether a refused value is text too long to repeat.
 func long(value any) bool {
 	text, ok := value.(string)
-	return ok && len(text) > refusedValueLimit
+	return ok && len(text) > quote.Limit
 }
 
 // scalar reports whether a value is one thing rather than an object or a list of them.
@@ -250,50 +265,17 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
-// optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
-// and a handler still needs to tell absent from the zero value.
+// optionalParam is a query parameter a request may leave out (schema.OptionalParam), under
+// the name this package's handlers read it by.
 type optionalParam[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (o optionalParam[T]) Schema(registry huma.Registry) *huma.Schema {
-	schema := huma.SchemaFromType(registry, reflect.TypeFor[T]())
-	schema.Nullable = false
-	// A Go int is documented as a plain integer, which clients have always been generated
-	// from; int64 says so itself.
-	if reflect.TypeFor[T]().Kind() == reflect.Int {
-		schema.Format = ""
-	}
-	return schema
-}
-
-func (o *optionalParam[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(o).Elem().Field(0)
-}
-
-func (o *optionalParam[T]) OnParamSet(set bool, _ any) {
-	o.Set = set
+	schema.OptionalParam[T]
 }
 
 // ptr is the value when the request named one, and nil when it left it out.
-func (o optionalParam[T]) ptr() *T {
-	if !o.Set {
-		return nil
-	}
-	value := o.Value
-	return &value
-}
+func (o optionalParam[T]) ptr() *T { return o.Ptr() }
 
 // itemLimit is a length bound on the items of an array, which a struct tag can only put on
 // the array itself.
@@ -304,12 +286,7 @@ func itemLimit(length int) *int {
 // errorResponse is a failure an operation describes in words of its own, answered in the
 // Error shape every other failure is.
 func errorResponse(description string) *huma.Response {
-	return &huma.Response{
-		Description: description,
-		Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/ErrorResponse"}},
-		},
-	}
+	return humabind.ErrorResponse(description)
 }
 
 // newAPI registers every operation declared in Go on router, and returns the API whose
@@ -341,7 +318,7 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 				Headers:         answerHeaders,
 				SecuritySchemes: securitySchemes,
 			},
-			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams},
+			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
 		Formats:       huma.DefaultFormats,
 		DefaultFormat: "application/json",
@@ -351,11 +328,11 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
 
-	api := humachi.New(router, config)
+	api := humabind.New(humachi.New(router, config), validators...)
 	// First, so a request its next middleware refuses still names its operation.
 	api.UseMiddleware(nameHumaOperation)
-	api.UseMiddleware(s.requireStaffKey(api))
-	api.UseMiddleware(requireCustomer(api))
+	api.UseMiddleware(s.requireStaffKey())
+	api.UseMiddleware(requireCustomer())
 	s.registerHealth(api)
 	s.registerPolicies(api)
 	s.registerUserPolicies(api)
@@ -385,10 +362,10 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerConversations(api)
 	s.registerCampaigns(api)
 	s.registerCampaignContacts(api)
-	s.registerSimulations(api)
+	simulations.Register(api, s.simulationDeps())
 	s.registerCalls(api)
 	s.registerReviews(api)
-	s.registerSessionCreate(api)
+	sessions.Register(api, s.sessionDeps())
 	s.registerRuns(api)
 	s.registerGuests(api)
 	s.registerSessions(api)
@@ -416,15 +393,36 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	s.registerDLC(api)
 	s.registerSuspensions(api)
 	s.registerOrganizationActivity(api)
+	s.registerActivity(api)
 	s.registerManage(api)
 	s.registerPriceLists(api)
 	return api
 }
 
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.NewDeps(s.deps(), s.audioFloor)
+}
+
+func (s *Server) simulationDeps() simulations.Deps {
+	return simulations.NewDeps(s.deps(), s.simulations)
+}
+
 // requireCustomer answers a request nobody authenticated with a 401 before its input is
 // read, so a caller with no credential is told that rather than what is wrong with its body.
 // An operation declaring no security at all is reached before there is a caller to ask for.
-func requireCustomer(api huma.API) func(huma.Context, func(huma.Context)) {
+func requireCustomer() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// A staff operation is answered for no customer: requireStaffKey let it through.
 		public := ctx.Operation().Security != nil && len(ctx.Operation().Security) == 0 || staffOperation(ctx.Operation())
@@ -492,6 +490,10 @@ type operationSummary struct {
 	public bool
 	// open is an operation marked x-client-accessible.
 	open bool
+	// maxBody and bodyTimeout are the operation's MaxBodyBytes and BodyReadTimeout, 0 for one
+	// that takes no body.
+	maxBody     int64
+	bodyTimeout time.Duration
 }
 
 // nameHumaOperation names the operation a huma.Register declared for the access line, by its id
@@ -519,6 +521,9 @@ func specifiedOperations(document *huma.OpenAPI) []operationSummary {
 				id:     operation.OperationID,
 				public: operation.Security != nil && len(operation.Security) == 0,
 				open:   open,
+
+				maxBody:     operation.MaxBodyBytes,
+				bodyTimeout: operation.BodyReadTimeout,
 			})
 		}
 	}
@@ -584,14 +589,4 @@ func tidy(value any) any {
 		return float
 	}
 	return value
-}
-
-// object returns the mapping under key, adding an empty one when there is none.
-func object(parent map[string]any, key string) map[string]any {
-	if child, ok := parent[key].(map[string]any); ok {
-		return child
-	}
-	child := map[string]any{}
-	parent[key] = child
-	return child
 }

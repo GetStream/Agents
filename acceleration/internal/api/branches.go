@@ -85,6 +85,8 @@ func branchRefused(err error) error {
 		return conflict("the conversation changed while it was being switched; read it again and retry")
 	case errors.Is(err, conversation.ErrCommandConflict):
 		return conflict(conversation.ErrCommandConflict.Error())
+	case errors.Is(err, store.ErrIDTaken):
+		return conflict("this switch's id is already in use; send it again with another request id")
 	case errors.Is(err, conversation.ErrCommandNotFound):
 		// The conversation is not the caller's: they are told it does not exist.
 		return errUnknownSession
@@ -128,7 +130,7 @@ func (s *Server) listResponseSiblings(ctx context.Context, request *listResponse
 			}
 		}
 	}
-	rows, more := page(siblings[start:], clampLimit(value(request.Limit.ptr()), defaultSiblingLimit, maxSiblingLimit))
+	rows, more := page(siblings[start:], store.ClampLimit(value(request.Limit.ptr()), defaultSiblingLimit, maxSiblingLimit))
 	listed := ResponseSiblingPage{Items: make([]ResponseSibling, 0, len(rows)), HasMore: more}
 	for i, row := range rows {
 		active, err := s.siblingActive(ctx, customer, found.ID(), row, of)
@@ -184,7 +186,7 @@ func (s *Server) getResponseBranch(ctx context.Context, request *getResponseBran
 		return &getResponseBranchResponse{Body: listed}, nil
 	}
 
-	rows, more := page(shown[branchFrom(shown, after):], clampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
+	rows, more := page(shown[branchFrom(shown, after):], store.ClampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
 	listed.HasMore = more
 	for _, row := range rows {
 		listed.Items = append(listed.Items, branchMessageOf(row))
@@ -263,14 +265,6 @@ func positionAfter(at time.Time, id string, afterAt time.Time, afterID string) b
 	return cmp.Or(at.Compare(afterAt), strings.Compare(id, afterID)) > 0
 }
 
-// clampLimit is the page size for the limit asked for: fallback when none was, at most most.
-func clampLimit(asked, fallback, most int) int {
-	if asked <= 0 {
-		return fallback
-	}
-	return min(asked, most)
-}
-
 // branchPosition is the last message of a branch page.
 type branchPosition struct {
 	At time.Time `json:"t"`
@@ -301,7 +295,7 @@ func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
 
 // registerBranches declares the operations served in branches.go.
 func (s *Server) registerBranches(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listResponseSiblings",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/siblings",
@@ -319,7 +313,7 @@ func (s *Server) registerBranches(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponseSiblings)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getResponseBranch",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/branch",
@@ -339,7 +333,7 @@ func (s *Server) registerBranches(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getResponseBranch)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "activateResponse",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/activate",

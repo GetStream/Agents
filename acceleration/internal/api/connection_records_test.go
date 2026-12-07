@@ -115,8 +115,7 @@ func (s *ConnectionRecordsSuite) TestAFailedCallIsListedWithTheProvidersStatusAn
 	s.Require().NotNil(calls[0].ErrorType)
 	s.Equal(InvocationErrorType(store.InvocationCustomerAuth), *calls[0].ErrorType)
 	s.Equal(pointerTo(http.StatusUnauthorized), calls[0].ProviderStatus)
-	s.Equal(`mcp: crm__echo: calling "tools/call": sending "tools/call": rejected by transport: `+
-		"mcp: the server refused the request with 401 Unauthorized", calls[0].ErrorMessage)
+	s.Equal("the call failed: customer_auth", calls[0].ErrorMessage)
 	var raw json.RawMessage
 	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(s.client).do(http.MethodGet, "/v1/agents/connections/"+mine+"/invocations", nil, &raw))
 	s.NotContains(string(raw), token)
@@ -155,7 +154,7 @@ func (s *ConnectionRecordsSuite) TestACursorTheLogDidNotHandOutIsRefused() {
 		"/v1/agents/connections/"+id+"/invocations?cursor=not-a-cursor", nil, nil))
 }
 
-// TestStoringACredentialLeavesOneGrantCreatedRowNamingTheRequest: the credentials write, then
+// TestStoringACredentialAndDeletingTheConnectionEachLeaveOneRow: the credentials write, then
 // the delete, each once, and the deleted connection's rows still listed.
 func (s *ConnectionRecordsSuite) TestStoringACredentialAndDeletingTheConnectionEachLeaveOneRow() {
 	connector := s.connector()
@@ -287,7 +286,7 @@ func (s *ConnectionRecordsSuite) TestDeletingAUsersConnectionsLeavesTheNextSessi
 		s.Empty(row.AttemptID)
 	}
 	s.Empty(s.audit(pending.ID, 0), "a connection with no grant had none to revoke")
-	status, failure := alice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, hers))
+	status, failure := s.serverClient.actingFor(alice).failure(http.MethodPost, "/v1/agents/sessions", s.session(config, hers))
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 }
@@ -347,7 +346,7 @@ name: CRM
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

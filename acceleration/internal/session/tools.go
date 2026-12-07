@@ -83,6 +83,8 @@ type pendingTool struct {
 type toolResult struct {
 	parts   []llm.ContentPart
 	failure string
+	// ended marks the router's own answer to a call that ended, not the caller's.
+	ended bool
 }
 
 func newBridge(timeout time.Duration, tools []harness.Tool, ask func(ToolCall) error) *bridge {
@@ -164,7 +166,11 @@ func (b *bridge) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart,
 	select {
 	case result := <-answer:
 		if result.failure != "" {
-			return nil, errors.New(result.failure)
+			if result.ended {
+				return nil, errors.New(result.failure)
+			}
+			agent.ReportTool(ctx, agent.ToolReport{Client: true})
+			return nil, harness.Correctable(errors.New(result.failure))
 		}
 		return result.parts, nil
 	case <-deadline.Done():
@@ -277,7 +283,7 @@ func (b *bridge) Close() {
 	b.closed = true
 	for _, pending := range b.pending {
 		select {
-		case pending.answer <- toolResult{failure: "the call ended before it finished"}:
+		case pending.answer <- toolResult{failure: "the call ended before it finished", ended: true}:
 		default:
 		}
 	}
@@ -309,7 +315,7 @@ func (r *videoRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 }
 
 func errUnknownTool(name string) error {
-	return &toolError{name: name}
+	return harness.Correctable(&toolError{name: name})
 }
 
 type toolError struct{ name string }

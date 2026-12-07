@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -89,11 +90,14 @@ type stillWords struct {
 	// then, and polled is the frame the agent was last asked whether it is speaking, which
 	// speaking says. A held check that wrote nothing, failed or blanked, waits out heldEvery as
 	// one that wrote the words does.
-	inFlight    bool
-	asked       int64
-	askedTalked int64
-	polled      int64
-	speaking    bool
+	inFlight      bool
+	asked         int64
+	askedTalked   int64
+	polled        int64
+	speaking      bool
+	resumedFrom   int64
+	resumedLast   int64
+	resumedTalked int64
 }
 
 // heldCheck is one held check, asked off the session's goroutine: at frame at, with talked voiced
@@ -175,15 +179,31 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 	scale := max(1, float64(length)*float64(frame)/float64(Window))
 	t.mu.Lock()
 	s, p := &t.still, &t.pause
+	_, own := t.asker.(neutralAgent)
+	if t.asker == nil || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+		t.mu.Unlock()
+		return
+	}
 	if t.words != nil {
+		if s.polled == 0 || time.Duration(heard-s.polled)*frame >= overPoll {
+			asker := t.asker
+			t.mu.Unlock()
+			speaking := asker.Speaking()
+			t.mu.Lock()
+			s.polled, s.speaking = heard, speaking
+			_, own = t.asker.(neutralAgent)
+			if t.asker == nil || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+				t.mu.Unlock()
+				return
+			}
+		}
+		if s.speaking {
+			t.mu.Unlock()
+			return
+		}
 		if text, ok := t.words.of(t.stillOf); ok {
 			t.wroteLocked(t.stillOf, heard, t.talked, text)
 		}
-	}
-	_, own := t.asker.(neutralAgent)
-	if t.asker == nil || own || s.inFlight || p.inFlight || p.ended != nil || p.standing != nil || p.done {
-		t.mu.Unlock()
-		return
 	}
 	track := t.words == nil && time.Duration(t.talked-max(s.atTalked, s.askedTalked))*frame >= time.Duration(float64(heldEvery)*scale)
 	end := s.confirmed && time.Duration(heard-s.asked)*frame >= every && t.stillLocked(heard, t.talked) == ""
@@ -198,19 +218,26 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 		speaking := asker.Speaking()
 		t.mu.Lock()
 		s.polled, s.speaking = heard, speaking
+		_, own = t.asker.(neutralAgent)
 	}
-	if s.speaking {
+	if s.speaking || t.asker == nil || own || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
 		t.mu.Unlock()
 		return
 	}
 	s.inFlight, s.asked, s.askedTalked = true, heard, t.talked
+	s.resumedFrom, s.resumedLast, s.resumedTalked = 0, 0, 0
 	asker := t.asker
 	t.mu.Unlock()
+	audioLen := time.Duration(length) * frame
+	if t.words != nil {
+		audioLen = min(audioLen, Window)
+	}
 	c := heldCheck{participant: participant, utterance: t.utterance + 1, at: heard, talked: t.talked, paused: t.quiet,
-		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(time.Duration(length) * frame),
+		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(audioLen),
 		asked: time.Now()}
-	t.running.Add(1)
-	go t.checkHeld(asker, c)
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.checkHeld(asker, c) })
+	}
 }
 
 // newStill begins the clock of the utterance being heard. It runs on the session's goroutine, on
@@ -309,7 +336,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		switch {
 		case s.since >= c.at:
 			why = "words changed"
-		case why == "" && (p.checks > 0 || p.inFlight || p.ended != nil || p.standing != nil || p.done):
+		case why == "" && (p.checks > 0 || p.state != pauseIdle):
 			why = "a pause's check rules"
 		}
 	}
@@ -317,8 +344,10 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 	ends := why == ""
 	epoch := p.epoch
 	if ends {
+		p.state = pauseEndedAwaitingWords
 		p.ended = &Ruled{Check: checked, Paused: c.paused, Utterance: c.utterance}
 		p.endedAt, p.participant, p.utterance = c.at, c.participant, c.utterance
+		p.resumedFrom, p.resumedLast, p.resumedTalked = s.resumedFrom, s.resumedLast, s.resumedTalked
 		if t.words != nil {
 			// Cut at the frame before the words were first seen as they stand, so that a final
 			// that brought them counts as settling them.

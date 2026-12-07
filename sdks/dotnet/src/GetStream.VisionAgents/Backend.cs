@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Logging;
 
 namespace GetStream.VisionAgents;
 
@@ -83,6 +84,18 @@ public sealed record VisionAgentsOptions
     /// A-Z, a-z, 0-9, <c>_ . : -</c>, and none starting <c>team:</c>. Kept sorted, each once.
     /// </summary>
     public IReadOnlyList<string>? UsageCategories { get; init; }
+
+    /// <summary>
+    /// Where the client's workers log the tools they run, a tool that throws, and every minute
+    /// that saw calls how they went. Null writes them to standard error as
+    /// <c>[stream-agents] ...</c>; <see cref="Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance"/>
+    /// keeps them quiet.
+    /// </summary>
+    /// <remarks>
+    /// An app with logging of its own passes one of its loggers, such as
+    /// <c>loggerFactory.CreateLogger&lt;VisionAgentsClient&gt;()</c>.
+    /// </remarks>
+    public ILogger? Logger { get; init; }
 }
 
 /// <summary>The rules the router and the proxy hold a team and usage categories to.</summary>
@@ -142,8 +155,8 @@ internal static class UsageCategories
 /// </summary>
 internal sealed class Backend
 {
-    /// <summary>Stream's hosted router, which is where a client goes when nothing says otherwise.</summary>
-    public const string DefaultUrl = "https://accelerate-us-east4.gcp.stream-io-api.com";
+    /// <summary>Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise.</summary>
+    public const string DefaultUrl = "https://accelerate.gcp.stream-io-api.com";
     public const string UrlEnv = "STREAM_ACCELERATION_URL";
     /// <summary>Holds this SDK to the hosted router in one region, such as <c>us-east4</c>.</summary>
     public const string RegionEnv = "STREAM_ACCELERATION_REGION";
@@ -400,9 +413,13 @@ internal sealed class Backend
         return $"https://accelerate-{name}.gcp.stream-io-api.com";
     }
 
-    // Whether url is the hosted router in some region, which is always behind the proxy.
+    // Whether url is the hosted router, nearest or in some region, which is always behind the proxy.
     private static bool Hosted(string url)
     {
+        if (url == DefaultUrl)
+        {
+            return true;
+        }
         const string prefix = "https://accelerate-", suffix = ".gcp.stream-io-api.com";
         return url.StartsWith(prefix, StringComparison.Ordinal)
             && url.EndsWith(suffix, StringComparison.Ordinal)

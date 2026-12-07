@@ -12,6 +12,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -21,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // askTimeout bounds answering one written message. It is generous compared with a spoken
@@ -188,12 +190,13 @@ func (e messageEvent) dispatchedPhotos() []dispatch.Image {
 // Like the call hook it carries no customer header, because Stream is not a customer, and is
 // authenticated by signature instead. Every outcome short of something that did not come
 // from Stream is a 200: Stream retries a non-2xx, and a message nobody can answer is not
-// answerable on the second delivery either.
+// answerable on the second delivery either. A message kept in a geography no shard of which
+// took it is answered 503 instead: by the next delivery, a shard may be back.
 func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notFound("message events are not configured"))
+		writeError(w, notConfigured("message events are not configured"))
 		return
 	}
 
@@ -206,6 +209,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.noteHook(r.Context(), origin)
 	r = loggedHook(r, origin)
 
 	eventType := getstream.GetEventType(payload)
@@ -214,6 +218,10 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if eventType == getstream.EventTypeMessageDeleted {
+		s.receiveDeletedMessage(r.Context(), w, origin, payload)
+		return
+	}
 	if eventType == getstream.EventTypeMessageNew {
 		var event messageEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
@@ -229,8 +237,53 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if written && s.acting(r.Context(), origin, eventType, payload) {
+			if s.tasks != nil && event.Message.ID != "" && !node.Forwarded(r.Context()) {
+				var place placement
+				if origin.customer != "" && s.routesByShard(r.Context()) {
+					var failure APIError
+					var refused bool
+					place, failure, refused = s.placed(r.Context(), origin.customer, "", "")
+					if refused {
+						s.unrecord(r.Context(), origin, eventType, payload)
+						writeError(w, failure)
+						return
+					}
+				}
+				task := chatinboundtasks.DispatchMessage{
+					StreamAppPK: origin.app,
+					MessageID:   event.Message.ID,
+					CustomerID:  origin.customer,
+					Deployment:  origin.deployment,
+					APIKey:      origin.apiKey,
+					Body:        payload,
+				}
+				_, err := s.tasks.Publish(r.Context(), task,
+					tasks.WithTaskID(chatInboundTaskID(origin.app, event.Message.ID)),
+					tasks.InShards(place.shards, place.strict))
+				if err := queueFailure(err); err != nil {
+					s.unrecord(r.Context(), origin, eventType, payload)
+					var apiErr APIError
+					if errors.As(err, &apiErr) {
+						writeError(w, apiErr)
+					} else {
+						s.logger.ErrorContext(r.Context(), "could not queue a message event", "message", event.Message.ID,
+							"stream_app", origin.app, "error", err)
+						writeError(w, unavailable("could not queue that message event; send it again"))
+					}
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			origin.handOver = s.replayed(r, payload)
-			s.routeArrivingMessage(r.Context(), origin, event)
+			var refusal APIError
+			origin.refusal = &refusal
+			// A message whose work is done nowhere is forgotten, so Stream's next delivery is placed.
+			if !s.routeArrivingMessage(r.Context(), origin, event) && refusal.Code != "" {
+				s.unrecord(r.Context(), origin, eventType, payload)
+				writeError(w, refusal)
+				return
+			}
 		}
 	} else {
 		s.logger.DebugContext(r.Context(), "ignoring a message event", "type", eventType)
@@ -240,7 +293,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 
 // chatHookAttribution owns the work a message starts outside a session a key opened: no key
 // started it, and its sender is a user of the app Stream signed the delivery for.
-func chatHookAttribution(customerID string, event messageEvent) routing.Attribution {
+func chatHookAttribution(event messageEvent) routing.Attribution {
 	attribution := routing.Attribution{APIKey: routing.OriginHookChat, UserID: event.Message.User.ID}
 	if routing.RecordedUser(attribution.UserID) != "" {
 		attribution.CallerKind = routing.CallerUser
@@ -299,6 +352,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		return false
 	}
 	if linked {
+		s.noteMessageCustomer(ctx, origin, thread.CustomerID)
 		// The worker that wrote it hands it to the agent (AnswerQueued): settled here.
 		if event.bridged() {
 			s.logger.Info("leaving a message the channel bridge wrote to its worker", "channel", thread.ChannelID, "message", event.Message.ID)
@@ -309,7 +363,13 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		if strings.TrimSpace(event.Message.Text) == "" && len(event.photos()) == 0 {
 			return true
 		}
-		origin.answer(func() { s.answerThread(origin, thread, event) })
+		if elsewhere, taken, failure := s.threadElsewhere(ctx, origin.handOver, thread); elsewhere {
+			if failure.Code != "" {
+				origin.refuse(failure)
+			}
+			return taken
+		}
+		origin.answer(func() { s.answerThread(context.WithoutCancel(ctx), origin, thread, event) })
 		return true
 	}
 	// Only a linked thread answers a photo sent without text on a thread channel (addressed).
@@ -330,12 +390,16 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		// A session that started with a person's episode cards answers that person alone: a
 		// message by anybody else gets a session of its own, handed out below, which reads
 		// none of the first person's cards. The first session takes no new message from then
-		// on, and closes once it has answered what it was handed (retire).
-		if running && found.CardsFor() != "" && (found.CardsFor() != event.Message.User.ID || found.Retiring()) {
+		// on, and closes once it has answered what it was handed (retire). Only a session whose
+		// transcript goes into this very channel is retired. A device session of a config naming
+		// an agent id shares that id with every other visitor's but keeps its conversation in
+		// agent:<its own session id>, so a message in agent:<that id> retires none of them.
+		if running && found.Spec().TranscriptChannel() == chatlog.ChannelType+":"+event.ChannelID && found.CardsFor() != "" && (found.CardsFor() != event.Message.User.ID || found.Retiring()) {
 			s.retire(found)
 			running = false
 		}
 		if running {
+			s.noteMessageCustomer(ctx, origin, found.Spec().CustomerID)
 			s.chatEpisode(ctx, origin, event, found.Spec())
 			// The session a worker opened to answer this channel answers in it, as a thread's
 			// does: the message is already there, so only the reply is written.
@@ -347,10 +411,10 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 				if answer, settled := s.answerOnce(ctx, origin, event); !answer {
 					return settled
 				}
-				owed := s.owing.owe(found.ID())
+				owed := s.owing.owe(found.Key())
 				origin.answer(func() {
 					defer owed()
-					s.followUpMessage(origin, found, event)
+					s.followUpMessage(context.WithoutCancel(ctx), origin, found, event)
 				})
 				return true
 			}
@@ -374,7 +438,8 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 					}, "")
 					if err != nil {
 						s.logger.Error("nobody could answer an arriving message",
-							"channel", event.ChannelID, "session", found.ID(), "error", err)
+							"channel", event.ChannelID, "session", found.ID(), "app_id", found.Spec().CustomerID,
+							"error", err)
 						if errors.Is(err, node.ErrNoReply) {
 							// The other node may have placed it before its reply was lost: queued
 							// again, it would be placed twice.
@@ -389,7 +454,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 			}
 			// The answer goes back to the channel rather than in a response, so there is
 			// nothing here to wait for.
-			origin.answer(func() { s.answerMessage(origin, found, event) })
+			origin.answer(func() { s.answerMessage(context.WithoutCancel(ctx), origin, found, event) })
 			return true
 		}
 	}
@@ -411,18 +476,32 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 	if !found {
 		return true
 	}
+	s.noteMessageCustomer(ctx, origin, customerID)
 	if may, err := s.mayStillWrite(ctx, origin, customerID); !may {
 		if err != nil && origin.queued {
 			s.logger.Error("not starting work for a customer whose app could not be read",
-				"channel", event.ChannelID, "customer", customerID, "error", err)
+				"channel", event.ChannelID, "app_id", customerID, "error", err)
 			return false
 		}
 		// A hook is not tried again, so it ends here as it always has.
 		s.logger.Info("not starting work in the deployment's app for a customer no longer writing there",
-			"channel", event.ChannelID, "customer", customerID)
+			"channel", event.ChannelID, "app_id", customerID)
 		return true
 	}
 
+	// Nothing runs the conversation yet, so it starts in the shard nearest the person writing,
+	// unless its routing policy places it in another.
+	place, failure, refused := s.placed(ctx, customerID, configID, s.configShard(ctx, customerID, configID, event.Message.User.ID))
+	if refused {
+		origin.refuse(failure)
+		return false
+	}
+	if elsewhere, taken, down := s.handedToShard(ctx, origin.handOver, place, shardWorkMessage); elsewhere {
+		if down {
+			origin.refuse(errResidencyDown)
+		}
+		return taken
+	}
 	if elsewhere, taken := s.forwardedToWorkers(ctx, origin.handOver, customerID, dispatch.Messages); elsewhere {
 		return taken
 	}
@@ -445,7 +524,7 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 		// Read before the delivery is settled, so a read that failed is tried again.
 		if heardFor, err = s.unopenedSpec(ctx, customerID, configID, event); err != nil {
 			s.logger.Error("could not read the config a voice recording would be heard for",
-				"channel", event.ChannelID, "customer", customerID, "config", configID, "error", err)
+				"channel", event.ChannelID, "app_id", customerID, "config", configID, "error", err)
 			return false
 		}
 	}
@@ -467,12 +546,12 @@ func (s *Server) routeArrivingMessage(ctx context.Context, origin hookOrigin, ev
 			// Somebody has written to an agent that nothing is going to answer, which is the
 			// most useful error this service can report.
 			s.logger.Error("nobody could answer an arriving message",
-				"channel", event.ChannelID, "customer", customerID, "error", err)
+				"channel", event.ChannelID, "app_id", customerID, "error", err)
 			s.unanswered(ctx, origin)
 			return false
 		}
 		s.logger.Info("handed an arriving message to a worker",
-			"channel", event.ChannelID, "customer", customerID,
+			"channel", event.ChannelID, "app_id", customerID,
 			"config", configID, "worker", worker.ID, "stream_app", origin.app)
 		return true
 	})
@@ -488,7 +567,7 @@ func (s *Server) handOn(ctx context.Context, origin hookOrigin, recorded bool, h
 		return hand(ctx)
 	}
 	origin.answer(func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		hand(ctx)
 	})
@@ -511,7 +590,7 @@ func (s *Server) unopenedSpec(ctx context.Context, customerID, configID string, 
 		}
 	}
 	spec.AgentID = event.ChannelID
-	spec.Attribution = chatHookAttribution(customerID, event)
+	spec.Attribution = chatHookAttribution(event)
 	return spec, nil
 }
 
@@ -546,10 +625,7 @@ func (s *Server) heardText(ctx context.Context, spec session.Spec, origin hookOr
 		return withPhotoNote(event.Message.Text, event.photos(), unheardRecording, unheardRecordingWithMore)
 	}
 	if origin.queuedMessage != "" {
-		if err := s.store.ChatInbounds.KeepHeard(ctx, origin.app, origin.queuedMessage, note.Heard); err != nil {
-			s.logger.Warn("could not keep what the voice recording of a queued chat inbound message said",
-				"message", origin.queuedMessage, "stream_app", origin.app, "error", err)
-		}
+		s.saveAsyncHeard(ctx, origin.app, origin.queuedMessage, note.Heard)
 	}
 	return withVoiceNote(event.Message.Text, note.Heard)
 }
@@ -564,8 +640,8 @@ func (s *Server) heardText(ctx context.Context, spec session.Spec, origin hookOr
 // or for a channel naming nobody the customer ownerOf reads from the store: its last calls,
 // else the customer holding the config it names. Unlike the customer ownerOf works out, this
 // one only ever narrows: it admits only sessions the hook already admits. A channel the store
-// names no customer for is answered by a session only while the sessions on it are one
-// customer's, as a hook matching rows of more than one customer is acted on for nobody.
+// names no customer for is answered by a session only while the sessions on it, on any node, are
+// one customer's, as a hook matching rows of more than one customer is acted on for nobody.
 func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event messageEvent) (*session.Session, bool, error) {
 	if !origin.deployment {
 		found, running := s.sessions.ByAgentWhere(event.ChannelID, origin.owns)
@@ -579,26 +655,17 @@ func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event mes
 		if !running {
 			return nil, false, nil
 		}
-		known := false
-		if s.store != nil {
-			previous, held, err := s.lastCallOn(ctx, origin, event.ChannelID)
-			if err != nil {
-				return nil, false, err
-			}
-			owner, known = previous.CustomerID, held
-			if !held {
-				config, named, err := s.declaredConfigOf(ctx, origin, event)
-				if err != nil {
-					return nil, false, err
-				}
-				owner, known = config.CustomerID, named
-			}
+		stored, known, err := s.storedOwnerOf(ctx, origin, event)
+		if err != nil {
+			return nil, false, err
 		}
+		owner = stored
 		if !known {
 			theirs := found.Spec().CustomerID
-			if _, another := s.sessions.ByAgentWhere(event.ChannelID, func(customer string, app int64) bool {
+			another := func(customer string, app int64) bool {
 				return customer != theirs && origin.owns(customer, app)
-			}); another {
+			}
+			if _, here := s.sessions.ByAgentWhere(event.ChannelID, another); here || s.writesElsewhere(ctx, event.ChannelID, another) {
 				return nil, false, store.ErrAmbiguousHook
 			}
 			return found, true, nil
@@ -608,6 +675,40 @@ func (s *Server) liveSessionOn(ctx context.Context, origin hookOrigin, event mes
 		return customer == owner && origin.owns(customer, app)
 	})
 	return found, running, nil
+}
+
+// directoryTimeout bounds a read of the node directory that a message, a hook or a request waits for.
+const directoryTimeout = time.Second
+
+// writesElsewhere reports whether the directory says a session admits takes, by its customer and
+// Stream app, writes as an agent on any node. A directory that cannot be read says none does, as
+// forwardedMessage answers here when it cannot find the node answering.
+func (s *Server) writesElsewhere(ctx context.Context, agentID string, admits func(customer string, app int64) bool) bool {
+	if s.directory == nil {
+		return false
+	}
+	nodes, err := inDirectoryTime(ctx, func(ctx context.Context) (map[string]string, error) {
+		return s.directory.NodesByAgent(ctx, agentID, admits)
+	})
+	if err != nil {
+		s.logger.Warn("could not find out which nodes write as an agent", "agent", agentID, "error", err)
+		return false
+	}
+	return len(nodes) > 0
+}
+
+// storedOwnerOf is the customer the store says a channel in the hook's app is: its last call's,
+// else the one holding the config it names. known is false when it says neither.
+func (s *Server) storedOwnerOf(ctx context.Context, origin hookOrigin, event messageEvent) (owner string, known bool, err error) {
+	if s.store == nil {
+		return "", false, nil
+	}
+	previous, held, err := s.lastCallOn(ctx, origin, event.ChannelID)
+	if err != nil || held {
+		return previous.CustomerID, held, err
+	}
+	config, named, err := s.declaredConfigOf(ctx, origin, event)
+	return config.CustomerID, named, err
 }
 
 // ConfigField is the custom field on an agent channel naming the agent config that answers
@@ -696,7 +797,7 @@ func (s *Server) declaredConfigOf(ctx context.Context, origin hookOrigin, event 
 	// to two routers, such as a local one and staging, sends each the other's channels too.
 	if errors.Is(err, store.ErrNoAgentConfig) {
 		s.logger.Info("an arriving message's channel names a config nobody in its app holds",
-			"channel", event.ChannelID, "config", declared, "stream_app", origin.app, "customer", origin.customer)
+			"channel", event.ChannelID, "config", declared, "stream_app", origin.app, "app_id", origin.customer)
 		return store.AgentConfig{}, false, nil
 	}
 	if err != nil {
@@ -781,7 +882,7 @@ func (s *Server) dispatchText(ctx context.Context, found *session.Session, messa
 		return conversation.CommandReceipt{}, err
 	}
 	s.logger.Info("handed a message to a worker",
-		"session", found.ID(), "customer", spec.CustomerID, "worker", workerID)
+		"session", found.ID(), "app_id", spec.CustomerID, "worker", workerID)
 	return receipt, nil
 }
 
@@ -802,8 +903,8 @@ func (s *Server) assignMessage(ctx context.Context, customerID string, message d
 // (session.Spec.Dispatched), once the reply it may still be writing is done, as a thread's
 // session answers one (answerClaimed): with what its voice recording says and its photos, read
 // once for every try.
-func (s *Server) followUpMessage(origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+func (s *Server) followUpMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 	followUpID := "message_" + store.NewID()
 	text, images := s.messagePhotos(ctx, found.SeesImages(), s.heardText(ctx, found.Spec(), origin, event), event)
@@ -814,7 +915,8 @@ func (s *Server) followUpMessage(origin hookOrigin, found *session.Session, even
 			continue
 		}
 		if err != nil {
-			s.logger.Error("could not answer a message", "channel", event.ChannelID, "session", found.ID(), "error", err)
+			s.logger.Error("could not answer a message", "channel", event.ChannelID, "session", found.ID(),
+				"app_id", found.Spec().CustomerID, "error", err)
 		}
 		return
 	}
@@ -825,8 +927,8 @@ func (s *Server) followUpMessage(origin hookOrigin, found *session.Session, even
 // The answer is written rather than spoken. A session on a call has somebody listening to
 // it, and saying a reply to something they never said would interrupt them with an answer
 // to somebody else's question.
-func (s *Server) answerMessage(origin hookOrigin, found *session.Session, event messageEvent) {
-	ctx, cancel := context.WithTimeout(context.Background(), askTimeout)
+func (s *Server) answerMessage(ctx context.Context, origin hookOrigin, found *session.Session, event messageEvent) {
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Ask refuses a speech-to-speech agent, which answers only on the call (Mode), so a
@@ -838,7 +940,7 @@ func (s *Server) answerMessage(origin hookOrigin, found *session.Session, event 
 	text, images := s.messagePhotos(ctx, found.SeesImagesInWriting(), heard, event)
 	if _, err := found.Ask(ctx, text, images...); err != nil {
 		s.logger.Error("could not answer a message",
-			"channel", event.ChannelID, "session", found.ID(), "error", err)
+			"channel", event.ChannelID, "session", found.ID(), "app_id", found.Spec().CustomerID, "error", err)
 		return
 	}
 	s.logger.Debug("answered a message in writing",

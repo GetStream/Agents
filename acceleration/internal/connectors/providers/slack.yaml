@@ -131,7 +131,7 @@ refresh:
 rate_limit:
   # Per workspace: row 5, which is the tenant here.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
     # The tools that only read. [mcp] describes the tools without naming them; Slack's audit

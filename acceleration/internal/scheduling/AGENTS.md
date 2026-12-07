@@ -29,21 +29,27 @@ debug it: `.claude/skills/scheduled-tasks/SKILL.md`. Paths are under `accelerati
                  v
         internal/api/scheduled_delivery.go DeliverScheduledTask
                  |   quiet hours? -> Postponed
+                 |   a task for its end user (theirs, or the agent's off a thread),
+                 |     they out of its config's team? -> not_in_team, final
                  |   channel_thread? -> internal/api/scheduled_thread_delivery.go deliverOnThread
                  |   session live here | on a peer (POST /internal/scheduled-tasks/deliver)
                  |   | ended: reopen from its row | none yet: open one
                  v
         deliver_to, in order, first that lands:
-          conversation  Session.FollowUp(command id "st_<run id>", or "st_<run id>_r1")
+          conversation  Session.FollowUp(command id "st_<run id>", or "st_<run id>_r1"),
+                        waits for the turn to end: refused for money -> failed under its code
           sms | whatsapp | imessage   same turn's words and files -> channels.Service.Notify
           phone         phone.Service.Call -> call session -> task as first turn
 
         deliverOnThread (a task made in an SMS, WhatsApp or 1:1 iMessage thread; deliver_to is not read):
           channel_threads row, the task's customer's and user's   else thread_gone
           channelbridge.Bridge.Reachable: connection, opt-out, sandbox gate, WhatsApp 24 h
+            (past it, only a line that can send a template, in a session offered the tool:
+            the turn is told so)
           lease the thread's turn (store.ChannelTurns.Take)
           the session on the thread channel, else one opened as answerThread opens it
           Session.FollowUp("st_<run id>" or "_r1"), wait for the reply   -> Bridge.Reply texts it
+            (past WhatsApp's window no text goes; a template the turn sent delivers the run)
           delivered_to sms (telnyx) | whatsapp
 ```
 
@@ -58,11 +64,11 @@ One word, one meaning, in code, docs and API alike.
 | run | The record of one occurrence that came due, or of one run by hand: `running`, `delivered`, `failed` or `missed`, with `error` a reason code. Its `prompt` is the instructions as they were at the claim | `store.ScheduledTaskRun`, table `scheduled_task_runs`, unique per (`customer_id`, `task_id`, `scheduled_for`) for `trigger = schedule` | run `scheduled_for` 2026-10-26T09:00:00+01:00, `state` `delivered`, `delivered_to` `conversation` |
 | claim, lease | A worker's hold on a task: `leased_by` fences every later write of that worker, `lease_until` says when another worker may take it. Lease 1 min, renewed every 10 s | `ScheduledTasks.Claim`, `ScheduledTasks.Renew`, `scheduledLease`, `renewLeaseEvery` (`scheduler.go:19`, `:22`) | A pause clears `leased_by`; the next renewal finds no row and stops the delivery |
 | held | An occurrence that came due in quiet hours: the claim stays, the lease moves to the hold's end, the run stays `running` with `postponed_until` | `Postponed`, `ScheduledTasks.Postpone`, `ScheduledTaskRun.PostponedUntil` | Due 23:30 with quiet hours 22:00–07:00: held until 07:00, delivered then |
-| missed | A run not delivered because it was too late, the task slept through it, or a pause or edit settled it while it was held or in flight (S4). Not a failure: the failure streak is left as it is | `ScheduledTaskRunMissed`, `Missed`, `Scheduler.missed`, `SleptThrough` | A daily task the router could not reach for 25 h: yesterday's occurrence is `missed`, today's (59 min old) is delivered. With 3 h down, the one occurrence is 3 h old, past the 1 h grace, so it is `missed` and nothing is delivered |
+| missed | A run not delivered because it was too late, the task slept through it, a pause or edit settled it while it was held or in flight (S4), or it was run by hand and its router stopped before finishing it (written by the daily prune a day after it started). Not a failure: the failure streak is left as it is | `ScheduledTaskRunMissed`, `Missed`, `Scheduler.missed`, `SleptThrough` | A daily task the router could not reach for 25 h: yesterday's occurrence is `missed`, today's (59 min old) is delivered. With 3 h down, the one occurrence is 3 h old, past the 1 h grace, so it is `missed` and nothing is delivered |
 | reason | The short code a failed or missed run records; the full error goes to the logs only | `Reason*` constants (`scheduler.go:105`), `Failure.Reason` | `user_on_call`, `not_answered`, `task_paused` |
 | final | A failure another attempt would only repeat, or that would ring the user again: not retried | `Failure.Final`, `undeliveredFinally` | `not_answered`, `already_called` |
 | quiet hours | The part of the user's local day an occurrence is held through: `{start, end}` as "22:00", read in the task's zone; an end that does not read after the start (earlier or equal) wraps midnight | `QuietEnd` (`quiet.go:46`), `ScheduledTaskQuietHours` | `{"start": "22:00", "end": "07:00"}` |
-| schedule, RRULE subset | `at` or `in`, an optional `repeat` (FREQ DAILY, WEEKLY, MONTHLY, YEARLY; INTERVAL; BYDAY; BYMONTHDAY; COUNT ≤ 1000) and `until`, an inclusive local date. `start_local` is stored as the wall clock with no zone; a `next_run_at` that reads as it is its instant, so a fall-back hour's second pass survives `FromStored` (AI-1563). A repeat created with its start passed starts at its first occurrence after now, COUNT counted from there (`FromNow`, AI-1564); a reschedule that moves the start counts the same way, one that sends the stored start back (a reword, a repeat or until edit) keeps counting from it; a time of day alone (`09:00`) equal to the stored one is the stored start (`StoredClock`), a different one is a move (`MovesStartFrom`, AI-2018: `TestAStartMovesOnlyWhenItsClockReadingDiffers`, `TestARescheduleToAStartPassedRunsItsWholeCountFromNow`, `TestAnEditThatSendsTheStartBackKeepsCountingFromIt`, `TestAnEditResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`, `TestTheAgentResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`) | `Input`, `Schedule`, `Parse`, `FromStored`, `parseRepeat` (`scheduling.go:436`) | `at: "09:00"`, `repeat: "FREQ=MONTHLY;BYDAY=-1FR"`: last Friday of every month |
+| schedule, RRULE subset | `at` or `in`, an optional `repeat` (FREQ DAILY, WEEKLY, MONTHLY, YEARLY; INTERVAL ≤ 1000 when written, see Rules; BYDAY; BYMONTHDAY; COUNT ≤ 1000) and `until`, an inclusive local date. `start_local` is stored as the wall clock with no zone; a `next_run_at` that reads as it is its instant, so a fall-back hour's second pass survives `FromStored` (AI-1563). A repeat created with its start passed starts at its first occurrence after now, COUNT counted from there (`FromNow`, AI-1564); a reschedule that moves the start counts the same way, one that sends the stored start back (a reword, a repeat or until edit) keeps counting from it; a time of day alone (`09:00`) equal to the stored one is the stored start (`StoredClock`), a different one is a move (`MovesStartFrom`, AI-2018: `TestAStartMovesOnlyWhenItsClockReadingDiffers`, `TestARescheduleToAStartPassedRunsItsWholeCountFromNow`, `TestAnEditThatSendsTheStartBackKeepsCountingFromIt`, `TestAnEditResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`, `TestTheAgentResendingTheStoredTimeOfDayKeepsCountingFromTheStoredStart`) | `Input`, `Schedule`, `Parse`, `FromStored`, `parseRepeat` (`scheduling.go:592`) | `at: "09:00"`, `repeat: "FREQ=MONTHLY;BYDAY=-1FR"`: last Friday of every month |
 | zone resolution | Which IANA zone a new task takes, first match wins: the call's argument, the session's, `users.timezone`, the config's `default_timezone`; none is `timezone_unknown`. `Local` is refused | `ResolveZone` (`scheduling.go:153`), `LoadZone` | Session opened with `timezone: "America/New_York"`, no argument: the task is in New York time |
 | due | When an occurrence came due, or when the hold on it ended; the worker's missed check and the call grace count lateness from it. The prompt's `due=` and `late=` count from the run's `scheduled_for` instead, or for a one-shot's scheduled run from its one occurrence, so a run an edit re-dued still states when it was due (`scheduledPrompt`, AI-1597) | `scheduledDelivery.Due`, `Scheduler.missed` | Held until 07:00: a 07:05 delivery is 5 min late to the worker, not 7 h 35 min |
 | command id | The id the follow-up turn is sent under, so a conversation runs it once | `"st_" + run.ID` (`DeliverScheduledTask`); a call's turn adds `_call`; a turn run again adds `_r1` (`replyCommand`) | `st_01JB...`, `st_01JB..._r1` |
@@ -80,6 +86,15 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestSchedulerSuite/TestTwoWorkersDeliverAnOccurrenceOnce`,
   `TestStoreSuite/TestClaimingGivesEachDueTaskToOneWorker`,
   `TestStoreSuite/TestAClaimInsertsOneRunPerOccurrence`.
+- **A task is claimed in its user's shard.** With `shard_routing` set, a worker claims a task
+  only when its agent's region's shard, or else its user's `users.shard`, is its own or no shard
+  of the deployment (`store.ShardClaim`, `Scheduler.SetShard`); a task claimable for more than
+  `claimOverdue` (5 min, from `GREATEST(next_run_at, lease_until)`) is any shard's.
+  `TestSchedulerSuite/TestAWorkerLeavesTheTasksOfAnotherShardToIt`,
+  `TestStoreSuite/TestATaskOfAUserServedInEuropeIsClaimedThereAndNotInTheUS`,
+  `TestStoreSuite/TestATaskOfAnAgentKeptInTheEUIsClaimedInEuropeWhereverItsUserWasServed`,
+  `TestStoreSuite/TestATaskLeftUnclaimedInItsShardPastTheOverdueTimeIsClaimedByAnother`,
+  `TestStoreSuite/TestATaskWhoseHoldEndedJustNowIsLeftToItsShardHoweverLongAgoItWasDue`.
 - **Every write after a claim goes through its `leased_by`.** A finish, renewal or hold under a
   claim a pause, edit or delete took changes nothing on the task.
   `TestStoreSuite/TestAFinishUnderAStolenClaimDoesNotAdvanceTheTask`,
@@ -95,6 +110,22 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestStoreSuite/TestAnOccurrenceWhoseWorkersKeepDyingIsFailedAtTheAttemptCap`,
   `TestStoreSuite/TestTheAttemptCapRecordsWhatThePlacedCallLeft`,
   `TestSchedulerSuite/TestACappedOccurrence*` (two tests).
+- **A failed finish is written again** (`finishRetries`: 1 s, 2 s, 4 s): a run left running is
+  taken over once stale and delivered again.
+  `TestScheduledTasksSuite/TestAnOccurrenceWhoseFinishFailsOnceIsTextedOnce`.
+- **A run's words are texted once per channel.** The delivery takes (run, channel) on the run
+  before the send (`ScheduledTaskRuns.TakeText`, column `texted`) and gives it back when the send
+  fails; an attempt that finds it taken, such as a worker taking over a run whose finish was
+  lost, counts the run delivered on that channel without texting again. A failed send that
+  cannot be given back fails the occurrence finally unless a later channel lands it, since a
+  later attempt would count it delivered.
+  `TestScheduledTasksSuite/TestAnOccurrenceTakenOverAfterItsTextWentOutIsNotTextedAgain`,
+  `TestScheduledTasksSuite/TestATextThatFailedAndCouldNotBeGivenBackFailsItsRun`,
+  `TestScheduledTasksSuite/TestATextKeptUnsentFailsItsRunThoughTheNextChannelFailedForNow`,
+  `TestStoreSuite/TestARunTakesEachTextChannelOnceUntilItIsGivenBack`.
+- **A first occurrence opens one session, retries included.** `openTaskSession` records it on
+  the task, and a delivery whose claimed copy names none reads the task back first.
+  `TestScheduledTasksSuite/TestAFirstOccurrenceRetriedTwiceFollowsUpInTheOneSessionItOpened`.
 - **An occurrence holds a slot 20 min at most** (`occurrenceBudget`), and running out is
   `timed_out`. `TestSchedulerSuite/TestAnOccurrenceThatOutlastsItsBudgetFails`,
   `TestSchedulerSuite/TestAnOccurrenceThatOutlastsItsBudgetIsTimedOutEvenWhenDeliveryAnswersWithACodedFailure`.
@@ -109,12 +140,66 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestSchedulerSuite/TestARunWhoseCallMayHaveCarriedItOutKeepsTheFailureStreak`,
   `TestSchedulerSuite/TestAOneShotWhoseCallMayHaveCarriedItOutIsCompletedNotFailed`,
   `TestSchedulerSuite/TestAnOccurrenceSettledAsCalledAlreadyBeforeItsAdvanceKeepsTheFailureStreak`.
+- **A run that panics is recorded, and the worker goes on.** The occurrence is failed and the
+  panic counts as one more failure; the task moves on as after any other failure: a repeat to
+  its next occurrence, failed at the fifth in a row, a one-shot failed. The recover writes only a
+  run still running, so a run a pause wrote missed meanwhile keeps it. A run by hand that panics
+  is recorded failed; one whose outcome was written first keeps it.
+  `TestAPanicInARunIsLoggedUnderItsTaskAndDoesNotEndTheProcess` (unit),
+  `TestSchedulerSuite/TestARunThatPanicsFailsLikeAnyFailureAndTheWorkerDeliversTheOthers`,
+  `TestSchedulerSuite/TestAFifthFailureInARowThatPanicsFailsTheTask`,
+  `TestSchedulerSuite/TestAOneShotWhoseRunPanicsFails`,
+  `TestSchedulerSuite/TestARunThatPanicsAfterAPauseWroteItMissedStaysMissed`,
+  `TestScheduledTasksSuite/TestARunByHandThatPanicsIsRecordedFailed`,
+  `TestStoreSuite/TestARunByHandFinishedAlreadyKeepsItsOutcome`.
+- **INTERVAL is capped at 1000 where it is written, not where it is read.** `Parse` (a create, an
+  edit, the agent's tools) refuses more than `maxInterval`. `FromStored` reads up to
+  `maxStoredInterval` (MaxInt32, exact with a 64-bit int), so a task stored before the cap keeps
+  running at its interval; past that, where rrule-go's month sum overflows and panics or its
+  weekly step wraps round, the task does not read and is paused as unreadable. An edit that
+  leaves the repeat as it is (the agent's update with no `repeat`, or a PATCH that sends the
+  stored one back) passes it as `Input.StoredRepeat`, and `Parse` reads that same rule up to
+  `maxStoredInterval`, so a task stored past the cap can still be moved; a repeat that differs is
+  held to the cap.
+  `TestAnIntervalOfAThousandIsTheMostANewRepeatTakes`,
+  `TestAMonthlyIntervalNearTheIntegerLimitIsRefused`,
+  `TestAStoredRepeatWithAnIntervalPastTheNewCapStillRuns`,
+  `TestAnEditKeepingAStoredIntervalPastTheCapTakesItAndANewOneIsRefused`,
+  `TestAStoredIntervalUpToTheMostExpandsForEveryFrequency`,
+  `TestAStoredIntervalThatWouldOverflowDoesNotRead` (unit),
+  `TestSchedulerSuite/TestATaskStoredWithAnIntervalPastTheNewCapIsDeliveredAndMovesOn`,
+  `TestSchedulerSuite/TestATaskStoredWithAnIntervalThatWouldOverflowIsPausedAsUnreadable`,
+  `TestScheduledTasksSuite/TestATaskStoredWithAnIntervalPastTheCapReadsBackAndANewOneIsRefused`,
+  `TestScheduledTasksSuite/TestTheAgentMovesATaskStoredWithAnIntervalPastTheCap`,
+  `TestScheduledTasksSuite/TestTheAgentGivingANewRepeatPastTheIntervalCapIsRefused`.
 - **A final failure is not retried.** `TestSchedulerSuite/TestAFinalFailureIsNotRetried`,
   `TestScheduledTasksSuite/TestAnOccurrenceIsFinalOnlyWhenEveryChannelsFailureIs`.
 - **Quiet hours hold, never fail, and age counts from the hold's end.** A run made by hand is
   not held. `TestSchedulerSuite/TestAHeldTaskIsDeliveredWhenTheHoldEnds`,
   `TestSchedulerSuite/TestAHeldOccurrenceIsCountedFromTheHoldAndNotFromWhenItCameDue`,
   `TestScheduledTasksSuite/TestAQuietTaskIsHeldUntilItsQuietHoursEnd`.
+- **A save never undoes a write it did not read.** `ScheduledTasks.Update` saves only while
+  `updated_at` is what the caller read, and refuses a copy read before a pause, an edit, a claim, a
+  hold, a finish or a session write (`SetSession`) with `ErrScheduledTaskChanged` (409
+  `task_changed` over the API). A lease renewal leaves `updated_at` alone, so an edit during a long
+  delivery still saves. A resume that slept through a one-shot records its missed run in the same
+  transaction (`ScheduledTasks.Close`), so a refused save leaves none.
+  `TestStoreSuite/TestASaveOfACopyReadBefore*` (six tests), `TestStoreSuite/TestAClosingRefusedAsChangedRecordsNoRun`.
+- **The active limit is counted under a lock.** A create, and a save that makes a task active
+  again, count the user's active tasks on the config under an advisory lock on customer, user and
+  config, so creates and resumes at once stop at `max_tasks_per_user`. A move's cut-over
+  (`ResumeMovedRows`) counts under the same locks, taken after the task rows as a save takes them,
+  500 users on a config to a transaction, each wait bounded by the serving `lock_timeout` (3s).
+  `TestStoreSuite/TestCreatesAtOnceStopAtTheActiveLimit`,
+  `TestStoreSuite/TestResumesAtOnceStopAtTheConfigsActiveLimit`,
+  `TestStoreSuite/TestACreateAndAResumeAtOnceStopAtTheActiveLimit` (a create and a resume share
+  the one lock), `TestStoreSuite/TestAFailedTaskResumedAtTheLimitIsRefused` (a failed task resumed
+  is counted too, not only a paused one),
+  `TestScheduledTasksSuite/TestResumesAtOnceStopAtTheActiveLimit`,
+  `TestDataMoveSuite/TestTheCutOverCountsTheRoomACreateInProgressTakes`,
+  `TestDataMoveSuite/TestTheCutOverWaitsForAResumeOfAMovedTaskAndCountsItOnce`,
+  `TestDataMoveSuite/TestTheCutOverLeavesATaskPausedByTheUserWhileItWaited`,
+  `TestDataMoveSuite/TestTheCutOverAndResumesAtOnceKeepTheLimit`.
 - **A pause or edit writes a running run `missed`, held or in flight (S4).** An edited active
   one-shot comes due again as it now reads, unless its run placed a call: then it is completed.
   Only an edit that leaves a one-shot active while it is delivered keeps its claim and run.
@@ -142,7 +227,9 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestScheduledTasksSuite/TestATaskWithNoOccurrenceLeftIsRefusedBeforeItsLimitOrItsConfigIsAsked`,
   `TestScheduledTasksSuite/TestTheAgentCannotResumeAFailedOneShotPastItsTime`.
 - **A call rings once, on an SMS number, never more than 15 min late, and only with ring and
-  call limit left in the occurrence (S5).** Too late is `missed` without a call; nobody
+  call limit left in the occurrence (S5).** A placed call is rung once, whatever refuses it: a
+  refusal while the money could not be checked, of its session or its answered turn, fails the
+  run final under the money code (`callEnded`, AI-3597). Too late is `missed` without a call; nobody
   answering is `not_answered`, final, kept on the run for a worker that takes it over and for
   a retry, whatever would stop that retry's call. A call placed whose end the run does not
   record (delivered, or cut off with the worker) is `already_called`, and no channel after
@@ -165,13 +252,30 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestStoreSuite/TestARunsCallKeepsTheReasonItEndedUnderForTheWorkerTakingItOver`,
   `TestScheduledTasksSuite/TestARetryShortOfTimeAfterAnUnansweredCallIsNotAnswered`,
   `TestScheduledTasksSuite/TestARetryAQuarterHourLateAfterAnUnansweredCallIsNotAnswered`,
-  `TestScheduledTasksSuite/TestARetryWhileTheUserIsOnACallAfterAnUnansweredCallIsNotAnswered`.
+  `TestScheduledTasksSuite/TestARetryWhileTheUserIsOnACallAfterAnUnansweredCallIsNotAnswered`,
+  `TestTelnyxUnpaidSuite/TestACallWhoseSessionCannotOpenWhileMoneyCannotBeCheckedFailsFinal`,
+  `TestTelnyxUnpaidSuite/TestACallWhoseTurnIsRefusedWhileMoneyCannotBeCheckedFailsFinalAfterOneRing`.
 - **A reply that was cancelled or interrupted runs again once; a finished one is read back
   (AI-1558).** `replyCommand` reads the follow-up's state in the conversation (rebuilt from
   Stream after a restart), not the run's `attempts`, which also count attempts that never
   reached the turn. `st_<run>` cancelled or interrupted: the turn runs under `st_<run>_r1`, on
-  the retry or on the next channel; `_r1` cut off as well is read back as `reply_failed`. A
-  failed reply is not run again. A call's turn keeps `st_<run>_call`. A channel carries the
+  the retry or on the next channel; `_r1` cut off as well is read back as `reply_failed`. On a
+  WhatsApp thread, a reply cut off after it started a template send is the exception: it is
+  never run again (`templateWentOut`, under «A task made in a thread is delivered back to that
+  thread» below). A failed reply is run again only after a refusal for money (AI-3183): the scheduler hands each
+  retry the reason the attempt before it failed under (`deliverWithRetries` sets
+  `claim.Run.Error`, `occurrenceDelivery` reads it as `scheduledDelivery.Earlier`), and a
+  hand-off to the router holding the session carries it too (`scheduledHandOff.Earlier`, taken
+  only when `moneyCode` holds). After a money code, `replyCommand` runs a failed `st_<run>` once
+  more under `st_<run>_r1`, in the conversation, a text channel or a thread. In the conversation
+  an `_r1` that failed as well fails the attempt under that reason, tried again
+  (`followUpInConversation`), so the run fails under it once its retries are spent and is never
+  `delivered`. Any other failed reply is read back as it was. Before each retry wait the worker records that
+  reason on the running run (`ScheduledTaskRuns.SetAttemptReason`, under its claim, and only while
+  no call is placed for the run, whose reason is how that call ended), so a worker that takes the
+  run over reads it from the row and reruns the turn as well; a pause or an edit that settles the
+  run `missed` drops it.
+  A call's turn keeps `st_<run>_call`. A channel carries the
   agent's reply only, never settled work's own words (`spokenOf`, AI-1559), so the first
   attempt and a read-back send the same words.
   `TestScheduledTasksSuite/TestATurnCancelledBeforeItsReplyRunsAgainOnTheRetry`,
@@ -181,6 +285,24 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestScheduledTasksSuite/TestAReplyThatFailedIsNotWaitedOnWhenTheOccurrenceIsRetried`,
   `TestScheduledTasksSuite/TestARetriedOccurrenceTextsTheReplyItAlreadyHas`,
   `TestTelnyxChannelSuite/TestATaskWhoseTurnWasCancelledRunsAgainOnTheRetry`,
+  `TestTelnyxUnpaidSuite/TestAConversationTurnRefusedWhileMoneyCannotBeCheckedRunsAgainOnItsRetry`,
+  `TestTelnyxUnpaidSuite/TestAConversationTurnRefusedAgainOnItsRerunFailsTheRun`,
+  `TestTelnyxUnpaidSuite/TestAConversationTurnRefusedOnAnotherRouterRunsAgainThereOnItsRetry`,
+  `TestTelnyxUnpaidSuite/TestAConversationTurnRefusedWhileMoneyCannotBeCheckedRunsAgainForTheWorkerTakingItOver`,
+  `TestTelnyxUnpaidSuite/TestAConversationTurnRefusedOnAnotherRouterRunsAgainThereForTheWorkerTakingItOver`,
+  `TestTelnyxUnpaidSuite/TestATextTurnFailedNotForMoneyIsNotRunAgainByTheWorkerTakingItOver`,
+  `TestSchedulerSuite/TestAWorkerTakingARunOverReadsTheReasonItsLastAttemptFailedUnder`,
+  `TestSchedulerSuite/TestAWorkerTakingARunOverAfterItsCallReadsHowTheCallEnded`,
+  `TestSchedulerSuite/TestAWorkerClosedAsItsAttemptFailsStillRecordsTheReason`,
+  `TestStoreSuite/TestAnAttemptsReasonIsReadByTheWorkerTakingTheRunOver`,
+  `TestStoreSuite/TestAnAttemptsReasonLeavesTheReasonAPlacedCallEndedUnder`,
+  `TestStoreSuite/TestAFinishedRunTakesNoAttemptsReason`,
+  `TestStoreSuite/TestAPausedRunBetweenAttemptsIsMissedWithoutTheAttemptsReason`,
+  `TestStoreSuite/TestADeletedConfigsRunBetweenAttemptsIsMissedWithoutTheAttemptsReason`,
+  `TestTelnyxUnpaidSuite/TestATextTurnRefusedWhileMoneyCannotBeCheckedRunsAgainOnItsRetry`,
+  `TestTelnyxUnpaidSuite/TestATextTurnFailedNotForMoneyIsNotRunAgainOnItsRetry`,
+  `TestTelnyxUnpaidSuite/TestAThreadRetryAfterARefusalForMoneyRunsTheTurnAgain`,
+  `TestEveryMoneyCodeRerunsAFailedTurn`, `TestAHandOffReadsOnlyTheIdsAPeerChecks`,
   `TestSettledWorksOwnWordsAreNotCarriedButTheAgentsReplyIs` (unit).
 - **A repeat `Describe` would misstate is refused (S18)**; a stored one still runs.
   `TestARepeatItsDescriptionWouldMisstateIsRefused` (unit and `ScheduledTasksSuite`),
@@ -193,9 +315,53 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   (unit).
 - **No zone is a refusal, not a guess.** `TestResolveZoneWithoutAnyZoneAsks` (unit),
   `TestScheduledTasksSuite/TestATaskIsRefusedInWordsWhenNoZoneIsKnown`.
-- **A run moved earlier lands 15 min from now at the soonest** (`MinMove`).
+- **A run a backend or the agent moves earlier lands 15 min from now at the soonest**
+  (`MinMove`), and so does the first run of a task the agent makes (`CheckFirst`) and a
+  schedule written to a failed task, whose resume takes its next run from it unchecked. The agent's reschedule counts a new zone,
+  repeat or until as a move; a new title or instructions alone is not one. A backend's REST
+  create has no floor.
   `TestAMoveLandsNoSoonerThanMinMoveUnlessItKeepsTheCurrentRun` (unit),
-  `TestScheduledTasksSuite/TestANextSoonerThanAQuarterHourIsRefused`.
+  `TestAFirstRunLandsNoSoonerThanMinMove` (unit),
+  `TestScheduledTasksSuite/TestANextSoonerThanAQuarterHourIsRefused`,
+  `TestScheduledTasksSuite/TestTheAgentCannotScheduleATaskSoonerThanAQuarterHour`,
+  `TestScheduledTasksSuite/TestTheAgentCannotMoveATaskSoonerThanAQuarterHourByChangingItsZone`,
+  `TestScheduledTasksSuite/TestTheAgentCannotMoveATaskSoonerThanAQuarterHourByChangingItsRepeat`,
+  `TestScheduledTasksSuite/TestTheAgentCannotRearmAFinishedRepeatSoonerThanAQuarterHour`,
+  `TestScheduledTasksSuite/TestAFailedTaskCannotBeRescheduledSoonerThanAQuarterHour`.
+- **A device never brings a run sooner.** An end user's device moves `next` only to or past the
+  run pending (`CheckLater`), and with no run ahead it has none to move (`CheckPending`). Its
+  `schedule` starts no earlier than the run pending; while that run is due or in flight, no
+  earlier than the stored schedule's next occurrence after it, since the device's save fences
+  the worker's finish (`owedRun` in `internal/api/scheduled_tasks.go`). An active task with no
+  occurrence after its due run is refused, and so is a paused one whose due run already ran (a
+  pause over a run in flight settles it, `LastFinishedAt` at or after the due time). A paused one
+  that slept through its time, or a failed one, keeps the floor, so a new schedule and a resume
+  still bring it back. A backend key keeps the floor alone.
+  `TestADeviceMovesARunOnlyToOrPastThePendingOne` (unit),
+  `TestScheduledTasksSuite/TestADeviceMovesANextOnlyToOrPastThePendingRun`,
+  `TestScheduledTasksSuite/TestADeviceCannotMoveANextWhenNoRunIsPending`,
+  `TestScheduledTasksSuite/TestADeviceCannotBringARunSoonerWithASchedule`,
+  `TestScheduledTasksSuite/TestADeviceCannotReArmARunInFlightWithASchedule`,
+  `TestScheduledTasksSuite/TestADeviceCannotReArmAOneShotInFlightWithASchedule`,
+  `TestScheduledTasksSuite/TestADeviceCannotBringARunInFlightSoonerByPausingAndResuming`,
+  `TestScheduledTasksSuite/TestADeviceCannotReArmALastRunInFlightByPausingAndResuming`,
+  `TestScheduledTasksSuite/TestADeviceGivesATaskWithNoRunPendingANewScheduleOverTheFloor`,
+  `TestScheduledTasksSuite/TestABackendMovesANextSoonerThanThePendingRunDownToTheFloor`,
+  `TestScheduledTasksSuite/TestABackendReschedulesARunInFlightDownToTheFloor`.
+- **A scheduled turn sets no run going.** It is never on the user's day, so a task that made
+  the next one would run on uncounted. A tool call the agent asks for in it carries
+  `agent.WithScheduledCall` (set in `Agent.prepareTool` from `toolScheduled`), and
+  `schedule_task` and the `reschedule`, `snooze` and `resume` of `update_scheduled_task` answer
+  it `scheduled_turn`; list, pause, skip and cancel still run. The user's next turn is theirs.
+  `TestScheduledTasksSuite/TestATasksTurnCannotScheduleATask`,
+  `TestScheduledTasksSuite/TestATasksTurnCannotScheduleATaskInALaterRound`,
+  `TestScheduledTasksSuite/TestATasksTurnCannotRescheduleSnoozeOrResumeATask`,
+  `TestScheduledTasksSuite/TestATasksTurnMayPauseATask`,
+  `TestScheduledTasksSuite/TestTheUsersTurnAfterATasksTurnMaySchedule`,
+  `TestTelnyxChannelSuite/TestATasksTurnOnAThreadCannotScheduleATask`,
+  `TestAgentSuite/TestAToolAskedInAScheduledNativeTurnRunsAsTheTasksCall`,
+  `TestAgentSuite/TestAToolTheTasksNativeReplyAsksForAfterTheCallerCutsInIsStillTheTasksCall`,
+  `TestAgentSuite/TestAToolAskedInTheCallersOwnNativeReplyIsNotTheTasksCall` (`internal/agent`).
 - **The tools go only to verified users with scheduling on, outside incognito.**
   `TestScheduledTasksSuite/TestGuestsAndAnonymousCallersAreNotOfferedTheTools`,
   `TestScheduledTasksSuite/TestAnIncognitoSessionIsNotOfferedTheTools`,
@@ -219,51 +385,139 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestLinqChannelSuite/TestALinqChatWhoseMessageDoesNotSayIsNotOfferedTheTools`,
   `TestLinqChannelSuite/TestALinqChatThatBecomesAGroupLosesTheToolsAndItsTasks`,
   `TestSlackChannelSuite/TestASlackThreadIsNotOfferedTheTools`.
-- **A task made in a thread is delivered back to that thread (AI-1843).** `deliverOnThread`
-  opens the thread's conversation as `answerThread` does (the session the backend keeps on the
-  channel, else one on the task's config, closed after the turn), under the thread's turn lease,
-  and runs the follow-up. It looks at the follow-up's reply every `replyPoll` (100 ms), so the
-  reply leaves as the turn ends (AI-2139). The delivery holds the reply back from `Bridge.Reply` (`Bridge.Hold`)
-  and sends it through the same path (`Bridge.Send`), so the run is `delivered_to` `sms` or
-  `whatsapp` only once the line took it: a refused send is `delivery_failed`, and its retry
-  sends the reply the thread holds, with its files (`Session.FollowUpFinished`), without a
-  second turn; a person who opted out by then is `channel_unreachable`, final, and a thread
-  removed by then is `thread_gone`, final. The task stores `deliver_to` `sms`, `whatsapp` or `imessage`
-  (`Spec.ThreadDelivery`), which PATCH refuses to change. Quiet hours hold it as any task.
-  Before the turn,
-  `Bridge.Reachable` refuses: a removed connection (`connection_removed`, final), an opted-out
-  person (`channel_unreachable`, final), the sandbox gate (`channel_unreachable`), a tier limit (`tier_limit_reached`), WhatsApp
-  past 24 h since the person last wrote with no `after_window` template in the manifest
-  (`outside_window`, final). A thread row that is gone, of another customer, or of another person is
-  `thread_gone`, final. A task without `channel_thread` is delivered as before.
-  `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
-  `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
-  `TestTelnyxChannelSuite/TestARetriedOccurrenceIsNotTextedTwice`,
-  `TestTelnyxChannelSuite/TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt`,
-  `TestTelnyxChannelSuite/TestATaskIsCarriedInTheSessionTheBackendKeepsOnTheThread`,
-  `TestTelnyxChannelSuite/TestATaskWhoseTurnFailsTextsNothing`,
-  `TestTelnyxChannelSuite/TestATaskWhoseReplyTheLineRefusesIsSentOnTheRetry`,
-  `TestAFollowUpsFilesAreReadBackLiveAndAcrossRestart` (internal/conversation),
-  `TestTelnyxChannelSuite/TestATaskWhoseThreadIsRemovedDuringItsTurnFailsFinally`,
-  `TestTelnyxChannelSuite/TestAPersonWhoOptsOutBeforeTheReplyGoesOutIsNotTextedAndTheTaskIsNotRetried`,
-  `TestTelnyxChannelSuite/TestAThreadTaskInItsQuietHoursIsHeld`,
-  `TestTelnyxChannelSuite/TestAThreadTasksDeliverToCannotChange`,
-  `TestTelnyxChannelSuite/TestAThreadTaskSaysItIsDeliveredOnTheThreadsChannel`,
-  `TestTelnyxChannelSuite/TestATaskScheduledInATasksTurnIsDeliveredOnTheThreadToo`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskSaysItIsDeliveredOnWhatsApp`,
-  `TestTelnyxChannelSuite/TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRetried`,
-  `TestTelnyxChannelSuite/TestATaskOnARemovedLineFailsFinally`,
-  `TestTelnyxChannelSuite/TestATaskWhoseThreadIsGoneFailsFinally`,
-  `TestTelnyxChannelSuite/TestATaskNeverReachesAnotherPersonsThread`,
-  `TestTelnyxChannelSuite/TestATaskReachesOnlyItsOwnCustomersThread`,
-  `TestTelnyxChannelSuite/TestATaskWithoutAThreadIsDeliveredAsBefore` (control),
-  `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
-  `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
-  `TestBridgeSuite/TestAWhatsAppReplyPastTheDayIsPastTheWindowUnlessTheManifestHasATemplate` (unit).
+- **A task made in a thread is delivered back to that thread (AI-1843).**
+  - `deliverOnThread` opens the thread's conversation as `answerThread` does: the session the
+    backend keeps on the channel, else one on the task's config, closed after the turn. It does
+    this under the thread's turn lease, and runs the follow-up.
+  - It looks at the follow-up's reply every `replyPoll` (100 ms), so the reply leaves as the turn
+    ends (AI-2139).
+  - The delivery holds the reply back from `Bridge.Reply` (`Bridge.Hold`) and sends it through the
+    same path (`Bridge.Send`). So the run is `delivered_to` `sms` or `whatsapp` only once the line
+    took it.
+  - A refused send is `delivery_failed`. Its retry sends the reply the thread holds, with its files
+    (`Session.FollowUpFinished`), and runs no second turn.
+  - A person who opted out by then is `channel_unreachable`, final. A thread removed by then is
+    `thread_gone`, final.
+  - The task stores `deliver_to` `sms`, `whatsapp` or `imessage` (`Spec.ThreadDelivery`). PATCH
+    refuses to change it. Quiet hours hold it as any task.
+  - A thread row that is gone, of another customer, or of another person is `thread_gone`, final.
+  - A task without `channel_thread` is delivered as before.
+  - Before the turn, `Bridge.Reachable` refuses these cases. The delivery asks it before it reads
+    the task's config, so they apply even when the config is gone:
+    - A removed connection: `connection_removed`, final.
+    - An opted-out person: `channel_unreachable`, final.
+    - The sandbox gate: `channel_unreachable`.
+    - A tier limit: `tier_limit_reached`.
+    - WhatsApp, when the person last wrote more than 24 h ago and the line has no template:
+      `outside_window`, final. Any message the person sends counts as writing, a voice note or a
+      sticker too, as Meta counts it. The window counts as closed only when the manifest has no
+      `after_window` template. The line has no template when the config's `whatsapp` binding for
+      the thread's connection lists no `templates`, or that connection has no `waba_id`. A task
+      whose config is gone has no binding, so it has none either. Only this case reads the config
+      before the turn, and only on a connection with a `waba_id`: a line without one ends
+      `outside_window` with no config read.
+  - Inside the window, a task whose config is gone is still carried out in a session the backend
+      keeps on the thread.
+  - Past WhatsApp's 24 h, on a line that can send a template (AI-4558):
+    - The turn is told that only `send_whatsapp_template` reaches the person. Its text is not sent.
+    - A session the backend keeps on the thread does not have that tool, so the delivery refuses
+      the task there before the turn: `outside_window`, final. A tool with the same name that the
+      session's caller declared does not count (`Session.SendsTemplates`).
+    - A session the delivery opens without that tool is tried again only when the lookup of the
+      line's templates failed (`Session.TemplatesUnread`), since the store or Meta may answer the
+      next attempt. In any other case the run ends `outside_window`, final, before the turn. One
+      example is a tool of the same name that the config's worker hosts. Another is a session the
+      delivery finds running on the thread, even one whose own lookup failed, since the next
+      attempt would find it again.
+    - The run is `delivered_to` `whatsapp` when the turn sent a template
+      (`Session.FollowUpSentTemplate`). The delivery waits for a template that is still being
+      sent. A template Meta took after an error ended the reply counts too.
+    - Before each send the tool marks the reply's message in Stream
+      (`Conversation.MarkTemplateUnconfirmed`), and it sends nothing when Stream refuses that
+      mark. Once Meta took the template it marks the message again (`MarkTemplateSent`).
+    - The run is `outside_window`, final, when the turn sent no template.
+  - A reply cut off (cancelled, interrupted or failed) after it started a template send is never
+    run again under `_r1` (`templateWentOut`), since Meta bills every template. This holds inside
+    the window too. The run is delivered when Meta took the template. When the outcome of the send
+    is not known, the run ends final: `outside_window` past the window, and `reply_failed` inside
+    it, since the reply never finished. This holds after a router died mid-turn, since a reopened
+    conversation reads both marks back (`commandsIn`).
+  - Tests:
+    `TestTelnyxChannelSuite/TestATaskMadeInAnSMSThreadIsTextedBackOnTheThread`,
+    `TestTelnyxChannelSuite/TestATaskReplyIsTextedAsSoonAsItsTurnEnds`,
+    `TestTelnyxChannelSuite/TestARetriedOccurrenceIsNotTextedTwice`,
+    `TestTelnyxChannelSuite/TestATaskWaitsForTheThreadsTurnAndLetsGoOfIt`,
+    `TestTelnyxChannelSuite/TestATaskIsCarriedInTheSessionTheBackendKeepsOnTheThread`,
+    `TestTelnyxChannelSuite/TestATaskWhoseTurnFailsTextsNothing`,
+    `TestTelnyxChannelSuite/TestATaskWhoseReplyTheLineRefusesIsSentOnTheRetry`,
+    `TestAFollowUpsFilesAreReadBackLiveAndAcrossRestart` (internal/conversation),
+    `TestTelnyxChannelSuite/TestATaskWhoseThreadIsRemovedDuringItsTurnFailsFinally`,
+    `TestTelnyxChannelSuite/TestAPersonWhoOptsOutBeforeTheReplyGoesOutIsNotTextedAndTheTaskIsNotRetried`,
+    `TestTelnyxChannelSuite/TestAThreadTaskInItsQuietHoursIsHeld`,
+    `TestTelnyxChannelSuite/TestAThreadTasksDeliverToCannotChange`,
+    `TestTelnyxChannelSuite/TestAThreadTaskSaysItIsDeliveredOnTheThreadsChannel`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskSaysItIsDeliveredOnWhatsApp`,
+    `TestTelnyxChannelSuite/TestAPersonWhoOptedOutIsNotTextedAndTheTaskIsNotRetried`,
+    `TestTelnyxChannelSuite/TestATaskOnARemovedLineFailsFinally`,
+    `TestTelnyxChannelSuite/TestATaskWhoseThreadIsGoneFailsFinally`,
+    `TestTelnyxChannelSuite/TestATaskNeverReachesAnotherPersonsThread`,
+    `TestTelnyxChannelSuite/TestATaskReachesOnlyItsOwnCustomersThread`,
+    `TestTelnyxChannelSuite/TestATaskWithoutAThreadIsDeliveredAsBefore` (control),
+    `TestTelnyxSandboxSuite/TestATaskPastTheSandboxsDailyLimitIsHeldBack`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskWithinTheWindowIsSentOnTheThread`,
+    `TestWhatsAppChannelSuite/TestAWhatsAppThreadTaskPastTheWindowIsNotSent`,
+    `TestWhatsAppChannelSuite/TestATaskPastTheWindow*` (13 tests),
+    `TestWhatsAppChannelSuite/TestATaskWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseRouterDiedWhileItsTemplateWasSentIsNotRunAgain`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseDeliveryStoppedWaitingAfterALostAnswerIsNotRunAgain`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseReplyFailedAfterALostAnswerIsNotRunAgain`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseRouterDiedAfterItsTemplateWentOutIsDeliveredWithoutASecond`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowWhoseRouterDiedWhileItsTemplateWasSentFailsAsReplyFailed`,
+    `TestWhatsAppChannelSuite/TestATemplateWhoseMarkStreamRefusesIsNotSent`,
+    `TestWhatsAppChannelSuite/TestATemplateRemovedWhileTheTaskWaitsForTheThreadIsNotSent`,
+    `TestWhatsAppChannelSuite/TestAWorkersToolOfTheSameNameIsTheOneCalled`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneIsCarriedInTheSessionTheBackendKeeps`,
+    `TestWhatsAppChannelSuite/TestATaskWhoseConfigIsGoneWithNoSessionIsTriedAgain`,
+    `TestWhatsAppChannelSuite/TestAnOptedOutPersonWhoseTaskConfigIsGoneFailsAsOptedOut`,
+    `TestWhatsAppChannelSuite/TestAFailedTemplateLookupOpensTheSessionWithoutTheTool`,
+    `TestWhatsAppChannelSuite/TestATemplateStillBeingSentWhenTheDeliveryStopsWaitingDeliversTheRun`,
+    `TestWhatsAppChannelSuite/TestARetriedTaskReadsBackTheTemplateItsTurnSent`,
+    `TestWhatsAppChannelSuite/TestARefusedTemplateDoesNotDeliverTheRun`,
+    `TestWhatsAppChannelSuite/TestAnOptedOutPersonPastTheWindowRunsNoTurn`,
+    `TestWhatsAppChannelSuite/TestATemplateThatWentOutWithATextMetaRefusedIsDeliveredAndLogged`,
+    `TestWhatsAppChannelSuite/TestATaskInsideTheWindowOnALineWithTemplatesSendsItsText`,
+    `TestTemplateSentSuite` (internal/conversation),
+    `TestBridgeSuite/TestAWhatsAppReplyPastTheDayIsPastTheWindowUnlessTheManifestHasATemplate` (unit).
 - **A caller's own tool with a scheduling name keeps the name.**
   `TestScheduledTasksSuite/TestACallersOwnScheduleTaskKeepsTheName`.
 - **Another user's task is a 404.** `TestScheduledTasksSuite/TestTheOwnerReachesATaskItsBackendMadeAndAnotherUserDoesNot`.
+- **A task is its config's team's (AgentTeams).** In an app that keeps each team's configs to its
+  own users, a device is answered a task on a config of a team its user is not in now as one that
+  does not exist, by every operation but pause and delete, which only stop it and so stay theirs;
+  the list leaves those out in its query (`ScheduledTaskFilter.Configs`), and one on a deleted
+  config. A backend is not checked. A task for its end user runs only while they are in the team:
+  one they made (`caller_kind` not `server`), and one the agent made talking with them
+  (`created_by` `agent`, stored with the kind of whoever opened that chat, their backend
+  included). One who left it fails the occurrence `not_in_team`, final, before any session is found
+  or opened, on every path (live here, on a peer, reopened, opened). A task the backend made through
+  the API is not checked, nor one the agent made on a thread, which the Router's own session
+  answers. Teams Stream could not read fail the attempt, retried. A router holds a user's teams for
+  30 s (`userteams.TTL`), so a removal is seen within that. Held teams that refuse ask Stream again
+  first, at most once a second per user (`userteams.Recheck`); while Stream cannot be asked, they stand.
+  `TestScheduledTasksSuite/TestATaskOfATeamTheUserLeftIsAnsweredAsATaskThatDoesNotExist`,
+  `TestScheduledTasksSuite/TestAUserWhoLeftATasksTeamStillPausesAndDeletesIt`,
+  `TestScheduledTasksSuite/TestAUserStillInATasksTeamReachesItByEveryOperation`,
+  `TestScheduledTasksSuite/TestABackendReachesATaskOfATeamItsUserLeftWithoutAskingStream`,
+  `TestScheduledTasksSuite/TestTheListLeavesOutTasksOfAnotherTeamAndStillFillsEachPage`,
+  `TestScheduledTasksSuite/TestATaskOfATeamIsReachedByNoUserWhileTheirTeamsCannotBeRead`,
+  `TestScheduledTasksSuite/TestATaskOfAUserWhoLeftItsAgentsTeamFailsWithoutRunningTheAgent`,
+  `TestScheduledTasksSuite/TestATaskOfAUserWhoLeftItsAgentsTeamIsNotFollowedUpInTheirRunningChat`,
+  `TestScheduledTasksSuite/TestATaskOfAUserWhoLeftItsAgentsTeamIsNotHandedToTheNodeHoldingTheirChat`,
+  `TestScheduledTasksSuite/TestATaskTheAgentMadeInAChatTheBackendOpenedFailsOnceItsUserLeftTheTeam`,
+  `TestScheduledTasksSuite/TestATaskTheAgentMadeOnAThreadIsNotCheckedAgainstItsPersonsTeams`,
+  `TestScheduledTasksSuite/TestATaskOfAUserStillInItsAgentsTeamIsDelivered`,
+  `TestScheduledTasksSuite/TestATaskItsBackendMadeForAUserOutsideTheTeamIsDelivered`,
+  `TestScheduledTasksSuite/TestAnOccurrenceWhoseTeamsCannotBeReadFailsAndTheTaskGoesOn`.
 - **A scheduled turn is never on the user's day.** `TestScheduledTasksSuite/TestADueTaskIsNotCountedOnItsUsersDay`.
 - **A call in progress is waited out**, and a session on another node is handed over.
   `TestScheduledTasksSuite/TestATaskThatComesDueOnACallWaitsForTheCallToEnd`,
@@ -308,9 +562,12 @@ Each rule names the test that fails when it breaks. Suites: `SchedulerSuite`
   `TestDataMoveSuite/TestTheCutOver*`, `TestATaskTheUser*`, `TestReplicateResumeSuite` (`cmd/router`),
   `TestScheduledTasksSuite/TestATaskAMovePaused*` (`internal/api`),
   `TestScheduleResumeSuite/TestATaskAMovePaused*` (`internal/session`).
-- **History is kept 90 days.** `PruneScheduledTasks` (daily, `pruneScheduledTasks` in `cmd/router`) deletes
+- **History is kept 90 days.** `ScheduledTasks.Prune` (daily, `pruneScheduledTasks` in `cmd/router`) deletes
   runs finished, and completed or failed tasks last changed, over `ScheduledTasksKept` ago. An active or
-  paused task stays; its old runs do not. Each delete reads its table by an index
+  paused task stays; its old runs do not. A run by hand still running a day after it started
+  (`scheduledTaskManualRunLost`) is written `missed` first: only the router that took the request
+  finishes it (`TestStoreSuite/TestPruneWritesMissedARunByHandItsRouterLeftRunning`). Each delete
+  reads its table by an index
   (`scheduled_task_runs_finished_idx`, `scheduled_tasks_pruned_idx`), and the delete's state test must
   imply the tasks index's predicate (`TestPruneReadsItsIndexes`). `TestStoreSuite/TestPrune*` in
   `internal/store/scheduled_tasks_prune_test.go`.

@@ -48,11 +48,6 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
-
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -86,11 +81,14 @@ def sync_detailed(
 ) -> Response[Account | ErrorResponse]:
     """Read the organization's account
 
-     The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and
-    where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's
-    spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-
-    Balance-Micros. With no usage service, or for an app in no organization, it answers 404
-    billing_not_enabled. A suspended organization reads it all the same.
+     The balance, credit, spend, status and tier of the organization of the caller. It also gives the
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -117,11 +115,14 @@ def sync(
 ) -> Account | ErrorResponse | None:
     """Read the organization's account
 
-     The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and
-    where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's
-    spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-
-    Balance-Micros. With no usage service, or for an app in no organization, it answers 404
-    billing_not_enabled. A suspended organization reads it all the same.
+     The balance, credit, spend, status and tier of the organization of the caller. It also gives the
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -144,11 +145,14 @@ async def asyncio_detailed(
 ) -> Response[Account | ErrorResponse]:
     """Read the organization's account
 
-     The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and
-    where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's
-    spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-
-    Balance-Micros. With no usage service, or for an app in no organization, it answers 404
-    billing_not_enabled. A suspended organization reads it all the same.
+     The balance, credit, spend, status and tier of the organization of the caller. It also gives the
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -173,11 +177,14 @@ async def asyncio(
 ) -> Account | ErrorResponse | None:
     """Read the organization's account
 
-     The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and
-    where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's
-    spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-
-    Balance-Micros. With no usage service, or for an app in no organization, it answers 404
-    billing_not_enabled. A suspended organization reads it all the same.
+     The balance, credit, spend, status and tier of the organization of the caller. It also gives the
+    warning threshold and the source of that threshold. It gives the limits that Stream sets for the
+    organization. It gives the spend hard limit of Stream on the organization, with the spend of this
+    window. The balance is the value that admission counts, less the work in progress. The balance
+    agrees with X-Stream-Balance-Micros.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 

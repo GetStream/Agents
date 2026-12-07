@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -22,6 +23,14 @@ const manageKeyHeader = "X-Manage-Key"
 // and no customer at all.
 var manageSecurity = []map[string][]string{{"ManageKey": {}}}
 
+// activityKeyHeader carries the key a job reads every organization's activity with, and
+// nothing else.
+const activityKeyHeader = "X-Activity-Key"
+
+// activitySecurity marks an activity read as Stream staff's, reached with the ops key or the
+// activity key and no customer at all.
+var activitySecurity = []map[string][]string{{"OpsKey": {}}, {"ActivityKey": {}}}
+
 // staffTag keeps an operation out of every generated SDK: it is Stream's, not a customer's.
 const staffTag = "Staff"
 
@@ -30,23 +39,60 @@ const actorIDLimit = 256
 
 var (
 	// errNoManagement is what a management path says on a deployment with no manage key.
-	errNoManagement = APIError{Type: ErrorTypeNotFound, Code: codeNotConfigured,
-		Message: "the management API is not available: no manage key configured"}
-	errNoActor = invalidRequest("a management call names its actor in " + actorIDHeader +
+	errNoManagement = notConfigured("the management API is not available: no manage key configured")
+	errNoActor      = invalidRequest("a management call names its actor in " + actorIDHeader +
 		", 1 to 256 characters")
 	errActorID   = invalidRequest(actorIDHeader + " holds a control character or is not UTF-8")
 	errActorName = invalidRequest(actorNameHeader + " holds a % that is not percent-encoded UTF-8")
 )
 
-// staffKey is the header and the key an operation is reached with, when it is staff's.
-func (s *Server) staffKey(operation *huma.Operation) (header, key string, staff bool) {
-	switch staffScheme(operation) {
-	case "OpsKey":
-		return opsKeyHeader, s.opsKey, true
-	case "ManageKey":
-		return manageKeyHeader, s.manageKey, true
+// staffKey is a header and the key a staff operation takes in it.
+type staffKey struct{ header, key string }
+
+// staffKeys is every header and key a staff operation is reached with: the key of each of its
+// schemes, and for ActivityKey the activity key and the one being rotated out. It is empty for
+// every other operation.
+func (s *Server) staffKeys(operation *huma.Operation) []staffKey {
+	var keys []staffKey
+	for _, requirement := range operation.Security {
+		for scheme := range requirement {
+			switch scheme {
+			case "OpsKey":
+				keys = append(keys, staffKey{opsKeyHeader, s.opsKey})
+			case "ManageKey":
+				keys = append(keys, staffKey{manageKeyHeader, s.manageKey})
+			case "ActivityKey":
+				for _, key := range s.activityKeys {
+					keys = append(keys, staffKey{activityKeyHeader, key})
+				}
+			}
+		}
 	}
-	return "", "", false
+	return keys
+}
+
+// heldStaffKey reports whether the call carries one of keys in its header. Every key is
+// compared, in constant time, and an empty one matches nothing, so a scheme whose key is
+// unset is off.
+func heldStaffKey(ctx huma.Context, keys []staffKey) bool {
+	held := 0
+	for _, want := range keys {
+		if want.key != "" {
+			held |= subtle.ConstantTimeCompare([]byte(ctx.Header(want.header)), []byte(want.key))
+		}
+	}
+	return held == 1
+}
+
+// staffHeaders names the headers keys are taken in, each once, for the 401 that asks for one.
+func staffHeaders(keys []staffKey) string {
+	var headers []string
+	for _, key := range keys {
+		if !slices.Contains(headers, key.header) {
+			headers = append(headers, key.header)
+		}
+	}
+	return strings.Join(headers, " or ")
 }
 
 // staffScheme is the scheme a staff operation is reached with, OpsKey or ManageKey, and
@@ -68,26 +114,30 @@ func staffOperation(operation *huma.Operation) bool {
 	return staffScheme(operation) != ""
 }
 
-// requireStaffKey answers a staff operation called without its key with a 401, whatever
-// customer credential came with it: the two keys are not interchangeable, and neither is an
-// app's. An ops operation on a deployment with no ops key is answered the same, since nobody
-// is staff there. A management operation on a deployment with no manage key answers 404
-// not_configured, as the rest of a feature the deployment lacks does, and one called with
-// the key must name its actor, who is what ActorFrom and managedBy answer from then on.
-func (s *Server) requireStaffKey(api huma.API) func(huma.Context, func(huma.Context)) {
+// requireStaffKey refuses a staff operation without its key with a 401. A customer credential
+// does not change the answer. The keys are not interchangeable. The key of an app is not a staff
+// key. The activity key gives access only to the operations under activitySecurity.
+//
+// On a deployment without an ops key, an ops operation gets the same 401. Nobody is staff on that
+// deployment.
+//
+// On a deployment without a manage key, a management operation gets a 400 not_configured. Other
+// features that the deployment does not have get the same answer. A management operation with
+// the key must name its actor. ActorFrom and managedBy then give that actor.
+func (s *Server) requireStaffKey() func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
-		header, key, staff := s.staffKey(ctx.Operation())
-		if !staff {
+		keys := s.staffKeys(ctx.Operation())
+		if len(keys) == 0 {
 			next(ctx)
 			return
 		}
 		manage := staffScheme(ctx.Operation()) == "ManageKey"
-		if manage && key == "" {
+		if manage && s.manageKey == "" {
 			writeOperationError(ctx, errNoManagement)
 			return
 		}
-		if key == "" || subtle.ConstantTimeCompare([]byte(ctx.Header(header)), []byte(key)) != 1 {
-			writeOperationError(ctx, unauthenticated("this operation is Stream staff's: it needs "+header))
+		if !heldStaffKey(ctx, keys) {
+			writeOperationError(ctx, unauthenticated("this operation is Stream staff's: it needs "+staffHeaders(keys)))
 			return
 		}
 		if !manage {
@@ -163,25 +213,23 @@ func (s *Server) getManageStatus(ctx context.Context, _ *struct{}) (*manageStatu
 
 // registerManage declares the management API's own operations, which take the manage key.
 func (s *Server) registerManage(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getManageStatus",
 		Method:      http.MethodGet,
 		Path:        "/v1/manage/status",
 		Summary:     "Check a management call gets through",
-		Description: "Answers who the call is from, as `X-Stream-Actor-Id` and " +
-			"`X-Stream-Actor-Name` name them, and changes nothing. It is how a deployment, or " +
-			"the proxy in front of it, checks that the manage key and the actor reach the " +
-			"router.\n\n" +
-			"Every management call names its actor in `X-Stream-Actor-Id`, 1 to 256 " +
-			"characters of UTF-8 with no control character, or is refused with a 400. " +
-			"`X-Stream-Actor-Name` is optional; a name " +
-			"that is not printable ASCII, or holds a `%`, is sent percent-encoded as UTF-8. On " +
-			"a deployment with no manage key every management operation answers 404 " +
-			"`not_configured`.\n\n" +
+		Description: "Returns the actor of the call, as given in `X-Stream-Actor-Id` and " +
+			"`X-Stream-Actor-Name`. The operation changes nothing. A deployment, or its proxy, " +
+			"uses this operation to check that the manage key and the actor get to the router.\n\n" +
+			"Each management call names its actor in `X-Stream-Actor-Id`. The value has 1 to 256 " +
+			"characters of UTF-8 and no control character. If the value does not follow these " +
+			"rules, the router refuses the call with a 400. `X-Stream-Actor-Name` is optional. Send " +
+			"a name that is not printable ASCII, or that has a `%`, percent-encoded as UTF-8. On a deployment with " +
+			"no manage key, each management operation answers 400 `not_configured`.\n\n" +
 			"Stream staff only: it needs the manage key.",
 		Tags:      []string{staffTag},
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "Who the call is from"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.getManageStatus)
 }

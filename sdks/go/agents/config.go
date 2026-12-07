@@ -97,9 +97,12 @@ func (a *Agent) syncFolder(ctx context.Context, client *acceleration.ClientWithR
 		if err != nil {
 			return nil, err
 		}
-		// A router older than ui_instructions takes the sync and drops them, which the stamp
-		// cannot tell, so a config missing the UI the stamp covers is synced again.
-		if stored != nil && (folder.UIInstructions == "" || deref(stored.UiInstructions) != "") {
+		// The stamp says what this directory last sent, not where: a router that never got it,
+		// such as a hosted one after a local sync, keeps another sync_hash and is synced. A
+		// router older than ui_instructions takes the sync and drops them, which the stamp
+		// cannot tell either, so a config missing the UI the stamp covers is synced again.
+		if stored != nil && deref(stored.SyncHash) == hash &&
+			(folder.UIInstructions == "" || deref(stored.UiInstructions) != "") {
 			return stored, nil
 		}
 	}
@@ -254,6 +257,10 @@ func declareSettings(body *acceleration.SyncAgentRequest, settings Settings) {
 	setString(&body.Search, settings.Search)
 	// Sent even empty, since that is how a file turns drawing off.
 	body.Image = settings.Image
+	if settings.PromptCacheTTL != "" {
+		ttl := acceleration.PromptCacheTtl(settings.PromptCacheTTL)
+		body.PromptCacheTtl = &ttl
+	}
 	if settings.Greeting != nil {
 		body.Greeting = &acceleration.Greeting{Text: settings.Greeting.Text}
 		if settings.Greeting.Mode != "" {
@@ -498,6 +505,13 @@ func connectorBinding(ctx context.Context, client *acceleration.ClientWithRespon
 	}
 	if entry.Sandbox {
 		binding.Sandbox = &entry.Sandbox
+	}
+	if entry.Templates != nil {
+		templates := make([]acceleration.WhatsAppTemplate, 0, len(*entry.Templates))
+		for _, template := range *entry.Templates {
+			templates = append(templates, acceleration.WhatsAppTemplate{Name: template.Name, Language: template.Language})
+		}
+		binding.Templates = &templates
 	}
 	if entry.Connection == nil {
 		return binding, nil

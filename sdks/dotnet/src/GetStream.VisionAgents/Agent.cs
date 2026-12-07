@@ -750,9 +750,11 @@ public sealed class Agent : IAsyncDisposable
             return null;
         }
         var narrowing = filter.Where(pair => pair.Key != UserKey).ToDictionary(pair => pair.Key, pair => pair.Value);
+        var named = filter.TryGetValue(UserKey, out var user) && user != "";
         return new SessionMemory
         {
-            UserId = filter.TryGetValue(UserKey, out var user) ? user : null,
+            Enabled = named,
+            UserId = named ? user : null,
             Filter = narrowing.Count > 0 ? narrowing : null,
         };
     }

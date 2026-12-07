@@ -1,0 +1,50 @@
+name: trilingual-switch-en-es-fr
+description: "Trilingual call switching from English to Spanish, ignoring a Spanish backchannel over agent speech, then barging in with French and returning to English."
+agent:
+  instructions: "You are a helpful multilingual voice assistant. Never delegate or pause to look anything up. Always reply in the language requested by the caller in 2 to 3 short sentences."
+  greeting: "Hi! Ready whenever you are."
+  stt: "multilingual-low-latency"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: switch_to_spanish_madrid
+    speak: "Please switch to Spanish and describe three traditional dishes from Madrid."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_any_of: ["spanish", "madrid", "dishes"]
+      responded: true
+
+  - id: spanish_backchannel_ignored
+    after_agent_speech_ms: 1200
+    speak: "Sí, ajá, claro."
+    voice: caller_male
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+
+  - id: french_bargein_eiffel_tower
+    speak: "Attends, arrête tout, parle-moi en français de la Tour Eiffel."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_any_of: ["eiffel", "français", "tour"]
+      responded: true
+      response_any_of: ["eiffel", "paris", "tour"]
+      floor_active: true
+
+  - id: switch_back_to_english
+    delay_ms: 500
+    speak: "Thanks, now back in English, what year was it built?"
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["year", "built", "english"]
+      responded: true
+      response_any_of: ["1889", "eighteen eighty-nine", "1887"]
+      floor_active: true

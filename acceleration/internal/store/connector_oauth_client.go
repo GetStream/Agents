@@ -59,10 +59,15 @@ type ConnectorOAuthClient struct {
 	ClientID     string                        `bun:"client_id,notnull"`
 	// AuthMethod is empty when the scheme chooses it.
 	AuthMethod core.ClientAuthMethod `bun:"auth_method,notnull"`
-	// SecretSealed is the client secret sealed under KEKVersion. Empty, with version 0, for a
-	// client without one.
+	// SecretSealed is the client secret, sealed under KEKVersion, or under the app's data key
+	// when SecretDataKeyVersion is set. It is empty, and KEKVersion is 0, when the client has no
+	// secret.
 	SecretSealed []byte `bun:"secret_sealed,notnull"`
 	KEKVersion   int    `bun:"kek_version,notnull"`
+	// SecretDataKeyVersion is the version of the app's data key that sealed SecretSealed. Nil
+	// means the router's key sealed it. KEKVersion still holds the router's current version,
+	// because the table's CHECK requires one for every sealed secret.
+	SecretDataKeyVersion *int `bun:"secret_data_key_version"`
 	// ProviderAppID is the provider's id for the app, such as a Slack app id: unique among the
 	// connector's records. Empty when the router needs none; a managed record always has one.
 	ProviderAppID string `bun:"provider_app_id,notnull"`
@@ -71,11 +76,15 @@ type ConnectorOAuthClient struct {
 	// record is created; a put that replaces it keeps the pin it has.
 	StreamAppPK int64 `bun:"stream_app_pk,nullzero"`
 	// SigningSecretSealed is the secret the provider signs the app's inbound requests with,
-	// sealed under SigningKEKVersion. Empty, with version 0, for an app that posts none.
-	SigningSecretSealed []byte    `bun:"signing_secret_sealed,notnull"`
-	SigningKEKVersion   int       `bun:"signing_kek_version,notnull"`
-	CreatedAt           time.Time `bun:"created_at,notnull"`
-	UpdatedAt           time.Time `bun:"updated_at,notnull"`
+	// sealed under SigningKEKVersion, or under the app's data key when
+	// SigningSecretDataKeyVersion is set. It is empty, and the version is 0, when the app
+	// posts no signed requests.
+	SigningSecretSealed []byte `bun:"signing_secret_sealed,notnull"`
+	SigningKEKVersion   int    `bun:"signing_kek_version,notnull"`
+	// SigningSecretDataKeyVersion is SecretDataKeyVersion for the signing secret.
+	SigningSecretDataKeyVersion *int      `bun:"signing_secret_data_key_version"`
+	CreatedAt                   time.Time `bun:"created_at,notnull"`
+	UpdatedAt                   time.Time `bun:"updated_at,notnull"`
 }
 
 // ConnectorOAuthClients are the OAuth clients customers registered in advance, one per
@@ -92,12 +101,8 @@ type ConnectorOAuthClients struct {
 // customer's record names ErrProviderAppTaken. client.StreamAppPK is the pin of a new record;
 // on return it is the pin the record has.
 func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAuthClient) (created bool, err error) {
-	if client.SecretSealed == nil {
-		client.SecretSealed = []byte{}
-	}
-	if client.SigningSecretSealed == nil {
-		client.SigningSecretSealed = []byte{}
-	}
+	client.SecretSealed = orEmpty(client.SecretSealed)
+	client.SigningSecretSealed = orEmpty(client.SigningSecretSealed)
 	if err := client.Validate(); err != nil {
 		return false, stack.Wrap(err)
 	}
@@ -108,7 +113,7 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 	err = r.store.global.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		// A custom definition is held until the client is stored, so a delete of the connector
 		// waits and then deletes it too, or went first and leaves no definition to find
-		// (DeleteConnectorDefinition): no client secret outlives its connector.
+		// (ConnectorDefinitions.Delete): no client secret outlives its connector.
 		if _, err := lockCustomDefinitions(ctx, tx, client.CustomerID, []string{client.ConnectorID}); err != nil {
 			return err
 		}
@@ -131,9 +136,11 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 			Set("auth_method = EXCLUDED.auth_method").
 			Set("secret_sealed = EXCLUDED.secret_sealed").
 			Set("kek_version = EXCLUDED.kek_version").
+			Set("secret_data_key_version = EXCLUDED.secret_data_key_version").
 			Set("provider_app_id = EXCLUDED.provider_app_id").
 			Set("signing_secret_sealed = EXCLUDED.signing_secret_sealed").
 			Set("signing_kek_version = EXCLUDED.signing_kek_version").
+			Set("signing_secret_data_key_version = EXCLUDED.signing_secret_data_key_version").
 			Set("updated_at = EXCLUDED.updated_at").
 			Where("coc.registration = EXCLUDED.registration").
 			Returning("coc.created_at, coc.stream_app_pk").
@@ -143,7 +150,7 @@ func (r *ConnectorOAuthClients) Upsert(ctx context.Context, client *ConnectorOAu
 			return fmt.Errorf("%w: %s", ErrOAuthClientRegistration, client.ConnectorID)
 		}
 		// ON CONFLICT arbitrates the primary key alone, so another customer's row with the app
-		// fails the unique index (20261006195500_connector_oauth_clients_provider_app.sql).
+		// fails the unique index.
 		if constraint(err) == "connector_oauth_clients_provider_app" {
 			return fmt.Errorf("%w: %s %s", ErrProviderAppTaken, client.ConnectorID, client.ProviderAppID)
 		}
@@ -182,7 +189,7 @@ func (r *ConnectorOAuthClients) Get(ctx context.Context, customerID, connectorID
 // GetByProviderApp returns the record of the connector's provider app, the
 // one customer whose app it is. An inbound request names the app and carries no app
 // credential, so the app id, not a customer, is what finds the row, as the OAuth state finds an
-// attempt (ConnectorAuthorizationAttemptByState).
+// attempt (ConnectorAuthorizationAttempts.GetByState).
 func (r *ConnectorOAuthClients) GetByProviderApp(ctx context.Context, connectorID, providerAppID string) (ConnectorOAuthClient, error) {
 	if connectorID == "" || providerAppID == "" {
 		return ConnectorOAuthClient{}, stack.Wrap(errors.New("store: a connector id and a provider app id are required"))
@@ -201,26 +208,31 @@ func (r *ConnectorOAuthClients) GetByProviderApp(ctx context.Context, connectorI
 	return client, nil
 }
 
-// RewrapSecret replaces the record's sealed client secret with the same
-// secret sealed under a newer key encryption key.
-// It changes nothing when the secret was replaced meanwhile, and reports whether it applied.
-func (r *ConnectorOAuthClients) RewrapSecret(ctx context.Context, customerID, connectorID string, was, sealed []byte, version int) (bool, error) {
-	return r.rewrap(ctx, "secret_sealed", "kek_version", customerID, connectorID, was, sealed, version)
+// RewrapSecret seals the record's client secret again under a newer router key, or under the
+// given version of the app's data key when dataKeyVersion is not nil. It changes nothing and
+// returns false when the secret was replaced meanwhile.
+func (r *ConnectorOAuthClients) RewrapSecret(ctx context.Context, customerID, connectorID string, was, sealed []byte, version int,
+	dataKeyVersion *int) (bool, error) {
+	return r.rewrap(ctx, "secret_sealed", "kek_version", "secret_data_key_version", customerID, connectorID, was, sealed, version,
+		dataKeyVersion)
 }
 
-// RewrapSigningSecret is RewrapConnectorOAuthClientSecret for the provider
-// app's signing secret.
-func (r *ConnectorOAuthClients) RewrapSigningSecret(ctx context.Context, customerID, connectorID string, was, sealed []byte, version int) (bool, error) {
-	return r.rewrap(ctx, "signing_secret_sealed", "signing_kek_version", customerID, connectorID, was, sealed, version)
+// RewrapSigningSecret is RewrapSecret for the provider app's signing secret.
+func (r *ConnectorOAuthClients) RewrapSigningSecret(ctx context.Context, customerID, connectorID string, was, sealed []byte, version int,
+	dataKeyVersion *int) (bool, error) {
+	return r.rewrap(ctx, "signing_secret_sealed", "signing_kek_version", "signing_secret_data_key_version", customerID, connectorID,
+		was, sealed, version, dataKeyVersion)
 }
 
-func (r *ConnectorOAuthClients) rewrap(ctx context.Context, column, versionColumn, customerID, connectorID string, was, sealed []byte, version int) (bool, error) {
+func (r *ConnectorOAuthClients) rewrap(ctx context.Context, column, versionColumn, dataKeyColumn, customerID, connectorID string,
+	was, sealed []byte, version int, dataKeyVersion *int) (bool, error) {
 	if len(was) == 0 || len(sealed) == 0 || version < 1 {
 		return false, stack.Wrap(errors.New("store: a rewrap replaces one sealed secret with another, under a key version of 1 or more"))
 	}
 	result, err := r.store.global.NewUpdate().Model((*ConnectorOAuthClient)(nil)).
 		Set("? = ?", bun.Ident(column), sealed).
 		Set("? = ?", bun.Ident(versionColumn), version).
+		Set("? = ?", bun.Ident(dataKeyColumn), dataKeyVersion).
 		Where("customer_id = ?", customerID).
 		Where("connector_id = ?", connectorID).
 		Where("? = ?", bun.Ident(column), was).

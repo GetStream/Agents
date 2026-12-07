@@ -30,16 +30,19 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // configField is the custom field on an agent channel naming the agent config that answers in
@@ -107,11 +110,6 @@ const sendTimeout = 20 * time.Second
 // message queued or unclaimed.
 const defaultQueueTimeout = 10 * time.Second
 
-// maxAnswerBytes caps what of a provider's answer to a reply is read, to check it was sent.
-// chat.postMessage answers the posted message (https://docs.slack.dev/reference/methods/chat.postMessage),
-// so 1 MiB is far over its size; the cap a 401's body is read with in core.Transports.
-const maxAnswerBytes = 1 << 20
-
 // episodeSources is the episode card source of each connector whose threads get a card in the
 // person's omni-channel (T41), and how the contact map keys the author of a message in the
 // provider unit. The manifest's channel block does not say what its threads are to the
@@ -124,16 +122,17 @@ const maxAnswerBytes = 1 << 20
 // none of them itself (keywords.go).
 var episodeSources = map[string]episodeSource{
 	"slack_bot": {source: store.EpisodeSlack, person: omnichannel.SlackUser},
-	"linq":      {source: store.EpisodeIMessage, person: byNumber, optOuts: dlc.IMessage, chats: true, oneToOne: linqOneToOne},
+	"linq":      {source: store.EpisodeIMessage, person: byNumber, optOuts: dlc.IMessage, chats: true, oneToOne: LinqOneToOne},
 	"telnyx":    {source: store.EpisodeSMS, person: byNumber, optOuts: dlc.SMS, answered: telnyxAnswered},
-	"whatsapp":  {source: store.EpisodeWhatsApp, person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow},
+	"whatsapp":  {source: store.EpisodeWhatsApp, person: byWhatsAppNumber, optOuts: dlc.WhatsApp, recipient: whatsAppNumber, window: whatsAppWindow, tap: whatsAppTap},
 }
 
-// linqOneToOne is whether a Linq event's chat is one person's: data.chat.is_group false, as the
+// LinqOneToOne is whether a Linq event's chat is one person's: data.chat.is_group false, as the
 // 2026-02-03 payload in linq.yaml's [events] shows it. That page shows the field in its example
 // only, so an event that leaves it out, or writes it as anything but a boolean, is taken as a
-// group's: a task scheduled there would reach everyone in the chat.
-func linqOneToOne(raw []byte) bool {
+// group's: a task scheduled there would reach everyone in the chat. internal/channels' iMessage
+// lines read their deliveries with it too (linqProvider.Parse).
+func LinqOneToOne(raw []byte) bool {
 	var event struct {
 		Data struct {
 			Chat struct {
@@ -168,16 +167,20 @@ type episodeSource struct {
 	// chats is a thread key that is a chat, not the person a reply reaches: a Linq chat id
 	// (linq.yaml). Its replies reach the person who started the thread (replyTo) and everyone
 	// else in the chat, its members as far as their messages show them
-	// (store.AddChannelThreadMember), so one of them who opted out silences it (refusesReply).
+	// (store.ChannelThreadMembers.Insert), so one of them who opted out silences it (refusesReply).
 	chats bool
 	// oneToOne is whether a chat's raw event says the chat is one person's, not a group, so the
-	// thread records its author as the chat's person (store.SetChannelThreadChatPerson). Nil is
+	// thread records its author as the chat's person (store.ChannelThreads.SetChatPerson). Nil is
 	// never.
 	oneToOne func(raw []byte) bool
 	// window is how long after the person's last message the provider takes free text, when
 	// it limits that; zero is no limit. A manifest whose reply has an after_window template
 	// still reaches the person past it (Reachable).
 	window time.Duration
+	// tap is whether a message is a tap on a button, read from its raw event. The only keyword a tap
+	// can be is an opt-out (keywordsOf). A connector with no tap func has no taps, so none of its
+	// messages is read as one.
+	tap func(message core.InboundMessage) bool
 }
 
 // recipientOf is the opt-out recipient an author id or a thread key is.
@@ -237,14 +240,20 @@ type Options struct {
 	// QueueTimeout bounds the transaction that claims and queues a message, which Deliver
 	// finishes off the request (detached). Zero is defaultQueueTimeout. Tests shorten it.
 	QueueTimeout time.Duration
+	// ConfirmTimeout bounds all the confirmations Deliver sends for one delivery (confirmDropped). Zero is
+	// sendTimeout. Tests shorten it.
+	ConfirmTimeout time.Duration
 	// DownloadTimeout bounds downloading one message's photos (download). Zero is
 	// downloadTimeout. Tests shorten it.
 	DownloadTimeout time.Duration
-	// Unanswered queues a delivery for the customer's event destinations of unhandled events
-	// (eventforward.Forwarder.ForwardUnanswered), for a queued message the worker gave up. Nil
+	// Unhandled queues a delivery for the customer's event destinations of unhandled events
+	// (eventforward.Forwarder.Unhandled), for a queued message the worker gave up. Nil
 	// forwards nothing.
-	Unanswered func(ctx context.Context, event eventforward.Event) error
-	Logger     *slog.Logger
+	Unhandled publish.Enqueuer[eventforward.Event]
+	// Tasks enqueues outbound reply deliveries on the shared async runtime. When nil,
+	// Reply falls back to an untracked local goroutine (legacy tests).
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // defaultRetryBackoff is a choice, not a vendor's figure: three more sends within about 45 s,
@@ -267,17 +276,20 @@ type Bridge struct {
 	// retries are the waits before each send of a reply again (Options.RetryBackoff).
 	retries []time.Duration
 	gate    *dlc.Gate
+	tasks   tasks.Manager
 	logger  *slog.Logger
 
 	// inboundRetries, inboundPoll and unanswered are the worker's (Options).
 	inboundRetries []time.Duration
 	inboundPoll    time.Duration
-	unanswered     func(ctx context.Context, event eventforward.Event) error
+	unanswered     publish.Enqueuer[eventforward.Event]
 	// answer hands the agent each message the worker writes (Start).
 	answer Answer
 	// queueTimeout bounds the claim and queue transaction Deliver finishes off the request
 	// (Options).
 	queueTimeout time.Duration
+	// confirmTimeout bounds all the confirmations of one delivery (confirmDropped).
+	confirmTimeout time.Duration
 	// downloadTimeout bounds downloading one message's photos (Options).
 	downloadTimeout time.Duration
 	// kick wakes the worker: a message was queued, or a slot freed.
@@ -298,6 +310,9 @@ type Bridge struct {
 	mu      sync.Mutex
 	// held are the replies callers send themselves (Hold), by the command they answer.
 	held map[string]chan conversation.FinishedReply
+	// templateCache holds the WhatsApp templates read from Meta for a few minutes, so a session and
+	// the sends after it do not each read them again.
+	templateCache *templateCache
 }
 
 // New validates the options and returns a Bridge.
@@ -325,6 +340,10 @@ func New(options Options) (*Bridge, error) {
 	if queueTimeout <= 0 {
 		queueTimeout = defaultQueueTimeout
 	}
+	confirmTimeout := options.ConfirmTimeout
+	if confirmTimeout <= 0 {
+		confirmTimeout = sendTimeout
+	}
 	downloading := options.DownloadTimeout
 	if downloading <= 0 {
 		downloading = downloadTimeout
@@ -343,13 +362,17 @@ func New(options Options) (*Bridge, error) {
 		cards:      cards,
 		retries:    retries,
 		gate:       options.Gate,
+		tasks:      options.Tasks,
 		logger:     logger,
 		held:       map[string]chan conversation.FinishedReply{},
 
+		templateCache: newTemplateCache(),
+
 		inboundRetries:  inboundRetries,
 		inboundPoll:     inboundPoll,
-		unanswered:      options.Unanswered,
+		unanswered:      options.Unhandled,
 		queueTimeout:    queueTimeout,
+		confirmTimeout:  confirmTimeout,
 		downloadTimeout: downloading,
 		kick:            make(chan struct{}, 1),
 		slots:           make(chan struct{}, inboundInFlight),
@@ -368,7 +391,7 @@ func (b *Bridge) Close() {
 // Deliver takes the messages one verified event of a provider app carried. For each it finds
 // the app's connection of the provider unit and the agent that answers there, links the
 // external thread to its thread channel, and claims and queues the message by the provider's
-// id for it in one transaction (store.AcceptChannelInbound), so a retried delivery is dropped
+// id for it in one transaction (store.ChannelInbounds.Accept), so a retried delivery is dropped
 // and a claimed message is never left without its row. A worker on any router admits and
 // writes it into Stream Chat with its episode card (Start), off the request: a provider waits
 // a few seconds at most (Slack: «respond ... within three seconds»,
@@ -392,7 +415,15 @@ func (b *Bridge) Close() {
 // retry. They are queued with no forward: each came in a delivery of its own, which no agent
 // answered then, so those destinations got that delivery when it arrived (AI-1001). This
 // delivery is not the one that carries them.
-func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error) {
+//
+// unread holds the messages of the event that the manifest does not read (core.VerifiedEvent.Unread). The person still
+// wrote each of them. take also drops some messages for their kind, such as a tap on a line that reads no taps. Deliver
+// records the opt-out of each dropped tap that opts out (optOutDropped), then the window of all these messages in
+// one statement (markInbound), after every message is taken. It waits because Meta batches several people into one
+// delivery, and a store failure on one person's record must not stop another person's message from being queued. The
+// error then reaches the endpoint, so the provider delivers the event again. Last, Deliver sends the person behind each
+// tap it opted out the confirmation a typed STOP gets (confirmDropped). The provider waits for that send.
+func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error) {
 	var forward *store.ChannelInboundForward
 	if unanswered != nil {
 		forward = &store.ChannelInboundForward{ID: unanswered.ID, Headers: unanswered.Headers}
@@ -400,10 +431,14 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 			forward.HeadersUntil = &unanswered.HeadersUntil
 		}
 	}
+	var dropped []droppedMessage
 	for _, message := range messages {
-		thread, config, waiting, err := b.take(ctx, app, &message)
+		thread, config, waiting, droppedOn, err := b.take(ctx, app, &message)
 		if err != nil {
 			return false, err
+		}
+		if droppedOn != nil {
+			dropped = append(dropped, droppedMessage{message: message, connection: *droppedOn})
 		}
 		// take links a thread only for a message an agent answers.
 		if thread.ChannelID == "" {
@@ -411,7 +446,7 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 		}
 		answered = true
 		b.logger.Info("accepted an inbound message", "connector", message.ConnectorID, "provider_app", app.ProviderAppID,
-			"customer", thread.CustomerID, "config", config.ID, "channel", thread.ChannelID)
+			"app_id", thread.CustomerID, "config", config.ID, "channel", thread.ChannelID)
 		var waited func(core.InboundMessage) (store.ChannelInbound, bool, error)
 		if waiting != nil {
 			waited = func(reply core.InboundMessage) (store.ChannelInbound, bool, error) {
@@ -429,14 +464,55 @@ func (b *Bridge) Deliver(ctx context.Context, app store.ConnectorOAuthClient, me
 		}
 		if !fresh {
 			b.logger.Info("dropped a retried inbound message", "connector", message.ConnectorID, "provider_app", app.ProviderAppID,
-				"customer", app.CustomerID, "connection", thread.ConnectionID, "config", config.ID, "channel", thread.ChannelID)
+				"app_id", app.CustomerID, "connection", thread.ConnectionID, "config", config.ID, "channel", thread.ChannelID)
 		} else {
 			b.logger.Info("queued an inbound message", "connector", message.ConnectorID, "provider_app", app.ProviderAppID,
-				"customer", thread.CustomerID, "config", config.ID, "channel", thread.ChannelID)
+				"app_id", thread.CustomerID, "config", config.ID, "channel", thread.ChannelID)
 		}
 		b.wake()
 	}
+	stopped, err := b.optOutDropped(ctx, app, dropped)
+	if err == nil {
+		// slices.Clone keeps the dropped messages out of the caller's slice, since append could write into its
+		// spare capacity.
+		inbound := slices.Clone(unread)
+		for _, drop := range dropped {
+			inbound = append(inbound, drop.message)
+		}
+		err = b.markInbound(ctx, app, inbound)
+	}
+	// Each tap claimed above is confirmed before an error is returned, because Meta's retry finds the tap claimed
+	// and confirms nothing.
+	b.confirmDropped(ctx, stopped)
+	if err != nil {
+		return false, err
+	}
 	return answered, nil
+}
+
+// markInbound records that the person wrote on the thread of each message no agent answers: the
+// ones the manifest does not read (core.VerifiedEvent.Unread) and the ones take drops. Meta's
+// customer service window opens again on any message the person sends («When a WhatsApp user
+// messages you or calls you, a 24-hour timer called a customer service window starts»,
+// https://developers.facebook.com/documentation/business-messaging/whatsapp/messages/send-messages),
+// so after a voice note the agent's next reply is inside the window. Only a connector with a
+// window keeps the time, and only on a thread that already exists.
+func (b *Bridge) markInbound(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage) error {
+	// A zero provider app, a connector's own route, names no customer whose threads to move, as take drops it.
+	if app.CustomerID == "" {
+		return nil
+	}
+	var threads []store.ChannelThreadKey
+	for _, message := range messages {
+		if episodeSources[message.ConnectorID].window != 0 {
+			threads = append(threads, store.ChannelThreadKey{ConnectorID: message.ConnectorID, ProviderUnitID: message.ProviderUnitID, ThreadKey: message.ThreadKey})
+		}
+	}
+	// Meta batches up to 1000 updates in one delivery, so the threads go in one statement.
+	if len(threads) == 0 {
+		return nil
+	}
+	return b.store.ChannelThreads.MarkInbound(ctx, app.CustomerID, threads)
 }
 
 // inboundRow is the queue row of a message in thread, due now.
@@ -445,7 +521,7 @@ func inboundRow(thread store.ChannelThread, config store.AgentConfig, message co
 		ChannelID: thread.ChannelID, ProviderMessageID: message.ProviderMessageID, CustomerID: thread.CustomerID,
 		ConnectorID: message.ConnectorID, ProviderUnitID: message.ProviderUnitID, ThreadKey: message.ThreadKey,
 		ConfigID: config.ID, ConfigName: config.Name, AuthorID: message.AuthorID, Text: message.Text,
-		Media: message.Media, Raw: message.Raw, Forward: forward, NextAttemptAt: time.Now(),
+		Media: message.Media, Raw: message.Raw, Forward: forward,
 	}
 }
 
@@ -509,18 +585,53 @@ func (b *Bridge) Reply(reply conversation.FinishedReply) {
 		held <- reply
 		return
 	}
+	if b.tasks != nil {
+		task := bridgetasks.SendReply{
+			Customer:  reply.Customer,
+			CID:       reply.CID,
+			MessageID: reply.MessageID,
+			CommandID: reply.CommandID,
+			Text:      reply.Text,
+			Files:     reply.Files,
+		}
+		var opts []tasks.Option
+		if reply.MessageID != "" {
+			opts = append(opts, tasks.WithTaskID("channelbridge:reply:"+reply.MessageID))
+		}
+		_, err := b.tasks.Publish(context.Background(), task, opts...)
+		if err == nil || errors.Is(err, tasks.ErrTaskIDConflict) || errors.Is(err, tasks.ErrDuplicateTask) {
+			return
+		}
+		b.logger.Warn("could not enqueue channelbridge reply; falling back inline", "conversation", reply.CID, "error", err)
+	}
 	b.working.Add(1)
 	b.replying.Add(1)
 	go func() {
 		defer b.working.Done()
 		defer b.replying.Add(-1)
-		// A reply nobody may be sent (refusesReply), or one whose thread is gone, is no
-		// failure to log.
-		if err := b.reply(reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
-			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) {
+		// A reply that is refused on purpose is not a failure to log: the person opted out
+		// (refusesReply), the window is closed, or the thread is gone.
+		if err := b.reply(context.Background(), reply); err != nil && !errors.Is(err, ErrOptedOut) && !errors.Is(err, ErrHeldBack) &&
+			!errors.Is(err, dlc.ErrUnpaid) && !errors.Is(err, store.ErrNoChannelThread) && !errors.Is(err, ErrOutsideWindow) {
 			b.logger.Error("could not send a reply to its external thread", "conversation", reply.CID, "error", err)
 		}
 	}()
+}
+
+// SendAsyncReply handles a channelbridge:send_reply async task. Permanent policy/thread
+// refusals are treated as terminal no-ops; provider 4xx refusals and non-retryable failures
+// are marked SkipRetry so they are never repeated.
+func (b *Bridge) SendAsyncReply(ctx context.Context, reply conversation.FinishedReply) error {
+	err := b.reply(ctx, reply)
+	if err == nil || errors.Is(err, ErrOptedOut) || errors.Is(err, ErrHeldBack) ||
+		errors.Is(err, dlc.ErrUnpaid) || errors.Is(err, store.ErrNoChannelThread) || errors.Is(err, ErrOutsideWindow) {
+		return nil
+	}
+	var again retryable
+	if !errors.As(err, &again) {
+		return tasks.SkipRetry(err)
+	}
+	return err
 }
 
 // Replying is how many replies Reply is still sending. A test waits until it is zero, so no
@@ -546,17 +657,18 @@ func (b *Bridge) Hold(commandID string) (replies <-chan conversation.FinishedRep
 	}
 }
 
-// Send sends a reply as Reply does, on the caller, and answers why it did not go out:
-// ErrOptedOut, ErrHeldBack or dlc.ErrUnpaid, store.ErrNoChannelThread for a thread no longer linked, the
-// provider refusing it, or the store failing. A reply sent already is nil.
+// Send sends a reply the way Reply does, but in the caller instead of in the background, and
+// returns the reason when it did not go out. The reasons are ErrOptedOut, ErrHeldBack,
+// dlc.ErrUnpaid, ErrOutsideWindow, store.ErrNoChannelThread, a refusal from the provider, or a
+// store failure. It returns nil when the reply was sent already.
 func (b *Bridge) Send(reply conversation.FinishedReply) error {
-	return b.reply(reply)
+	return b.reply(context.Background(), reply)
 }
 
 // reply finds the thread a finished reply is in, claims it, and sends it, again on a failure
 // a later send can get past.
-func (b *Bridge) reply(reply conversation.FinishedReply) error {
-	ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
+func (b *Bridge) reply(parent context.Context, reply conversation.FinishedReply) error {
+	ctx, cancel := context.WithTimeout(parent, sendTimeout)
 	defer cancel()
 	thread, err := b.store.ChannelThreads.Get(ctx, strings.TrimPrefix(reply.CID, chatlog.ChannelType+":"))
 	if err != nil {
@@ -570,14 +682,26 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 	if err := b.refusesReply(ctx, thread); err != nil {
 		return err
 	}
+	out, err := b.connectionOf(ctx, thread)
+	if err != nil {
+		return err
+	}
+	// Meta refuses free text past WhatsApp's 24-hour window with error 131047
+	// (https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes),
+	// so the reply is not sent. Only a template reaches the person then (SendTemplate).
+	if windowClosed(thread, out.resolved) {
+		b.logger.Info("dropped a reply past the reply window of its thread", "connector", thread.ConnectorID,
+			"app_id", thread.CustomerID, "connection", thread.ConnectionID, "channel", thread.ChannelID)
+		return stack.Wrap(ErrOutsideWindow)
+	}
 	text := withFiles(reply.Text, reply.Files)
 	fresh, err := b.store.ChannelThreadMessages.Claim(ctx, thread.ChannelID, store.ClaimReply, reply.MessageID)
 	if err != nil || !fresh {
 		return err
 	}
 	for attempt := 0; ; attempt++ {
-		sending, done := context.WithTimeout(context.Background(), sendTimeout)
-		err = b.send(sending, thread, text)
+		sending, done := context.WithTimeout(parent, sendTimeout)
+		err = b.send(sending, thread, out, text)
 		done()
 		if err == nil {
 			b.sent(thread)
@@ -597,9 +721,18 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 		if attempt == len(b.retries) {
 			break
 		}
-		time.Sleep(b.retries[attempt])
+		timer := time.NewTimer(b.retries[attempt])
+		select {
+		case <-parent.Done():
+			timer.Stop()
+			err = parent.Err()
+		case <-timer.C:
+		}
+		if parent.Err() != nil {
+			break
+		}
 		// Nor after a STOP that came in during the wait, or the limit another reply reached.
-		checking, done := context.WithTimeout(context.Background(), sendTimeout)
+		checking, done := context.WithTimeout(parent, sendTimeout)
 		err = b.refusesReply(checking, thread)
 		done()
 		if err != nil {
@@ -607,9 +740,9 @@ func (b *Bridge) reply(reply conversation.FinishedReply) error {
 		}
 	}
 	// Not sent, so not claimed: whoever hands it over next sends it.
-	releasing, done := context.WithTimeout(context.Background(), sendTimeout)
+	releasing, done := context.WithTimeout(context.WithoutCancel(parent), sendTimeout)
 	defer done()
-	if released := b.store.ChannelThreadMessages.Release(releasing, thread.ChannelID, store.ClaimReply, reply.MessageID); released != nil {
+	if released := b.store.ChannelThreadMessages.ReleaseReply(releasing, thread.ChannelID, reply.MessageID); released != nil {
 		return errors.Join(err, released)
 	}
 	return err
@@ -636,32 +769,36 @@ func (r retryable) Unwrap() error { return r.err }
 // zero one for a message nobody answers. waiting, for a message that starts its thread, reads
 // a reply that waited for the link (wait) as take reads this message, so its mention is left
 // out too; read is false for a reply the connection's revision does not read, which is
-// dropped. It is nil for any other message.
-func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, message *core.InboundMessage) (thread store.ChannelThread, config store.AgentConfig, waiting func(core.InboundMessage) (reply core.InboundMessage, read bool, err error), err error) {
+// dropped. It is nil for any other message. dropped is the connection of a message that no agent
+// answers because of its kind: one its connection's revision does not read, or one the connection
+// lacks an input for. It is nil for any other message. take writes nothing for a dropped message.
+// Deliver records the window of all of them at once, after every message is taken, and uses this
+// connection to confirm a dropped tap that opts out.
+func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, message *core.InboundMessage) (thread store.ChannelThread, config store.AgentConfig, waiting func(core.InboundMessage) (reply core.InboundMessage, read bool, err error), dropped *store.ConnectorConnection, err error) {
 	if app.CustomerID == "" || message.ProviderUnitID == "" {
 		b.logger.Info("dropped an inbound message that names no provider app or no provider unit",
 			"connector", message.ConnectorID)
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
 	}
 	connection, err := b.store.AppConnectionByAccount(ctx, app.CustomerID, message.ConnectorID, message.ProviderUnitID)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
 		b.logger.Info("dropped an inbound message: the provider app has no connection of its provider unit",
-			"connector", message.ConnectorID, "customer", app.CustomerID, "provider_unit", message.ProviderUnitID)
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "provider_unit", message.ProviderUnitID)
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
 	}
 	if err != nil {
-		return store.ChannelThread{}, store.AgentConfig{}, nil, err
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	configs, err := b.store.AgentConfigsBindingConnection(ctx, app.CustomerID, connection.ID)
 	if err != nil {
-		return store.ChannelThread{}, store.AgentConfig{}, nil, err
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	if len(configs) == 0 {
 		// None answers a thread nobody bound: the customer's agent configs to fix. A test copy
 		// is not listed, so it never answers (AI-1049).
 		b.logger.Warn("dropped an inbound message: one agent config must bind the connection it came in on",
-			"connector", message.ConnectorID, "customer", app.CustomerID, "connection", connection.ID, "configs", len(configs))
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID, "configs", len(configs))
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
 	}
 	if len(configs) > 1 {
 		// Two agents answering one thread would talk over each other, so the oldest answers: the
@@ -673,27 +810,41 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 			others = append(others, other.ID)
 		}
 		b.logger.Warn("more than one agent config binds the connection a message came in on: the oldest answers",
-			"connector", message.ConnectorID, "customer", app.CustomerID, "connection", connection.ID,
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID,
 			"config", configs[0].ID, "not_answering", others)
 	}
 	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 	if err != nil {
-		return store.ChannelThread{}, store.AgentConfig{}, nil, err
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	read, rule, err := b.read(connection, definition, *message)
 	if errors.Is(err, errNotRead) {
-		// The events route reads with the latest revision, so a message only a newer revision
-		// reads, such as WhatsApp's photo by its caption (revision 2, AI-2133) on a connection
-		// still on revision 1, is one this connection does not take. Delivering it again finds
-		// the same revision, so it is dropped, not answered 500. It is a warn, not an info: the
-		// same drop is a pinned revision reading the message with another thread key or id.
-		b.logger.Warn("dropped an inbound message the revision of its connection does not read",
-			"connector", message.ConnectorID, "customer", app.CustomerID, "connection", connection.ID,
+		// The events route reads with the latest revision, so it can accept a message that this
+		// connection's older revision does not read, such as WhatsApp's photo with a caption
+		// (revision 2, AI-2133) on a connection still on revision 1. Delivering it again finds the
+		// same revision, so we drop it instead of answering 500. A kind the revision does not read
+		// at all is normal traffic until the connection moves to the latest revision, so we log it
+		// at info. A revision that reads the message with another thread key or id is a warn.
+		level := slog.LevelWarn
+		if errors.Is(err, errUnreadKind) {
+			level = slog.LevelInfo
+		}
+		b.logger.Log(ctx, level, "dropped an inbound message the revision of its connection does not read",
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID,
 			"revision", connection.DefinitionRevision)
-		return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+		return store.ChannelThread{}, store.AgentConfig{}, nil, &connection, nil
 	}
 	if err != nil {
-		return store.ChannelThread{}, store.AgentConfig{}, nil, err
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
+	}
+	// A connection without an input the message's kind requires does not take it, so it goes to
+	// the customer's destinations of unhandled events. Example: on a WhatsApp line without a
+	// waba_id, a tap on a template's button answers a template the customer's own backend sent,
+	// which the agent never saw.
+	if !read.TakenBy(connection.Inputs) {
+		b.logger.Info("dropped an inbound message of a kind its connection lacks an input for",
+			"connector", message.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID, "input", read.Requires)
+		return store.ChannelThread{}, store.AgentConfig{}, nil, &connection, nil
 	}
 	// A message that does not speak to the connection's own account, such as one in a Slack
 	// channel that does not mention the bot, starts no thread: it is answered only on a
@@ -704,14 +855,14 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 			linked, err = b.wait(ctx, app.CustomerID, *message)
 		}
 		if err != nil {
-			return store.ChannelThread{}, store.AgentConfig{}, nil, err
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 		}
 		if !linked {
 			// waiting is a reply kept for a message that links its thread to take (wait).
 			b.logger.Info("dropped an inbound message that is not addressed to the connection on a thread nobody linked",
-				"connector", message.ConnectorID, "provider_app", app.ProviderAppID, "customer", app.CustomerID,
+				"connector", message.ConnectorID, "provider_app", app.ProviderAppID, "app_id", app.CustomerID,
 				"connection", connection.ID, "config", configs[0].ID, "waiting", !startsThread(read))
-			return store.ChannelThread{}, store.AgentConfig{}, nil, nil
+			return store.ChannelThread{}, store.AgentConfig{}, nil, nil, nil
 		}
 	}
 	message.Text = rule.WithoutMention(read.Text, connection.Metadata)
@@ -728,14 +879,14 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 	}
 	_, err = b.store.ChannelThreads.Link(ctx, &thread)
 	if err != nil {
-		return store.ChannelThread{}, store.AgentConfig{}, nil, err
+		return store.ChannelThread{}, store.AgentConfig{}, nil, nil, err
 	}
 	// Every reply in a thread comes after the message that started it, so the replies that
 	// waited for that message are all to be answered. A link made by a reply, such as a
 	// mention in a thread of people, leaves them waiting until they are dropped: some came
 	// before the bot was spoken to, which it does not read (AI-989). The message takes them
 	// whether or not it made the link now and whether or not it was taken before, and each
-	// waiting reply is handed out once (store.AcceptChannelInbound).
+	// waiting reply is handed out once (store.ChannelInbounds.Accept).
 	if startsThread(read) {
 		waiting = func(reply core.InboundMessage) (core.InboundMessage, bool, error) {
 			read, rule, err := b.read(connection, definition, reply)
@@ -744,7 +895,7 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 				// not read the reply after it waited. Every retry of the message finds the same
 				// revision, so failing it would leave it unanswered for good (AI-2743).
 				b.logger.Warn("dropped a waiting reply the revision of its connection does not read",
-					"connector", reply.ConnectorID, "customer", app.CustomerID, "connection", connection.ID,
+					"connector", reply.ConnectorID, "app_id", app.CustomerID, "connection", connection.ID,
 					"revision", connection.DefinitionRevision, "channel", thread.ChannelID)
 				return reply, false, nil
 			}
@@ -755,7 +906,7 @@ func (b *Bridge) take(ctx context.Context, app store.ConnectorOAuthClient, messa
 			return reply, true, nil
 		}
 	}
-	return thread, configs[0], waiting, nil
+	return thread, configs[0], waiting, nil, nil
 }
 
 // wait keeps a reply that does not speak to the connection's account, on a thread nobody
@@ -819,7 +970,7 @@ func (b *Bridge) episode(ctx context.Context, thread store.ChannelThread, config
 }
 
 // recordStarter records the author of a chat's message as the person who started the chat
-// (store.SetChannelThreadStarter), at the step whose message would open the chat's episode, so
+// (store.ChannelThreads.SetStarter), at the step whose message would open the chat's episode, so
 // the first one the bridge admits names them whatever the config's episode_cards: the person
 // its replies reach while it has no episode (replyTo). An author the contact map cannot key,
 // such as an email handle, starts no chat, as they open no episode.
@@ -867,17 +1018,29 @@ func (b *Bridge) read(connection store.ConnectorConnection, definition store.Con
 	if err != nil {
 		return core.ChannelMessage{}, core.MessageRule{}, stack.Wrap(err)
 	}
+	same := func(found core.InboundMessage) bool {
+		return found.ProviderMessageID == message.ProviderMessageID && found.ThreadKey == message.ThreadKey
+	}
 	for _, found := range read.Messages {
-		if found.ProviderMessageID == message.ProviderMessageID && found.ThreadKey == message.ThreadKey {
+		if same(found.InboundMessage) {
 			return found, definition.Manifest.Channel.Messages, nil
 		}
 	}
+	notRead := errNotRead
+	if slices.ContainsFunc(read.Unread, same) {
+		notRead = errUnreadKind
+	}
 	return core.ChannelMessage{}, core.MessageRule{}, stack.Wrap(fmt.Errorf("channelbridge: revision %d of %s does not read message %s the way the event's did: %w",
-		connection.DefinitionRevision, connection.ConnectorID, message.ProviderMessageID, errNotRead))
+		connection.DefinitionRevision, connection.ConnectorID, message.ProviderMessageID, notRead))
 }
 
-// errNotRead is a message the revision of its connection does not read as the event's did.
-var errNotRead = errors.New("not read by the connection's revision")
+var (
+	// errNotRead is a message the revision of its connection does not read as the event's did.
+	errNotRead = errors.New("not read by the connection's revision")
+	// errUnreadKind marks a message of a kind the connection's revision does not read at all, such
+	// as a tap on a connection still on WhatsApp's revision 3.
+	errUnreadKind = fmt.Errorf("%w: its kind is not one the revision reads", errNotRead)
+)
 
 // streamThread is where writeInto writes a thread's message: the Stream client of the thread's
 // app and the message's author, a user of it.
@@ -1025,28 +1188,24 @@ func withFiles(text string, files []sandbox.Attachment) string {
 }
 
 // send posts one reply through the connection's manifest reply template and transport.
-func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text string) error {
-	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, out outlet, text string) error {
+	connection, scheme, resolved := out.connection, out.scheme, out.resolved
+	// The reply's flags come from the connector's latest revision, so a connection pinned to
+	// an earlier one sends them without a reconnect (core.ReplyRule.Flags).
+	latest, err := b.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	if err != nil {
 		return err
 	}
-	scheme, found := b.schemes[connection.AuthScheme]
-	if !found {
-		return stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
-	}
-	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
-	if err != nil {
-		return err
-	}
-	resolved, err := definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
-	if err != nil {
-		return stack.Wrap(err)
+	var flags map[string]bool
+	if latest.Manifest.Channel != nil {
+		flags = latest.Manifest.Channel.Reply.Flags
 	}
 	target, body, err := resolved.Reply(core.ReplyValues{
 		Text:           text,
 		ProviderUnitID: thread.ProviderUnitID,
 		ThreadParts:    thread.ThreadParts,
 		SinceInbound:   time.Since(thread.LastInboundAt),
+		Flags:          flags,
 	})
 	if err != nil {
 		return err
@@ -1062,7 +1221,7 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text stri
 		return retryable{stack.Wrap(err)}
 	}
 	defer response.Body.Close() //nolint:errcheck // the answer has been read
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxAnswerBytes))
+	answer, err := io.ReadAll(io.LimitReader(response.Body, core.MaxAnswerBytes))
 	if err != nil {
 		return retryable{stack.Wrap(err)}
 	}
@@ -1085,6 +1244,44 @@ func (b *Bridge) send(ctx context.Context, thread store.ChannelThread, text stri
 		return refusal{refused}
 	}
 	return nil
+}
+
+// outlet is what a thread's messages leave through: the connection, the auth scheme that puts its
+// credential on them, and the connector's manifest with the connection's inputs filled in.
+type outlet struct {
+	connection store.ConnectorConnection
+	scheme     core.Scheme
+	resolved   core.ResolvedManifest
+}
+
+// connectionOf loads the outlet of a thread's messages.
+func (b *Bridge) connectionOf(ctx context.Context, thread store.ChannelThread) (outlet, error) {
+	connection, err := b.store.ConnectorConnections.Get(ctx, thread.CustomerID, thread.ConnectionID)
+	if err != nil {
+		return outlet{}, err
+	}
+	scheme, found := b.schemes[connection.AuthScheme]
+	if !found {
+		return outlet{}, stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
+	}
+	resolved, err := b.resolve(ctx, connection)
+	if err != nil {
+		return outlet{}, err
+	}
+	return outlet{connection: connection, scheme: scheme, resolved: resolved}, nil
+}
+
+// resolve reads the connector's manifest at the connection's revision and fills in its inputs.
+func (b *Bridge) resolve(ctx context.Context, connection store.ConnectorConnection) (core.ResolvedManifest, error) {
+	definition, err := b.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	if err != nil {
+		return core.ResolvedManifest{}, err
+	}
+	resolved, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
+	if err != nil {
+		return core.ResolvedManifest{}, stack.Wrap(err)
+	}
+	return resolved, nil
 }
 
 // refusalCode names, for the log, the error a provider refused a reply with in its answer's

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { Client, ConfigurationError, RouterError, USD, type Schemas } from "../src/index.js";
+import { Client, ConfigurationError, RouterError, USD, VERSION, type Schemas } from "../src/index.js";
 import { TestRouter, claimsOf } from "./router.js";
 
 /** A limit as the router describes one, with only the fields a test cares about set. */
@@ -198,6 +198,13 @@ describe("spend limits", () => {
       intervals: ["weekly"],
     });
     await assert.rejects(() => api.spendLimits.reset({ subject: "user", userId: "user-42", reason: "" }), /reason/);
+  });
+
+  it("refuses a reset, a reading or a grant for a user or key it does not name, which is one subject, not a default", async () => {
+    await assert.rejects(() => api.spendLimits.usage({ subject: "user", appId: "app_1" }), /userId/);
+    await assert.rejects(() => api.spendLimits.grant({ subject: "user", amount: "10", reason: "goodwill" }), /userId/);
+    await assert.rejects(() => api.spendLimits.reset({ subject: "api_key", reason: "rotated" }), /apiKey/);
+    assert.equal(router.received.length, 0);
   });
 
   it("reads one subject's usage, and grants past its limits", async () => {
@@ -402,7 +409,11 @@ describe("a team on the client", () => {
   it("sends no header when there is no team", async () => {
     const api = new Client({ url: router.url, customerId: "local" });
 
-    assert.deepEqual(await api.backend.headers(), { "X-Customer-Id": "local" });
+    assert.deepEqual(await api.backend.headers(), {
+      "X-Stream-Client": `stream-agents-js-v${VERSION}-node`,
+      "User-Agent": `stream-agents-js/${VERSION}`,
+      "X-Customer-Id": "local",
+    });
   });
 
   it("refuses a team or categories beside a token, which carries its own", async () => {
@@ -462,6 +473,59 @@ describe("a team on the client", () => {
     await assert.rejects(() => server.createUserToken("user-42", { team: "a b" }), ConfigurationError);
     await assert.rejects(() => server.createUserToken("user-42", { usageCategories: ["team:x"] }), ConfigurationError);
   });
+});
+
+describe("tokens that would never expire", () => {
+  it("refuses to sign one valid for ever, which a JWT would carry as an exp of null", async () => {
+    const server = new Client({ url: "http://localhost:1", apiKey: "vak_live_x", apiSecret: "shh" });
+
+    await assert.rejects(() => server.createUserToken("user-42", { validitySeconds: Infinity }), ConfigurationError);
+    await assert.rejects(() => server.createUserToken("user-42", { validitySeconds: Number.NaN }), ConfigurationError);
+  });
+});
+
+describe("verifying a user token", () => {
+  const server = new Client({ url: "http://localhost:1", apiKey: "vak_live_x", apiSecret: "shh" });
+
+  it("reads back a token this app signed, so a backend can trust the user it names", async () => {
+    const token = await server.createUserToken("guest-7", { validitySeconds: 60 });
+
+    const verified = await server.verifyUserToken(token);
+
+    assert.equal(verified?.user_id, "guest-7");
+  });
+
+  it("finds no user in a token signed with another secret, expired, unsigned or not a token", async () => {
+    const elsewhere = new Client({ url: "http://localhost:1", apiKey: "vak_live_x", apiSecret: "not-shh" });
+    const forged = await elsewhere.createUserToken("guest-7");
+    const [header, payload] = (await server.createUserToken("guest-7")).split(".");
+    const stale = await signedAt(-120);
+
+    assert.equal(await server.verifyUserToken(forged), undefined);
+    assert.equal(await server.verifyUserToken(`${header}.${payload}.`), undefined);
+    assert.equal(await server.verifyUserToken(stale), undefined);
+    assert.equal(await server.verifyUserToken("guest-7"), undefined);
+    // A payload of null, which a forged token can carry, is no claims rather than a TypeError.
+    const part = (text: string) => Buffer.from(text).toString("base64url");
+    assert.equal(await server.verifyUserToken([part('{"alg":"HS256"}'), part("null"), "AAAA"].join(".")), undefined);
+  });
+
+  it("checks nothing without the secret, which a device does not hold", async () => {
+    const page = new Client({ url: "http://localhost:1", apiKey: "vak_live_x", token: "t" });
+
+    await assert.rejects(() => page.verifyUserToken("anything"), ConfigurationError);
+  });
+
+  /** A token that expired `ago` seconds from now, signed with the server's secret. */
+  async function signedAt(ago: number): Promise<string> {
+    const real = Date.now;
+    Date.now = () => real() + (ago - 60) * 1000;
+    try {
+      return await server.createUserToken("guest-7", { validitySeconds: 60 });
+    } finally {
+      Date.now = real;
+    }
+  }
 });
 
 describe("a team on the session", () => {

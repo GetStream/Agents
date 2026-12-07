@@ -13,6 +13,7 @@
 package openaicompat
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -21,7 +22,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/url"
+	"mime"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -37,12 +39,65 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // defaultTimeout bounds one response. A conversational turn that takes this long has
 // already failed as far as the listener is concerned.
 const defaultTimeout = 2 * time.Minute
+
+// replyTokens is the longest reply any model is documented to write: OpenAI's GPT-5 has
+// "128,000 max output tokens" (https://developers.openai.com/api/docs/models/gpt-5). The router
+// puts no maximum on max_output_tokens, and an endpoint may ignore the one it is sent, so the
+// bound on what one response streams is taken from the models instead.
+const replyTokens = 128_000
+
+// maxAnswerBytes is the most answer, thinking and tool call text one response may stream.
+// English takes about four bytes a token. 32 bytes a token also covers scripts of three or four
+// bytes a character and tokens of long whitespace or code runs. A response past the limit is cut
+// short, as a token cap would have cut it.
+const maxAnswerBytes = replyTokens * 32
+
+// maxStreamBytes is the most bytes the response body may hold. It is maxAnswerBytes plus 512
+// bytes a token for the JSON around each piece of text; one token a chunk takes about 200 of
+// them. It also stops what Advance never sees, such as blank lines that never make an event.
+// An event whose data lines never end is cut sooner, by eventLimit.
+const maxStreamBytes = maxAnswerBytes + replyTokens*512
+
+// chunkBytes is the least that each choice in a chunk and each tool call fragment counts toward
+// the limit, whatever they carry. A provider can send one byte at a time, and the response holds
+// every piece it sends. At 24, the longest reply sent one token a chunk still fits, with a
+// quarter of the limit to spare.
+const chunkBytes = 24
+
+// maxEventBytes is the most one event of the stream may hold. The SDK keeps a whole event in
+// memory before it decodes it, and data lines with no blank line between them join into one
+// event. An event never needs more than the answer limit: a real reply sent in one event stays
+// well under maxAnswerBytes, even once escaped in JSON.
+const maxEventBytes = maxAnswerBytes
+
+// maxEventValues is the most JSON values one event may hold. It counts each '{', '[' and ','
+// outside strings. The SDK decodes every value into a struct that takes far more memory than the
+// bytes it arrived in, so an event under maxEventBytes could still use far more memory than the
+// answer limit. params asks for one choice and no logprobs, so a real chunk holds about 20
+// values, and one that opens 200 tool calls at once about 1,400. Braces and quotes inside a
+// string, such as a tool call's arguments, are not counted.
+const maxEventValues = 4096
+
+// callBytes is what each new tool call counts toward the limit on top of its text. A provider can
+// open a call with a fragment of a few bytes, and the response holds a record for each call, with
+// a generated id. 256 bytes is about the size of that record. That keeps the memory of the calls
+// near the limit, and no real reply opens enough calls to reach it.
+const callBytes = 256
+
+// errorBytes is how much of an error's body is read. The SDK reads all of it to find the
+// message, which is a short JSON object, and withBody shows its first 2048 bytes; a body
+// longer than this is not a message anyone reads.
+const errorBytes = 16 << 10
+
+// rawBytes is how much of the stream the debug log line shows.
+const rawBytes = 64 << 10
 
 // reasoningField is where models that think stream it. It is not part of the OpenAI
 // schema, so it arrives as an extra field rather than on the delta struct.
@@ -76,6 +131,10 @@ type Options struct {
 	// what a provider serving one model per name wants.
 	StatsModel string
 	APIKey     string
+	// KeyVar is the variable the provider reads its keys from, under which a refusal of a key
+	// passed in that was never read from a variable, such as a customer's own, is counted. Keys
+	// read from a variable are counted under that one.
+	KeyVar string
 	// BaseURL is the endpoint root, up to and including /v1.
 	BaseURL string
 	// Capabilities is what this model accepts. Store and Conversations are forced off,
@@ -112,6 +171,28 @@ type Options struct {
 	// as a user message, for a server whose chat template refuses a system turn anywhere but
 	// first, or lifts it into the system prompt, which would change the prefix every turn.
 	SystemTurnsAsUser bool
+	// StrictRoles shapes the conversation for a server that renders the weights' own chat
+	// template as it stands, such as vLLM or llama.cpp serving whatever a customer trained:
+	// there is one system message, first, with any others before the conversation joined into
+	// it and any after it sent as the user's (SystemTurnsAsUser); user turns that would follow
+	// one another are joined into one; and a turn that called tools always carries content,
+	// empty when the model said nothing. Mistral's templates refuse the conversation otherwise:
+	// Mistral 7B v0.3's raises on a system message after the first and on two user turns in a
+	// row, and Mistral Small 3.2's reads the content of every assistant turn.
+	StrictRoles bool
+	// Keyless lets APIKey be empty, for an endpoint that takes no key. Nothing is sent in the
+	// Authorization header then, not even the OPENAI_API_KEY the SDK would otherwise read from
+	// the router's own environment.
+	Keyless bool
+	// DefaultMaxTokens is the cap sent as max_tokens on a request whose caller set none, zero
+	// for none, for a server that otherwise generates until its context is full. A server that
+	// refuses it as too long for the context is asked again, once, without it: a cap the caller
+	// never asked for must not fail a turn that would have been answered without one.
+	DefaultMaxTokens func(llm.ResponseParams) int
+	// FirstTokenTimeout bounds the wait for the first token, from the moment the request is
+	// sent: headers, prompt processing and all. A server that hangs then fails the turn there,
+	// rather than after the whole Timeout in silence. Zero is no bound but Timeout.
+	FirstTokenTimeout time.Duration
 	// ResultsFollowCalls is set for a server that refuses a conversation in which anything
 	// comes between a tool call and its results, as MiniMax's does with a 400: what the
 	// caller said while a tool ran is moved after the results (StrictToolOrder).
@@ -152,8 +233,8 @@ func New(options Options) (*LLM, error) {
 	if options.Model == "" {
 		return nil, stack.Wrap(errors.New("openaicompat: model is required"))
 	}
-	keys := keypool.FromEnv(options.APIKey)
-	if keys.Len() == 0 {
+	keys := keypool.FromEnv(options.APIKey, options.KeyVar)
+	if keys.Len() == 0 && !options.Keyless {
 		return nil, stack.Wrap(fmt.Errorf("openaicompat: %s: api key is required", options.Provider))
 	}
 	options.APIKey = keys.Peek()
@@ -165,6 +246,9 @@ func New(options Options) (*LLM, error) {
 	}
 	if options.Timeout == 0 {
 		options.Timeout = defaultTimeout
+	}
+	if options.StrictRoles {
+		options.SystemTurnsAsUser = true
 	}
 	if options.Logger == nil {
 		options.Logger = slog.Default()
@@ -194,13 +278,7 @@ func New(options Options) (*LLM, error) {
 // Host is the host requests go to, without the scheme, path or any credentials, so a log
 // line can name where a model is served: Gemma's host is GEMMA_BASE_URL, which says whether
 // it runs on Baseten or Nebius. Empty when the base URL does not parse.
-func (l *LLM) Host() string {
-	parsed, err := url.Parse(l.options.BaseURL)
-	if err != nil {
-		return ""
-	}
-	return parsed.Host
-}
+func (l *LLM) Host() string { return llm.HostOf(l.options.BaseURL) }
 
 // Client exposes the underlying SDK client, so anything this package does not standardise
 // -- embeddings, moderation, the responses endpoint itself -- is still one call away.
@@ -220,39 +298,255 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(fmt.Errorf("openaicompat: %s: provider is closed", l.options.Provider))
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
+	requestCtx, firstToken, cancel := l.firstTokenDeadline(requestCtx, cancel)
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
 
-	upstream := l.client.Chat.Completions.NewStreaming(
-		requestCtx, l.params(params), l.requestOptions(params)...,
-	)
-	if err := upstream.Err(); err != nil {
-		_ = upstream.Close()
+	// The caller has been waiting since the request was sent, not since its headers came
+	// back: llama.cpp and Ollama send none before the first token.
+	sentAt := time.Now()
+	capped := l.defaultCap(params) > 0
+	upstream, err := l.open(requestCtx, params, capped)
+	if err != nil && capped && lengthRefused(err) {
+		l.logger.Warn("the endpoint refused the default reply cap as too long for its context, asking again without it",
+			"turn", params.ID, "error", err)
+		upstream, err = l.open(requestCtx, params, false)
+	}
+	if err != nil {
 		cancel()
 		l.forget(id)
-		return nil, stack.Wrap(withBody(err))
+		if late := context.Cause(requestCtx); errors.Is(late, errNoFirstToken) {
+			err = late
+		}
+		return nil, stack.Wrap(err)
 	}
 	return llm.NewStream(
 		llm.StreamOptions{
 			ResponseID: params.ID,
 			Provider:   l.options.Provider,
 			Model:      l.options.StatsModel,
+			StartedAt:  sentAt,
 		},
 		&puller{
-			llm: l, id: id, turn: params.ID, upstream: upstream, cancel: cancel,
+			llm: l, id: id, turn: params.ID, upstream: upstream, cancel: cancel, ctx: requestCtx,
+			firstToken: firstToken, debug: l.logger.Enabled(ctx, slog.LevelDebug),
 			channel: l.channelSplitter(), toolText: l.toolCallSplitter(params),
 		},
 	), nil
+}
+
+// imagesFrom labels the images a tool result returned, which follow the results as a user turn
+// of their own, with the id of the call they answer.
+const imagesFrom = "Images from tool result "
+
+// errNoFirstToken is the cause a request is cancelled with when FirstTokenTimeout passes
+// before its first token. It is a deadline, so it reads as a timeout and as transient.
+var errNoFirstToken = fmt.Errorf("openaicompat: no first token in time: %w", context.DeadlineExceeded)
+
+// firstTokenDeadline arms FirstTokenTimeout on a request's context. The timer it returns is
+// stopped once the first token arrives, and the cancel it returns releases everything.
+func (l *LLM) firstTokenDeadline(ctx context.Context, cancel context.CancelFunc) (context.Context, *time.Timer, context.CancelFunc) {
+	if l.options.FirstTokenTimeout <= 0 {
+		return ctx, nil, cancel
+	}
+	ctx, cancelCause := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(l.options.FirstTokenTimeout, func() { cancelCause(errNoFirstToken) })
+	return ctx, timer, func() {
+		timer.Stop()
+		cancelCause(context.Canceled)
+		cancel()
+	}
+}
+
+// open sends the request, with the default reply cap or without it, and returns its stream
+// once the headers are in.
+func (l *LLM) open(ctx context.Context, params llm.ResponseParams, capped bool) (*ssestream.Stream[openai.ChatCompletionChunk], error) {
+	var refused error
+	options := append(l.requestOptions(params, capped), option.WithMiddleware(l.sniff(&refused)))
+	upstream := l.client.Chat.Completions.NewStreaming(ctx, l.params(params), options...)
+	err := upstream.Err()
+	if err == nil {
+		err = refused
+	}
+	if err != nil {
+		_ = upstream.Close()
+		return nil, withBody(err)
+	}
+	return upstream, nil
+}
+
+// defaultCap is the cap DefaultMaxTokens puts on a request the caller left uncapped, zero
+// for none.
+func (l *LLM) defaultCap(params llm.ResponseParams) int {
+	if params.MaxOutputTokens > 0 || l.options.DefaultMaxTokens == nil {
+		return 0
+	}
+	return max(0, l.options.DefaultMaxTokens(params))
+}
+
+// lengthRefused reports whether a server refused a request because the reply it may write
+// does not fit beside the prompt, which vLLM answers with a 400 when the prompt and max_tokens
+// together exceed the model's length. Only that refusal goes away without the cap: one about
+// the prompt alone, such as llama.cpp's "exceeds the available context size", is the same
+// without it. Servers share no code that tells the two apart (OpenAI's context_length_exceeded
+// covers both), so the message is read for the reply's budget: vLLM names max_tokens or "in
+// the completion", as OpenAI's own message does.
+func lengthRefused(err error) bool {
+	apiError, ok := errors.AsType[*openai.Error](err)
+	if !ok || apiError.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	said := strings.ToLower(err.Error())
+	for _, words := range []string{"max_tokens", "max_completion_tokens", "in the completion"} {
+		if strings.Contains(said, words) {
+			return true
+		}
+	}
+	return false
+}
+
+// sniff refuses a 2xx whose body is not an event stream, such as a proxy's HTML page or a
+// server that ignored stream:true and answered with JSON. The SDK finds no events in either
+// and ends the stream cleanly, which would settle the turn as an empty answer. The type is
+// trusted when it says text/event-stream. Any other type, or none, is not proof either way:
+// some servers send a stream as text/plain, application/octet-stream or application/x-ndjson,
+// so the body's first bytes decide. They are put back for the stream to read.
+func (l *LLM) sniff(refused *error) option.Middleware {
+	return func(request *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+		response, err := next(request)
+		if err != nil || response.Body == nil {
+			return response, err
+		}
+		if response.StatusCode/100 != 2 {
+			response.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.LimitReader(response.Body, errorBytes), response.Body}
+			return response, nil
+		}
+		response.Body = &eventLimit{body: http.MaxBytesReader(nil, response.Body, maxStreamBytes)}
+		contentType := response.Header.Get("Content-Type")
+		if eventStream(contentType) {
+			return response, nil
+		}
+		body := bufio.NewReader(response.Body)
+		stream, head := opensLikeEvents(body)
+		response.Body = struct {
+			io.Reader
+			io.Closer
+		}{body, response.Body}
+		// A body with nothing in it is a stream that ended before anything was sent, which the
+		// stream reports as such, as it does under text/event-stream.
+		if !stream && len(bytes.TrimSpace(head)) > 0 {
+			*refused = &llm.ProviderFailure{Err: fmt.Errorf("openaicompat: %s: answered a streaming request with %q rather than an event stream: %s",
+				l.options.Provider, contentType, bytes.TrimSpace(head[:min(len(head), 256)]))}
+		}
+		return response, nil
+	}
+}
+
+// eventLimit fails a body once one event in it passes maxEventBytes or maxEventValues. It fails
+// the way http.MaxBytesReader does, so the response ends the same way. An event ends at an empty
+// line, as the SDK splits them; a line holding only a carriage return counts as empty.
+type eventLimit struct {
+	body io.ReadCloser
+	// line and event count the bytes since the last line and event ended, and cr is whether
+	// the last of them was a carriage return. values counts the event's JSON values; quoted
+	// and escaped are whether a string, and an escape in it, is open. A string cannot hold a
+	// line feed, so a line ends any string.
+	line, event, values int
+	cr, quoted, escaped bool
+}
+
+func (e *eventLimit) Read(b []byte) (int, error) {
+	n, err := e.body.Read(b)
+	for i, c := range b[:n] {
+		if c != '\n' {
+			e.line, e.event, e.cr = e.line+1, e.event+1, c == '\r'
+			switch {
+			case e.escaped:
+				e.escaped = false
+			case e.quoted:
+				e.quoted, e.escaped = c != '"', c == '\\'
+			case c == '"':
+				e.quoted = true
+			case c == '{' || c == '[' || c == ',':
+				e.values++
+			}
+			continue
+		}
+		// A line feed ends the event, and the event may have passed the limit in this read. Check it
+		// before the reset and stop before the line feed, so the SDK never sees the event end and
+		// never decodes it.
+		if e.event > maxEventBytes || e.values > maxEventValues {
+			return i, &http.MaxBytesError{Limit: maxEventBytes}
+		}
+		if e.line == 0 || (e.line == 1 && e.cr) {
+			e.event, e.values = 0, 0
+		}
+		e.line, e.quoted, e.escaped = 0, false, false
+	}
+	if e.event > maxEventBytes || e.values > maxEventValues {
+		return n, &http.MaxBytesError{Limit: maxEventBytes}
+	}
+	return n, err
+}
+
+func (e *eventLimit) Close() error { return e.body.Close() }
+
+// eventStream reports whether a Content-Type names an event stream. A parameter Go cannot
+// parse, as in "text/event-stream; charset", does not make it something else.
+func eventStream(contentType string) bool {
+	media, _, err := mime.ParseMediaType(contentType)
+	return media == "text/event-stream" && (err == nil || errors.Is(err, mime.ErrInvalidMediaParameter))
+}
+
+// sseFields are what a line of an event stream opens with, the comment's bare colon included.
+var sseFields = []string{"data:", "event:", "id:", "retry:", ":"}
+
+// opensLikeEvents reads as little of a body as decides whether it opens as an event stream,
+// without consuming it: what has already arrived, and more only while that is not enough. It
+// returns what it read.
+func opensLikeEvents(body *bufio.Reader) (bool, []byte) {
+	const most = 512
+	n := 1
+	for {
+		head, err := body.Peek(n)
+		if arrived, _ := body.Peek(min(body.Buffered(), most)); len(arrived) > len(head) {
+			head = arrived
+		}
+		decided, stream := sseOpening(bytes.TrimLeft(head, " \t\r\n\ufeff"))
+		if decided || err != nil || len(head) >= most {
+			return decided && stream, head
+		}
+		n = len(head) + 1
+	}
+}
+
+// sseOpening says whether start opens an event stream, and whether that is decided yet: a
+// start that could still grow into a field name is not.
+func sseOpening(start []byte) (decided, stream bool) {
+	undecided := len(start) == 0
+	for _, field := range sseFields {
+		if bytes.HasPrefix(start, []byte(field)) {
+			return true, true
+		}
+		if bytes.HasPrefix([]byte(field), start) {
+			undecided = true
+		}
+	}
+	return !undecided, false
 }
 
 // named keeps what a provider said about a failure it sent inside a stream, as an `error`
 // object in an event. Providers on this API fill it in differently, so only two readings are
 // trusted: an HTTP status given as its code, and the names OpenAI's own API gives its side's
 // failures. A number outside the status range is the provider's own code, which TransientStatus
-// does not count.
-func named(err error) error {
+// does not count. A rate limit, by either reading, is counted on the key the request under ctx
+// went out on, as a 429 before the stream began is.
+func named(ctx context.Context, err error) error {
 	sent, ok := errors.AsType[*ssestream.StreamError](err)
 	if !ok {
 		return err
@@ -270,6 +564,9 @@ func named(err error) error {
 	var code string
 	if json.Unmarshal(event.Error.Code, &number) != nil {
 		_ = json.Unmarshal(event.Error.Code, &code)
+	}
+	if number == http.StatusTooManyRequests || code == "rate_limit_exceeded" {
+		keypool.RateLimitedInStream(ctx)
 	}
 	switch {
 	case number != 0:
@@ -363,6 +660,13 @@ type puller struct {
 	turn     string
 	upstream *ssestream.Stream[openai.ChatCompletionChunk]
 	cancel   context.CancelFunc
+	// ctx is the request's, whose cause says whether FirstTokenTimeout ended it, and
+	// firstToken the timer that would, nil when there is none.
+	ctx        context.Context
+	firstToken *time.Timer
+	// chunks counts what the upstream streamed, so a stream that ended without a single chunk
+	// is a failure rather than an empty answer.
+	chunks int
 	// channel takes the thought channel out of the answer, when the model writes one.
 	channel *channelSplitter
 	// toolText takes tool calls written as text out of the answer, and textCalls counts them.
@@ -371,8 +675,14 @@ type puller struct {
 
 	err  error
 	done bool
-	// raw is everything the model streamed, before any splitting, for the debug log.
-	raw strings.Builder
+	// streamed counts the bytes of answer, thinking and tool calls, and tooLong is set once
+	// they pass maxAnswerBytes, which ends the response: finish closes the request.
+	streamed int
+	tooLong  bool
+	// raw is the start of what the model streamed, before any splitting, for the debug log. It
+	// is kept only when debug is on.
+	debug bool
+	raw   strings.Builder
 
 	// slots maps the index a provider streamed a call under to where it is recorded, and
 	// ids the call recorded at each slot.
@@ -391,25 +701,39 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 	}
 
 	chunk := p.upstream.Current()
+	p.chunks++
+	if p.firstToken != nil && said(chunk) {
+		p.firstToken.Stop()
+	}
 	if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
 		// Some providers repeat a cumulative usage frame on every chunk rather than
 		// sending one at the end, so the writer keeps the last one it is told.
 		w.Usage(usageOf(chunk.Usage))
 	}
 
+	if p.streamed += p.size(chunk); p.streamed > maxAnswerBytes {
+		// The chunk that passes the limit is dropped, so what the response holds stays under it.
+		p.tooLong = true
+		p.finish(w)
+		return false
+	}
 	for _, choice := range chunk.Choices {
-		p.raw.WriteString(choice.Delta.Content)
+		p.keep(choice.Delta.Content)
 		for _, call := range choice.Delta.ToolCalls {
-			p.raw.WriteString(call.Function.Name + call.Function.Arguments)
+			p.keep(call.Function.Name)
+			p.keep(call.Function.Arguments)
 		}
-		p.text(w, choice.Delta.Content)
+		// The SDK's strings point into the JSON object around them, which holds fields we do not
+		// count. Copy the text the response keeps so it does not hold that whole object.
+		p.text(w, strings.Clone(choice.Delta.Content))
 		w.ReasoningText(reasoning(choice.Delta.JSON.ExtraFields))
 		for _, call := range choice.Delta.ToolCalls {
+			id := strings.Clone(call.ID)
 			w.FunctionCall(
-				p.slot(call.Index, call.ID),
-				call.ID,
-				call.Function.Name,
-				call.Function.Arguments,
+				p.slot(call.Index, id),
+				id,
+				strings.Clone(call.Function.Name),
+				strings.Clone(call.Function.Arguments),
 				signature(call.JSON.ExtraFields),
 			)
 		}
@@ -418,6 +742,33 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		}
 	}
 	return true
+}
+
+// size is how many bytes of answer, thinking and tool calls a chunk carries, with callBytes
+// for each call it opens and at least chunkBytes for each choice and each fragment.
+func (p *puller) size(chunk openai.ChatCompletionChunk) int {
+	n := 0
+	for _, choice := range chunk.Choices {
+		m := len(choice.Delta.Content) + len(reasoning(choice.Delta.JSON.ExtraFields))
+		for _, call := range choice.Delta.ToolCalls {
+			c := len(call.ID) + len(call.Function.Name) + len(call.Function.Arguments) + len(signature(call.JSON.ExtraFields))
+			if p.opens(call.Index, call.ID) {
+				c += callBytes
+			}
+			m += max(chunkBytes, c)
+		}
+		n += max(chunkBytes, m)
+	}
+	return n
+}
+
+// keep adds text to the debug log's copy of the stream, up to rawBytes and the last whole
+// character before it.
+func (p *puller) keep(text string) {
+	if !p.debug {
+		return
+	}
+	p.raw.WriteString(quote.CutAtRune(text, max(0, rawBytes-p.raw.Len())))
 }
 
 // text records a piece of the answer, as thinking when it is inside the thought channel.
@@ -486,8 +837,8 @@ func (p *puller) slot(index int64, id string) int64 {
 	if p.slots == nil {
 		p.slots, p.ids = map[int64]int64{}, map[int64]string{}
 	}
-	slot, known := p.slots[index]
-	if !known || (id != "" && p.ids[slot] != "" && p.ids[slot] != id) {
+	slot := p.slots[index]
+	if p.opens(index, id) {
 		slot = int64(len(p.ids))
 		p.slots[index] = slot
 		p.ids[slot] = ""
@@ -496,6 +847,25 @@ func (p *puller) slot(index int64, id string) int64 {
 		p.ids[slot] = id
 	}
 	return slot
+}
+
+// opens reports whether a tool call fragment starts a call of its own rather than adding to
+// one already recorded.
+func (p *puller) opens(index int64, id string) bool {
+	slot, known := p.slots[index]
+	return !known || (id != "" && p.ids[slot] != "" && p.ids[slot] != id)
+}
+
+// said reports whether a chunk carries any of the answer: text, thinking or a tool call. A
+// chunk with only the assistant role, which vLLM sends before the prompt is processed, does
+// not.
+func said(chunk openai.ChatCompletionChunk) bool {
+	for _, choice := range chunk.Choices {
+		if choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0 || reasoning(choice.Delta.JSON.ExtraFields) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Err is the provider failure that ended the stream, if there was one.
@@ -528,7 +898,23 @@ func (p *puller) finish(w *llm.ResponseWriter) {
 		}
 	}
 
-	switch err := p.upstream.Err(); {
+	err := p.upstream.Err()
+	if late := context.Cause(p.ctx); err != nil && errors.Is(late, errNoFirstToken) {
+		err = late
+	}
+	_, overBody := errors.AsType[*http.MaxBytesError](err)
+	switch {
+	case p.tooLong || overBody:
+		// The endpoint streamed more than any model writes in one reply.
+		w.Incomplete(llm.ReasonMaxOutputTokens)
+	case err == nil && p.chunks == 0:
+		// The server closed the stream without a single chunk. A real answer of nothing still
+		// sends one, with its finish reason or its usage, so a stream of none, or of comments
+		// and a bare [DONE], is a dropped connection or a broken server rather than a reply.
+		p.err = &llm.ProviderFailure{
+			Err:       fmt.Errorf("openaicompat: %s: the stream ended before anything was sent", p.llm.options.Provider),
+			Transient: true,
+		}
 	case err == nil:
 	case errors.Is(err, context.Canceled):
 		// A cancelled stream is barge-in or shutdown, not a provider failure.
@@ -538,7 +924,7 @@ func (p *puller) finish(w *llm.ResponseWriter) {
 		w.TimedOut()
 		p.err = err
 	default:
-		p.err = named(err)
+		p.err = named(p.ctx, err)
 	}
 
 	p.upstream.Close()
@@ -582,7 +968,7 @@ func (l *LLM) params(request llm.ResponseParams) openai.ChatCompletionNewParams 
 		case llm.ToolResult:
 			messages = append(messages, openai.ToolMessage(messageText(message), message.ToolCallID))
 			if message.HasImage() {
-				pendingImages = append(pendingImages, openai.TextContentPart("Images from tool result "+message.ToolCallID))
+				pendingImages = append(pendingImages, openai.TextContentPart(imagesFrom+message.ToolCallID))
 				pendingImages = append(pendingImages, chatImages(message.Parts)...)
 			}
 		default:
@@ -592,6 +978,10 @@ func (l *LLM) params(request llm.ResponseParams) openai.ChatCompletionNewParams 
 
 	if len(pendingImages) > 0 {
 		messages = append(messages, openai.UserMessage(pendingImages))
+	}
+	if l.options.StrictRoles {
+		messages = strictRoles(messages)
+		shortCallIDs(messages)
 	}
 	if prefill := l.prefill(request); prefill != "" {
 		messages = append(messages, openai.AssistantMessage(prefill))
@@ -752,11 +1142,20 @@ func (l *LLM) prefill(request llm.ResponseParams) string {
 	return l.options.Prefill(request)
 }
 
-// requestOptions applies the request fields outside the OpenAI schema.
-func (l *LLM) requestOptions(request llm.ResponseParams) []option.RequestOption {
+// requestOptions applies the request fields outside the OpenAI schema, with the default reply
+// cap when capped.
+func (l *LLM) requestOptions(request llm.ResponseParams, capped bool) []option.RequestOption {
 	fields := map[string]any{}
 	if l.options.RequestFields != nil {
 		fields = l.options.RequestFields(request, l.options.Capabilities.Effort(request))
+	}
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	if capped {
+		if limit := l.defaultCap(request); limit > 0 {
+			fields["max_tokens"] = limit
+		}
 	}
 	if l.prefill(request) != "" {
 		fields["continue_final_message"] = true

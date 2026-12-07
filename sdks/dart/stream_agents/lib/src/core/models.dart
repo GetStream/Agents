@@ -1,37 +1,40 @@
+import 'package:meta/meta.dart';
+
 import 'tools.dart';
 
-/// Whether the agent is still in the conversation.
-enum SessionState {
-  live,
-  ended,
-
-  /// A state this SDK has never heard of.
-  unknown,
+/// Whether the agent is still in the conversation, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const SessionState(String _) implements String {
+  static const live = SessionState('live');
+  static const ended = SessionState('ended');
 }
 
-/// How a session hears and speaks.
-enum SessionMode {
+/// How a session hears and speaks, as the router names it.
+///
+/// A mode the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`. It is empty when the router reported
+/// none.
+extension type const SessionMode(String _) implements String {
   /// A transcriber, a conversation model and a voice.
-  cascade,
+  static const cascade = SessionMode('cascade');
 
   /// One speech-to-speech model.
-  native,
+  static const native = SessionMode('native');
 
   /// In writing.
-  text,
-
-  /// A mode this SDK has never heard of, or none reported.
-  unknown,
+  static const text = SessionMode('text');
 }
 
-/// How the user took part.
-enum SessionModality {
-  text,
-  voice,
-  video,
-
-  /// A modality this SDK has never heard of.
-  unknown,
+/// How the user took part, as the router names it.
+///
+/// A modality the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const SessionModality(String _) implements String {
+  static const text = SessionModality('text');
+  static const voice = SessionModality('voice');
+  static const video = SessionModality('video');
 }
 
 /// A running or finished conversation.
@@ -39,14 +42,14 @@ final class Session {
   const Session({
     required this.id,
     required this.createdAt,
+    required this.modality,
     this.callId = '',
     this.callType = '',
     this.userId = '',
     this.agentId = '',
     this.isText = false,
+    this.mode = const SessionMode(''),
     this.state = SessionState.live,
-    this.mode = SessionMode.unknown,
-    this.modality = SessionModality.unknown,
     this.agent = '',
     this.configId = '',
     this.conversationId = '',
@@ -61,7 +64,7 @@ final class Session {
     this.projectId = '',
     this.team = '',
     this.custom = const {},
-    this.incognito = false,
+    this.isIncognito = false,
     this.forkedFrom = '',
     this.closedAt,
     this.lastResponseAt,
@@ -77,10 +80,11 @@ final class Session {
   final String callId;
   final String callType;
 
-  /// Who the agent is on the call, which is also who its replies are written as in chat.
+  /// Who the agent is on the call.
   final String userId;
 
-  /// Keys the transcript and the statistics.
+  /// Keys the transcript and the statistics, and is who the agent's replies are written as in
+  /// chat.
   final String agentId;
   final bool isText;
   final SessionState state;
@@ -115,7 +119,7 @@ final class Session {
   final Map<String, Object?> custom;
 
   /// Nothing about the session was recorded, so it cannot be listed, rewound or forked.
-  final bool incognito;
+  final bool isIncognito;
 
   /// The session this one was forked from, empty for one opened fresh.
   final String forkedFrom;
@@ -152,7 +156,7 @@ final class Session {
       other.projectId == projectId &&
       other.team == team &&
       _sameJson(other.custom, custom) &&
-      other.incognito == incognito &&
+      other.isIncognito == isIncognito &&
       other.forkedFrom == forkedFrom &&
       other.createdAt == createdAt &&
       other.closedAt == closedAt &&
@@ -184,7 +188,7 @@ final class Session {
     projectId,
     team,
     Object.hashAllUnordered(custom.keys),
-    incognito,
+    isIncognito,
     forkedFrom,
     createdAt,
     closedAt,
@@ -193,20 +197,24 @@ final class Session {
   ]);
 
   @override
-  String toString() => 'Session($id, ${state.name})';
+  String toString() => 'Session($id, $state)';
 }
 
-/// How answering one turn ended.
-enum ResponseStatus {
-  running,
-  completed,
-  failed,
+/// How answering one turn ended, as the router names it.
+///
+/// A status the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const AgentResponseStatus(String _) implements String {
+  static const running = AgentResponseStatus('running');
+  static const completed = AgentResponseStatus('completed');
+  static const failed = AgentResponseStatus('failed');
 
   /// Interrupted by the caller, which is not a failure: what was said still counts.
-  cancelled,
+  static const cancelled = AgentResponseStatus('cancelled');
 
-  /// A status this SDK has never heard of.
-  unknown,
+  /// Refused by the prompt injection screen. A rewind or a fork carries what it asked forward
+  /// as withheld.
+  static const refused = AgentResponseStatus('refused');
 }
 
 /// One turn of a session as the router wrote it down: what was asked, and how answering it
@@ -218,8 +226,8 @@ final class AgentResponse {
     required this.id,
     required this.sessionId,
     required this.createdAt,
+    required this.status,
     this.said = '',
-    this.status = ResponseStatus.unknown,
     this.error = '',
     this.finishedAt,
   });
@@ -229,7 +237,7 @@ final class AgentResponse {
 
   /// What the person asked. Empty for a turn the agent started on its own, like a greeting.
   final String said;
-  final ResponseStatus status;
+  final AgentResponseStatus status;
 
   /// What went wrong, for a failed turn.
   final String error;
@@ -251,21 +259,21 @@ final class AgentResponse {
   int get hashCode => Object.hash(id, sessionId, said, status, error, createdAt, finishedAt);
 
   @override
-  String toString() => 'AgentResponse($id, ${status.name})';
+  String toString() => 'AgentResponse($id, $status)';
 }
 
-/// What one step of a turn was.
-enum ItemKind {
-  said,
-  thought,
-  toolCall,
-  toolResult,
-  answer,
-  blocked,
-  error,
-
-  /// A kind this SDK has never heard of.
-  unknown,
+/// What one step of a turn was, as the router names it.
+///
+/// A kind the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ResponseItemKind(String _) implements String {
+  static const said = ResponseItemKind('said');
+  static const thought = ResponseItemKind('thought');
+  static const toolCall = ResponseItemKind('tool_call');
+  static const toolResult = ResponseItemKind('tool_result');
+  static const answer = ResponseItemKind('answer');
+  static const blocked = ResponseItemKind('blocked');
+  static const error = ResponseItemKind('error');
 }
 
 /// One thing that happened inside a turn, in the order it happened.
@@ -276,9 +284,7 @@ final class ResponseItem {
     required this.responseId,
     required this.ordinal,
     required this.at,
-    this.sessionId = '',
-    this.kind = ItemKind.unknown,
-    this.type = '',
+    required this.kind,
     this.text = '',
     this.toolName = '',
     this.payload = const {},
@@ -289,11 +295,7 @@ final class ResponseItem {
 
   /// The position within the response.
   final int ordinal;
-  final String sessionId;
-  final ItemKind kind;
-
-  /// The router's own name for the kind, which is all there is for an unknown one.
-  final String type;
+  final ResponseItemKind kind;
   final String text;
   final String toolName;
 
@@ -302,74 +304,66 @@ final class ResponseItem {
   final DateTime at;
 
   @override
-  String toString() => 'ResponseItem($responseId#$ordinal, $type)';
+  String toString() => 'ResponseItem($responseId#$ordinal, $kind)';
 }
 
 /// Somebody talking to an agent before signing up.
 ///
 /// The [token] is a Stream user token with role guest: it is what the chat and video SDKs
 /// connect with, and what a router verifying tokens takes as this guest.
-final class GuestUser {
-  const GuestUser({
+final class Guest {
+  const Guest({
     required this.id,
     required this.token,
     this.name = '',
     this.custom = const {},
     this.expiresAt,
-  });
+  }) : assert(id != '', 'a guest needs an id'),
+       assert(token != '', 'a guest needs a token');
 
   final String id;
   final String token;
   final String name;
+
+  /// What the app attached to the guest. Equality reads it, so a map passed in is not changed
+  /// afterwards; guests the SDK hands out carry an unmodifiable one.
   final Map<String, Object?> custom;
 
-  /// When the token stops working. A guest coming back after it is minted a fresh one.
+  /// When the token stops working, or null when the router did not say.
   final DateTime? expiresAt;
 
+  /// Equal when every field is, the name, custom and expiry included: a guest read back from a
+  /// store equals the one written to it, and one whose name, custom or expiry changed does not.
   @override
-  bool operator ==(Object other) => other is GuestUser && other.id == id && other.token == token;
+  bool operator ==(Object other) =>
+      other is Guest &&
+      other.id == id &&
+      other.token == token &&
+      other.name == name &&
+      _sameJson(other.custom, custom) &&
+      other.expiresAt == expiresAt;
 
   @override
-  int get hashCode => Object.hash(id, token);
+  int get hashCode => Object.hash(id, token, name, expiresAt);
 
+  /// Who the guest is, never their token.
   @override
-  String toString() => 'GuestUser($id)';
+  String toString() =>
+      'Guest(id: $id, token: [redacted], name: $name, custom: $custom, expiresAt: $expiresAt)';
 }
 
-/// How hard to reason before answering.
-enum Thinking { none, minimal, low, medium, high }
+/// Who a new guest is, for a transcript a person reads later.
+final class GuestOptions {
+  const GuestOptions({this.name, this.custom, this.fresh = false});
 
-/// How much detail to give.
-enum Verbosity { low, medium, high }
+  final String? name;
+  final Map<String, Object?>? custom;
 
-/// What to change about the models for one conversation, over whatever its config decided.
-///
-/// Only the safe knobs are here. Instructions and tools are not, because a caller able to
-/// rewrite those could make a session impersonate a different agent.
-final class ModelOverwrites {
-  const ModelOverwrites({
-    this.llm,
-    this.stt,
-    this.tts,
-    this.sts,
-    this.search,
-    this.thinking,
-    this.temperature,
-    this.maxOutputTokens,
-    this.verbosity,
-  });
-
-  final String? llm;
-  final String? stt;
-  final String? tts;
-  final String? sts;
-  final String? search;
-  final Thinking? thinking;
-
-  /// Omitted leaves the provider's own default, which is not the same as zero.
-  final double? temperature;
-  final int? maxOutputTokens;
-  final Verbosity? verbosity;
+  /// Mint a new guest even if one is remembered.
+  ///
+  /// For a "not me" button: the person holding the phone is somebody else, and the remembered
+  /// guest would hand them the last one's conversations.
+  final bool fresh;
 }
 
 /// An image handed to the model alongside a question.
@@ -379,9 +373,14 @@ final class AgentImage {
   /// An absolute HTTP(S) URL or a base64 data URI.
   final String url;
 
-  /// `auto`, `low` or `high`.
-  final String? detail;
+  /// How closely the model looks.
+  ///
+  /// Null lets the model decide.
+  final ImageDetail? detail;
 }
+
+/// How closely the model looks at an [AgentImage].
+enum ImageDetail { auto, low, high }
 
 /// What a session should be, for the cases the shorthands do not cover.
 ///
@@ -394,23 +393,17 @@ final class SessionOptions {
     this.agent,
     this.configId,
     this.startVoice = false,
-    this.greeting,
-    this.llm,
-    this.stt,
-    this.tts,
-    this.voice,
     this.title,
     this.description,
     this.projectId,
     this.custom,
     this.incognito,
-    this.modelOverwrites,
     this.tools = const [],
-    this.tags = const {},
     this.returnUrl,
     this.memory,
     this.timezone,
     this.watch = true,
+    this.ui,
   });
 
   /// An id to hold the session by, for a caller that wants to know it before the session
@@ -428,21 +421,12 @@ final class SessionOptions {
   /// False holds the conversation in writing until [AgentSession.startVoice] starts it.
   final bool startVoice;
 
-  /// What the agent opens the call with.
-  final Greeting? greeting;
-  final String? llm;
-  final String? stt;
-  final String? tts;
-
-  /// The voice the agent speaks in: a provider's own voice id, or one of your voices by id or by
-  /// the name you gave it. Prefix it with `custom:` to mean only yours.
-  final String? voice;
-
   /// What to call the conversation, for a list a person reads. Never shown to the model.
   final String? title;
   final String? description;
 
-  /// What the conversation belongs to, which is also its "project" cost tag.
+  /// What the conversation belongs to, to list and filter sessions by. Sent from a device it
+  /// tags no usage: only your backend's is the conversation's "project" cost tag.
   final String? projectId;
 
   /// Anything of the caller's own. Sessions can be queried by it.
@@ -451,13 +435,9 @@ final class SessionOptions {
   /// Hold the conversation and record nothing about it. It cannot be found, rewound or
   /// forked afterwards, which is the point.
   final bool? incognito;
-  final ModelOverwrites? modelOverwrites;
 
   /// Functions of yours the agent may call, answered on this device.
   final List<AgentTool> tools;
-
-  /// Cost labels, carried onto every request the session makes.
-  final Map<String, String> tags;
 
   /// Where a sign-in the conversation asks for goes back to. Name the app's own scheme in
   /// reverse domain form, such as `com.example.app:/connected`, and the router hands the
@@ -482,40 +462,36 @@ final class SessionOptions {
   /// reports what the agent is doing word by word.
   ///
   /// False opens it without a socket: [tools] are not declared, nothing here answers a call,
-  /// and `say`, `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
-  /// in through `responses.create` and are read back from `responses.items`.
+  /// and `interrupt`, `decide`, `events` and `addTools` throw a [StateError]. Turns go
+  /// in through `responses.create` and are read back from `responses.items`. A session opened
+  /// with `voice()` is followed whatever this says, since the call's transcript and tools are
+  /// what it is for.
   final bool watch;
+
+  /// Whether the model is told its config's UI instructions in this session.
+  ///
+  /// False is for an app that shows no UI: they are left out and prose is the expected answer,
+  /// but it does not prevent the model from writing UI, and a block it writes still reaches the
+  /// reply. Null leaves them in. Reopening or forking the session keeps it.
+  final bool? ui;
 }
 
-/// What a session remembers about the user [Backend.userId] names. It is always theirs: a
-/// device recalls nobody else's. With no user id, nothing is recalled or kept.
+/// What a session remembers about the user [Backend.setUser] names.
+///
+/// It is always theirs: a device recalls nobody else's. With no user set, nothing is recalled
+/// or kept.
 final class SessionMemory {
   const SessionMemory({this.filter = const {}, this.appId});
 
-  /// Your own labels, which narrow what is recalled. They cannot widen it past the user.
+  /// Your own labels, which narrow what is recalled. They cannot widen it past the user, and
+  /// since a device may set them or leave them out, they keep none of the user's other memories
+  /// out of reach: memories a user must not reach across groups, such as workspaces, need a user
+  /// id per group, which your backend names.
   final Map<String, String> filter;
 
-  /// Separates two of your apps sharing one memory account.
+  /// Narrows what is recalled to one of your apps sharing a memory account. As with [filter], a
+  /// device may leave it out, so it keeps nothing of the user's out of reach.
   final String? appId;
-}
-
-/// What the agent says as it joins a call, before anyone speaks.
-final class Greeting {
-  const Greeting(this.text, {this.mode});
-
-  /// Empty means the agent waits to be spoken to.
-  final String text;
-
-  /// Null says it word for word, as [GreetingMode.exact] does.
-  final GreetingMode? mode;
-}
-
-enum GreetingMode {
-  /// Word for word.
-  exact,
-
-  /// The model rewords it on every call, so callers do not hear the same opening.
-  variation,
 }
 
 /// What to change about a conversation while continuing it as a new one.
@@ -532,7 +508,6 @@ final class ForkOptions {
     this.custom,
     this.incognito,
     this.withoutHistory = false,
-    this.modelOverwrites,
   }) : assert(
          !(withoutHistory && responseId != null),
          'a fork at a response carries the history up to it',
@@ -555,23 +530,174 @@ final class ForkOptions {
   /// Start the fork with none of the parent's history. Cannot be combined with [responseId],
   /// which is a point in that history.
   final bool withoutHistory;
-  final ModelOverwrites? modelOverwrites;
 }
 
-/// One key to order conversations by.
+/// Which of this caller's conversations to list, in the shape the router reads.
 ///
-/// [field] is the router's own name for it: `last_message_at`, when the agent last answered;
-/// `pinned`, the pinned ones first, which comes first and may be followed by
-/// `last_message_at`; or `relevance`, best match first, which only sorts a query whose filter
-/// has `text`. Ordering by review score is a backend's, not a device's, and is refused before
-/// anything is sent.
-final class SessionSort {
-  const SessionSort({required this.field, this.direction = -1});
+/// Each one is a condition, and [SessionFilter.and] and [SessionFilter.or] put conditions
+/// together: each takes 1 to 10 filters, and they nest at most 3 deep.
+///
+///     SessionFilter.or([SessionFilter.projectId('a'), SessionFilter.projectId('b')])
+///     SessionFilter.and([SessionFilter.projectIdIn(['a', 'b']), SessionFilter.agent('support')])
+///
+/// A device only ever lists its own user's conversations, so there is no filter by user, and
+/// none by review score, which only a backend may read. Words are searched for with
+/// `Sessions.search`, which is why there is no filter by text either.
+sealed class SessionFilter {
+  const SessionFilter._();
 
-  /// `last_message_at`, `pinned` or `relevance`.
+  /// Only this project's: `{"project_id": {"$eq": id}}`.
+  const factory SessionFilter.projectId(String id) = _ProjectId;
+
+  /// Any of these projects', up to 50: `{"project_id": {"$in": ids}}`.
+  const factory SessionFilter.projectIdIn(List<String> ids) = _ProjectIdIn;
+
+  /// Only the ones opened against the agent of this name: `{"agent": name}`.
+  ///
+  /// An agent's own `Sessions` already names its agent, and one named at the top of the
+  /// filter is replaced by it.
+  const factory SessionFilter.agent(String name) = _Agent;
+
+  /// Every one of these holds: `{"$and": [...]}`.
+  const factory SessionFilter.and(List<SessionFilter> filters) = _And;
+
+  /// At least one of these holds: `{"$or": [...]}`.
+  const factory SessionFilter.or(List<SessionFilter> filters) = _Or;
+
+  /// The filter as it goes on the wire, with the router's own key names.
+  Map<String, Object?> toJson();
+}
+
+final class _ProjectId extends SessionFilter {
+  const _ProjectId(this.id) : super._();
+
+  final String id;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'project_id': {r'$eq': id},
+  };
+
+  @override
+  bool operator ==(Object other) => other is _ProjectId && other.id == id;
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() => 'SessionFilter.projectId($id)';
+}
+
+final class _ProjectIdIn extends SessionFilter {
+  const _ProjectIdIn(this.ids) : super._();
+
+  final List<String> ids;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'project_id': {r'$in': ids},
+  };
+
+  @override
+  bool operator ==(Object other) => other is _ProjectIdIn && _sameList(other.ids, ids);
+
+  @override
+  int get hashCode => Object.hashAll(ids);
+
+  @override
+  String toString() => 'SessionFilter.projectIdIn($ids)';
+}
+
+final class _Agent extends SessionFilter {
+  const _Agent(this.name) : super._();
+
+  final String name;
+
+  @override
+  Map<String, Object?> toJson() => {'agent': name};
+
+  @override
+  bool operator ==(Object other) => other is _Agent && other.name == name;
+
+  @override
+  int get hashCode => name.hashCode;
+
+  @override
+  String toString() => 'SessionFilter.agent($name)';
+}
+
+final class _And extends SessionFilter {
+  const _And(this.filters) : super._();
+
+  final List<SessionFilter> filters;
+
+  @override
+  Map<String, Object?> toJson() => {
+    r'$and': [for (final filter in filters) filter.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) => other is _And && _sameList(other.filters, filters);
+
+  @override
+  int get hashCode => Object.hash(_And, Object.hashAll(filters));
+
+  @override
+  String toString() => 'SessionFilter.and($filters)';
+}
+
+final class _Or extends SessionFilter {
+  const _Or(this.filters) : super._();
+
+  final List<SessionFilter> filters;
+
+  @override
+  Map<String, Object?> toJson() => {
+    r'$or': [for (final filter in filters) filter.toJson()],
+  };
+
+  @override
+  bool operator ==(Object other) => other is _Or && _sameList(other.filters, filters);
+
+  @override
+  int get hashCode => Object.hash(_Or, Object.hashAll(filters));
+
+  @override
+  String toString() => 'SessionFilter.or($filters)';
+}
+
+bool _sameList<T>(List<T> a, List<T> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
+/// One step of the order a query lists conversations in.
+///
+/// Leaving the sort out is `[SessionSort.lastMessageAt()]`. `[SessionSort.pinned]` or
+/// `[SessionSort.pinned, SessionSort.lastMessageAt()]` lists the pinned ones first. A device
+/// cannot sort by review score, and there is no sort by relevance: a search, `Sessions.search`,
+/// is in order of how well it matched and takes no sort.
+final class SessionSort {
+  const SessionSort._(this.field, this.direction);
+
+  /// By when the agent last answered, or when the session began if it has not: most recent
+  /// first, or oldest first when [ascending].
+  const SessionSort.lastMessageAt({bool ascending = false})
+    : field = 'last_message_at',
+      direction = ascending ? 1 : -1;
+
+  /// The pinned conversations first. It comes first in a sort, and [lastMessageAt] may follow.
+  static const pinned = SessionSort._('pinned', -1);
+
+  /// The router's name for the field: `last_message_at` or `pinned`.
+  @internal
   final String field;
 
-  /// -1 is descending and 1 ascending. `pinned` and `relevance` only sort descending.
+  /// -1 is descending and 1 ascending.
+  @internal
   final int direction;
 
   @override
@@ -598,7 +724,7 @@ final class ListPage<T> {
   final String? nextCursor;
 }
 
-/// Which of this user's tasks to list. Null leaves a filter out.
+/// Which of this user's tasks to list. Null or empty leaves a filter out.
 final class ScheduledTaskQuery {
   const ScheduledTaskQuery({this.state, this.configId, this.sessionId, this.limit, this.cursor});
 
@@ -625,17 +751,17 @@ final class ScheduledTask {
     required this.id,
     required this.createdAt,
     required this.updatedAt,
+    required this.state,
+    required this.createdBy,
     this.title = '',
     this.instructions = '',
     this.schedule = const ScheduledTaskSchedule(),
     this.deliverTo = const [],
     this.quietHours,
-    this.state = ScheduledTaskState.unknown,
     this.nextRunAt,
     this.upcoming = const [],
     this.lastRunAt,
     this.consecutiveFailures = 0,
-    this.createdBy = ScheduledTaskCreatedBy.unknown,
     this.sessionId = '',
     this.configId = '',
     this.custom = const {},
@@ -724,36 +850,36 @@ final class ScheduledTask {
   ]);
 
   @override
-  String toString() => 'ScheduledTask($id, ${state.name})';
+  String toString() => 'ScheduledTask($id, $state)';
 }
 
-/// Whether a task will come due.
-enum ScheduledTaskState {
-  active,
-  paused,
+/// Whether a task will come due, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskState(String _) implements String {
+  static const active = ScheduledTaskState('active');
+  static const paused = ScheduledTaskState('paused');
 
   /// A one-shot that ran, or a repeat past its end.
-  completed,
+  static const completed = ScheduledTaskState('completed');
 
   /// A one-shot whose occurrence failed, or a repeat paused after five failed occurrences in a
   /// row, a run that failed with `already_called` not counting. `ScheduledTasks.resume` clears
   /// it.
-  failed,
-
-  /// A state this SDK has never heard of.
-  unknown,
+  static const failed = ScheduledTaskState('failed');
 }
 
-/// Who made a task.
-enum ScheduledTaskCreatedBy {
+/// Who made a task, as the router names it.
+///
+/// A maker the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskCreatedBy(String _) implements String {
   /// The model, in a conversation.
-  agent,
+  static const agent = ScheduledTaskCreatedBy('agent');
 
   /// The app's backend.
-  api,
-
-  /// A maker this SDK has never heard of.
-  unknown,
+  static const api = ScheduledTaskCreatedBy('api');
 }
 
 /// When a task comes due. On a change, exactly one of [at] and [after] is given.
@@ -859,9 +985,9 @@ final class ScheduledTaskRun {
   const ScheduledTaskRun({
     required this.id,
     required this.scheduledFor,
+    required this.trigger,
+    required this.state,
     this.taskId = '',
-    this.trigger = ScheduledTaskRunTrigger.unknown,
-    this.state = ScheduledTaskRunState.unknown,
     this.deliveredTo = '',
     this.sessionId = '',
     this.attempts = 0,
@@ -921,33 +1047,33 @@ final class ScheduledTaskRun {
   );
 
   @override
-  String toString() => 'ScheduledTaskRun($id, ${state.name})';
+  String toString() => 'ScheduledTaskRun($id, $state)';
 }
 
-/// What set a run going.
-enum ScheduledTaskRunTrigger {
+/// What set a run going, as the router names it.
+///
+/// A trigger the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskRunTrigger(String _) implements String {
   /// It came due.
-  schedule,
+  static const schedule = ScheduledTaskRunTrigger('schedule');
 
   /// It was run by hand.
-  manual,
-
-  /// A trigger this SDK has never heard of.
-  unknown,
+  static const manual = ScheduledTaskRunTrigger('manual');
 }
 
-/// How a run went.
-enum ScheduledTaskRunState {
+/// How a run went, as the router names it.
+///
+/// A state the router added after this SDK shipped is kept as it came, equal to none of the
+/// names here, so a `switch` over it needs a `default`.
+extension type const ScheduledTaskRunState(String _) implements String {
   /// Retries included.
-  running,
-  delivered,
-  failed,
+  static const running = ScheduledTaskRunState('running');
+  static const delivered = ScheduledTaskRunState('delivered');
+  static const failed = ScheduledTaskRunState('failed');
 
   /// Too late to be worth delivering, or due while the task was paused.
-  missed,
-
-  /// A state this SDK has never heard of.
-  unknown,
+  static const missed = ScheduledTaskRunState('missed');
 }
 
 /// Whether two values decoded from JSON hold the same thing, maps and lists compared by what

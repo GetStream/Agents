@@ -64,6 +64,13 @@ var ipv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
 // custom CheckRedirect replaces that check, so it is repeated here.
 const maxRedirects = 10
 
+// MaxResponseHeaderBytes caps the response headers a client reads from a tenant-supplied URL before it
+// gives up on the answer; net/http's default is 10 MiB, buffered on every call. 1 MiB is net/http's own
+// DefaultMaxHeaderBytes (net/http/server.go), the most a Go server takes of a request, and far above what
+// servers send: nginx reads a response header into one proxy_buffer_size buffer, 4k or 8k by default
+// (https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffer_size).
+const MaxResponseHeaderBytes = 1 << 20
+
 // httpsPort is what an https URL without a port connects to (RFC 9110 section 4.2.2).
 const httpsPort = 443
 
@@ -102,6 +109,13 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 	return defaultPolicy.validate(ctx, raw)
 }
 
+// ValidatePublicPageURL checks a page a tenant asks the router to have read, such as a
+// knowledge base's url, before it is stored and before each read. Unlike an endpoint, a page
+// may be http and carry a query or fragment; its host passes the same checks.
+func ValidatePublicPageURL(ctx context.Context, raw string) error {
+	return defaultPolicy.validatePage(ctx, raw)
+}
+
 // NewClient is how connector traffic leaves the router. wrap adds what a scheme puts on
 // each request (Scheme.Wrap) and may be nil. It sits between the redirect policy and the
 // address checks, so it can remove neither: a redirect never leaves the origin, so the
@@ -114,7 +128,8 @@ func NewClient(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTri
 }
 
 // NewUnpooledClient is NewClient for a caller that forwards requests it cannot replay, such as the
-// sandbox egress proxy, whose bodies are never rewindable. A request net/http would not send twice
+// sandbox egress proxy, whose bodies are not rewindable unless they are small enough for it to keep (a
+// GetBody, AI-3463). A request net/http would not send twice
 // (a POST, or a body it cannot rewind) goes on a new HTTP/1.1 connection, so it never meets a
 // kept-alive connection the origin is closing. It costs a TCP and TLS handshake per such request:
 // every other caller uses NewClient.
@@ -135,10 +150,22 @@ func (p policy) validate(ctx context.Context, raw string) error {
 	return p.publicAddresses(ctx, parsed.Hostname())
 }
 
+func (p policy) validatePage(ctx context.Context, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return stack.Wrap(fmt.Errorf("egress: page must be an HTTP or HTTPS URL with a host and without userinfo"))
+	}
+	if err := checkHost(parsed); err != nil {
+		return err
+	}
+	return p.publicAddresses(ctx, parsed.Hostname())
+}
+
 func (p policy) client(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = p.dialPublic
+	transport.MaxResponseHeaderBytes = MaxResponseHeaderBytes
 	if p.tlsConfig != nil {
 		transport.TLSClientConfig = p.tlsConfig
 	}
@@ -196,13 +223,18 @@ func sameHost(a, b string) bool {
 
 // checkURL is what every outbound URL must satisfy, at validation and on each request.
 func checkURL(target *url.URL) error {
-	host := target.Hostname()
-	if target.Scheme != "https" || host == "" || target.User != nil {
+	if target.Scheme != "https" || target.Hostname() == "" || target.User != nil {
 		return stack.Wrap(fmt.Errorf("egress: only HTTPS URLs with a host and without userinfo are allowed"))
 	}
+	return checkHost(target)
+}
+
+// checkHost is what the port and host of every outbound URL must satisfy, whatever its scheme.
+func checkHost(target *url.URL) error {
 	if _, err := port(target); err != nil {
 		return err
 	}
+	host := target.Hostname()
 	if _, err := netip.ParseAddr(host); err != nil && numericHost(host) {
 		return stack.Wrap(fmt.Errorf("egress: host is neither an IP address nor a domain name"))
 	}

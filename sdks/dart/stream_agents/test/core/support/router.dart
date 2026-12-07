@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'fixtures.dart';
 
 /// A request as it reached the far end.
@@ -60,6 +62,13 @@ final class TestRouter {
 
   /// The socket upgrades that arrived, oldest first.
   final List<Arrived> upgrades = [];
+
+  /// What happened, in order: `upgraded` once a socket is open, and each request's route as
+  /// it arrives.
+  final List<String> happened = [];
+
+  /// Set to hold socket upgrades until it completes, as a slow handshake would.
+  Future<void>? holdUpgrades;
   final List<TestSocket> _open = [];
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
@@ -79,6 +88,9 @@ final class TestRouter {
   /// session would.
   bool refuseSockets = false;
 
+  /// Refuses the upgrades it holds true for.
+  bool Function(Arrived upgrade)? refuseSocketsWith;
+
   /// The socket the SDK opened [index]th, once it has.
   Future<TestSocket> socket([int index = 0]) async {
     await until(() => _open.length > index);
@@ -90,7 +102,8 @@ final class TestRouter {
 
   Future<void> close() async {
     for (final socket in _open) {
-      await socket.close(1001);
+      // One dropped or closed already has nothing left to close.
+      await socket.close(1001).timeout(const Duration(seconds: 1), onTimeout: () {});
     }
     await _server.close(force: true);
   }
@@ -101,21 +114,24 @@ final class TestRouter {
 
     if (WebSocketTransformer.isUpgradeRequest(request)) {
       upgrades.add(seen);
-      if (refuseSockets) {
+      if (refuseSockets || (refuseSocketsWith?.call(seen) ?? false)) {
         request.response
           ..statusCode = 404
           ..headers.contentType = ContentType.json
-          ..write(jsonEncode(errorJson('not_found', 'session_not_found', 'no such session')));
+          ..write(jsonEncode(errorJson('not_found', 'not_found', 'no such session')));
         await request.response.close();
         return;
       }
-      final socket = TestSocket(await WebSocketTransformer.upgrade(request));
+      await holdUpgrades;
+      final socket = await _upgrade(request);
+      happened.add('upgraded');
       _open.add(socket);
       return;
     }
 
     arrived.add(seen);
     final route = '${request.method} ${request.uri.path}';
+    happened.add(route);
     await _held.remove(route);
     final queued = _inTurn[route];
     final answer = queued != null && queued.isNotEmpty
@@ -135,17 +151,39 @@ final class TestRouter {
   }
 }
 
+/// Takes the upgrade by hand rather than through [WebSocketTransformer], so the test holds the
+/// connection under the socket and can drop it without a close frame, as a network that went
+/// away does.
+Future<TestSocket> _upgrade(HttpRequest request) async {
+  final key = request.headers.value('sec-websocket-key')!;
+  final accept = base64.encode(
+    sha1.convert(utf8.encode('${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11')).bytes,
+  );
+  request.response
+    ..statusCode = HttpStatus.switchingProtocols
+    ..headers.set('connection', 'Upgrade')
+    ..headers.set('upgrade', 'websocket')
+    ..headers.set('sec-websocket-accept', accept);
+  final connection = await request.response.detachSocket();
+  return TestSocket(WebSocket.fromUpgradedSocket(connection, serverSide: true), connection);
+}
+
 /// One socket the SDK opened, from the router's end.
 final class TestSocket {
-  TestSocket(this._socket) {
+  TestSocket(this._socket, this._connection) {
     onClose = () => close(1000, 'the session ended');
-    _socket.listen((message) {
-      final frame = jsonDecode(message as String) as Map<String, Object?>;
-      _received.add(frame);
-      if (frame['type'] == 'close') {
-        unawaited(onClose());
-      }
-    }, onDone: () => _done.complete());
+    _socket.listen(
+      (message) {
+        final frame = jsonDecode(message as String) as Map<String, Object?>;
+        _received.add(frame);
+        if (frame['type'] == 'close') {
+          unawaited(onClose());
+        }
+      },
+      // A connection dropped under it ends it with an error, which is what the test did.
+      onError: (Object _) {},
+      onDone: () => _done.isCompleted ? null : _done.complete(),
+    );
   }
 
   /// What the router does on a `close` frame: by default, hangs up at once, as the real one
@@ -153,6 +191,7 @@ final class TestSocket {
   late Future<void> Function() onClose;
 
   final WebSocket _socket;
+  final Socket _connection;
   final _received = StreamController<Map<String, Object?>>();
   late final _frames = StreamIterator(_received.stream);
   final _done = Completer<void>();
@@ -173,7 +212,21 @@ final class TestSocket {
 
   int? get closeCode => _socket.closeCode;
 
-  Future<void> close(int code, [String reason = '']) => _socket.close(code, reason);
+  /// Closes the router's end; with no [code], the close frame carries none.
+  Future<void> close([int? code, String? reason]) => _socket.close(code, reason);
+
+  /// Drops the connection under the socket with no close frame, as a network that went away
+  /// does.
+  void drop() => _connection.destroy();
+
+  /// Closes with [code] written by hand, for a code dart:io keeps to itself, such as the 1012
+  /// the router sends on its way down, then drops the connection.
+  Future<void> closeWith(int code, String reason) async {
+    final payload = [code >> 8, code & 0xff, ...utf8.encode(reason)];
+    _connection.add([0x88, payload.length, ...payload]);
+    await _connection.flush();
+    _connection.destroy();
+  }
 }
 
 /// Runs until the condition holds, so a test waits for what happened rather than a guess.

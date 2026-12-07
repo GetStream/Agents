@@ -110,7 +110,12 @@ func (e PriceEntry) Entry() pricing.Entry {
 
 // priceEntryOf is the row a change writes for an entry. Local and Version have no column:
 // local is the routing config's to say, and the version is the change itself.
+//
+// The row gets its own copy of the entry's maps and tiers, because the insert scans the columns it
+// returns back into the row, and the caller's entries are often the vendor list that every price
+// list reads at the same time.
 func priceEntryOf(change string, entry pricing.Entry) PriceEntry {
+	entry = pricing.Clone(entry)
 	return PriceEntry{
 		Change:     change,
 		SKU:        entry.SKU,
@@ -163,12 +168,8 @@ type UpcomingPriceEntry struct {
 	Reason string
 }
 
-// Upcoming is every entry of a change not cancelled that takes effect after after,
-// soonest first.
-func (r *PriceEntries) Upcoming(ctx context.Context, after time.Time) ([]UpcomingPriceEntry, error) {
-	return upcomingPriceEntries(ctx, r.store.global, after)
-}
-
+// upcomingPriceEntries is every entry of a change not cancelled that takes effect after
+// after, soonest first.
 func upcomingPriceEntries(ctx context.Context, db bun.IDB, after time.Time) ([]UpcomingPriceEntry, error) {
 	var changes []PriceChange
 	err := db.NewSelect().Model(&changes).
@@ -314,7 +315,8 @@ func (l PriceListAt) Assign(writes []PriceEntryWrite) ([]PriceEntryWrite, error)
 func priceListAt(ctx context.Context, db bun.IDB, asked *time.Time) (PriceListAt, error) {
 	var list PriceListAt
 	var err error
-	if list.Now, err = databaseNow(ctx, db); err != nil {
+	// Read once Insert holds the lock, which it may have waited for.
+	if list.Now, err = databaseClock(ctx, db); err != nil {
 		return PriceListAt{}, err
 	}
 	if list.At, err = effectiveAt(list.Now, asked); err != nil {

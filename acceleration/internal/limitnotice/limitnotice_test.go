@@ -98,11 +98,11 @@ func TestTheFirstHitOfEachKindIsPostedOnce(t *testing.T) {
 
 	hit := policy.LimitHit{OrganizationID: "org-1", AppID: "app-1", Kind: store.LimitNoCredit, Enforced: true, Message: "no credit"}
 	for range 10 {
-		notifier.Hit(hit)
+		notifier.Publish(hit)
 	}
 	other := hit
 	other.Kind = store.LimitSpendLimit
-	notifier.Hit(other)
+	notifier.Publish(other)
 
 	require.Eventually(t, func() bool {
 		return db.isPosted("org-1/no_credit") && db.isPosted("org-1/spend_limit")
@@ -111,7 +111,7 @@ func TestTheFirstHitOfEachKindIsPostedOnce(t *testing.T) {
 
 	again := New(NewSender(SenderOptions{Store: db, Poster: slack, Environment: "test", Logger: slog.New(slog.DiscardHandler)}), slog.New(slog.DiscardHandler))
 	defer again.Close()
-	again.Hit(hit)
+	again.Publish(hit)
 	time.Sleep(50 * time.Millisecond)
 	require.Len(t, slack.all(), 2, "another router finds it written")
 }
@@ -151,7 +151,7 @@ func TestAHitThatCouldNotBeWrittenIsNotPosted(t *testing.T) {
 	notifier := New(NewSender(SenderOptions{Store: db, Poster: slack, Environment: "test", Logger: slog.New(slog.DiscardHandler)}), slog.New(slog.DiscardHandler))
 	defer notifier.Close()
 
-	notifier.Hit(policy.LimitHit{OrganizationID: "org-1", Kind: store.LimitNoCredit, Enforced: true})
+	notifier.Publish(policy.LimitHit{OrganizationID: "org-1", Kind: store.LimitNoCredit, Enforced: true})
 	time.Sleep(50 * time.Millisecond)
 
 	require.Empty(t, slack.all())
@@ -214,6 +214,23 @@ func TestSlackPostsToTheChannel(t *testing.T) {
 	require.Equal(t, "Bearer xoxb-test", authorization)
 	require.Equal(t, "C123", got["channel"])
 	require.Equal(t, "hello", got["text"])
+}
+
+// A notice links to dashboard pages, and Slack fetches a link for a preview unless the message
+// says no, for text-based and for media content separately.
+func TestSlackAsksForNoLinkPreviewOfEitherKind(t *testing.T) {
+	var got []byte
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer server.Close()
+	slack := NewSlack("xoxb-test", "C123")
+	slack.baseURL = server.URL
+
+	require.NoError(t, slack.Post(context.Background(), "see https://dash.example/internal/organizations/org-1"))
+	require.JSONEq(t, `{"channel":"C123","text":"see https://dash.example/internal/organizations/org-1",`+
+		`"unfurl_links":false,"unfurl_media":false}`, string(got))
 }
 
 func TestSlackSaysWhyItRefused(t *testing.T) {

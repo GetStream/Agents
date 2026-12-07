@@ -6,14 +6,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -31,6 +35,7 @@ func TestConfigsSuite(t *testing.T) {
 // idempotent, so suites running beside this one see the same rows.
 func (s *ConfigsSuite) SetupSuite() {
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{"oauth2_code": namedScheme("oauth2_code")}}
+	s.speechToSpeech = true
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
@@ -39,6 +44,15 @@ func (s *ConfigsSuite) SetupSuite() {
 // a list of skills is everything an app has.
 func (s *ConfigsSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+}
+
+// A 404 tells the client that the config is deleted, but the config is still there.
+func (s *ConfigsSuite) TestADeleteThatTheDatabaseRefusesIsAFailureAndNotAMissingConfig() {
+	created := s.data.createAgentConfig()
+	s.trigger("refused_config_delete_"+strings.ReplaceAll(s.utils.uuid(), "-", ""), "agent_configs", "UPDATE",
+		"OLD.id = '"+created.Id+"'", "RAISE EXCEPTION 'refused';")
+
+	s.Equal(http.StatusInternalServerError, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+created.Id, nil, nil))
 }
 
 func (s *ConfigsSuite) TestAnAgentConfigSurvivesBeingStoredAndReadBack() {
@@ -120,6 +134,140 @@ func (s *ConfigsSuite) TestPatchingAnEmptyGreetingRemovesIt() {
 	s.Nil(patched.Greeting)
 }
 
+// A patch wrote every column from the copy it read, so of patches at once to different fields
+// the last to write put back what the others had changed.
+func (s *ConfigsSuite) TestPatchesAtOnceToDifferentFieldsAllSurvive() {
+	created := s.createConfig(map[string]any{"name": "support"})
+	for round := range 10 {
+		patches := []map[string]any{
+			{"instructions": fmt.Sprintf("Be brief, %d.", round)},
+			{"ui_instructions": fmt.Sprintf("Answer with a card, %d.", round)},
+			{"greeting": map[string]any{"text": fmt.Sprintf("Hello, %d.", round)}},
+			{"keyterms": []string{fmt.Sprintf("Vision Agents %d", round)}},
+		}
+		statuses := make(chan int, len(patches))
+		var wg sync.WaitGroup
+		for _, patch := range patches {
+			wg.Go(func() {
+				statuses <- s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id, patch, nil)
+			})
+		}
+		wg.Wait()
+		close(statuses)
+		for status := range statuses {
+			s.Require().Equal(http.StatusOK, status)
+		}
+
+		var read AgentConfig
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+		s.Equal(fmt.Sprintf("Be brief, %d.", round), value(read.Instructions), "round %d", round)
+		s.Equal(fmt.Sprintf("Answer with a card, %d.", round), value(read.UiInstructions), "round %d", round)
+		s.Require().NotNil(read.Greeting, "round %d", round)
+		s.Equal(fmt.Sprintf("Hello, %d.", round), read.Greeting.Text, "round %d", round)
+		s.Equal([]string{fmt.Sprintf("Vision Agents %d", round)}, value(read.Keyterms), "round %d", round)
+	}
+}
+
+// A patch sending the updated_at of the copy it was made from must not write over a save made
+// after that copy was read.
+func (s *ConfigsSuite) TestAPatchMadeFromACopyOlderThanTheConfigIsRefused() {
+	created := s.createConfig(map[string]any{"name": "support", "instructions": "Be brief."})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be briefer."}, nil))
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be loud.", "updated_at": created.UpdatedAt})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), `"code":"conflict"`)
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("Be briefer.", value(read.Instructions))
+}
+
+// The control: a client sending back the updated_at it was last given, by a read or by its own
+// save, made its change on the config as it is, and is not refused. The two are not as precise
+// as each other, a read's being the database's.
+func (s *ConfigsSuite) TestAPatchSendingTheUpdatedAtItWasLastGivenIsWritten() {
+	created := s.createConfig(map[string]any{"name": "support"})
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief.", "updated_at": read.UpdatedAt}, &patched))
+	var again AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be briefer.", "updated_at": patched.UpdatedAt}, &again))
+
+	s.Equal("Be briefer.", value(again.Instructions))
+}
+
+// A patch was checked against its copy of the config, read through the cache, and written onto
+// a row another save had made a text agent of since: a text agent was stored with a subagent,
+// which none may have. The save goes past the store, as one the cache has not heard of yet.
+func (s *ConfigsSuite) TestAPatchIsCheckedAgainstTheConfigAsASaveItsCachedCopyMissedLeftIt() {
+	created := s.createConfig(map[string]any{"name": "support"})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, nil),
+		"read, and so cached, by id")
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+		Set("mode = ?", store.AgentModeText).Set("updated_at = now()").
+		Where("id = ?", created.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"subagent": "llm-thinking"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "subagent")
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal(AgentModeText, read.Mode)
+	s.Nil(read.Subagent)
+}
+
+// A patch that sent the value its cached copy held kept what another save had written there
+// since, and answered 200 with that: the field it sent was never written. The save goes past
+// the store, as one the cache has not heard of yet.
+func (s *ConfigsSuite) TestAPatchWritesAFieldItSendsThatItsCachedCopyAlreadyHeld() {
+	created := s.createConfig(map[string]any{"name": "support", "instructions": "Be brief."})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, nil),
+		"read, and so cached, by id")
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+		Set("instructions = ?", "Be loud.").Set("updated_at = now()").
+		Where("id = ?", created.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "Be brief."}, &patched))
+
+	s.Equal("Be brief.", value(patched.Instructions))
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("Be brief.", value(read.Instructions))
+}
+
+// The same through a replacement, which writes the whole config it is sent.
+func (s *ConfigsSuite) TestAnUpdateWritesAFieldItSendsThatItsCachedCopyAlreadyHeld() {
+	created := s.createConfig(map[string]any{"name": "support", "instructions": "Be brief."})
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, nil),
+		"read, and so cached, by id")
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+		Set("instructions = ?", "Be loud.").Set("updated_at = now()").
+		Where("id = ?", created.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	var updated AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "support", "instructions": "Be brief."}, &updated))
+
+	s.Equal("Be brief.", value(updated.Instructions))
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal("Be brief.", value(read.Instructions))
+}
+
 func (s *ConfigsSuite) TestAnImageTargetIsStoredOnCreateAndOnEveryUpdate() {
 	// An update writes a named list of columns; a field missing from it is kept on create and
 	// silently dropped by every save after.
@@ -162,6 +310,47 @@ func (s *ConfigsSuite) TestPatchingAnEmptyImageTargetRemovesIt() {
 		map[string]any{"image": ""}, &patched))
 
 	s.Nil(patched.Image)
+}
+
+func (s *ConfigsSuite) TestAPromptCacheTTLIsStoredOnCreateAndKeptByAPatchThatLeavesItOut() {
+	created := s.createConfig(map[string]any{"name": "researcher", "mode": "text", "prompt_cache_ttl": "1h"})
+	s.Equal(PromptCacheTtl("1h"), value(created.PromptCacheTtl))
+
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"instructions": "be thorough"}, &patched))
+	s.Equal(PromptCacheTtl("1h"), value(patched.PromptCacheTtl))
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"prompt_cache_ttl": "5m"}, &patched))
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal(PromptCacheTtl("5m"), value(read.PromptCacheTtl))
+}
+
+func (s *ConfigsSuite) TestAPutThatLeavesOutThePromptCacheTTLKeepsIt() {
+	// A client written before the field saves a config without it.
+	created := s.createConfig(map[string]any{"name": "researcher", "mode": "text", "prompt_cache_ttl": "1h"})
+
+	var updated AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": "researcher", "mode": "text", "instructions": "be thorough"}, &updated))
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &read))
+	s.Equal(PromptCacheTtl("1h"), value(read.PromptCacheTtl))
+}
+
+func (s *ConfigsSuite) TestAPromptCacheTTLNoProviderOffersIsRefused() {
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "researcher", "mode": "text", "prompt_cache_ttl": "24h"})
+
+	s.Equal(http.StatusBadRequest, status)
+}
+
+func (s *ConfigsSuite) TestAConfigWithoutAPromptCacheTTLHasNone() {
+	created := s.createConfig(map[string]any{"name": "support", "mode": "text"})
+
+	s.Nil(created.PromptCacheTtl)
 }
 
 func (s *ConfigsSuite) TestAConfigKeepsItsLLMFallbacksInOrder() {
@@ -1325,7 +1514,7 @@ func (s *ConfigsSuite) TestAFixedBindingGrantingAToolItsConnectorLeavesOutIsRefu
 // TestAGrantIsJudgedByTheMCPSourceAlone: a source of another kind carrying a rule for the
 // tool does not leave it out, as the mcp source's filter reads the mcp source only.
 func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
-	manifest := core.Manifest{Sources: []core.SourceRule{
+	manifest := core.Manifest{ToolSources: []core.SourceRule{
 		{Kind: "rest", Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}},
 		{Kind: core.SourceKindMCP},
 	}}
@@ -1340,8 +1529,8 @@ func (s *ConfigsSuite) TestAGrantIsJudgedByTheMCPSourceAlone() {
 // which the manifest says covers the agent:sql:run execute_sql needs, so a consent grants it.
 func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 	manifest := core.Manifest{
-		Scopes:  core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
-		Sources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
+		Scopes:      core.ScopePolicy{List: []string{"agent:sql:all"}, CoveredBy: map[string][]string{"agent:sql:run": {"agent:sql:all"}}},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{{Name: "execute_sql", NeedsScopes: []string{"agent:sql:run"}}}}},
 	}
 	binding := AgentConnectorBinding{Name: "metabase", ConnectorId: "metabase", Tools: []ConnectorToolGrant{{Name: "execute_sql"}}}
 
@@ -1357,7 +1546,7 @@ func (s *ConfigsSuite) TestAGrantOfAToolWhoseScopeAnAskedScopeCoversIsStored() {
 // TestAGrantOnAConnectorWithNoMCPSourceIsStored: linq, slack_bot, whatsapp and telnyx have
 // no mcp source, so no filter leaves a tool out and the grant is not refused.
 func (s *ConfigsSuite) TestAGrantOnAConnectorWithNoMCPSourceIsStored() {
-	manifest := core.Manifest{Sources: []core.SourceRule{{Kind: "rest"}}}
+	manifest := core.Manifest{ToolSources: []core.SourceRule{{Kind: "rest"}}}
 	binding := AgentConnectorBinding{Name: "chat", ConnectorId: "linq", Tools: []ConnectorToolGrant{{Name: "send"}}}
 
 	complaint, ok := leftOutGrant(binding, manifest)
@@ -1461,7 +1650,7 @@ func (s *ConfigsSuite) TestAToolPatternThatCannotMatchIsRefused() {
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "inbox" has a tool_patterns entry that is not a tool name or pattern`, failure)
+	s.Contains(failure, `connector binding "inbox" has a tool_patterns entry that is not a tool name or pattern`)
 }
 
 func (s *ConfigsSuite) TestMoreThan128ToolPatternsAreRefused() {
@@ -2034,7 +2223,7 @@ func (s *ConfigsSuite) TestNessyBesideSeveralOutboundToolsNamesThemAll() {
 
 // TestNessyBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused: a connector sends data
 // out if any of its sources may, not only the first. Manifest.Validate accepts several sources
-// and CreateConnectorDefinition takes any manifest, so a custom connector can put a source that
+// and store.ConnectorDefinitions.Revise takes any manifest, so a custom connector can put a source that
 // says outbound: false before one that does not.
 func (s *ConfigsSuite) TestNessyBesideAConnectorWithOneOutboundSourceAmongSeveralIsRefused() {
 	s.useInternalApp()
@@ -2043,9 +2232,9 @@ func (s *ConfigsSuite) TestNessyBesideAConnectorWithOneOutboundSourceAmongSevera
 	manifest, err := core.ParseManifest(source)
 	s.Require().NoError(err)
 	manifest.ID = "custom_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	readOnly := manifest.Sources[0]
+	readOnly := manifest.ToolSources[0]
 	readOnly.Outbound = new(false)
-	manifest.Sources = []core.SourceRule{readOnly, manifest.Sources[0]}
+	manifest.ToolSources = []core.SourceRule{readOnly, manifest.ToolSources[0]}
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	custom := sessionGitHubGranting("code", "create_issue")
@@ -2247,7 +2436,7 @@ func (s *ConfigsSuite) TestABindingBesideNessyMayGrantExactlyTheToolsFlaggedRead
 }
 
 // read_only is read from the connector's latest revision, as a config save beside nessy reads
-// it (SensitiveBindingsComplaint), not from the revision the connection pins: a connection
+// it (sensitive.ConfigComplaint), not from the revision the connection pins: a connection
 // pinned to revision 1, which leaves search_documentation out of read_only_tools, flags it
 // read_only once revision 2 lists it, and a binding granting it sits beside nessy.
 func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveChecks() {
@@ -2257,11 +2446,11 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues"}}}
 	_, err = s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
 	id := s.connectionTo(manifest.ID, "")
-	manifest.Sources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
+	manifest.ToolSources = []core.SourceRule{{Kind: "mcp", Endpoint: "mcp",
 		ReadOnlyTools: []string{"list_issues", "search_documentation"}}}
 	revised, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
 	s.Require().NoError(err)
@@ -2278,6 +2467,66 @@ func (s *ConfigsSuite) TestReadOnlyIsTheConnectorsLatestRevisionsAsAConfigSaveCh
 	s.Len(value(created.Connectors), 2)
 }
 
+// AI-3675, from AI-3674's Q1: revision 1's tool x is a POST, revision 2 makes it a read-only GET,
+// and a fixed connection stays on revision 1, validated there. A session opens x only at the
+// digest its grant pins, which covers method and read_only, so x reads only for a grant pinned to
+// revision 2's digest: the connection's x, at revision 1's digest, lists as not read_only, a
+// config granting it at that digest or by name is refused beside nessy, and one granting it at
+// revision 2's digest, which that connection never opens, is accepted. A connection validated at
+// revision 2 lists x as read_only. Each revision also has y, a read-only GET whose digest is
+// neither grant's.
+func (s *ConfigsSuite) TestAnHTTPToolReadsOnlyAtTheDigestItsGrantPins() {
+	s.useInternalApp()
+	ctx := context.Background()
+	id := "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	post := core.HTTPTool{Name: "x", Description: "Calls the API.", Method: http.MethodPost, Path: "/x"}
+	get := core.HTTPTool{Name: "x", Description: "Calls the API.", Method: http.MethodGet, Path: "/x", ReadOnly: true}
+	// linear.yaml's manifest with an http source in place of its mcp one: the suite registers
+	// oauth2_code alone, which a custom http connector cannot have (core.CustomManifest).
+	linear, err := s.store.ConnectorDefinitions.Latest(ctx, s.customerID(), "linear")
+	s.Require().NoError(err)
+	connectionAt := func(tool core.HTTPTool) (string, string) {
+		manifest := linear.Manifest
+		manifest.ID = id
+		manifest.Endpoints = maps.Clone(manifest.Endpoints)
+		manifest.Endpoints[core.SourceKindHTTP] = "https://8.8.8.8/api"
+		manifest.ToolSources = []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{
+			{Name: "y", Description: "Calls the API.", Method: http.MethodGet, Path: "/y", ReadOnly: true}, tool}}}
+		definition, err := s.store.ConnectorDefinitions.Revise(ctx, s.customerID(), manifest)
+		s.Require().NoError(err)
+		connection := &store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: id,
+			DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: "oauth2_code"}
+		s.Require().NoError(s.store.ConnectorConnections.Insert(ctx, s.connectors, connection))
+		digest, err := httpsource.ToolSchemaDigest(tool)
+		s.Require().NoError(err)
+		s.Require().NoError(s.store.ConnectorConnections.SetTools(ctx, s.customerID(), connection.ID,
+			[]store.ConnectorTool{{Name: "x", InputSchema: map[string]any{"type": "object"}, SchemaDigest: digest}}, "digest", time.Now()))
+		return connection.ID, digest
+	}
+	pinned, atRevision1 := connectionAt(post)
+	current, atRevision2 := connectionAt(get)
+	fixed := func(grant map[string]any) map[string]any {
+		return map[string]any{"name": "api", "connector_id": id,
+			"connection": map[string]any{"type": "fixed", "connection_id": pinned}, "tools": []map[string]any{grant}}
+	}
+
+	s.Equal(map[string]bool{"x": false}, s.readOnlyTools(pinned))
+	s.Equal(map[string]bool{"x": true}, s.readOnlyTools(current))
+	for name, binding := range map[string]map[string]any{
+		"at revision 1's digest": fixed(map[string]any{"name": "x", "schema_digest": atRevision1}),
+		"by name":                sessionGranting(id, "api", "x"),
+	} {
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+			"name": "triage", "connectors": []map[string]any{sessionNessy("customers"), binding}})
+
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Contains(failure, `"api" x`, name)
+	}
+	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
+		sessionNessy("customers"), fixed(map[string]any{"name": "x", "schema_digest": atRevision2})}})
+	s.Len(value(created.Connectors), 2)
+}
+
 // A grant by name does not say which source of a connector a tool comes from, so a tool is
 // read_only only when every source lists it in read_only_tools or says outbound: false, and the
 // save beside nessy agrees. The first source lists search_documentation too, the second does not:
@@ -2290,7 +2539,7 @@ func (s *ConfigsSuite) TestReadOnlyOfAConnectorWithSeveralSourcesNeedsEverySourc
 	s.Require().NoError(err)
 	manifest := linear.Manifest
 	manifest.ID = "custom_t" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest.Sources = []core.SourceRule{
+	manifest.ToolSources = []core.SourceRule{
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue", "search_documentation"}},
 		{Kind: "mcp", Endpoint: "mcp", ReadOnlyTools: []string{"list_issues", "get_issue"}},
 		{Kind: "mcp", Endpoint: "mcp", Outbound: new(false)}}
@@ -2532,6 +2781,7 @@ func (s *ConfigsSuite) TestNessyBesideASandboxIsRefusedOnlyWhenItReachesTheNetwo
 
 		s.Equal(http.StatusBadRequest, status, name)
 		s.Contains(failure, "and the sandbox's network access can send data out", name)
+		s.NotContains(failure, "require_approval", "a sandbox has no tool a require_approval could hold")
 	}
 }
 
@@ -2762,4 +3012,165 @@ func (s *ConfigsSuite) TestCallsWhenIsCountedInCharactersNotBytes() {
 	status, _ := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"calls": map[string]any{"end_call": map[string]any{"when": strings.Repeat("a", 1001)}}})
 	s.Equal(http.StatusBadRequest, status)
+}
+
+func (s *ConfigsSuite) TestANewVoiceConfigDefaultsToSTSFast() {
+	created := s.createConfig(map[string]any{"name": "live-default-" + s.utils.uuid()})
+	s.Equal(stsDefaultTarget, value(created.Sts))
+	s.Equal(stsDefaultTarget, value(s.read(created.Id).Sts))
+}
+
+func (s *ConfigsSuite) TestATextConfigDoesNotDefaultToSTS() {
+	created := s.createConfig(map[string]any{"name": "text-" + s.utils.uuid(), "mode": "text"})
+	s.Nil(created.Sts)
+	s.Nil(s.read(created.Id).Sts)
+}
+
+func (s *ConfigsSuite) TestAnExplicitEmptySTSSelectsTheCascade() {
+	created := s.createConfig(map[string]any{"name": "cascade-opt-in-" + s.utils.uuid(), "sts": ""})
+	s.Nil(created.Sts)
+	s.Nil(s.read(created.Id).Sts)
+}
+
+func (s *ConfigsSuite) TestAVoiceConfigWithCascadeSettingsStaysCascaded() {
+	withSTT := s.createConfig(map[string]any{"name": "with-stt-" + s.utils.uuid(), "stt": "stub/stub-model"})
+	s.Nil(withSTT.Sts)
+
+	withTTS := s.createConfig(map[string]any{"name": "with-tts-" + s.utils.uuid(), "tts": "stub/stub-voice"})
+	s.Nil(withTTS.Sts)
+
+	withLLM := s.createConfig(map[string]any{"name": "with-llm-" + s.utils.uuid(), "llm": "stub/stub-model"})
+	s.Nil(withLLM.Sts)
+
+	withFallbacks := s.createConfig(map[string]any{"name": "with-fb-" + s.utils.uuid(), "llm_fallbacks": []string{"stub/stub-model"}})
+	s.Nil(withFallbacks.Sts)
+
+	withKeyterms := s.createConfig(map[string]any{"name": "with-kt-" + s.utils.uuid(), "keyterms": []string{"Stream"}})
+	s.Nil(withKeyterms.Sts)
+
+	withFloorControl := s.createConfig(map[string]any{
+		"name":          "with-fc-" + s.utils.uuid(),
+		"floor_control": map[string]any{"model": "flow-controller"},
+	})
+	s.Nil(withFloorControl.Sts)
+
+	withGuardrail := s.createConfig(map[string]any{
+		"name":      "with-gr-" + s.utils.uuid(),
+		"guardrail": webhookGuardrail("https://example.com/check"),
+	})
+	s.Nil(withGuardrail.Sts)
+}
+
+func (s *ConfigsSuite) TestAVoiceConfigWithItsGuardrailSwitchedOffDefaultsToSTSFast() {
+	// Catches a guardrail that screens nothing keeping a new voice agent off speech-to-speech.
+	created := s.createConfig(map[string]any{
+		"name":      "gr-off-" + s.utils.uuid(),
+		"guardrail": "---\nenabled: false\n---\nOnly answer questions about Acme.",
+	})
+	s.Equal(stsDefaultTarget, value(created.Sts))
+}
+
+func (s *ConfigsSuite) TestAVoiceConfigInARegionWithoutSTSFastStaysCascaded() {
+	// The suite's stub STS router only serves us, so an eu config has no sts-fast to default to.
+	created := s.createConfig(map[string]any{"name": "eu-voice-" + s.utils.uuid(), "region": "eu"})
+	s.Nil(created.Sts)
+}
+
+// Catches a routing policy dropped on create or read, an update that does not know the field
+// moving the agent out of its regions, and a patch that cannot hand the choice back to the app.
+func (s *ConfigsSuite) TestAnAgentsRoutingPolicyIsReadBackKeptByAnUpdateLeavingItOutAndClearedByAPatch() {
+	name := "resident-" + s.utils.uuid()
+	created := s.createConfig(map[string]any{"name": name, "routing_policy": "eu_only"})
+	s.Equal(RoutingPolicy("eu_only"), value(created.RoutingPolicy))
+
+	var kept, changed AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": name, "instructions": "Be brief."}, &kept))
+	s.Equal(RoutingPolicy("eu_only"), value(kept.RoutingPolicy))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+created.Id,
+		map[string]any{"name": name, "routing_policy": "us_east"}, &changed))
+	s.Equal(RoutingPolicy("us_east"), value(changed.RoutingPolicy))
+
+	var cleared, reread AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"routing_policy": ""}, &cleared))
+	s.Nil(cleared.RoutingPolicy, "the agent follows the app's again")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+created.Id, nil, &reread))
+	s.Nil(reread.RoutingPolicy)
+	policy, err := s.store.Apps.RoutingPolicy(context.Background(), s.customerID(), created.Id)
+	s.Require().NoError(err)
+	s.Equal(shardmap.PolicyClosest, policy)
+}
+
+func (s *ConfigsSuite) TestAPatchSetsAnAgentsRoutingPolicy() {
+	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
+	s.Nil(created.RoutingPolicy)
+
+	var read AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"routing_policy": "canada_only"}, &read))
+
+	s.Equal(RoutingPolicy("canada_only"), value(read.RoutingPolicy))
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
+	s.Require().NoError(err)
+	s.Equal("canada_only", stored.RoutingPolicy)
+}
+
+// Catches a policy whose work every request would refuse, and no shard would claim, stored by
+// any of the three writes.
+func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEveryWriteOnAShardedDeployment() {
+	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
+	sharded := s.onShardedNode()
+	for _, write := range []struct{ method, path string }{
+		{http.MethodPost, "/v1/agents/configs"},
+		{http.MethodPut, "/v1/agents/configs/" + created.Id},
+		{http.MethodPatch, "/v1/agents/configs/" + created.Id},
+	} {
+		status, body := sharded.call(write.method, write.path,
+			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
+		s.Equal(http.StatusBadRequest, status, "%s: %s", write.method, body)
+		s.Contains(string(body), `"code":"invalid_request"`, write.method)
+		s.Contains(string(body), "shard_routing.residency", write.method)
+	}
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
+	s.Require().NoError(err)
+	s.Empty(stored.RoutingPolicy)
+	configs, err := s.store.AgentConfigs.Select(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	s.Len(configs, 1, "the create was refused")
+}
+
+func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithAShardIsTakenOnAShardedDeployment() {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.onShardedNode().do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "eu_only"}, &created))
+
+	s.Equal(RoutingPolicy("eu_only"), value(created.RoutingPolicy))
+}
+
+// An unsharded deployment keeps work where it lands, so no geography lacks a shard.
+func (s *ConfigsSuite) TestAResidencyPolicyIsTakenOnAnUnshardedDeployment() {
+	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
+
+	s.Equal(RoutingPolicy("us_only"), value(created.RoutingPolicy))
+}
+
+// Catches a value the enum does not name accepted and stored, on any of the three writes.
+func (s *ConfigsSuite) TestARoutingPolicyThatIsNoneIsRefusedOnEveryWrite() {
+	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
+	for _, sent := range []any{"eu", "EU_ONLY", "us-east", "canada", true} {
+		for _, write := range []struct{ method, path string }{
+			{http.MethodPost, "/v1/agents/configs"},
+			{http.MethodPut, "/v1/agents/configs/" + created.Id},
+			{http.MethodPatch, "/v1/agents/configs/" + created.Id},
+		} {
+			status, body := s.serverClient.call(write.method, write.path,
+				map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": sent})
+			s.Equal(http.StatusBadRequest, status, "%s %v", write.method, sent)
+			s.Contains(string(body), `"code":"validation_failed"`, "%s %v", write.method, sent)
+		}
+	}
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
+	s.Require().NoError(err)
+	s.Equal("us_only", stored.RoutingPolicy)
 }

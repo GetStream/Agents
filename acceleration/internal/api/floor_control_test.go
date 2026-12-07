@@ -12,6 +12,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -189,7 +191,7 @@ func (s *FloorControlSuite) TestAFloorControlNamingNothingKnownIsRefused() {
 		s.Equal(http.StatusBadRequest, status, "%v", c.fields)
 		s.Equal(c.code, code, "%v: %s", c.fields, message)
 		if _, sent := c.fields["end_of_turn"]; sent {
-			s.Equal(errEndOfTurn.Message, message)
+			s.Equal(apierr.ErrEndOfTurn.Message, message)
 		}
 	}
 	_, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "refused", "hash": "v1",
@@ -267,7 +269,7 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceFloorControl.Message, failure, "%s", device.kind)
+		s.Equal(deviceRefusal("floor_control").Message, failure, "%s", device.kind)
 	}
 	for _, refused := range []any{
 		CreateSessionRequest{ConfigId: &agent.ID, FloorControl: chorusASRFloor(100)},
@@ -303,8 +305,10 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	s.serverClient.stopSession(unchosen.Id)
 
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindServer)
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID: s.customerID(),
+		Kind:  auth.KindServer,
+	})
 	reopened, err := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1100}, reopened.FloorControl, "a reopened session keeps its own choice")
@@ -353,7 +357,8 @@ func (s *FloorControlWithoutChorusASRSuite) TestAFloorControlThatOptsInIsRefused
 		status, code, message := s.refusedWith(s.serverClient, write.method, write.path, write.body)
 		s.Equal(http.StatusBadRequest, status, "%s %s", write.method, write.path)
 		s.Equal(codeNotConfigured, code, "%s %s", write.method, write.path)
-		s.Equal(errNoChorusASR.Message, message)
+		s.Equal("floor_control: this router does not take stream/chorus-asr: leave floor_control out, send {}, "+
+			"or name flow-controller", message, "what to change, and nothing of what the deployment has")
 	}
 	configs, err := s.store.AgentConfigs.Select(context.Background(), s.customerID())
 	s.Require().NoError(err)
@@ -370,7 +375,7 @@ func (s *SocketSessionSuite) TestASocketSessionThatAsksChorusASRWithoutAServerIs
 	_, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", sent)
 	var created ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &created))
-	s.Equal(errNoChorusASR.Message, created.Error.Message)
+	s.Equal(apierr.ErrNoChorusASR.Message, created.Error.Message)
 
 	connection := s.serverClient.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 24_000, "session": sent}))
@@ -393,7 +398,7 @@ func (s *SocketSessionSuite) TestASocketSessionIsRefusedTheFloorControlTheSchema
 		says    string
 	}{
 		{map[string]any{"floor_control": map[string]any{"max_wait_ms": 1100}}, "floor_control.model is required"},
-		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, errEndOfTurn.Message},
+		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, apierr.ErrEndOfTurn.Message},
 		{map[string]any{"floor_control": "stream/chorus-asr"}, "the first frame must be a start frame naming the session"},
 	} {
 		connection := s.serverClient.opens("/v1/agents/socket")

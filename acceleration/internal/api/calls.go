@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -25,7 +27,7 @@ import (
 var (
 	errNoCalls       = notConfigured("calls are not available: no database configured")
 	errNoTranscripts = notConfigured("transcripts are not available: no chat credentials configured")
-	errUnknownCall   = APIError{Type: ErrorTypeNotFound, Code: codeCallNotFound, Message: "no such call"}
+	errUnknownCall   = notFound("no such call")
 	errNoStreamKeys  = notConfigured("joining is not available: no stream credentials configured")
 )
 
@@ -43,9 +45,7 @@ var errChannelOfAnother = invalidRequest("agent_id names a conversation this cus
 // nobody is still on, which is the same bet the Python examples make.
 const listenerTokenValidity = time.Hour
 
-// defaultCallType is what a call is joined as when nothing said otherwise. It matches the
-// session default, which is what created the call in the first place.
-const defaultCallType = "agent"
+const defaultCallType = callapp.DefaultCallType
 
 // listCalls returns the calling customer's calls, newest first.
 func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*listCallsResponse, error) {
@@ -99,7 +99,7 @@ func (s *Server) getCall(ctx context.Context, request *getCallRequest) (*getCall
 
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 	rendered := callOf(call)
 	s.attachUsed(ctx, customerID, call, &rendered)
@@ -141,7 +141,7 @@ func (s *Server) getCallTokens(ctx context.Context, request *getCallTokensReques
 	}
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 	spent, err := s.tokensOf(ctx, customerID, call)
 	if err != nil {
@@ -271,12 +271,15 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
 	var wanted CallTokenRequest
 	if request.Body != nil {
 		wanted = *request.Body
+	}
+	if failure, refused := refuseReservedUserID("user_id", value(wanted.UserId)); refused {
+		return nil, failure
 	}
 	listener := "listener-" + call.ID
 	userID := cmp.Or(value(wanted.UserId), listener)
@@ -294,7 +297,7 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 		}
 	}
 	bound, err := s.streamForApp(ctx, customerID, pin, false)
-	if failure, refused := refusal(err, callElsewhere, callReadOnly); refused {
+	if failure, refused := callRefusal(err, callElsewhere, callReadOnly); refused {
 		return nil, failure
 	}
 	if err != nil {
@@ -334,13 +337,15 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	if s.stream == nil {
 		return nil, errNoStreamKeys
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	agentID := strings.TrimSpace(request.Body.AgentId)
 	if agentID == "" {
 		return nil, invalidRequest("an agent id is required, since it names the channel")
+	}
+	if failure, refused := refuseReservedUserID("agent_id", agentID); refused {
+		return nil, failure
+	}
+	if failure, refused := refuseReservedUserID("user_id", value(request.Body.UserId)); refused {
+		return nil, failure
 	}
 
 	// Somebody reading a conversation is not the agent, and two readers of the same one are
@@ -353,7 +358,7 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	}
 
 	bound, err := s.agentStream(ctx, customerID, agentID)
-	if failure, refused := refusal(err,
+	if failure, refused := callRefusal(err,
 		"that agent's conversation is kept in a Stream app this customer no longer acts in",
 		"that agent's conversation is kept in the router's shared Stream app, where this app no longer mints tokens"); refused {
 		return nil, failure
@@ -424,7 +429,7 @@ func (s *Server) refuseUserOutside(ctx context.Context, customerID string, bound
 	}
 	// A guest id the router minted is recorded per customer, so it is nobody else's. One only
 	// seen in a guest token is not: the customer signs those for any id it likes.
-	guest, err := s.store.Guest(ctx, customerID, userID)
+	guest, err := s.store.Users.GetGuest(ctx, customerID, userID)
 	if err != nil || !guest.Minted {
 		return errUserInSharedApp
 	}
@@ -472,7 +477,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
 	said, err := s.transcriptOf(ctx, customerID, call)
@@ -505,17 +510,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 // Stream app, or no app for this customer, is not an error: it is ok false, and the path
 // says what it cannot do.
 func (s *Server) streamFor(ctx context.Context, customerID string) (streamapp.Bound, bool, error) {
-	if s.stream == nil {
-		return streamapp.Bound{}, false, nil
-	}
-	bound, err := s.stream.For(ctx, customerID)
-	if errors.Is(err, streamapp.ErrNoIdentity) {
-		return streamapp.Bound{}, false, nil
-	}
-	if err != nil {
-		return streamapp.Bound{}, false, err
-	}
-	return bound, true, nil
+	return s.stream.OptionalFor(ctx, customerID)
 }
 
 // errNoStream is a deployment with no Stream app, or none for the customer.
@@ -547,9 +542,9 @@ func elsewhere(err error) bool {
 	return errors.Is(err, streamapp.ErrStreamAppMoved) || errors.Is(err, streamapp.ErrStreamAppDisconnected)
 }
 
-// refusal is what work pinned to an app answers when nothing is to be minted for it: no
+// callRefusal is what work pinned to an app answers when nothing is to be minted for it: no
 // Stream app at all, an app the customer left, or one it may only read there.
-func refusal(err error, left, readOnly string) (APIError, bool) {
+func callRefusal(err error, left, readOnly string) (APIError, bool) {
 	switch {
 	case errors.Is(err, errNoStream):
 		return errNoStreamKeys, true
@@ -673,13 +668,17 @@ func (s *Server) getCallEvents(ctx context.Context, request *getCallEventsReques
 
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
-	stored, err := s.store.CallEvents.Select(
-		ctx, customerID, call.CallID, call.StartedAt, call.EndedAt, value(request.Limit.ptr()))
-	if err != nil {
-		return nil, err
+	// A session held in writing has no Stream call, so it has no decisions kept under one.
+	var stored []store.CallEvent
+	if call.CallID != "" {
+		stored, err = s.store.CallEvents.Select(
+			ctx, customerID, call.CallID, call.StartedAt, call.EndedAt, value(request.Limit.ptr()))
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	decisions := make([]CallEvent, 0, len(stored))
@@ -710,7 +709,7 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 
 	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
 	turns, err := s.store.Turns.Select(ctx, customerID, call.AgentID, call.StartedAt, call.EndedAt)
@@ -721,10 +720,14 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 	if err != nil {
 		return nil, err
 	}
-	// The checks, like the transcript, are worth having but not worth failing over.
-	checks, err := s.store.CallEvents.SelectFloorChecks(ctx, customerID, call.CallID, call.StartedAt, call.EndedAt)
-	if err != nil {
-		s.logger.Error("could not read the floor checks for a timeline", "call", call.ID, "error", err)
+	// The checks, like the transcript, are worth having but not worth failing over. A session
+	// held in writing has no Stream call, so it keeps none.
+	var checks []store.CallEvent
+	if call.CallID != "" {
+		checks, err = s.store.CallEvents.SelectFloorChecks(ctx, customerID, call.CallID, call.StartedAt, call.EndedAt)
+		if err != nil {
+			s.logger.Error("could not read the floor checks for a timeline", "call", call.ID, "error", err)
+		}
 	}
 
 	// The transcript is worth having but not worth failing over: the timings are the
@@ -971,6 +974,7 @@ func callOf(call store.Call) Call {
 		EndedAt:   call.EndedAt,
 	}
 	rendered.SessionId = optional(call.SessionID)
+	rendered.Region = optional(call.Region)
 	rendered.CampaignId = optional(call.CampaignID)
 	rendered.ContactId = optional(call.ContactID)
 	rendered.FromNumber = optional(call.FromNumber)
@@ -1128,7 +1132,7 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 
 // registerCalls declares the operations served in calls.go.
 func (s *Server) registerCalls(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCalls",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls",
@@ -1147,7 +1151,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCalls)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCall",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}",
@@ -1157,21 +1161,21 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCall)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/tokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
-		Description: "Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers " +
-			"the same for a session held in writing or on a call. An unknown id is answered here as " +
-			"call_not_found rather than session_not_found.",
+		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
+			"It returns the same data for a text session or a call. " +
+			"An ID that does not exist gets 404 `not_found`.",
 		Deprecated: true,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The call's tokens"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTranscript",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/transcript",
@@ -1183,7 +1187,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTranscript)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallTimeline",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/timeline",
@@ -1196,7 +1200,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTimeline)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCallEvents",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/calls/{id}/events",
@@ -1210,14 +1214,14 @@ func (s *Server) registerCalls(api huma.API) {
 		// Declared rather than read off the input, so the default is documented without
 		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
-			{Name: "limit", In: "query", Description: "How many to return, oldest first.", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 1000}},
+			{Name: "limit", In: "query", Description: "How many to return, oldest first. Up to the 10000 a call keeps.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(10_000), Default: 1000}},
 		},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The judgements, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallEvents)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCallToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/calls/{id}/token",
@@ -1230,7 +1234,7 @@ func (s *Server) registerCalls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createCallToken)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createChatToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/chat-token",
@@ -1297,7 +1301,7 @@ type getCallTimelineResponse struct {
 
 type getCallEventsRequest struct {
 	Id    string             `path:"id" doc:"The resource, as returned when it was created."`
-	Limit optionalParam[int] `query:"limit" doc:"How many to return, oldest first."`
+	Limit optionalParam[int] `query:"limit" doc:"How many to return, oldest first. Up to the 10000 a call keeps." minimum:"1" maximum:"10000"`
 }
 
 type getCallEventsResponse struct {
@@ -1314,7 +1318,7 @@ type createCallTokenResponse struct {
 }
 
 type createChatTokenRequest struct {
-	Body *ChatTokenRequest `required:"true"`
+	Body ChatTokenRequest
 }
 
 type createChatTokenResponse struct {
@@ -1359,19 +1363,7 @@ type CallTokenRequest struct {
 	UserName *string `json:"user_name,omitempty" doc:"The name the other participants see. Defaults to the user id."`
 }
 
-// CallUsage What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it.
-type CallUsage struct {
-	CachedInputTokens int64 `json:"cached_input_tokens" doc:"The part of those prompts a provider served from its own cache."`
-	CostMicros        int64 `json:"cost_micros" doc:"Millionths of a dollar, priced from the providers' configured rates."`
-	InputTokens       int64 `json:"input_tokens" doc:"Every prompt the models read, the cached part included."`
-	OutputTokens      int64 `json:"output_tokens" doc:"Everything the models generated, reasoning included."`
-	Requests          int64 `json:"requests" doc:"How many calls to a model it took, transcription and speech included."`
-}
-
-func (*CallUsage) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it."
-	return schema
-}
+type CallUsage = schema.CallUsage
 
 // CallTokens What a call's models read and wrote, summed over every request, with what their prompts were made of.
 type CallTokens struct {

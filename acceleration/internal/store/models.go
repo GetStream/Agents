@@ -81,7 +81,7 @@ type ChildAgent struct {
 // agent_configs.connectors.
 //
 // The JSON is the prototype's (ConnectorBinding in internal/store/models.go on
-// codex/connector-support at cf62af0d), and ConnectorConnectionReferenced finds a fixed
+// codex/connector-support at cf62af0d), and boundByConfig finds a fixed
 // binding by containment on {"connection": {"type": "fixed", "connection_id": ...}}, so a
 // change to these tags is a change to that query. core.Binding is the same thing for the
 // adapters, flattened and with a time.Duration; it has no JSON of its own, so it is not
@@ -122,6 +122,24 @@ type ConnectorBinding struct {
 	// were given and gave back: options.RetentionNone, a duration, or empty for as long as the
 	// session. The app's and the organization's policies can shorten it.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Templates are the approved WhatsApp message templates the agent may send through a
+	// binding of the whatsapp connector. The agent sends utility templates only: a listed template
+	// of another category, such as marketing, is stored here and refused when the agent tries to
+	// send it. The field is JSON inside agent_configs.connectors, so an older router drops it and
+	// the binding allows no template.
+	Templates []WhatsAppTemplate `json:"templates,omitempty"`
+}
+
+// WhatsAppConnector is the id of the built-in WhatsApp connector
+// (internal/connectors/providers/whatsapp.yaml). Only its bindings can have templates, since
+// Meta's message templates exist on WhatsApp alone.
+const WhatsAppConnector = "whatsapp"
+
+// WhatsAppTemplate is one approved WhatsApp message template, named as Meta names it: the
+// template's name and the language code of one of its translations.
+type WhatsAppTemplate struct {
+	Name     string `json:"name"`
+	Language string `json:"language"`
 }
 
 // The ways a tool is offered. Full sends its whole description and input schema from the
@@ -411,14 +429,16 @@ func (f FloorControl) IsZero() bool {
 
 // ResumeHistory is how much of a conversation a model is handed back when a session opens
 // on it: reopened, resumed by id, joined by voice or forked. A field left unset is no
-// opinion, and the zero value is the router's default: replies as text, the newest 100 turns
-// within 60000 characters. It is set at four levels, the most specific winning field by
+// opinion, and the zero value is the router's default: the newest 100 turns within 60000
+// characters, as text. A thread channel's sessions that offer tools also get each reply's
+// tool calls (session.Manager.restoring). It is set at four levels, the most specific winning field by
 // field (Over): a session, its agent config, its app's policy, its organization's.
 type ResumeHistory struct {
 	// IncludeTools hands each reply back with the tool calls it made and what they
 	// returned, as they were recorded. Over MaxCharacters the oldest results are trimmed
 	// first, and the conversation's first message is kept. Nil is no opinion, so a level
-	// can turn off what a broader one turned on.
+	// can turn off what a broader one turned on. Nil at every level is on for a thread session
+	// that offers tools and off for any other.
 	IncludeTools *bool `json:"include_tools,omitempty"`
 	// MaxMessages is how many turns are handed back, zero for 100. Tool calls and their
 	// results are not turns.
@@ -467,10 +487,16 @@ type User struct {
 	// Kind is what the credential proved them to be, UserKindGuest or
 	// UserKindAuthenticated. Only a guest may be claimed.
 	Kind string `bun:"kind,notnull"`
-	// Minted says the router handed this guest out (RecordGuest). A guest Users.Seen
+	// Minted says the router handed this guest out (Users.InsertGuest). A guest Users.Seen
 	// wrote from a guest token is not: an app signs those itself, for any id it likes.
-	Minted bool   `bun:"minted,notnull"`
-	Name   string `bun:"name,notnull"`
+	Minted bool `bun:"minted,notnull"`
+	// MintedElsewhere says an import brought this guest as one another deployment's router
+	// minted. It is the importing app's word, so it decides which role the guest's tokens say
+	// (api.seenAsGuest), that they are a guest to what asks Minted, that their own token leaves
+	// them one (RecordAccount) and which kind a backfill records as their conversation's owner's,
+	// and never that the id is this customer's.
+	MintedElsewhere bool   `bun:"minted_elsewhere,nullzero"`
+	Name            string `bun:"name,notnull"`
 	// Timezone is the IANA zone the user was last explicitly known to be in,
 	// which a scheduled task resolves to when nothing nearer names one. Empty
 	// when nobody has ever said.
@@ -480,15 +506,30 @@ type User struct {
 	// Email is the address the app's backend last said this user signs in with
 	// (auth.EmailHeader), empty while it has said none. Only a server-side caller can say it.
 	Email string `bun:"email,nullzero"`
+	// Shard is the shard that last served a request the user's own client sent (Users.Served),
+	// empty while none has.
+	Shard string `bun:"shard,nullzero"`
 	// ClaimedBy is the real user this guest turned out to be, empty while they are still a
 	// guest. A guest is claimed once: a second claim naming somebody else would move one
 	// person's conversations onto another's account.
-	ClaimedBy string     `bun:"claimed_by,nullzero"`
-	ClaimedAt *time.Time `bun:"claimed_at"`
+	ClaimedBy string `bun:"claimed_by,nullzero"`
+	// ClaimFinishedAt is when every step of ClaimedBy's claim ran (Users.FinishGuestClaim), nil
+	// while a claim that set ClaimedBy has not got that far.
+	ClaimFinishedAt *time.Time `bun:"claim_finished_at"`
 	// RefreshSecretHash is the SHA-256 of the refresh secret this guest was last handed
 	// (GuestSecretHash), nil for one handed none. Never sent anywhere: it is the credential
 	// that lets a guest whose token expired come back as themselves.
 	RefreshSecretHash []byte `bun:"refresh_secret_hash,nullzero" json:"-"`
+	// RefreshSecretExpiresAt is when RefreshSecretHash stops working (GuestSecretTTL after it was
+	// issued or last rotated). Meaningless on a row holding no secret.
+	RefreshSecretExpiresAt *time.Time `bun:"refresh_secret_expires_at,nullzero"`
+	// PreviousRefreshSecretHash is the secret the last rotation spent, nil when the secret held
+	// was not rotated from another. Presented again, it says the secret leaked (RotateGuestSecret).
+	// Kept, with RefreshSecretHash nil, as the mark of a secret a replay cleared.
+	PreviousRefreshSecretHash []byte `bun:"previous_refresh_secret_hash,nullzero" json:"-"`
+	// RefreshFamilySecretHash is the SHA-256 of the family of RefreshSecretHash's secret
+	// (GuestSecretFamilyHash), which every rotation keeps. Nil for a secret from before families.
+	RefreshFamilySecretHash []byte `bun:"refresh_family_secret_hash,nullzero" json:"-"`
 }
 
 // CreatedPosition is the last row of a page ordered by when rows were made.

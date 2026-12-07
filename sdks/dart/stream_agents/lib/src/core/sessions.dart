@@ -1,5 +1,7 @@
 import 'dart:math';
 
+import 'package:meta/meta.dart';
+
 import 'agent_session.dart';
 import 'backend.dart';
 import 'convert.dart';
@@ -11,13 +13,21 @@ import 'tools.dart';
 /// How many items are read per request while unwinding.
 const _itemPage = 200;
 
+/// Why a turn with no id has no items to read.
+const _unnamedTurn =
+    'the turn has no id, so it has no items of its own to read: the router names no turn for '
+    'an incognito session, a speech-to-speech session or the retry of a request_id already '
+    'taken; follow the answer on AgentSession.events(), or read responses.items() for a '
+    'session that records its turns';
+
 /// Conversations: the ones being held and the ones that were.
 ///
 /// [create] opens one and follows it. What is read back are rows rather than live handles,
 /// because reading a conversation back is not holding one and most of these are over.
-/// `StreamAgents.attach` follows one that is still running.
+/// [attach] follows one that is still running.
 final class Sessions {
-  Sessions(this._operations, this._backend, {this.agent});
+  @internal
+  Sessions(this._operations, this._backend, {this._agent});
 
   final api.Operations _operations;
 
@@ -26,7 +36,7 @@ final class Sessions {
   final Backend _backend;
 
   /// The agent name every call here is about, or null for all of this caller's.
-  final String? agent;
+  final String? _agent;
 
   /// Opens a conversation and follows it, answering [SessionOptions.tools] on this device.
   ///
@@ -39,22 +49,10 @@ final class Sessions {
 
   /// A page of this caller's conversations, the ones that ended included.
   ///
-  /// [filter] is the router's own filter, written as it goes on the wire: field keys and
-  /// `$and` / `$or`, the keys of one map all holding. A device may filter on:
+  /// [filter] narrows it; see [SessionFilter]. On an agent's own [Sessions] the list is that
+  /// agent's, whatever agent the top of [filter] names.
   ///
-  /// - `project_id`: a string, `{'$eq': 'a'}` or `{'$in': ['a', 'b']}`
-  /// - `agent`: a string or `{'$eq': 'support'}`; on an agent's own [Sessions] the top-level
-  ///   one is always that agent, whatever was written there
-  /// - `text`: `{'$q': 'words'}`, once, at the top level or directly in the top-level `$and`,
-  ///   never inside an `$or`
-  ///
-  /// `$and` and `$or` take 1 to 10 filters and nest at most 3 deep. `review_score` and
-  /// `user_id` are a backend's to filter on, and any other key is one the router refuses, so
-  /// each is an [ArgumentError] here before anything is sent.
-  ///
-  /// [sort] left out is most recently answered first, or best match first with `text`.
-  /// Otherwise it is `last_message_at` either way, `pinned` alone or followed by
-  /// `last_message_at`, or `relevance` with `text`; see [SessionSort].
+  /// [sort] left out is most recently answered first; see [SessionSort].
   ///
   /// [limit] is up to 200 and 25 when left out. [cursor] is the [ListPage.nextCursor] of the
   /// page before, asked with the same filter and sort, since a cursor only continues the order
@@ -63,7 +61,7 @@ final class Sessions {
   /// Only ever the caller's own: the router owns a session by whoever opened it, and a device
   /// cannot widen that by naming somebody else.
   Future<ListPage<Session>> query({
-    Map<String, Object?>? filter,
+    SessionFilter? filter,
     List<SessionSort>? sort,
     int? limit,
     String? cursor,
@@ -72,31 +70,16 @@ final class Sessions {
   /// Finds a conversation by what it was called, best match first, a page at a time.
   ///
   /// It reads the title, the description, the project and the agent name, never what was
-  /// said. [filter], [limit] and [cursor] are [query]'s; [text] becomes the filter's top-level
-  /// `text`, so a [filter] that already has one is an [ArgumentError]. There is no sort,
-  /// because a search is ordered by how well it matched. An empty [text] is the same as
-  /// [query], so a search box nobody has typed in yet shows a person their conversations
-  /// rather than nothing.
+  /// said, among the conversations [filter] matches. [filter], [limit] and [cursor] are
+  /// [query]'s. There is no sort, because a search is ordered by how well it matched. An empty
+  /// [text] is the same as [query], so a search box nobody has typed in yet shows a person
+  /// their conversations rather than nothing.
   Future<ListPage<Session>> search(
     String text, {
-    Map<String, Object?>? filter,
+    SessionFilter? filter,
     int? limit,
     String? cursor,
-  }) {
-    if (filter != null && _mentions(filter, 'text')) {
-      throw ArgumentError.value(filter, 'filter', 'a search sets text itself');
-    }
-    return _query(
-      text.isEmpty
-          ? filter
-          : {
-              ...?filter,
-              'text': {r'$q': text},
-            },
-      limit: limit,
-      cursor: cursor,
-    );
-  }
+  }) => _query(filter, text: text, limit: limit, cursor: cursor);
 
   /// One conversation, whether or not it is still being held.
   ///
@@ -137,7 +120,7 @@ final class Sessions {
 
   /// Stops a conversation, which is how the agent leaves. What it recorded and remembered is
   /// kept; [delete] takes it away.
-  Future<void> stop(String id) => _operations.stopSession(id: id);
+  Future<void> close(String id) => _operations.stopSession(id: id);
 
   /// Puts the agent on the session's own call, `agent:<session id>`, and returns the session
   /// as it now is.
@@ -161,33 +144,54 @@ final class Sessions {
   /// A conversation's turns, whether or not this process is holding it.
   Responses responses(String id) => Responses._(_operations, id);
 
-  Future<AgentSession> _open(SessionOptions options, {required bool voice}) async {
+  /// Follows a session this caller already has, without creating one: after a relaunch, on
+  /// another screen, or a fork. It is also how a conversation is carried on.
+  ///
+  /// A session opened by somebody else is not found, because reading one is reading a
+  /// conversation. If the socket cannot open, this throws and the session is left running.
+  ///
+  /// If [start] is false, this returns before the socket opens, which can take seconds for an
+  /// ended conversation, so a screen can show the conversation's channel meanwhile. Call
+  /// [AgentSession.start] to open it; that throws if the socket cannot open.
+  ///
+  /// [tools] answer the tools the session was opened with: the router hands this device the
+  /// calls of its side's tools, and offers the model nothing new. A tool the session never had
+  /// is given to it with [AgentSession.addTools].
+  Future<AgentSession> attach(
+    String id, {
+    List<AgentTool> tools = const [],
+    bool start = true,
+  }) async {
+    final session = AgentSession(await get(id), backend: _backend, sessions: this, tools: tools);
+    if (!start) return session;
+    await session.start();
+    return session;
+  }
+
+  Future<AgentSession> _open(SessionOptions options, {required bool voice, bool? watch}) async {
+    final watched = watch ?? options.watch;
     // Taken before the request, so what is declared is what is answered here.
-    final tools = options.watch ? List.of(options.tools) : const <AgentTool>[];
-    final request = createRequestOf(
-      options,
-      startVoice: voice,
-      agent: agent,
-      userId: _backend.userId,
-    );
+    final tools = watched ? List.of(options.tools) : const <AgentTool>[];
+    final request = createRequestOf(options, startVoice: voice, agent: _agent, watch: watched);
     final session = AgentSession(
       sessionOf(await _operations.createSession(body: request)),
       backend: _backend,
       sessions: this,
       tools: tools,
-      watch: options.watch,
+      watch: watched,
     );
-    if (!options.watch) {
+    if (!watched) {
       return session;
     }
     try {
       await session.start();
-    } on AgentsException {
+    } on Object {
       // The agent is in the conversation whether or not anybody here can follow it, so it is
-      // stopped rather than left holding a call nobody is listening to.
+      // stopped rather than left holding a call nobody is listening to, whatever kept the
+      // socket from opening: the router refusing it, or the app's token provider throwing.
       try {
-        await stop(session.id);
-      } on AgentsException {
+        await close(session.id);
+      } on Object {
         // Reporting why the socket did not open matters more than this.
       }
       rethrow;
@@ -196,17 +200,22 @@ final class Sessions {
   }
 
   Future<ListPage<Session>> _query(
-    Map<String, Object?>? filter, {
+    SessionFilter? filter, {
+    String text = '',
     List<SessionSort>? sort,
     int? limit,
     String? cursor,
   }) async {
-    // The agent goes on the top level beside the caller's keys rather than around them in a
-    // new $and, since text is only accepted at the top or directly in the top-level $and.
-    final sent = {...?filter, 'agent': ?_named(agent)};
+    // The text and the agent go on the top level beside the caller's condition rather than
+    // around it in a new $and, since text is only read at the top.
+    final sent = {
+      ...?filter?.toJson(),
+      'agent': ?_named(_agent),
+      if (text.isNotEmpty) 'text': {r'$q': text},
+    };
     final page = await _operations.querySessions(
       body: api.SessionQuery(
-        filter: sent.isEmpty ? null : _filterOf(sent, 'filter'),
+        filter: sent.isEmpty ? null : api.SessionFilter.fromJson(sent),
         sort: sort == null || sort.isEmpty ? null : [for (final key in sort) _sortOf(key)],
         limit: limit,
         cursor: _named(cursor),
@@ -220,67 +229,21 @@ final class Sessions {
   }
 }
 
-/// What a backend may filter on and a device may not.
-const _serverSideOnly = {'review_score', 'user_id'};
+api.SessionSort _sortOf(SessionSort sort) =>
+    api.SessionSort(field: sort.field, direction: sort.direction);
 
-/// The caller's filter as the request carries it, refused if it holds a key a device may not
-/// send or the router does not know. [at] is where in the filter this map is, for the error.
-api.SessionFilter _filterOf(Map<Object?, Object?> filter, String at) {
-  for (final key in filter.keys) {
-    if (_serverSideOnly.contains(key)) {
-      throw ArgumentError.value(key, at, 'a filter only a backend may send');
-    }
-    if (!const {r'$and', r'$or', 'agent', 'project_id', 'text'}.contains(key)) {
-      throw ArgumentError.value(key, at, 'not a field sessions are filtered on');
-    }
-  }
-  return api.SessionFilter(
-    and: _filtersOf(filter[r'$and'], '$at.\$and'),
-    or: _filtersOf(filter[r'$or'], '$at.\$or'),
-    agent: filter['agent'],
-    projectId: filter['project_id'],
-    text: switch (filter['text']) {
-      null => null,
-      {r'$q': final String words} => api.TextMatch(q: words),
-      final Object other => throw ArgumentError.value(other, '$at.text', r"expected {'$q': words}"),
-    },
-  );
-}
+/// Asks a question once more, as it was asked, under a fresh request id: the id, and the
+/// request on its way.
+typedef AskAgain = ({String requestId, Future<void> sent}) Function();
 
-List<api.SessionFilter>? _filtersOf(Object? filters, String at) => switch (filters) {
-  null => null,
-  final List<Object?> filters => [
-    for (final (index, filter) in filters.indexed)
-      switch (filter) {
-        final Map<Object?, Object?> filter => _filterOf(filter, '$at[$index]'),
-        _ => throw ArgumentError.value(filter, '$at[$index]', 'expected a filter'),
-      },
-  ],
-  final Object other => throw ArgumentError.value(other, at, 'expected a list of filters'),
-};
-
-/// Whether a filter names [field] at any depth.
-bool _mentions(Map<Object?, Object?> filter, String field) =>
-    filter.containsKey(field) ||
-    [filter[r'$and'], filter[r'$or']].whereType<List<Object?>>().any(
-      (filters) =>
-          filters.whereType<Map<Object?, Object?>>().any((inner) => _mentions(inner, field)),
-    );
-
-api.SessionSort _sortOf(SessionSort sort) {
-  if (sort.field == 'review_score') {
-    throw ArgumentError.value(sort.field, 'sort', 'an order only a backend may ask for');
-  }
-  return api.SessionSort(field: sort.field, direction: sort.direction);
-}
+/// Takes in a question as it is asked: its words, its request id and how to ask it once more.
+/// What it returns takes the question back, for one that started no turn.
+typedef Asking = void Function() Function(String text, String requestId, AskAgain again);
 
 /// The turns of a session being held here, which show each question in [asking] as it is
-/// asked. What [asking] returns takes the question back, for one the router never took.
-Responses heldResponses(
-  Sessions sessions,
-  String id, {
-  required void Function() Function(String text) asking,
-}) => Responses._(sessions._operations, id, asking: asking);
+/// asked.
+Responses heldResponses(Sessions sessions, String id, {required Asking asking}) =>
+    Responses._(sessions._operations, id, asking: asking);
 
 /// A conversation's turns, and what each was made of.
 final class Responses {
@@ -288,15 +251,16 @@ final class Responses {
 
   final api.Operations _operations;
   final String sessionId;
-  final void Function() Function(String text)? _asking;
+  final Asking? _asking;
 
   /// Asks the agent something and names the turn that answers it.
   ///
   /// It returns as soon as the turn has started, not when it has finished, so what comes back
   /// is a handle: [items] with its id reads what has been written down so far, and the
-  /// session's events are what watch it arrive. Every question carries a fresh request id,
-  /// so a retry of the same request starts no second turn. A conversation kept in Stream Chat
-  /// takes [images] as data URIs only, and uploads them to its channel.
+  /// session's events are what watch it arrive. The question carries a request id of its own,
+  /// so the request sent again after a refused token starts no second turn; calling this again
+  /// asks again. A conversation kept in Stream Chat takes [images] as data URIs only, and
+  /// uploads them to its channel.
   ///
   /// [maxOutputTokens] caps this answer, reasoning included, and [reasoningEffort] is how long
   /// the model may think first, one of the efforts the session's model accepts. Both cover the
@@ -308,8 +272,13 @@ final class Responses {
   /// JSON. Their message carries it, and the model is told it after the text. An empty one is
   /// not sent.
   ///
-  /// A question the router did not take is taken back out of the conversation, and the
-  /// failure thrown.
+  /// A session held here shows the question in its conversation at once. If this throws a
+  /// [RouterException] with a 4xx, or fails before the question left the device (the app's
+  /// token provider failing, also when asked again after a 401, or no connection to be had),
+  /// the question is taken back out. A 5xx, or a connection lost once the question was on its
+  /// way, may come after the turn started, so then it stays for its answer. In a browser, or
+  /// with an `httpClient` that reads the question before connecting or sends a copy of it,
+  /// every network failure of the question's own request keeps it.
   Future<AgentResponse> create(
     String text, {
     List<AgentImage> images = const [],
@@ -317,23 +286,26 @@ final class Responses {
     String? reasoningEffort,
     Map<String, Object?>? uiAction,
   }) async {
-    final takeBack = _asking?.call(text);
-    try {
-      return responseOf(
-        await _operations.createResponse(
-          id: sessionId,
-          body: api.CreateResponseRequest(
-            text: text,
-            images: imagesOf(images),
-            maxOutputTokens: maxOutputTokens,
-            reasoningEffort: reasoningEffort,
-            requestId: _requestId(),
-            uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
-          ),
-        ),
+    api.CreateResponseRequest asked(String requestId) => api.CreateResponseRequest(
+      text: text,
+      images: imagesOf(images),
+      maxOutputTokens: maxOutputTokens,
+      reasoningEffort: reasoningEffort,
+      requestId: requestId,
+      uiAction: uiAction == null || uiAction.isEmpty ? null : uiAction,
+    );
+    final requestId = _requestId();
+    final takeBack = _asking?.call(text, requestId, () {
+      final again = _requestId();
+      return (
+        requestId: again,
+        sent: _operations.createResponse(id: sessionId, body: asked(again)),
       );
-    } on Object {
-      takeBack?.call();
+    });
+    try {
+      return responseOf(await _operations.createResponse(id: sessionId, body: asked(requestId)));
+    } on Object catch (error) {
+      if (_startedNothing(error)) takeBack?.call();
       rethrow;
     }
   }
@@ -357,7 +329,14 @@ final class Responses {
   }
 
   /// One page of what happened, oldest first, across every turn or within [responseId].
+  ///
+  /// An empty [responseId], the id of a turn the router named none for, throws a
+  /// [ConfigurationException] before anything is sent, rather than reading every turn as that
+  /// one's.
   Future<ListPage<ResponseItem>> items({String? responseId, int? limit, String? cursor}) async {
+    if (responseId?.isEmpty == true) {
+      throw const ConfigurationException(_unnamedTurn);
+    }
     final page = await _operations.listResponseItems(
       id: sessionId,
       responseId: responseId,
@@ -374,7 +353,8 @@ final class Responses {
   /// Every item, oldest first, a page at a time.
   ///
   /// Paging is inside rather than outside because a conversation's length is not something
-  /// the caller chose.
+  /// the caller chose. An empty [responseId] fails the stream with a [ConfigurationException],
+  /// as [items] does.
   Stream<ResponseItem> unwind({String? responseId, int pageSize = _itemPage}) async* {
     String? cursor;
     while (true) {
@@ -389,12 +369,14 @@ final class Responses {
 
   /// Goes back to a response and carries on from there, as though nothing after it was said.
   ///
-  /// The model forgets the later turns and they drop out of [list] and [items]. A
-  /// conversation kept in Stream Chat is rewound there too: the later turns are hidden in
-  /// the channel and kept as a branch that can be brought back.
+  /// The model forgets the later turns and they drop out of [list] and [items]. A transcript
+  /// an [AgentSession] is showing still has them, so read it back after this. A conversation
+  /// kept in Stream Chat is rewound there too: the later turns are hidden in the channel and
+  /// kept as a branch that can be brought back. An empty [responseId] throws a
+  /// [ConfigurationException] before anything is sent.
   Future<void> rewind(String responseId) {
     if (responseId.isEmpty) {
-      throw ArgumentError.value(responseId, 'responseId', 'a response that was never recorded');
+      throw const ConfigurationException('a response that was never recorded cannot be rewound to');
     }
     return _operations.rewindSession(
       id: sessionId,
@@ -405,11 +387,14 @@ final class Responses {
 
 /// Opens a conversation on its call or in writing, whatever [options] say, as
 /// [Sessions.create] does.
+///
+/// One on its call is always followed, whatever [SessionOptions.watch] says: the transcript and
+/// the agent's requests for the camera come over its socket.
 Future<AgentSession> openSession(
   Sessions sessions,
   SessionOptions options, {
   required bool voice,
-}) => sessions._open(options, voice: voice);
+}) => sessions._open(options, voice: voice, watch: voice ? true : null);
 
 /// Gives a running session more of its caller's tools, declared as when it opened.
 Future<void> addSessionTools(Sessions sessions, String id, List<AgentTool> tools) =>
@@ -424,6 +409,23 @@ Future<void> removeSessionTool(Sessions sessions, String id, String name) =>
 
 /// A name left empty, which means the same as leaving it out.
 String? _named(String? name) => name == null || name.isEmpty ? null : name;
+
+/// Whether a question that failed certainly started no turn.
+///
+/// A 5xx can come from a gateway after the turn started, a connection lost once the question
+/// was on its way may have delivered it, and an answer that could not be read came from a turn
+/// that started.
+bool _startedNothing(Object error) => switch (error) {
+  // One for another operation came from the app's token provider: this one never left.
+  RouterException(:final status, :final operation) =>
+    operation != 'createResponse' || status >= 400 && status < 500,
+  TransportException(:final sent) || UnreadableException(:final sent) => !sent,
+  // Refused here, or its token's renewal refused, before the question was sent.
+  ConfigurationException() || GuestRenewalException() => true,
+  AgentsException() => false,
+  // The app's token provider, or an argument refused before anything was sent.
+  _ => true,
+};
 
 /// A fresh request id: 32 hex digits, within what the router accepts.
 String _requestId() =>

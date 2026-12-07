@@ -32,6 +32,7 @@ type RefusedReviewSuite struct {
 }
 
 func TestRefusedReviewSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RefusedReviewSuite))
 }
 
@@ -43,7 +44,7 @@ func (s *RefusedReviewSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "refused_review"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -114,7 +115,7 @@ func (s *RefusedReviewSuite) conversed(responses ...storedResponse) (string, str
 			response.items[i].At = started.Add(time.Duration(i) * time.Second)
 		}
 		s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, response.items))
-		s.Require().NoError(s.store.Responses.Finish(s.ctx, id, response.status, "", started.Add(time.Second)))
+		s.Require().NoError(s.store.Responses.Finish(s.ctx, customer, id, response.status, "", started.Add(time.Second)))
 	}
 	return customer, cid
 }
@@ -151,7 +152,7 @@ func (s *RefusedReviewSuite) TestAResumeWithToolsWithholdsTheToolResultTheScreen
 		storedResponse{said: "And orders 3826 and 3827?", status: store.ResponseRefused, items: refused},
 	)
 
-	rounds := s.recorded(customer).Rounds(s.ctx, cid, []string{"turn-2", "turn-4"})
+	rounds := s.recorded(customer).Rounds(s.ctx, cid, []string{"turn-2", "turn-4"}, false)
 
 	call := func(id string) llm.Message {
 		return llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: id, Name: "lookup_order", Arguments: `{"id":"3825"}`}}}

@@ -3,6 +3,7 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"math"
@@ -148,6 +149,44 @@ func (s *StoreSuite) TestEachAppAreaClientAndDayIsARowOfItsOwn() {
 	s.Equal(int64(1), s.activityOf("app", "agent_setup", AuditSourceCLI).requests)
 }
 
+// Defect: a hook's or a forward's row, which names only its app, written with no organization
+// when app_organizations holds the app's, so the day's digest leaves it out.
+func (s *StoreSuite) TestADeltaNamingNoOrganizationIsTheOneItsAppJoined() {
+	app, organization := "app-"+rand.Text(), "org-"+rand.Text()
+	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: organization}))
+	hook := s.served(app, 1, s.base)
+	hook.OrganizationID = ""
+
+	s.Require().NoError(s.store.Activities.Add(s.ctx, []ActivityDelta{hook}))
+
+	s.Equal(organization, s.activityOf(app, "agent_setup", AuditSourceCLI).organizationID)
+}
+
+// Defect: the organization app_organizations last saw the app under read over the one the
+// request named, which is the newer.
+func (s *StoreSuite) TestADeltaNamingAnOrganizationKeepsIt() {
+	app := "app-" + rand.Text()
+	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-" + rand.Text()}))
+	named := s.served(app, 1, s.base)
+	named.OrganizationID = "org-" + rand.Text()
+
+	s.Require().NoError(s.store.Activities.Add(s.ctx, []ActivityDelta{named}))
+
+	s.Equal(named.OrganizationID, s.activityOf(app, "agent_setup", AuditSourceCLI).organizationID)
+}
+
+// Defect: an app no request has named an organization for read as NULL, which the column
+// refuses, failing the whole write.
+func (s *StoreSuite) TestADeltaOfAnAppWithNoKnownOrganizationIsWrittenWithNone() {
+	app := "app-" + rand.Text()
+	hook := s.served(app, 1, s.base)
+	hook.OrganizationID = ""
+
+	s.Require().NoError(s.store.Activities.Add(s.ctx, []ActivityDelta{hook}))
+
+	s.Empty(s.activityOf(app, "agent_setup", AuditSourceCLI).organizationID)
+}
+
 // Defect: rows past the first statement's thousand dropped, or one written twice, at the
 // boundary between two statements.
 func (s *StoreSuite) TestAWriteOfMoreRowsThanOneStatementTakesWritesEveryOne() {
@@ -283,6 +322,30 @@ func (s *StoreSuite) TestTheCodeOfAnAreaIsItsLatestRefusals() {
 	s.Empty(areas[1].LastRefusalCode)
 }
 
+// Defect: the first answered day of an area read off its first day of any request, refusals
+// only included, or its last answered day, or only from a day onward, or of another app, or the
+// day of the client read last rather than the earliest of every client.
+func (s *StoreSuite) TestTheFirstAnsweredDayOfAnAreaIsItsFirstDayEverWithARequestAnswered() {
+	day := func(n int) time.Time {
+		return s.base.UTC().Truncate(24 * time.Hour).Add(time.Duration(n) * 24 * time.Hour)
+	}
+	s.Require().NoError(s.store.Activities.Add(s.ctx, []ActivityDelta{
+		s.day("one", "agent_setup", AuditSourceCLI, day(-40).Add(time.Hour), 2, 2),
+		s.day("one", "agent_setup", AuditSourceCLI, day(-30).Add(time.Hour), 7, 0),
+		s.day("one", "agent_setup", AuditSourceCLI, day(1).Add(time.Hour), 3, 0),
+		s.day("one", "agent_setup", AuditSourceSDK, day(-20).Add(time.Hour), 1, 0),
+		s.day("one", "conversations", AuditSourceSDK, day(0).Add(time.Hour), 1, 1),
+		s.day("two", "conversations", AuditSourceSDK, day(-50).Add(time.Hour), 1, 0),
+	}))
+
+	days, err := s.store.Activities.FirstAnswered(s.ctx, []string{"one"})
+	s.Require().NoError(err)
+
+	s.Require().Len(days, 1, "%+v", days)
+	s.Equal("agent_setup", days[0].Area)
+	s.True(day(-30).Equal(days[0].Day), "first answered %s", days[0].Day)
+}
+
 // Defect: a day counted twice for two areas, a day of refusals only counted, or a day of another
 // area, another app or before since counted.
 func (s *StoreSuite) TestActivityDaysCountEachDayAnAreaNamedAnsweredOnce() {
@@ -309,7 +372,7 @@ func (s *StoreSuite) began(into *Store, id, appID string, at, closed time.Time, 
 		ID: id, CustomerID: appID, AgentName: "agent-" + id, Modality: ModalityVoice, CreatedAt: at,
 	}))
 	if !closed.IsZero() {
-		s.Require().NoError(into.Sessions.Close(s.ctx, id, closed, reason))
+		s.Require().NoError(into.Sessions.Close(s.ctx, appID, id, at, closed, reason))
 	}
 }
 
@@ -325,6 +388,7 @@ func (s *StoreSuite) TestSessionEndingsCountTheAppsAskedForByHowTheyEnded() {
 	s.began(s.store, "running", "one", s.base, time.Time{}, "")
 	s.began(s.store, "stranger", "stranger", s.base, later, "transferred")
 	s.began(s.store, "before-since", "one", s.base.Add(-time.Second), later, "unanswered")
+	s.shipIndex()
 
 	endings, err := s.store.Sessions.Endings(s.ctx, []string{"one", "two"}, s.base)
 	s.Require().NoError(err)
@@ -352,6 +416,7 @@ func (s *StoreSuite) TestLatestSessionsAreTheNewestOfTheAppsAskedFor() {
 		ID: "one-text", CustomerID: "one", AgentName: "agent-one-text",
 		Modality: ModalityText, CreatedAt: s.base.Add(10 * time.Second),
 	}))
+	s.shipIndex()
 
 	latest, err := s.store.Sessions.Latest(s.ctx, []string{"one", "two"}, s.base, 3)
 	s.Require().NoError(err)
@@ -388,6 +453,7 @@ func (s *StoreSuite) TestLatestSessionsOpenedAtOnceAreListedByIdDescending() {
 	s.began(s.store, "a", "one", s.base, time.Time{}, "")
 	s.began(s.store, "c", "two", s.base, time.Time{}, "")
 	s.began(s.store, "b", "one", s.base, time.Time{}, "")
+	s.shipIndex()
 
 	latest, err := s.store.Sessions.Latest(s.ctx, []string{"one", "two"}, s.base, 2)
 	s.Require().NoError(err)
@@ -414,15 +480,16 @@ func (s *StoreSuite) TestSessionsOfNoAppsAreNone() {
 	}
 }
 
-// Defect: the sessions of another shard left out, one ending listed once per shard, the endings
-// listed in the order the shards answered, or the latest of one shard listed before newer ones
-// of another.
-func (s *ShardedStoreSuite) TestSessionsAreReadFromEveryShard() {
+// Defect: the sessions another shard shipped left out, one ending listed once per shard, or the
+// latest of one shard listed before newer ones of another.
+func (s *ShardedStoreSuite) TestSessionsAreReadFromWhatEveryShardShipped() {
 	later := s.base.Add(time.Hour)
 	s.began(s.store, "here-old", "one", s.base, later, "hangup")
 	s.began(s.other, "there-new", "two", s.base.Add(2*time.Minute), later, "hangup")
 	s.began(s.store, "here-new", "one", s.base.Add(time.Minute), time.Time{}, "")
 	s.began(s.other, "there-old", "two", s.base, later, "agent_hangup")
+	s.Require().NoError(s.store.ShipIndex(s.ctx, s.base))
+	s.Require().NoError(s.other.ShipIndex(s.ctx, s.base))
 
 	endings, err := s.store.Sessions.Endings(s.ctx, []string{"one", "two"}, s.base)
 	s.Require().NoError(err)
@@ -435,4 +502,24 @@ func (s *ShardedStoreSuite) TestSessionsAreReadFromEveryShard() {
 	s.Require().Len(latest, 2)
 	s.Equal("there-new", latest[0].ID)
 	s.Equal("here-new", latest[1].ID)
+}
+
+func (s *StoreSuite) TestABacklogOfActivityDaysPastTheirKeepIsPrunedWhole() {
+	s.inSmallBatches()
+	now := s.base
+	var deltas []ActivityDelta
+	for days := range 3 {
+		deltas = append(deltas, s.day("acme", "agent_setup", AuditSourceCLI, now.AddDate(0, 0, -ActivityKeepDays-1-days), 1, 0))
+	}
+	deltas = append(deltas, s.day("acme", "agent_setup", AuditSourceCLI, now, 1, 0))
+	s.Require().NoError(s.store.Activities.Add(s.ctx, deltas))
+
+	var pruned int
+	var err error
+	deletes := s.statementsLike("DELETE FROM customer_activity", func() { pruned, err = s.store.Activities.Prune(s.ctx, now) })
+
+	s.Require().NoError(err)
+	s.Equal(3, pruned)
+	s.Equal(1, s.activityRows("acme"), "today's row is kept")
+	s.Equal(4, deletes, "a row per statement, then the one that finds none")
 }

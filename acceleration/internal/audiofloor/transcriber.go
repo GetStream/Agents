@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/thesyncim/gopus"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -86,6 +87,15 @@ var transcribeFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 	Help:      "Requests for an utterance's words the chorus-asr server did not answer, by why: its status, busy or no_words (it answered without the words: busy, every lane that writes them busy), timeout, or connection (nothing answered). Each is asked again at the utterance's next pause or its end.",
 }, []string{"reason"})
 
+// Isolator preprocesses a 20 ms 16 kHz mono PCM frame for the speech gate alone, leaving the
+// raw audio written to the utterance stream (and sent for transcription) untouched. Separating
+// aggressive noise/background-speaker isolation onto the floor-gating path avoids erasing quiet
+// caller words from ASR while preventing distant speakers or steady room noise from holding the
+// speech gate open.
+type Isolator interface {
+	Isolate(frame []int16) []int16
+}
+
 // Transcriber writes what a participant says with the chorus-asr server's model, so a call
 // needs no other speech-to-text provider. It is an stt.STT that ends each utterance when the
 // model says the turn has ended, checking each pause from the voice's last frame at the
@@ -134,9 +144,13 @@ type Transcriber struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	done   chan struct{}
+	// call is the context of the call that Start got. The goroutines of the session start
+	// under it, so a panic in one of them stops that call.
+	call context.Context
 
 	// What ProcessAudio keeps, on the session's own goroutine: the frame being filled, the
-	// detector that scores each, and the stream of them.
+	// optional speech-gate isolator, the detector that scores each, and the stream of them.
+	isolator Isolator
 	detector *gopus.SpeechDetector
 	frame    [frameSamples]int16
 	filled   int
@@ -170,11 +184,9 @@ type Transcriber struct {
 	// words, for a floor that rules alone (NewFloor), are what another transcriber writes of
 	// the participant's audio, which its utterances are made of, and finalize asks that
 	// transcriber for the final of the run it has open. Nil has the server write the words.
-	// stepped says the floor has stepped aside, its server down (checked), until it takes the
-	// floor back (retake).
 	words    *spoken
 	finalize func() (bool, error)
-	stepped  atomic.Bool
+	closeMu  sync.Mutex
 	closed   atomic.Bool
 
 	// The checks of the pause going on, asked for asker, the agent's (AskOnPauses) or the
@@ -207,19 +219,19 @@ type Transcriber struct {
 	unruled      int
 	unruledSince time.Time
 
-	// A floor that rules alone and stepped aside (stepped) asks the server again (probe), at
-	// waits from probeFirst doubling to probeCap, probeWait the last one, and takes the floor
-	// back once a probe is answered (answered) and the caller has been quiet for retakeQuiet,
-	// asideQuiet so far on the session's goroutine, with nothing of theirs the other
-	// transcriber has yet to settle (writerOpen, retakeForced once it was asked to). asideSince
-	// is when it stepped aside. The waits are fields so that tests can shorten them.
+	// Probe backoff for a stepped-aside floor; probeFirst and probeCap are fields so tests
+	// can shorten them, and probeWait (guarded by mu) tracks the last wait used.
 	probeFirst, probeCap time.Duration
 	probeWait            time.Duration
-	asideSince           time.Time
-	asideQuiet           time.Duration
-	answered             atomic.Bool
-	writerOpen           atomic.Bool
-	retakeForced         bool
+	// asideQuiet is how long the caller has been quiet while stepped aside, owned by the
+	// session's goroutine.
+	asideQuiet time.Duration
+	// Failover and retake state for a floor that rules alone (guarded by mu): asideSince is
+	// when it stepped aside, floorMode tracks probing/ready/waiting-for-writer-close, and
+	// writerOpen tracks whether the other transcriber has an unsettled run.
+	asideSince time.Time
+	floorMode  floorMode
+	writerOpen bool
 }
 
 // request is an utterance's words to write, or its end. An end carries the whole
@@ -246,8 +258,25 @@ func NewTranscriber(client *Client, model string, languages []string, logger *sl
 		emitter: stt.NewEmitter(eventBuffer), requests: make(chan request, queued), done: make(chan struct{})}
 }
 
+// WithIsolator sets an optional voice isolator for the speech-gate stream while keeping the
+// raw audio intact for transcription. Call before Start.
+func (t *Transcriber) WithIsolator(isolator Isolator) *Transcriber {
+	t.isolator = isolator
+	return t
+}
+
+// gateFrame returns the frame to feed the speech gate: isolated when an Isolator is set, or
+// the raw frame otherwise.
+func (t *Transcriber) gateFrame(raw []int16) []int16 {
+	if t.isolator != nil {
+		return t.isolator.Isolate(raw)
+	}
+	return raw
+}
+
 // Start opens the session. It asks the server nothing.
-func (t *Transcriber) Start(context.Context) error {
+func (t *Transcriber) Start(ctx context.Context) error {
+	t.call = ctx
 	var err error
 	if t.heard, err = t.client.NewStream(maxUtterance); err != nil {
 		return err
@@ -255,8 +284,8 @@ func (t *Transcriber) Start(context.Context) error {
 	if t.detector, err = gopus.NewSpeechDetector(SampleRate); err != nil {
 		return stack.Wrap(err)
 	}
-	t.ctx, t.cancel = context.WithCancel(context.Background())
-	go t.transcribe()
+	t.ctx, t.cancel = context.WithCancel(context.WithoutCancel(ctx))
+	goroutine.Go(t.call, t.transcribe)
 	t.emitter.Send(stt.Connected{Provider: ProviderName, Model: t.model, At: time.Now()})
 	return nil
 }
@@ -275,7 +304,7 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 	if err := pcm.Validate(stt.SampleRate); err != nil {
 		return err
 	}
-	if t.stepped.Load() {
+	if t.isSteppedAside() {
 		// A floor that stepped aside asks about nothing, but keeps hearing, so that it can take
 		// the floor back at a quiet moment with the audio before it at hand.
 		return t.aside(pcm, participant)
@@ -290,12 +319,13 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 		if err := t.heard.Write(t.frame[:]); err != nil {
 			return err
 		}
-		score, err := t.detector.AnalyzeInt16(t.frame[:])
+		gate := t.gateFrame(t.frame[:])
+		score, err := t.detector.AnalyzeInt16(gate)
 		if err != nil {
 			return stack.Wrap(err)
 		}
 		t.windows++
-		t.step(t.windows > detectorWarmup && score >= speechScore && level(t.frame[:]) >= voiceLevel, participant)
+		t.step(t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel, participant)
 	}
 	return nil
 }
@@ -304,21 +334,35 @@ func (t *Transcriber) ProcessAudio(pcm stt.PcmData, participant stt.Participant)
 // speech that came since they were last asked for, once more at its end, and while the
 // caller talks on (interim).
 func (t *Transcriber) step(speech bool, participant stt.Participant) {
-	if at, ok := t.endedOnCheck(); ok {
+	if at, rFrom, rLast, rTalked, ok := t.endedOnCheck(); ok {
 		// A pause check ended the utterance on its words: the next begins after its audio.
+		// Preserve any voiced frames that arrived while the previous turn waited for its words.
 		t.utterance++
-		t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked = at, at, false, false, 0, 0, 0
+		t.start, t.ended = at, at
+		if rTalked > 0 {
+			t.voiced, t.fresh = true, true
+			t.voicedFrom = rFrom
+			t.spoken, t.talked = rTalked, rTalked
+			t.quiet = time.Duration(max(t.heard.Frames()-1-rLast, 0)) * frame
+		} else {
+			t.voiced, t.fresh, t.quiet, t.spoken, t.talked = false, false, 0, 0, 0
+		}
 	}
+	onset := false
 	if speech {
 		if !t.voiced {
 			t.voicedFrom = t.heard.Frames()
+			onset = true
 		}
 		t.voiced, t.fresh, t.quiet = true, true, 0
 		t.spoken++
 		t.talked++
-		t.resumed()
+		t.resumed(t.heard.Frames())
 	} else {
 		t.quiet += frame
+	}
+	if onset {
+		t.pausePlayout()
 	}
 	heard := t.heard.Frames()
 	if t.voiced && t.stillOf != t.utterance+1 {
@@ -359,10 +403,17 @@ func (t *Transcriber) step(speech bool, participant stt.Participant) {
 	if t.voiced {
 		t.checksHeld(participant, heard)
 	}
-	if speech && !t.checksOver(participant, heard) {
+	if speech && !t.pauseEnded() && !t.checksOver(participant, heard) {
 		t.interim(participant, heard)
 	}
 	t.hearing(participant, heard)
+}
+
+func (t *Transcriber) pauseEnded() bool {
+	t.mu.Lock()
+	ended := t.pause.isEnded()
+	t.mu.Unlock()
+	return ended
 }
 
 // nextUtterance begins the next utterance after the one being heard ended at frame heard,
@@ -373,6 +424,7 @@ func (t *Transcriber) nextUtterance(heard int64) {
 	t.mu.Lock()
 	t.newUtteranceLocked()
 	t.mu.Unlock()
+	t.resumePlayout()
 	t.reportDroppedStops()
 }
 
@@ -518,14 +570,29 @@ func (t *Transcriber) transcribe() {
 // Events carries the transcripts back.
 func (t *Transcriber) Events() <-chan stt.Event { return t.emitter.Events() }
 
+// startRunning reserves a slot in t.running unless Close has started, serializing
+// WaitGroup.Add against Close's WaitGroup.Wait.
+func (t *Transcriber) startRunning() bool {
+	t.closeMu.Lock()
+	defer t.closeMu.Unlock()
+	if t.closed.Load() {
+		return false
+	}
+	t.running.Add(1)
+	return true
+}
+
 // Close stops a request still out and waits for it.
 func (t *Transcriber) Close() error {
+	t.closeMu.Lock()
 	t.closed.Store(true)
+	t.closeMu.Unlock()
 	if t.cancel != nil {
 		t.cancel()
 		<-t.done
 		t.running.Wait()
 	}
+	t.resumePlayout()
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Clean: true, At: time.Now()})
 	t.emitter.Close()
 	return nil

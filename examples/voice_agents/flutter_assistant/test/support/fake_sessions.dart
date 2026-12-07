@@ -11,7 +11,8 @@ import 'fake_router.dart';
 /// a test says arrives in it is all it holds.
 class FakeSessions extends AgentSessions {
   FakeSessions._(this._router)
-    : _agents = StreamAgents(url: _router.url, customerId: 'acme', userId: 'ada');
+    : _agents = StreamAgents(url: _router.url, customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
 
   static Future<FakeSessions> onRouter() async => FakeSessions._(await FakeRouter.start());
 
@@ -32,8 +33,14 @@ class FakeSessions extends AgentSessions {
   /// What starting a session fails with, or null.
   Object? startFailure;
 
-  /// What opening a session's channel fails with, or null.
+  /// Holds each transport's channel read back until it completes.
+  Future<void>? channelHeld;
+
+  /// What opening a session's transport fails with, or null.
   Object? channelFailure;
+
+  /// What reading the channel a transport opened fails with, or null.
+  Object? channelReadFailure;
 
   int started = 0;
   final deleted = <String>[];
@@ -55,6 +62,15 @@ class FakeSessions extends AgentSessions {
 
   /// How many times the router was told to stop a reply.
   int get interrupts => _router.said.where((message) => message.contains('"interrupt"')).length;
+
+  /// Holds each session's socket back until [until] completes.
+  void holdSockets(Future<void> until) => _router.socketsHeld = until;
+
+  /// Whether the router refuses each session's socket.
+  set refuseSockets(bool refuse) => _router.refuseSockets = refuse;
+
+  /// How many sockets the router refused.
+  int get refused => _router.refused;
 
   /// Holds back the router's answer to the next question in session [id] until [until].
   void holdQuestion(String id, Future<void> until) =>
@@ -85,15 +101,29 @@ class FakeSessions extends AgentSessions {
       ..answer('POST /v1/agents/sessions/$id/responses', 202, responseJson(id))
       ..answer('POST /v1/agents/sessions/$id/tools', 204)
       ..answer('DELETE /v1/agents/sessions/$id/tools/reserve_table', 204);
-    return sessionId != null ? _agents.attach(sessionId) : _agents.chat();
+    return sessionId != null ? _agents.sessions.attach(sessionId, start: false) : _agents.chat();
   }
 
   @override
-  Future<stream.Channel> channel(AgentSession session, {required int pageSize}) async {
+  Future<AgentTransport> transport(AgentSession session) async {
+    await channelHeld;
     if (channelFailure case final failure?) throw failure;
     final channel = _channel = _client.channel('messaging', id: session.id);
     channel.state = stream.ChannelClientState(channel, stream.ChannelState(messages: history));
-    return channel;
+    // The SDK's own way to follow a channel already read, which the app's opens and watches.
+    // ignore: invalid_use_of_internal_member
+    return AgentTransport(
+      session,
+      channel,
+      ownsChannel: true,
+      hasOlderMessages: history.length >= 30,
+    );
+  }
+
+  @override
+  Future<stream.Channel> channel(AgentSession session) async {
+    if (channelReadFailure case final failure?) throw failure;
+    return _channel!;
   }
 
   @override

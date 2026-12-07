@@ -9,11 +9,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
 // speculation is a reply started while the flow controller is still deciding whether the
@@ -48,6 +50,11 @@ type speculation struct {
 	// unified says the reply opens with the tag that rules on it, so no flow controller
 	// was asked.
 	unified bool
+	// preEOT says the reply started before the official end-of-turn bar confirmed, on a
+	// pause check that reached the soft p_eot bar with words in hand. adoptedID is the
+	// settled candidate ID assigned on adoption before release is sent.
+	preEOT    bool
+	adoptedID string
 	// opinion says the reply rules on words chorus-asr ignored, and where they were said.
 	opinion opinion
 }
@@ -128,12 +135,14 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 	if a.options.Text || a.options.Guardrail != nil || speaking || (anotherVoice && !unified) ||
 		ready.Unfinished || strings.TrimSpace(ready.Text) == "" {
+		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
 	}
 
 	a.mu.Lock()
-	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() {
+	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() || callsOpen(a.history) {
 		a.mu.Unlock()
+		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
 	}
 	note := a.duplex.Note(ready.Confidence)
@@ -157,6 +166,24 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 		// which are kept as they were said.
 		parts = append(parts, harness.UnifiedReminder)
 		note = strings.Join(parts, "\n\n")
+	} else {
+		// Reuse a pre-EOT speculation already running for these exact words rather than
+		// starting a second reply request.
+		for id, existing := range a.speculations {
+			if existing.preEOT && existing.harness == current && existing.history == len(a.history) &&
+				existing.ready.Participant.ID == ready.Participant.ID &&
+				existing.ready.Text == ready.Text && existing.ready.Said() == ready.Said() &&
+				existing.turn.Note == note {
+				delete(a.speculations, id)
+				stale := a.takeSpeculationsLocked()
+				a.speculations[ready.ID] = existing
+				a.mu.Unlock()
+				for _, dropped := range stale {
+					dropped.drop()
+				}
+				return false
+			}
+		}
 	}
 	stale := a.takeSpeculationsLocked()
 	said := a.userTurnLocked(ready.Participant, ready.Said(), 0)
@@ -203,7 +230,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	for _, dropped := range stale {
 		dropped.drop()
 	}
-	go a.runSpeculation(spec)
+	goroutine.Go(a.ctx, func() { a.runSpeculation(spec) })
 	return unified
 }
 
@@ -234,7 +261,13 @@ func (a *Agent) runSpeculation(spec *speculation) {
 		return
 	}
 
-	turnID := spec.ready.ID
+	turnID := spec.adoptedID
+	if turnID == "" {
+		turnID = spec.turn.ID
+	}
+	if turnID != spec.turn.ID {
+		spec.harness.Rekey(spec.turn.ID, turnID)
+	}
 	defer a.finishGenerate(turnID)
 	if err != nil {
 		if spec.ctx.Err() != nil {
@@ -256,7 +289,20 @@ func (a *Agent) runSpeculation(spec *speculation) {
 	if abandoned || closed {
 		stream.Close()
 	}
-	a.pump(turnID, stream)
+	// A unified reply was ruled on from its first stream's lead; a second stream would be
+	// spoken without a ruling of its own.
+	var again func() (*llm.Stream, error)
+	if !spec.unified {
+		again = func() (*llm.Stream, error) {
+			if err := spec.ctx.Err(); err != nil {
+				return nil, err
+			}
+			turn := spec.turn
+			turn.ID = turnID
+			return spec.harness.Respond(spec.ctx, turn)
+		}
+	}
+	a.pumpAs(spec.turn.ID, turnID, stream, again)
 }
 
 // adoptSpeculation answers a turn with the reply already started for it, and reports
@@ -268,6 +314,10 @@ func (a *Agent) runSpeculation(spec *speculation) {
 // When it is not used, speculated is the id of the speculative replies thrown away on the
 // turn, which the answer asked for instead shares, and empty when nothing was speculated.
 func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, speculated string) {
+	// Read like at every site that counts a caller turn. No test reaches this with the edge busy:
+	// speculate refuses while the agent speaks and a reply under way makes usable false, so
+	// the edge can fill between the two only by speech that is neither.
+	drained := !a.waitingForPlayout()
 	a.mu.Lock()
 	// The turn is answered here, with the reply started for it or another, so whatever is
 	// speculated on next is a turn of its own.
@@ -278,14 +328,21 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		return false, speculated
 	}
 	delete(a.speculations, ready.ID)
-	usable := (note == "" || spec.unified && note == ambiguousNote) && !a.closed && !a.generating && !a.switching.Load() &&
-		a.harness == spec.harness && len(a.history) == spec.history && ready.Text == spec.ready.Text
+	usable := spec.opinion != overAgent && (note == "" || spec.unified && note == ambiguousNote) && !a.closed && !a.generating && !a.switching.Load() &&
+		a.harness == spec.harness && len(a.history) == spec.history && ready.Text == spec.ready.Text && ready.Said() == spec.ready.Said()
 	if !usable {
 		a.mu.Unlock()
 		spec.drop()
 		return false, spec.id
 	}
+	a.heardLocked(drained)
 	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
+	if spec.turn.ID != ready.ID {
+		if told, ok := a.telling[spec.turn.ID]; ok {
+			delete(a.telling, spec.turn.ID)
+			a.telling[ready.ID] = told
+		}
+	}
 	a.speakingTurn = ready.ID
 	a.generating = true
 	a.toolRounds = 0
@@ -294,6 +351,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	a.sender = routing.Caller{}
 	a.scheduled = false
 	a.lastParticipant = ready.Participant
+	a.lastWriter = writer{}
 	a.heardCaller = true
 	a.generatingCancel[ready.ID] = spec.cancel
 	a.mu.Unlock()
@@ -307,9 +365,96 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	a.emitter.Send(Responding{TurnID: ready.ID, Participant: ready.Participant, Prompt: ready.Said()})
 	a.logger.Debug("answering with a reply started before the ruling",
 		"turn", ready.ID, "head_start_ms", at.Sub(spec.startedAt).Milliseconds())
+	spec.adoptedID = ready.ID
 	spec.kept.Store(true)
 	spec.release <- true
 	return true, ""
+}
+
+// preSpeculate starts a speculative reply before the official end-of-turn bar confirms,
+// when a free-floor pause check reaches the soft p_eot bar with words in hand. The reply
+// stays held until the final settles with the same words and the ruling adopts it, and is
+// cancelled cleanly if the caller resumes speaking.
+func (a *Agent) preSpeculate(participant stt.Participant, text string) {
+	text = strings.TrimSpace(text)
+	if !a.options.SpeculativeReplies || a.options.Text || a.options.Guardrail != nil ||
+		text == "" || a.speechPending() {
+		return
+	}
+	a.mu.Lock()
+	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() || callsOpen(a.history) {
+		a.mu.Unlock()
+		return
+	}
+	current := a.harness
+	for _, existing := range a.speculations {
+		if existing.preEOT && existing.harness == current && existing.history == len(a.history) &&
+			existing.ready.Participant.ID == participant.ID && existing.ready.Text == text {
+			a.mu.Unlock()
+			return
+		}
+	}
+	ready := candidate{ID: uuid.NewString(), Participant: participant, Text: text}
+	stale := a.takeSpeculationsLocked()
+	said := a.userTurnLocked(ready.Participant, ready.Said(), 0)
+	people := len(a.speakers)
+	if said.Speaker != "" && people == 1 {
+		people = 2
+	}
+	instructions := a.prompted()
+	tell := a.tellLocked(ready.ID, people)
+	ctx, cancel := context.WithCancel(a.ctx)
+	if a.speculating == "" {
+		a.speculating = uuid.NewString()
+	}
+	a.speculated++
+	spec := &speculation{
+		id:      a.speculating,
+		ready:   ready,
+		harness: current,
+		model:   a.llm,
+		history: len(a.history),
+		turn: harness.Turn{
+			ID:           ready.ID,
+			Instructions: instructions,
+			Tell:         tell,
+			History:      append(a.replayLocked(), named(said)),
+			Documents:    a.pinnedLocked(),
+			Note:         a.duplex.Note(0),
+			Generation:   a.speculated,
+		},
+		startedAt: time.Now(),
+		ctx:       ctx,
+		cancel:    cancel,
+		release:   make(chan bool, 1),
+		preEOT:    true,
+	}
+	spec.turn.Attributes = spec.attributes
+	a.speculations[ready.ID] = spec
+	a.pumps.Add(1)
+	a.mu.Unlock()
+
+	for _, dropped := range stale {
+		dropped.drop()
+	}
+	goroutine.Go(a.ctx, func() { a.runSpeculation(spec) })
+}
+
+// cancelPreSpeculation drops any pre-EOT speculation for participantID, called when the
+// caller resumes speaking before the turn ends.
+func (a *Agent) cancelPreSpeculation(participantID string) {
+	a.mu.Lock()
+	var dropped []*speculation
+	for id, spec := range a.speculations {
+		if spec.preEOT && spec.ready.Participant.ID == participantID {
+			delete(a.speculations, id)
+			dropped = append(dropped, spec)
+		}
+	}
+	a.mu.Unlock()
+	for _, spec := range dropped {
+		spec.drop()
+	}
 }
 
 // stopSpeculating ends the turn speculative replies were being started for, which a ruling

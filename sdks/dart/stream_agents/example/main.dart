@@ -33,13 +33,8 @@ class _ExampleState extends State<Example> {
     const String.fromEnvironment('BACKEND_URL', defaultValue: 'http://localhost:8099'),
   );
 
-  final _agents = StreamAgents(
-    url: _routerUrl,
-    customerId: 'examples',
-    apiKey: _apiKey,
-    userId: _userId,
-    token: _streamToken,
-  );
+  final _agents = StreamAgents(url: _routerUrl, customerId: 'examples', apiKey: _apiKey)
+    ..setUser(const StreamUser(id: _userId), token: _streamToken);
   AgentSession? _chat;
   VoiceSession? _voice;
   bool _busy = false;
@@ -74,13 +69,16 @@ class _ExampleState extends State<Example> {
     }
     setState(() => _voice = voice);
     unawaited(
-      voice.session.connection.stream.firstWhere((c) => c is Disconnected).then((_) {
-        unawaited(voice.leave());
-        if (mounted && identical(_voice, voice)) {
-          setState(() => _voice = null);
-        }
-      }),
+      voice.session.conversation.stream
+          .firstWhere((conversation) => conversation.state == ConversationState.ended)
+          .then((_) {
+            unawaited(voice.leave());
+            if (mounted && identical(_voice, voice)) {
+              setState(() => _voice = null);
+            }
+          }),
     );
+    await voice.join();
   });
 
   Future<void> _once(Future<void> Function() action) async {
@@ -132,7 +130,39 @@ class _ExampleState extends State<Example> {
                       ),
                     ),
             ),
-            if (voice != null) VoiceCallView(voice: voice),
+            if (voice != null)
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  StreamBuilder<AgentsException?>(
+                    stream: voice.failure.stream,
+                    initialData: voice.failure.value,
+                    builder: (context, snapshot) => switch (snapshot.data) {
+                      final failure? => Text(failure.message),
+                      null => const SizedBox.shrink(),
+                    },
+                  ),
+                  OverflowBar(
+                    children: [
+                      StreamBuilder(
+                        stream: voice.call.stream,
+                        initialData: voice.call.value,
+                        builder: (context, call) => StreamBuilder<bool>(
+                          stream: voice.isMuted.stream,
+                          initialData: voice.isMuted.value,
+                          builder: (context, muted) => TextButton(
+                            onPressed: call.data != null
+                                ? () => voice.setMuted(!muted.requireData)
+                                : null,
+                            child: Text(muted.requireData ? 'Unmute' : 'Mute'),
+                          ),
+                        ),
+                      ),
+                      TextButton(onPressed: voice.end, child: const Text('Hang up')),
+                    ],
+                  ),
+                ],
+              ),
             OverflowBar(
               children: [
                 TextButton(onPressed: _busy ? null : _ask, child: const Text('Ask')),

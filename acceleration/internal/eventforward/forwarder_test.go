@@ -76,7 +76,7 @@ func (s *ForwarderSuite) TestTheRoutersClientNeverReachesALoopbackDestination() 
 	forwarder := s.forwarder(nil)
 	customer := s.destinationOf(forwarder, target.URL)
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"a":1}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"a":1}`)}))
 
 	s.Never(func() bool { return hits.Load() > 0 }, 300*time.Millisecond, 20*time.Millisecond)
 }
@@ -91,10 +91,110 @@ func (s *ForwarderSuite) TestAForwardThatKeepsFailingIsGivenUpAfterItsRetries() 
 	forwarder := s.forwarder(target.Client())
 	customer := s.destinationOf(forwarder, target.URL)
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"b":2}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"b":2}`)}))
 
 	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
 	s.Equal(int32(3), hits.Load(), "the first attempt and the two waits")
+}
+
+// A forwarder that dies between its claim and its send, every time, records no attempt; the
+// claims count them, so the delivery is given up once it was claimed as often as it may be
+// tried, and not claimed for ever.
+func (s *ForwarderSuite) TestAForwardWhoseSenderDiesEveryTimeIsGivenUpAfterItsAttempts() {
+	var hits atomic.Int32
+	target := s.destination(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) })
+	stopped, err := New(Options{Store: s.store, Secrets: s.sealer, HTTP: target.Client()})
+	s.Require().NoError(err)
+	customer := s.destinationOf(stopped, target.URL)
+	s.Require().NoError(stopped.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"dies":1}`)}))
+	// Make it due one minute ago. Publish sets the due time with the clock of this process, but
+	// the claims compare it with Postgres's clock, which can be a little behind.
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, `UPDATE connector_event_deliveries SET next_attempt_at = now() - interval '1 minute'
+		WHERE destination_id IN (SELECT id FROM connector_event_destinations WHERE customer_id = ?)`, customer)
+	s.Require().NoError(err)
+	// The first attempt and the two waits of s.forwarder's, each claimed by a router that
+	// stopped before it sent, its lease over at once.
+	for range 3 {
+		claimed, err := s.store.EventDeliveries.Claim(s.ctx, 10, 10, nil, 0)
+		s.Require().NoError(err)
+		s.Require().NotEmpty(claimed)
+	}
+	s.Equal(1, s.pending(customer))
+
+	s.forwarder(target.Client())
+
+	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
+	s.Zero(hits.Load(), "given up, not tried a fourth time")
+}
+
+// A router that does not hold the key version a destination's secret was sealed with sends
+// nothing and leaves the forward queued, with no attempt counted, for a router that holds it.
+func (s *ForwarderSuite) TestAForwardWhoseSecretThisRouterCannotOpenIsLeftToOneThatCan() {
+	var hits atomic.Int32
+	target := s.destination(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) })
+	rotated, err := auth.NewSealerWithKeyring(2, map[int]string{1: "test key one", 2: "test key two"})
+	s.Require().NoError(err)
+	holder, err := New(Options{Store: s.store, Secrets: rotated, HTTP: target.Client(),
+		Retries: []time.Duration{time.Millisecond, time.Millisecond}, Poll: 10 * time.Millisecond})
+	s.Require().NoError(err)
+	customer := s.destinationOf(holder, target.URL)
+	// Its releases are due a 200 ms lease later, and its retries are long, so it leaves the
+	// forward for the holder well before it would give it up.
+	keyOne, err := New(Options{Store: s.store, Secrets: s.sealer, HTTP: target.Client(),
+		Retries: []time.Duration{time.Minute}, Poll: 10 * time.Millisecond, Lease: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	keyOne.Start()
+	s.T().Cleanup(keyOne.Close)
+
+	s.Require().NoError(holder.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"sealed":2}`)}))
+
+	s.Never(func() bool { return s.pending(customer) == 0 || hits.Load() > 0 }, 500*time.Millisecond, 10*time.Millisecond,
+		"a router on key version 1 alone neither sends it nor drops it")
+	holder.Start()
+	s.T().Cleanup(holder.Close)
+	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
+	s.Equal(int32(1), hits.Load())
+}
+
+// A forward sealed under a key version no router holds is released a lease at a time, not
+// claimed again every poll, and given up once it has waited out its retries, rather than
+// cycled for ever.
+func (s *ForwarderSuite) TestAForwardNoRouterCanSignIsGivenUpAndNotClaimedEveryPoll() {
+	var hits atomic.Int32
+	target := s.destination(func(w http.ResponseWriter, _ *http.Request) { hits.Add(1) })
+	rotated, err := auth.NewSealerWithKeyring(2, map[int]string{1: "test key one", 2: "test key two"})
+	s.Require().NoError(err)
+	sealer, err := New(Options{Store: s.store, Secrets: rotated, HTTP: target.Client()})
+	s.Require().NoError(err)
+	customer := s.destinationOf(sealer, target.URL)
+	own, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	releases := &releaseCount{}
+	own.GlobalDB().AddQueryHook(releases)
+	keyOne, err := New(Options{Store: own, Secrets: s.sealer, HTTP: target.Client(),
+		Retries: []time.Duration{time.Millisecond}, Poll: 10 * time.Millisecond, Lease: 500 * time.Millisecond})
+	s.Require().NoError(err)
+	keyOne.Start()
+	s.T().Cleanup(keyOne.Close)
+
+	s.Require().NoError(sealer.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"sealed":2}`)}))
+
+	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
+	s.Zero(hits.Load())
+	s.GreaterOrEqual(releases.Load(), int32(1), "left for another router before it was given up")
+	s.LessOrEqual(releases.Load(), int32(2), "released a lease at a time, over about a second, not every 10 ms poll")
+}
+
+// releaseCount counts the releases a store sent Postgres.
+type releaseCount struct{ atomic.Int32 }
+
+func (*releaseCount) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
+
+func (r *releaseCount) AfterQuery(_ context.Context, event *bun.QueryEvent) {
+	if strings.Contains(event.Query, "greatest(attempts - 1") {
+		r.Add(1)
+	}
 }
 
 // The spec: «3xx: Failure. Following redirects causes unnecessary load on both the sender and
@@ -108,7 +208,7 @@ func (s *ForwarderSuite) TestARedirectIsNotFollowedNorSentAgain() {
 	forwarder := s.forwarder(target.Client())
 	customer := s.destinationOf(forwarder, target.URL+"/hooks")
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"c":3}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"c":3}`)}))
 
 	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 5*time.Second, 10*time.Millisecond)
 	s.Equal(int32(1), hits.Load())
@@ -139,11 +239,11 @@ func (s *ForwarderSuite) TestADestinationThatNeverAnswersDoesNotHoldUpAnother() 
 	s.T().Cleanup(func() { s.dropForwards(dead) })
 	live := s.destinationOf(forwarder, target.URL+"/live")
 	for n := range inFlight {
-		s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: dead, ConnectorID: "slack_bot", Body: fmt.Appendf(nil, `{"n":%d}`, n)}))
+		s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: dead, ConnectorID: "slack_bot", Body: fmt.Appendf(nil, `{"n":%d}`, n)}))
 	}
 	s.Require().Eventually(func() bool { return hung.Load() >= perDestination }, 5*time.Second, 10*time.Millisecond)
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: live, ConnectorID: "slack_bot", Body: []byte(`{"live":1}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: live, ConnectorID: "slack_bot", Body: []byte(`{"live":1}`)}))
 
 	// 2 s: far under the 15 s of attemptTimeout the live forward waited before the cap, and
 	// far over the 10 ms this suite's forwarder polls at, so a slow machine does not fail it.
@@ -204,7 +304,7 @@ func (s *ForwarderSuite) TestAForwardQueuedBeforeTheForwarderStartedIsSent() {
 	stopped, err := New(Options{Store: s.store, Secrets: s.sealer, HTTP: target.Client()})
 	s.Require().NoError(err)
 	customer := s.destinationOf(stopped, target.URL)
-	s.Require().NoError(stopped.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"queued":1}`)}))
+	s.Require().NoError(stopped.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"queued":1}`)}))
 
 	s.forwarder(target.Client())
 
@@ -213,7 +313,7 @@ func (s *ForwarderSuite) TestAForwardQueuedBeforeTheForwarderStartedIsSent() {
 }
 
 // The review of #778: router B starts and finds nothing queued; then router A queues a
-// forward and stops before it sends it, so no Forward and no finished send wakes B. B looks
+// forward and stops before it sends it, so no Publish and no finished send wakes B. B looks
 // again a lease after its last look and sends it. Here the lease is 200 ms; the bound, 2 s, is
 // far over that and the 10 ms poll, and far under forever, which is what B waited before.
 func (s *ForwarderSuite) TestAnIdleRouterSendsAForwardAnotherRouterLeftQueued() {
@@ -226,7 +326,7 @@ func (s *ForwarderSuite) TestAnIdleRouterSendsAForwardAnotherRouterLeftQueued() 
 	s.Require().NoError(err)
 	customer := s.destinationOf(stopped, target.URL)
 
-	s.Require().NoError(stopped.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"left":1}`)}))
+	s.Require().NoError(stopped.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"left":1}`)}))
 
 	s.Require().Eventually(func() bool { return hits.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
 	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 2*time.Second, 10*time.Millisecond)
@@ -250,7 +350,7 @@ func (s *ForwarderSuite) TestARouterWaitingOnALaterRetryStillSendsAForwardAnothe
 	s.routerAfterItsFirstLook(target.Client())
 	customer := s.destinationOf(stopped, target.URL)
 
-	s.Require().NoError(stopped.Forward(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"left":2}`)}))
+	s.Require().NoError(stopped.Enqueue(s.ctx, Event{CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"left":2}`)}))
 
 	s.Require().Eventually(func() bool { return s.pending(customer) == 0 }, 2*time.Second, 10*time.Millisecond)
 	s.Equal(int32(1), hits.Load())
@@ -260,7 +360,7 @@ func (s *ForwarderSuite) TestARouterWaitingOnALaterRetryStillSendsAForwardAnothe
 func (s *ForwarderSuite) TestACustomerWithoutDestinationsQueuesNothing() {
 	forwarder := s.forwarder(nil)
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{CustomerID: "nobody-" + uuid.NewString(), ConnectorID: "slack_bot", Body: []byte(`{}`)}))
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{CustomerID: "nobody-" + uuid.NewString(), ConnectorID: "slack_bot", Body: []byte(`{}`)}))
 
 	var rows int
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx, "SELECT count(*) FROM connector_event_deliveries d "+
@@ -287,7 +387,7 @@ func (s *ForwarderSuite) TestStreamEventsReachAStreamDestination() {
 	destination := store.EventDestination{
 		ID: uuid.NewString(), CustomerID: app, ConnectorID: store.StreamSource, URL: target.URL, Forward: store.ForwardAll,
 	}
-	secret, err := forwarder.NewSecret(destination.CustomerID, destination.ConnectorID, destination.ID)
+	secret, err := forwarder.NewSecret(s.ctx, destination.CustomerID, destination.ConnectorID, destination.ID)
 	s.Require().NoError(err)
 	destination.SecretSealed, destination.KEKVersion = secret.Sealed, secret.Version
 	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))
@@ -346,7 +446,7 @@ func (s *ForwarderSuite) destinationOf(forwarder *Forwarder, url string) string 
 	destination := store.EventDestination{
 		ID: uuid.NewString(), CustomerID: "customer-" + uuid.NewString(), ConnectorID: "slack_bot", URL: url, Forward: store.ForwardAll,
 	}
-	secret, err := forwarder.NewSecret(destination.CustomerID, destination.ConnectorID, destination.ID)
+	secret, err := forwarder.NewSecret(s.ctx, destination.CustomerID, destination.ConnectorID, destination.ID)
 	s.Require().NoError(err)
 	destination.SecretSealed, destination.KEKVersion = secret.Sealed, secret.Version
 	s.Require().NoError(s.store.EventDestinations.Insert(s.ctx, &destination))
@@ -369,7 +469,7 @@ func (s *ForwarderSuite) sentHeaders(headersUntil time.Time) http.Header {
 	forwarder := s.forwarder(target.Client())
 	customer := s.destinationOf(forwarder, target.URL)
 
-	s.Require().NoError(forwarder.Forward(s.ctx, Event{
+	s.Require().NoError(forwarder.Enqueue(s.ctx, Event{
 		CustomerID: customer, ConnectorID: "slack_bot", Body: []byte(`{"type":"event_callback"}`), HeadersUntil: headersUntil,
 		Headers: map[string]string{
 			"Content-Type": "application/json", "X-Slack-Signature": "v0=synthetic", "X-Slack-Request-Timestamp": "1759740000",

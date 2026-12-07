@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -18,14 +19,13 @@ import (
 
 // The codes the grant operations answer beside the limits' own.
 const (
-	codeInvalidExpiry  = "invalid_expiry"
-	codeTooManyGrants  = "too_many_grants"
-	codeGrantNotFound  = "grant_not_found"
+	codeInvalidExpiry  = apierr.CodeInvalidExpiry
+	codeTooManyGrants  = apierr.CodeTooManyGrants
 	longestGrant       = 366 * 24 * time.Hour
 	grantReasonMaximum = 500
 )
 
-var errNoSuchGrant = APIError{Type: ErrorTypeNotFound, Code: codeGrantNotFound, Message: "there is no such grant in the organization"}
+var errNoSuchGrant = notFound("there is no such grant in the organization")
 
 // LimitGrantState is where a grant stands.
 type LimitGrantState string
@@ -79,7 +79,7 @@ type LimitGrantInput struct {
 	LimitTarget
 	AmountMicros int64      `json:"amount_micros" minimum:"1" maximum:"1000000000000000"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty" doc:"When it ends, in the future and at most 366 days away. Left out, it ends when used up or revoked. The next midnight UTC makes it more for today."`
-	Reason       string     `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it is made; more than spaces."`
+	Reason       string     `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it is made; more than spaces."`
 }
 
 func (*LimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -98,7 +98,7 @@ func (*ManageLimitGrantInput) TransformSchema(_ huma.Registry, schema *huma.Sche
 
 // LimitGrantRevocation says why a grant ends.
 type LimitGrantRevocation struct {
-	Reason string `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it ends; more than spaces."`
+	Reason string `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it ends; more than spaces."`
 }
 
 func (*LimitGrantRevocation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -107,7 +107,7 @@ func (*LimitGrantRevocation) TransformSchema(_ huma.Registry, schema *huma.Schem
 
 // LimitGrantUnrevocation says why a revoked grant is live again.
 type LimitGrantUnrevocation struct {
-	Reason string `json:"reason" minLength:"1" maxLength:"500" pattern:"\\S" doc:"Why it is live again; more than spaces."`
+	Reason string `json:"reason" minLength:"1" maxLength:"500" validate:"notblank" doc:"Why it is live again; more than spaces."`
 }
 
 func (*LimitGrantUnrevocation) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -186,24 +186,26 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	created := map[string]*huma.Response{"201": {Description: "The grant was made"}}
 
 	create := op("createLimitGrant", http.MethodPost, "/v1/spend/limits/grants", "Grant a subject a one-time amount past its limits",
-		"Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant "+
-			"until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. "+
-			"It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard "+
-			"limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the "+
-			"future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live "+
-			"grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.",
+		"When one of the subject's own limits is spent, in any interval, the router admits its work on "+
+			"the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. "+
+			"Work that fits under each limit does not use the grant. The grant lifts only the subject's own "+
+			"limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.\n\n"+
+			"If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future "+
+			"and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants "+
+			"(409 too_many_grants). A grant that has no amount left does not count. The router that made the "+
+			"grant uses it immediately. The other routers use it within 5 s.",
 		http.StatusConflict)
 	create.DefaultStatus, create.Responses = http.StatusCreated, created
-	huma.Register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
+	register(api, create, func(ctx context.Context, request *createGrantRequest) (*createdGrantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return s.createGrant(ctx, organization, request.Body, audit)
+		return s.createGrant(ctx, organization, s.billedOrganization(ctx), request.Body, audit)
 	})
 	manageCreate := manage(create)
 	manageCreate.Responses = created
-	huma.Register(api, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
+	register(api, manageCreate, func(ctx context.Context, request *manageCreateGrantRequest) (*createdGrantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -211,19 +213,19 @@ func (s *Server) registerLimitGrants(api huma.API) {
 		if organization == "" {
 			return nil, errManageOrganization
 		}
-		return s.createGrant(ctx, organization, request.Body.LimitGrantInput, s.manageAudit(ctx, organization))
+		return s.createGrant(ctx, organization, true, request.Body.LimitGrantInput, s.manageAudit(ctx, organization))
 	})
 
 	list := op("listLimitGrants", http.MethodGet, "/v1/spend/limits/grants", "List the organization's grants",
 		"Newest first, revoked, expired and used ones included, each with what it paid for and what it has left.")
-	huma.Register(api, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
+	register(api, list, func(ctx context.Context, request *ListGrantsParams) (*grantPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.listGrants(ctx, organization, request)
 	})
-	huma.Register(api, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
+	register(api, manage(list), func(ctx context.Context, request *manageListGrantsRequest) (*grantPageResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -233,14 +235,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 	revoke := op("revokeLimitGrant", http.MethodPost, "/v1/spend/limits/grants/{grant_id}/revoke", "Revoke a grant",
 		"The next admission no longer draws on it; work already admitted finishes and still counts. The "+
 			"grant and what it paid for stay. Revoking it again changes nothing; unrevoke makes it live again.")
-	huma.Register(api, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(api, revoke, func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.revokeGrant(ctx, organization, request, audit)
 	})
-	huma.Register(api, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
+	register(api, manage(revoke), func(ctx context.Context, request *grantIDRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -254,14 +256,14 @@ func (s *Server) registerLimitGrants(api huma.API) {
 			"invalid_expiry), and an organization has at most 20 live grants (409 too_many_grants), a used-up one "+
 			"not counted. The router that unrevoked it draws on it at once, the others within 5 s.",
 		http.StatusConflict)
-	huma.Register(api, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(api, unrevoke, func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return s.unrevokeGrant(ctx, organization, request, audit)
 	})
-	huma.Register(api, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
+	register(api, manage(unrevoke), func(ctx context.Context, request *grantUnrevokeRequest) (*grantResponse, error) {
 		if s.store == nil {
 			return nil, errNoLimits
 		}
@@ -292,7 +294,7 @@ func grantOf(grant store.LimitGrant, now time.Time) LimitGrant {
 	return answer
 }
 
-func (s *Server) createGrant(ctx context.Context, organization string, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
+func (s *Server) createGrant(ctx context.Context, organization string, billed bool, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
 	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
 	if err != nil {
 		return nil, err
@@ -302,6 +304,9 @@ func (s *Server) createGrant(ctx context.Context, organization string, sent Limi
 		return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidExpiry,
 			Message: "expires_at is in the future and at most 366 days away"}
 	}
+	if err := s.checkLimitApps(ctx, organization, billed, ref); err != nil {
+		return nil, err
+	}
 	limits, err := s.store.Limits.SelectOf(ctx, []string{organization})
 	if err != nil {
 		return nil, err
@@ -310,7 +315,7 @@ func (s *Server) createGrant(ctx context.Context, organization string, sent Limi
 		_, ok := policy.Resolve(limits, ref, interval)
 		return ok
 	}) {
-		return nil, APIError{Type: ErrorTypeNotFound, Code: codeNoLimit,
+		return nil, APIError{Type: ErrorTypeConflict, Code: codeNoLimit,
 			Message: "the subject has no limit, so a grant to it would never be drawn"}
 	}
 	grant := store.LimitGrant{

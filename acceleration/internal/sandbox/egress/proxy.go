@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	publicegress "github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -59,6 +61,26 @@ const (
 	// proxy_read_timeout default
 	// (https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_read_timeout).
 	headerTimeout = 60 * time.Second
+	// bodyTimeout cuts off a request body in a grant's tunnel when a read of it waits this long for a byte: nginx's
+	// client_body_timeout default, which times the wait between two reads, not the whole body, and answers 408
+	// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). A body whose bytes keep coming
+	// keeps going, however long it takes.
+	bodyTimeout = 60 * time.Second
+	// bodyRate and bodyGrace cut off a request body in a grant's tunnel that arrives slower than 240 bytes a second
+	// once its first 5 s have passed, even when each of its bytes comes within bodyTimeout. These are the defaults of
+	// Kestrel's MinRequestBodyDataRate
+	// (https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.server.kestrel.core.kestrelserverlimits.minrequestbodydatarate).
+	// Kestrel gives the grace so that a body can start slowly under TCP slow start, and it also answers 408. A body
+	// that sends faster than the rate saves the extra time for a later pause, up to bodyTimeout, so a short pause in a
+	// steady upload is not cut, and a body that once ran fast cannot trickle for long after it.
+	bodyRate  = 240
+	bodyGrace = 5 * time.Second
+	// sendTimeout closes a grant's tunnel when a write of the answer waits this long with the sandbox taking none of its
+	// bytes: nginx's send_timeout default, which closes the connection when the client takes nothing for that long, not
+	// when the whole answer takes longer (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout). A
+	// reader that frees space only in large steps (a TLS client, some TCP stacks) can be cut sooner, even while it
+	// reads, since the write sees progress only when space opens.
+	sendTimeout = 60 * time.Second
 	// leafValidity is how long a host's certificate is valid for the handshake it is minted
 	// for; an hour each side leaves room for a sandbox clock that is off by that much. A kept
 	// certificate is served up to leafValidity/2 later, so it is dated leafValidity/2 longer
@@ -66,8 +88,10 @@ const (
 	leafValidity = time.Hour
 	// maxLeaves caps the certificates kept. A wildcard grant lets a sandbox name any host under
 	// a domain, so the hosts are not bounded by the grants. A DER certificate here is under
-	// 1 KiB (P-256 key and CA signature), so the cap holds under 1 MiB. Past it a host's
-	// certificate is signed for the handshake alone, as it was before the cache.
+	// 1 KiB (P-256 key and CA signature), so the cap holds under 1 MiB. Once it is full, a
+	// sandbox that keeps fewer takes the place of the oldest certificate of the one that keeps
+	// the most (leaves.room); the one that keeps the most gets a host's certificate signed for
+	// the handshake alone, as it was before the cache.
 	maxLeaves = 1024
 	// authenticate is the challenge a 407 must carry (RFC 9110 section 15.5.8), for the
 	// Basic credential a proxy URL's userinfo sends (RFC 7617).
@@ -90,12 +114,21 @@ type Options struct {
 	// public addresses only.
 	Dial   func(ctx context.Context, network, address string) (net.Conn, error)
 	Logger *slog.Logger
-	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout and DryRunTimeout replace handshakeTimeout,
-	// keepAliveTimeout, headerTimeout and dryRunTimeout when set, for tests.
-	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout time.Duration
+	// HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace and SendTimeout replace
+	// handshakeTimeout, keepAliveTimeout, headerTimeout, dryRunTimeout, bodyTimeout, bodyGrace and sendTimeout when
+	// set, for tests.
+	HandshakeTimeout, KeepAliveTimeout, HeaderTimeout, DryRunTimeout, BodyTimeout, BodyGrace, SendTimeout time.Duration
+	// BodyRate replaces bodyRate, in bytes a second, when set, for tests.
+	BodyRate int
 	// Now replaces time.Now when set, for tests: it dates a certificate and tells when a kept
 	// one is renewed.
 	Now func() time.Time
+	// KeptBodies and SandboxKeptBodies replace maxKeptBodies and maxSandboxKeptBodies when set, for tests.
+	KeptBodies, SandboxKeptBodies int64
+	// MaxTunnels replaces maxTunnels when set, for tests.
+	MaxTunnels int
+	// MaxLeaves replaces maxLeaves when set, for tests.
+	MaxLeaves int
 }
 
 // Proxy is an HTTP proxy that takes CONNECT only.
@@ -109,17 +142,30 @@ type Proxy struct {
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	logger    *slog.Logger
 
-	handshakeTimeout, keepAliveTimeout, dryRunTimeout time.Duration
+	handshakeTimeout, keepAliveTimeout, dryRunTimeout, bodyTimeout, bodyGrace, sendTimeout time.Duration
+	// bodyRate is the bytes a second a request body in a grant's tunnel must keep up once bodyGrace has passed.
+	bodyRate int
 
 	now func() time.Time
+	// bodies is the budget of request bodies held in memory: those kept to send again (resendable) and those a GraphQL,
+	// SQL or LFS check reads.
+	bodies *keptBudget
 	// leaves holds each host's certificate until it is half of leafValidity old, so a handshake
 	// costs no CA signature (P-256 about 66 us, RSA-4096 about 4.5 ms) once a host has one.
 	leaves leaves
+	// tunnels are each sandbox's open tunnels, up to maxTunnels.
+	tunnels sandboxTunnels
 }
 
+// leaves are the kept certificates, each counted to the sandbox whose handshake kept it, so one
+// sandbox's hosts never take the room of another's that keeps fewer.
 type leaves struct {
+	max    int
 	mu     sync.Mutex
 	byHost map[string]keptLeaf
+	// owned is how many certificates each sandbox keeps, keyed as sandboxTunnels keys its count
+	// (Record.owner). The key "" is the listener's. A sandbox that keeps none has no entry.
+	owned map[string]int
 }
 
 type keptLeaf struct {
@@ -127,6 +173,8 @@ type keptLeaf struct {
 	// renewAt is when the certificate is signed anew: leafValidity/2 after it was dated, so a
 	// client still has half of leafValidity left on it.
 	renewAt time.Time
+	// owner is the key (Record.owner) of the sandbox whose handshake kept this certificate.
+	owner string
 }
 
 func New(options Options) (*Proxy, error) {
@@ -145,7 +193,8 @@ func New(options Options) (*Proxy, error) {
 	}
 	transport := options.Transport
 	if transport == nil {
-		// Unpooled: the bodies this proxy forwards are never replayable, so a POST must not ride a connection the origin is closing.
+		// Unpooled: a POST must not ride a connection the origin is closing. Go never sends one twice on HTTP/1.1,
+		// even when resendable gave its body a GetBody.
 		transport = publicegress.NewUnpooledClient(0, nil).Transport
 	}
 	dial := options.Dial
@@ -160,7 +209,12 @@ func New(options Options) (*Proxy, error) {
 		transport: outbound{next: transport, headerTimeout: cmp.Or(options.HeaderTimeout, headerTimeout)}, dial: dial, logger: options.Logger,
 		handshakeTimeout: cmp.Or(options.HandshakeTimeout, handshakeTimeout),
 		keepAliveTimeout: cmp.Or(options.KeepAliveTimeout, keepAliveTimeout),
-		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now, leaves: leaves{byHost: map[string]keptLeaf{}}}, nil
+		dryRunTimeout:    cmp.Or(options.DryRunTimeout, dryRunTimeout), now: now,
+		bodies:      newKeptBudget(cmp.Or(options.KeptBodies, maxKeptBodies), cmp.Or(options.SandboxKeptBodies, maxSandboxKeptBodies)),
+		leaves:      leaves{max: cmp.Or(options.MaxLeaves, maxLeaves), byHost: map[string]keptLeaf{}, owned: map[string]int{}},
+		tunnels:     sandboxTunnels{max: cmp.Or(options.MaxTunnels, maxTunnels), open: map[string]int{}},
+		bodyTimeout: cmp.Or(options.BodyTimeout, bodyTimeout), sendTimeout: cmp.Or(options.SendTimeout, sendTimeout),
+		bodyGrace: cmp.Or(options.BodyGrace, bodyGrace), bodyRate: cmp.Or(options.BodyRate, bodyRate)}, nil
 }
 
 // ServeHTTP opens a tunnel to port 443 of a host the sandbox's grants or allowed domains cover,
@@ -207,45 +261,65 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		refuse(w, label, r.Method, decisionDeniedHost, http.StatusForbidden, "egress: only port 443 is proxied")
 		return
 	}
-	if !granted {
-		p.passthrough(w, r, record.Session, host)
+	// Every sandbox on the router shares its file descriptors, so each holds at most max tunnels:
+	// a CONNECT past it is refused before anything is dialed or taken over. The count is the
+	// sandbox's, so its runs share it: a tunnel an earlier run left open still counts.
+	owner := record.owner(credential)
+	if !p.tunnels.hold(owner) {
+		p.logger.Warn("the sandbox egress proxy refused a tunnel past the sandbox's limit", "session", record.Session,
+			"host", host, "limit", p.tunnels.max)
+		refuse(w, label, r.Method, decisionDeniedTunnels, http.StatusTooManyRequests,
+			fmt.Sprintf("egress: too many open tunnels: the sandbox holds %d, the most it may; close one and try again", p.tunnels.max))
 		return
 	}
-	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if !granted {
+		p.passthrough(w, r, owner, record.Session, host)
+		return
+	}
+	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
+		p.tunnels.release(owner)
 		refuse(w, label, r.Method, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		return
 	}
+	// The listener's send deadline stays on: the tunnel's TLS runs over this connection, and the deadline times what
+	// the listener's own TLS writes under it.
 	early, _ := buffered.Reader.Peek(buffered.Reader.Buffered())
-	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)}, tunnel{credential: credential, host: host, label: label})
+	p.tunnel(&readFirst{Conn: conn, first: bytes.NewReader(early)},
+		tunnel{credential: credential, owner: owner, host: host, label: label, session: record.Session})
 }
 
 // passthrough tunnels the sandbox's bytes to port 443 of host, an allowed domain, as they are:
 // no certificate of the router's, no token, nothing read or logged. A host that resolves to a
-// non-public address is not dialed (502).
-func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, session, host string) {
+// non-public address is not dialed (502). The tunnel is one of owner's, which ServeHTTP held.
+func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, owner, session, host string) {
 	upstream, err := p.dial(r.Context(), "tcp", net.JoinHostPort(host, httpsPort))
 	if err != nil {
+		p.tunnels.release(owner)
 		// A dial's error holds no byte the host sent.
 		p.logger.Warn("the sandbox egress proxy could not reach an allowed host", "session", session, "host", host, "error", err)
 		refuse(w, otherHost, http.MethodConnect, decisionBlind, http.StatusBadGateway, "egress: the host cannot be reached")
 		return
 	}
-	conn, buffered, err := http.NewResponseController(w).Hijack()
+	hijacked, buffered, err := http.NewResponseController(w).Hijack()
 	if err != nil {
+		p.tunnels.release(owner)
 		_ = upstream.Close()
 		refuse(w, otherHost, http.MethodConnect, decisionError, http.StatusInternalServerError, "egress: the connection cannot be taken over")
 		return
 	}
+	conn := p.tunnels.held(hijacked, owner)
 	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 		_ = conn.Close()
 		_ = upstream.Close()
 		return
 	}
+	untime(hijacked)
 	count(otherHost, http.MethodConnect, decisionBlind, http.StatusOK)
 	tunnelsOpen.Inc()
 	defer tunnelsOpen.Dec()
@@ -274,6 +348,13 @@ func (p *Proxy) passthrough(w http.ResponseWriter, r *http.Request, session, hos
 // that carries no byte.
 func (p *Proxy) KeepAliveTimeout() time.Duration {
 	return p.keepAliveTimeout
+}
+
+// BodyTimeout is how long a request body may take to arrive before the proxy stops waiting for it. The
+// router's listener allows it as a deadline on the whole drain of a request it refuses; a grant's
+// tunnel allows it for each wait on a read.
+func (p *Proxy) BodyTimeout() time.Duration {
+	return p.bodyTimeout
 }
 
 // idleTunnel is the idle deadline of a blind tunnel's two ends. Each byte either end sends moves
@@ -312,21 +393,27 @@ func (c *watched) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// tunnel is one CONNECT: the sandbox's credential, the host it asked for and the host's label
-// in the metrics.
+// tunnel is one CONNECT: the run's credential, its Record's owner, the host it asked for, the
+// host's label in the metrics and the session its record names, for the log.
 type tunnel struct {
-	credential, host, label string
+	credential, owner, host, label, session string
 }
 
 // tunnel serves conn as host with a certificate the CA signs, and sends each request in it
 // on through the proxy's transport.
 func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
-	leaf, err := p.leaf(t.host)
+	leaf, err := p.leaf(t.host, t.owner)
 	if err != nil {
 		p.logger.Warn("the sandbox egress proxy could not sign a host's certificate", "host", t.host, "error", err)
 		_ = conn.Close()
 		return
 	}
+	// Each write to the sandbox waits sendTimeout at most. The deadline sits below TLS so that it also times what the
+	// server writes outside the handler, such as the answer's last bytes after the handler returns.
+	conn = &sendDeadline{Conn: conn, timeout: p.sendTimeout, stalled: func() {
+		p.logger.Warn("the sandbox egress proxy closed a tunnel whose answer the sandbox stopped reading",
+			"session", t.session, "host", t.host, "timeout", p.sendTimeout)
+	}}
 	server := &http.Server{
 		Handler:           p.inner(t),
 		ReadHeaderTimeout: p.handshakeTimeout,
@@ -359,6 +446,10 @@ func (p *Proxy) tunnel(conn net.Conn, t tunnel) {
 // after Delete no request goes out on a tunnel the credential opened.
 func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// Every read of the body, by a check, resendable or the forward, waits bodyTimeout at most for a byte, and less
+		// once the body has fallen behind bodyRate.
+		body := p.timeBody(w, r)
+		defer body.stop()
 		host := strings.ToLower(r.Host)
 		if name, _, err := net.SplitHostPort(host); err == nil {
 			host = name
@@ -393,21 +484,33 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		if name := overrider(r.Header); name != "" {
 			reads, logger = false, logger.With("why", "a method override header: "+name)
 		}
+		// A check holds the body in memory while it reads it, so the body takes its share of the budget first. The
+		// check hands the share on with the body, and it goes back once the request has gone to the host or is
+		// answered.
+		checked := func() {}
+		if graphQL || lfs || (sql && reads) {
+			var full room
+			if checked, full = p.bodies.take(t.owner, checkShare(r)); full != roomLeft {
+				p.refuseBody(w, r, t, logger, full)
+				return
+			}
+		}
+		defer checked()
 		if graphQL {
 			// Its error names the check alone, never the body's bytes.
-			if err := onlyQueries(r); err != nil {
+			if err := onlyQueries(r, checked); err != nil {
 				reads, logger = false, logger.With("why", err.Error())
 			}
 		}
 		if lfs {
-			if err := onlyDownloads(r); err != nil {
+			if err := onlyDownloads(r, checked); err != nil {
 				reads, logger = false, logger.With("why", err.Error())
 			}
 		}
 		var query map[string]json.RawMessage
 		var why error
 		if sql && reads {
-			if query, why = onlyOneQuery(r); why != nil {
+			if query, why = onlyOneQuery(r, checked); why != nil {
 				reads, logger = false, logger.With("why", why.Error())
 			}
 		}
@@ -417,6 +520,10 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		if name := overrider(r.Trailer); name != "" {
 			reads, logger = false, logger.With("why", "a method override trailer: "+name)
 		}
+		// A check that read a body which stopped arriving checked it as far as it came: the answer is the 408.
+		if p.cutOff(w, r, t, logger, body, false) {
+			return
+		}
 		// A refusal logs one why: the LFS one only when no check above gave its own.
 		if unlisted && logger == said {
 			logger = logger.With("why", "a Git LFS request that no read lists")
@@ -425,13 +532,23 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			p.refuseWrite(w, r, t, logger, record.readsSQL(host), why)
 			return
 		}
+		// A host's GOAWAY can leave the request unprocessed; a body kept in memory lets Go send it again.
+		release := p.resendable(r, t.owner)
+		defer release()
+		if p.cutOff(w, r, t, logger, body, false) {
+			return
+		}
 		forward := &httputil.ReverseProxy{
 			Rewrite:   func(pr *httputil.ProxyRequest) { p.toHost(pr, t) },
-			Transport: timed{next: p.transport, host: t.label},
+			Transport: givesKeptBack{next: timed{next: p.transport, host: t.label}},
 			// It logs a body lost mid-copy, whose error may quote the host's bytes: a
 			// malformed trailer line that echoes the token.
 			ErrorLog: log.New(fixedLine{logger: logger, message: "the sandbox egress proxy lost a host's response mid-body"}, "", 0),
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+				// A body that stopped arriving as it streamed to the host is the sandbox's: a 408, not the host's 502.
+				if p.cutOff(w, r, t, logger, body, true) {
+					return
+				}
 				failed(logger, err)
 				w.WriteHeader(http.StatusBadGateway)
 			},
@@ -443,7 +560,16 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 			}
 			sent, done := counted(w, t.label, r.Method, decisionGrantedNoToken)
 			defer done()
-			forward.ServeHTTP(sent, r)
+			// The tunnel's server answers Expect: 100-continue itself on the body's first read, for a request with
+			// a body (expectContinueReader, net/http server.go, go1.27.4). A read of no bytes has it write that 100
+			// Continue here, before the request is forwarded, and the host's 100 is then a second one. Any other
+			// request gets the host's 100. A read that fails fails the same way on the forward's first read.
+			var to http.ResponseWriter = sent
+			if r.ContentLength != 0 && httpguts.HeaderValuesContainsToken(r.Header["Expect"], "100-continue") {
+				_, _ = r.Body.Read(nil)
+				to = ownContinue{sent}
+			}
+			forward.ServeHTTP(to, r)
 			return
 		}
 		token, err := p.token(r.Context(), grant)
@@ -509,6 +635,22 @@ func (p *Proxy) inner(t tunnel) http.HandlerFunc {
 		// ReverseProxy sends a 1xx's headers on before ModifyResponse sees any.
 		forward.ServeHTTP(finalOnly{sent}, r)
 	}
+}
+
+// refuseBody answers a request whose body a check would read when the budget of kept bodies has no room for it:
+// 429 when its sandbox's bodies hold their whole share, 503 when every sandbox's bodies together hold the whole budget.
+func (p *Proxy) refuseBody(w http.ResponseWriter, r *http.Request, t tunnel, logger *slog.Logger, full room) {
+	if full == noSandboxRoom {
+		logger.Warn("the sandbox egress proxy refused a request body past the sandbox's share of the kept-body budget",
+			"limit", p.bodies.perSandbox)
+		refuseRequest(w, r, t.label, decisionDeniedRequest, http.StatusTooManyRequests, fmt.Sprintf(
+			"egress: too many request bodies in flight: the sandbox's requests hold %d bytes of body, the most it may; "+
+				"wait for one to finish and try again", p.bodies.perSandbox))
+		return
+	}
+	logger.Warn("the sandbox egress proxy refused a request body past the kept-body budget", "limit", p.bodies.max)
+	refuseRequest(w, r, t.label, decisionError, http.StatusServiceUnavailable,
+		"egress: the proxy holds as many request bodies as it can just now; try again in a moment")
 }
 
 // sqlHint is how code in the sandbox reads a host with a SQL read, which a refusal there tells the
@@ -671,6 +813,21 @@ func (w finalOnly) WriteHeader(status int) {
 
 func (w finalOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// ownContinue is a ResponseWriter that sends every response on but a 100 Continue. The tunnel's server
+// answers Expect: 100-continue itself when the body is first read (expectContinueReader, net/http server.go,
+// go1.27.4), so the host's would be a second one.
+type ownContinue struct {
+	http.ResponseWriter
+}
+
+func (w ownContinue) WriteHeader(status int) {
+	if status != http.StatusContinue {
+		w.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (w ownContinue) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // errNoHeader is a host that sent no response header within the header timeout.
 var errNoHeader = errors.New("egress: the host sent no response header in time")
 
@@ -768,16 +925,18 @@ func (p *Proxy) ListenerTLS(address string) *tls.Config {
 	// The same floor and HTTP/1.1 as tunnel() holds a sandbox to: the server here serves no HTTP/2.
 	return &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
-			leaf, err := p.leaf(address)
+			// The handshake comes before any CONNECT, so no sandbox is known yet.
+			leaf, err := p.leaf(address, "")
 			return &leaf, err
 		}}
 }
 
-// leaf is host's certificate, signed by the CA. host is a name, or the proxy's own IP address.
-// The same one is returned until it is half of leafValidity old. The lock is not held while the
+// leaf is host's certificate, signed by the CA, for a handshake of the sandbox whose Record's
+// owner is owner. host is a name, or the proxy's own IP address. The same one is returned
+// until it is half of leafValidity old, whichever sandbox asks. The lock is not held while the
 // CA signs, so a flood of new hosts never holds up a host that has a certificate; two
 // handshakes for one host may both sign, and the first certificate stored is the one both return.
-func (p *Proxy) leaf(host string) (tls.Certificate, error) {
+func (p *Proxy) leaf(host, owner string) (tls.Certificate, error) {
 	now := p.now()
 	if certificate, ok := p.kept(host, now); ok {
 		return certificate, nil
@@ -788,20 +947,62 @@ func (p *Proxy) leaf(host string) (tls.Certificate, error) {
 	}
 	p.leaves.mu.Lock()
 	defer p.leaves.mu.Unlock()
-	if kept, ok := p.leaves.byHost[host]; ok && now.Before(kept.renewAt) {
-		return kept.certificate, nil
-	}
-	if len(p.leaves.byHost) >= maxLeaves {
-		for name, kept := range p.leaves.byHost {
-			if !now.Before(kept.renewAt) {
-				delete(p.leaves.byHost, name)
-			}
+	if kept, ok := p.leaves.byHost[host]; ok {
+		if now.Before(kept.renewAt) {
+			return kept.certificate, nil
 		}
+		p.leaves.drop(host)
 	}
-	if len(p.leaves.byHost) < maxLeaves {
-		p.leaves.byHost[host] = keptLeaf{certificate: certificate, renewAt: now.Add(leafValidity / 2)}
+	if p.leaves.room(owner, now) {
+		p.leaves.byHost[host] = keptLeaf{certificate: certificate, renewAt: now.Add(leafValidity / 2), owner: owner}
+		p.leaves.owned[owner]++
 	}
 	return certificate, nil
+}
+
+// room says whether owner may keep one more certificate, making room for it when the cache is
+// full: first by dropping every certificate due for renewal at now, then by dropping the oldest
+// of the sandbox that keeps the most, when that is more than owner keeps. Called with mu held.
+func (l *leaves) room(owner string, now time.Time) bool {
+	if len(l.byHost) < l.max {
+		return true
+	}
+	for host, kept := range l.byHost {
+		if !now.Before(kept.renewAt) {
+			l.drop(host)
+		}
+	}
+	if len(l.byHost) < l.max {
+		return true
+	}
+	most := owner
+	for other, count := range l.owned {
+		if count > l.owned[most] {
+			most = other
+		}
+	}
+	if most == owner {
+		return false
+	}
+	oldest, oldestAt := "", time.Time{}
+	for host, kept := range l.byHost {
+		if kept.owner == most && (oldest == "" || kept.renewAt.Before(oldestAt)) {
+			oldest, oldestAt = host, kept.renewAt
+		}
+	}
+	l.drop(oldest)
+	return true
+}
+
+// drop forgets host's certificate, and its owner once it keeps no other. Called with mu held.
+func (l *leaves) drop(host string) {
+	owner := l.byHost[host].owner
+	delete(l.byHost, host)
+	if l.owned[owner] <= 1 {
+		delete(l.owned, owner)
+		return
+	}
+	l.owned[owner]--
 }
 
 // kept is host's kept certificate, when it is not due for renewal at now.

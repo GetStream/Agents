@@ -148,10 +148,11 @@ func withStored(ctx context.Context, settings config.Config, logger *slog.Logger
 	if err != nil {
 		return err
 	}
-	clients, err := newStreamClients(settings, pgStore, secrets, logger)
+	clients, _, closeDataKeys, err := newSubcommandStreamClients(ctx, settings, pgStore, secrets, logger)
 	if err != nil {
 		return err
 	}
+	defer closeDataKeys()
 	learning, cancel := context.WithTimeout(ctx, learnTimeout)
 	defer cancel()
 	if _, err := clients.LearnDeploymentApp(learning); err != nil {
@@ -197,6 +198,9 @@ func runRequire(ctx context.Context, args []string, settings config.Config, out 
 	return nil
 }
 
+// legacyWait is how long legacy waits for every shard to count its own rows.
+const legacyWait = 2 * time.Minute
+
 // runLegacy counts what customers other than the deployment's own still have in the
 // deployment's app, which is what turning the fallback off would leave read-only.
 func runLegacy(ctx context.Context, args []string, settings config.Config, logger *slog.Logger, out io.Writer) error {
@@ -207,7 +211,9 @@ func runLegacy(ctx context.Context, args []string, settings config.Config, logge
 	}
 	return withStored(ctx, settings, logger, func(clients *streamapp.Clients, pgStore *store.Store) error {
 		deployment := clients.DeploymentApp()
-		counted, err := pgStore.LegacyStreamPins(ctx, deployment)
+		counting, cancel := context.WithTimeout(ctx, legacyWait)
+		defer cancel()
+		counted, err := pgStore.LegacyStreamPins(counting, deployment)
 		if err != nil {
 			return err
 		}

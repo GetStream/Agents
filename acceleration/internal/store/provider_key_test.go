@@ -75,9 +75,6 @@ func (s *StoreSuite) TestAProviderKeyIsTheCustomersOwn() {
 	page, err = s.store.ProviderKeys.Select(s.ctx, "app", ProviderKeyFilter{Limit: 1, After: &ProviderKeyPosition{Provider: "openai", Region: "eu"}})
 	s.Require().NoError(err)
 	s.Equal([]string{"app/openai/global"}, named(page))
-	byProvider, err := s.store.ProviderKeys.SelectByProvider(s.ctx, "openai")
-	s.Require().NoError(err)
-	s.Equal([]string{"app/openai/eu", "app/openai/global", "other-app/openai/global"}, named(byProvider))
 
 	_, err = s.store.ProviderKeys.Delete(s.ctx, "other-app", "openai", "eu")
 	s.ErrorIs(err, ErrNoProviderKey, "another customer's region")
@@ -89,20 +86,41 @@ func (s *StoreSuite) TestAProviderKeyIsTheCustomersOwn() {
 	s.Len(all, 3, "deleting another customer's key leaves these")
 }
 
+func (s *StoreSuite) TestEveryCustomersDaytonaKeysAreReadTogether() {
+	for _, key := range []ProviderKey{
+		s.providerKey("app", SandboxDaytona, "global", "a"),
+		s.providerKey("app", SandboxDaytona, "eu", "b"),
+		s.providerKey("app", "openai", "global", "c"),
+		s.providerKey("other-app", SandboxDaytona, "global", "d"),
+	} {
+		_, _, err := s.store.ProviderKeys.Upsert(s.ctx, &key)
+		s.Require().NoError(err)
+	}
+
+	keys, err := s.store.ProviderKeys.SelectDaytona(s.ctx)
+
+	s.Require().NoError(err)
+	var named []string
+	for _, key := range keys {
+		named = append(named, key.CustomerID+"/"+key.Provider+"/"+key.Region)
+	}
+	s.Equal([]string{"app/daytona/eu", "app/daytona/global", "other-app/daytona/global"}, named)
+}
+
 func (s *StoreSuite) TestProviderKeyQueryBudgets() {
 	key := s.providerKey("app", "openai", "global", "one")
-	s.Equal(4, s.countQueries(func() {
+	s.Equal(4+s.redisTrips(1), s.countQueries(func() {
 		s.Equal(s.redisTrips(1), s.countRedis(func() {
 			_, _, err := s.store.ProviderKeys.Upsert(s.ctx, &key)
 			s.Require().NoError(err)
 		}))
-	}), "begin, the row it replaces, the write, commit")
+	}), "begin, the row it replaces, the write, its transaction's id when there is a cache, commit")
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.ProviderKeys.Select(s.ctx, "app", ProviderKeyFilter{})
 		s.Require().NoError(err)
 	}))
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.ProviderKeys.SelectByProvider(s.ctx, "openai")
+		_, err := s.store.ProviderKeys.SelectDaytona(s.ctx)
 		s.Require().NoError(err)
 	}))
 	all := func() {
@@ -114,10 +132,70 @@ func (s *StoreSuite) TestProviderKeyQueryBudgets() {
 		all()
 		s.Equal(0, s.countQueries(func() { s.Equal(0, s.countRedis(all)) }), "then the local cache answers")
 	}
-	s.Equal(1, s.countQueries(func() {
+	s.Equal(3+s.redisTrips(1), s.countQueries(func() {
 		s.Equal(s.redisTrips(1), s.countRedis(func() {
 			_, err := s.store.ProviderKeys.Delete(s.ctx, "app", "openai", "global")
 			s.Require().NoError(err)
 		}))
-	}))
+	}), "begin, the write, its transaction's id when there is a cache, and commit: a write of a cached row runs detached in a transaction of its own")
+}
+
+func (s *StoreSuite) TestAProviderKeyPutAgainUnderTheRoutersKeyNoLongerNamesADataKey() {
+	version := 2
+	underDataKey := s.providerKey("app", "openai", "global", "one")
+	underDataKey.KEKVersion, underDataKey.DataKeyVersion = 0, &version
+	_, _, err := s.store.ProviderKeys.Upsert(s.ctx, &underDataKey)
+	s.Require().NoError(err)
+
+	underRoutersKey := s.providerKey("app", "openai", "global", "two")
+	_, _, err = s.store.ProviderKeys.Upsert(s.ctx, &underRoutersKey)
+	s.Require().NoError(err)
+
+	keys, err := s.store.ProviderKeys.SelectAll(s.ctx, "app")
+	s.Require().NoError(err)
+	s.Require().Len(keys, 1)
+	s.Nil(keys[0].DataKeyVersion, "a stale data key version would open the new blob under the wrong key")
+	s.Equal(1, keys[0].KEKVersion)
+}
+
+func (s *StoreSuite) TestAResealedProviderKeyIsWhatEveryReplicaRoutesOnNext() {
+	replica := s.replica()
+	key := s.providerKey("app", "openai", "global", "one")
+	_, _, err := s.store.ProviderKeys.Upsert(s.ctx, &key)
+	s.Require().NoError(err)
+	opened, err := replica.ProviderKeys.SelectAll(s.ctx, "app")
+	s.Require().NoError(err)
+	s.Require().Len(opened, 1)
+
+	resealed, err := s.store.ProviderKeys.Reseal(s.ctx, opened[0], []byte("under the data key"), 3)
+
+	s.Require().NoError(err)
+	s.True(resealed)
+	s.Eventually(func() bool {
+		keys, err := replica.ProviderKeys.SelectAll(s.ctx, "app")
+		return err == nil && len(keys) == 1 && string(keys[0].APIKeySealed) == "under the data key" &&
+			keys[0].DataKeyVersion != nil && *keys[0].DataKeyVersion == 3 && keys[0].KEKVersion == 0
+	}, 2*time.Second, 10*time.Millisecond, "the other replica still opens the key under the router's key")
+}
+
+func (s *StoreSuite) TestAResealLosesToAProviderKeyPutAfterTheOldOneWasRead() {
+	key := s.providerKey("app", "openai", "global", "one")
+	_, _, err := s.store.ProviderKeys.Upsert(s.ctx, &key)
+	s.Require().NoError(err)
+	opened, err := s.store.ProviderKeys.SelectAll(s.ctx, "app")
+	s.Require().NoError(err)
+	s.Require().Len(opened, 1)
+	newer := s.providerKey("app", "openai", "global", "two")
+	_, _, err = s.store.ProviderKeys.Upsert(s.ctx, &newer)
+	s.Require().NoError(err)
+
+	resealed, err := s.store.ProviderKeys.Reseal(s.ctx, opened[0], []byte("the old key resealed"), 3)
+
+	s.Require().NoError(err)
+	s.False(resealed)
+	keys, err := s.store.ProviderKeys.SelectAll(s.ctx, "app")
+	s.Require().NoError(err)
+	s.Require().Len(keys, 1)
+	s.Equal([]byte("two"), keys[0].APIKeySealed, "the key put last is kept")
+	s.Nil(keys[0].DataKeyVersion)
 }

@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { describe, it } from "node:test";
 
 import { ConfigurationError } from "../src/index.js";
-import { loadFolder, parsePages, parseSimulations, parseSkill } from "../src/node.js";
+import { loadFolder } from "../src/node.js";
+import { parsePages, parseSimulations, parseSkill } from "../src/folder.js";
 
 /** Writes an agent directory, with an agent.yaml unless told otherwise, and hands back its path. */
 async function agentDir(files: Record<string, string | Uint8Array>): Promise<string> {
@@ -18,6 +19,13 @@ async function agentDir(files: Record<string, string | Uint8Array>): Promise<str
     await writeFile(file, content);
   }
   return root;
+}
+
+/** Points `name`, under `root`, at `target`. */
+async function link(root: string, name: string, target: string): Promise<void> {
+  const path = join(root, name);
+  await mkdir(join(path, ".."), { recursive: true });
+  await symlink(target, path);
 }
 
 describe("loadFolder", () => {
@@ -104,6 +112,19 @@ describe("loadFolder", () => {
     });
   });
 
+  it("reads a greeting as its text alone, and one that names no mode as a variation", async () => {
+    const read = async (declaration: string) =>
+      (await loadFolder(await agentDir({ "agent.yaml": `name: jean\n${declaration}` }))).settings?.greeting;
+
+    assert.deepEqual(await read("greeting: Hello, how can I help?\n"), {
+      text: "Hello, how can I help?",
+      mode: "variation",
+    });
+    assert.deepEqual(await read('greeting: "Hi: welcome"\n'), { text: "Hi: welcome", mode: "variation" });
+    assert.deepEqual(await read("greeting:\n  text: Hello\n"), { text: "Hello", mode: "variation" });
+    assert.deepEqual(await read("greeting:\n  text: Hello\n  mode: exact\n"), { text: "Hello", mode: "exact" });
+  });
+
   it("reads the region the agent's work is done in, and none when agent.yaml names none", async () => {
     const placed = await loadFolder(await agentDir({ "agent.yaml": "name: jean\nregion: eu\n" }));
     const unplaced = await loadFolder(await agentDir({ "agent.yaml": "name: jean\n" }));
@@ -122,8 +143,9 @@ describe("loadFolder", () => {
     for (const declaration of [
       "lmm: openai/gpt-5.6\n",
       "speed: 0.9\n",
-      "greeting: Hello\n",
       "greeting:\n  mode: exact\n",
+      "greeting:\n  text: Hello\n  tone: warm\n",
+      "greeting: [Hello, Hi]\n",
       "keyterms: Vision Agents\n",
       "llm:\n  - one\n  - two\n",
       "video:\n  max_frames: 9\n",
@@ -244,6 +266,92 @@ describe("loadFolder", () => {
         reason,
         declaration,
       );
+    }
+  });
+
+  it("reads tool groups written out or in flow style, with each group's tools as a list either way", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "name: crew",
+          "# The functions this process registers, in the groups the agent may offer them in.",
+          "tools:",
+          "  - name: crew",
+          "    loading: full",
+          "    tools: [get_local_context, get_my_schedule]",
+          "  - name: orders",
+          "    tools:",
+          "      - lookup_order",
+          "      - issue_refund # asks first",
+          "    output_retention: 30d",
+          "  - {name: search, loading: deferred, tools: [find_place]}",
+          "  - name: shifts",
+          "    tools: [check_callout, find_coverage,",
+          "      notify_shift_leader] # a flow list carried on over a line",
+          "llm: openai/gpt-5.6",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [
+      { name: "crew", loading: "full", tools: ["get_local_context", "get_my_schedule"] },
+      { name: "orders", tools: ["lookup_order", "issue_refund"], output_retention: "30d" },
+      { name: "search", loading: "deferred", tools: ["find_place"] },
+      { name: "shifts", tools: ["check_callout", "find_coverage", "notify_shift_leader"] },
+    ]);
+    assert.equal(folder.settings?.llm, "openai/gpt-5.6", "the key after the groups is still read");
+  });
+
+  it("reads tool groups written as one flow list", async () => {
+    const folder = await loadFolder(
+      await agentDir({ "agent.yaml": "name: jean\ntools: [{name: booking, loading: summary, tools: [lookup_booking]}]\n" }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [{ name: "booking", loading: "summary", tools: ["lookup_booking"] }]);
+  });
+
+  it("tells an empty tools list from none, since one removes the stored groups and the other keeps them", async () => {
+    const without = await loadFolder(await agentDir({ "agent.yaml": "name: jean\n" }));
+    const bare = await loadFolder(await agentDir({ "agent.yaml": "name: jean\ntools:\n" }));
+    const empty = await loadFolder(await agentDir({ "agent.yaml": "name: jean\ntools: []\n" }));
+
+    assert.equal(without.settings?.tools, undefined);
+    assert.equal(bare.settings?.tools, undefined, "a bare tools: says nothing, as in Go");
+    assert.deepEqual(empty.settings?.tools, []);
+  });
+
+  it("refuses a tool group it would otherwise have to guess at", async () => {
+    for (const [declaration, reason] of [
+      ["tools:\n  progressive: true\n", /tools is a list of groups, each with a name and its tools/],
+      ["tools: {name: booking, tools: [lookup_booking]}\n", /tools is a list of groups, each with a name and its tools/],
+      ["tools:\n  - lookup_booking\n", /a tool group is a mapping with a name and its tools/],
+      ["tools: [lookup_booking]\n", /a tool group is a mapping with a name and its tools/],
+      ["tools:\n  - tools: [lookup_booking]\n", /a tool group needs a name/],
+      ["tools:\n  - name: booking\n", /tool group "booking" names no tools/],
+      ["tools:\n  - name: booking\n    tools: []\n", /tool group "booking" names no tools/],
+      ["tools:\n  - name: booking\n    loading: lazy\n    tools: [lookup_booking]\n", /tool group "booking": loading is full, summary, deferred, not "lazy"/],
+      ["tools:\n  - name: booking\n    progressive: true\n    tools: [lookup_booking]\n", /"progressive" is not something a tool group says/],
+      ["tools:\n  - name: booking\n    tools: lookup_booking\n", /tool group "booking": tools should be a list/],
+      ["tools:\n  - name: booking\n    loading:\n      - full\n    tools: [lookup_booking]\n", /a tool group's loading is one value, not a list/],
+    ] as const) {
+      await assert.rejects(
+        async () => loadFolder(await agentDir({ "agent.yaml": declaration })),
+        reason,
+        declaration,
+      );
+    }
+  });
+
+  it("reads every agent.yaml in this repository's examples", async () => {
+    const repo = join(import.meta.dirname, "..", "..", "..", "..");
+    for (const dir of [
+      "examples/voice_agents/crew_assistant",
+      "examples/voice_agents/swift_assistant",
+      "examples/voice_agents/swift_demo",
+    ]) {
+      const folder = await loadFolder(join(repo, dir));
+      assert.ok(folder.settings?.tools?.length, `${dir} declares tool groups`);
     }
   });
 
@@ -573,6 +681,153 @@ describe("loadFolder", () => {
     await symlink(elsewhere, join(skills, "skills"));
     await assert.rejects(() => loadFolder(skills), /skills links outside the agent directory/);
   });
+
+  const skill = "---\ndescription: Work it out\n---\nReason it through.\n";
+  const linkedOut: { linked: string; to: string; outside: Record<string, string>; inside?: Record<string, string> }[] = [
+    { linked: "agent.yaml", to: "agent.yaml", outside: { "agent.yaml": "name: jean\n" } },
+    { linked: "instructions.md", to: "notes.md", outside: { "notes.md": "Elsewhere.\n" } },
+    { linked: "guardrail.md", to: "notes.md", outside: { "notes.md": "Elsewhere.\n" } },
+    { linked: "skills", to: "skills", outside: { "skills/think.md": skill } },
+    { linked: "skills/think.md", to: "think.md", outside: { "think.md": skill } },
+    { linked: "skills/think/SKILL.md", to: "SKILL.md", outside: { "SKILL.md": skill } },
+    {
+      linked: "skills/think/notes.txt",
+      to: "notes.txt",
+      outside: { "notes.txt": "Elsewhere.\n" },
+      inside: { "skills/think/SKILL.md": skill },
+    },
+    { linked: "knowledge", to: "knowledge", outside: { "knowledge/doc.md": "Elsewhere.\n" } },
+    { linked: "knowledge/doc.md", to: "doc.md", outside: { "doc.md": "Elsewhere.\n" } },
+    {
+      linked: "knowledge/urls.yaml",
+      to: "urls.yaml",
+      outside: { "urls.yaml": "- https://example.com/elsewhere\n" },
+      inside: { "knowledge/doc.md": "Here.\n" },
+    },
+    { linked: "simulations", to: "simulations", outside: { "simulations/calls.yaml": "[]\n" } },
+    { linked: "simulations/calls.yaml", to: "calls.yaml", outside: { "calls.yaml": "[]\n" } },
+  ];
+  for (const { linked, to, outside, inside } of linkedOut) {
+    it(`refuses ${linked} linked from outside the agent directory, since a sync would send what it leads to`, async () => {
+      const elsewhere = await agentDir(outside);
+      const path = await agentDir(inside ?? {});
+      if (linked === "agent.yaml") {
+        await rm(join(path, "agent.yaml"));
+      }
+      await link(path, linked, join(elsewhere, to));
+
+      await assert.rejects(() => loadFolder(path), (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError);
+        assert.match(error.message, /links outside the agent directory/);
+        return true;
+      });
+    });
+  }
+
+  it("refuses a knowledge folder linked to the directory the agent directory is in", async () => {
+    const path = await agentDir({});
+    await writeFile(join(path, "..", "doc.md"), "Elsewhere.\n");
+    await symlink(join(path, ".."), join(path, "knowledge"));
+
+    await assert.rejects(() => loadFolder(path), /knowledge links outside the agent directory/);
+  });
+
+  it("reads a link that stays inside the agent directory, and a directory reached through a link", async () => {
+    const path = await agentDir({
+      "shared/notes.md": "Be brief.\n",
+      "shared/think.md": skill,
+      "shared/pricing.md": "A penny.\n",
+      "shared/calls.yaml": "- name: lunch\n  scenario: Order lunch.\n  assertion: Lunch is ordered.\n",
+    });
+    await link(path, "instructions.md", join("shared", "notes.md"));
+    await link(path, "skills/think.md", join("..", "shared", "think.md"));
+    await link(path, "knowledge/pricing.md", join("..", "shared", "pricing.md"));
+    await link(path, "simulations/calls.yaml", join("..", "shared", "calls.yaml"));
+    // The agent directory is itself reached through a link, as a checkout often is.
+    const through = join(await mkdtemp(join(tmpdir(), "vision-agents-")), "linked");
+    await symlink(path, through);
+
+    const folder = await loadFolder(through);
+
+    assert.equal(folder.instructions, "Be brief.");
+    assert.deepEqual(folder.skills.map((each) => each.instructions), ["Reason it through."]);
+    assert.deepEqual(folder.knowledge, [{ source: "pricing.md", text: "A penny.\n" }]);
+    assert.deepEqual(folder.simulations?.map((each) => each.name), ["lunch"]);
+  });
+
+  it("keeps the links of an agent directory named relative to the working directory", async () => {
+    const path = await agentDir({ "shared/think.md": skill, "shared/pricing.md": "A penny.\n" });
+    await link(path, "skills/think.md", join(path, "shared", "think.md"));
+    await link(path, "knowledge/pricing.md", join("..", "shared", "pricing.md"));
+    const named = relative(process.cwd(), path);
+
+    const folder = await loadFolder(named);
+    assert.equal(folder.skills.length, 1);
+    assert.equal(folder.knowledge.length, 1);
+
+    const elsewhere = await agentDir({ "notes.md": "Elsewhere.\n" });
+    await link(path, "instructions.md", join(elsewhere, "notes.md"));
+    await assert.rejects(() => loadFolder(named), /instructions\.md links outside the agent directory/);
+  });
+
+  it("compares the agent directory by whole names: a sibling sharing its prefix is outside, a ..shared folder inside", async () => {
+    const path = await agentDir({ "..shared/a.md": "A penny.\n" });
+    await link(path, "knowledge/a.md", join("..", "..shared", "a.md"));
+    assert.deepEqual((await loadFolder(path)).knowledge.map((document) => document.text), ["A penny.\n"]);
+
+    await mkdir(`${path}-2`);
+    await writeFile(join(`${path}-2`, "notes.md"), "Elsewhere.\n");
+    await link(path, "instructions.md", join(`${path}-2`, "notes.md"));
+    await assert.rejects(() => loadFolder(path), /instructions\.md links outside the agent directory/);
+  });
+
+  for (const linked of ["instructions.md", "skills/loop.md", "knowledge/loop.md", "simulations/loop.yaml"]) {
+    it(`refuses ${linked} linked to itself, rather than going round or skipping it`, async () => {
+      const path = await agentDir({});
+      await link(path, linked, join(path, linked));
+
+      await assert.rejects(() => loadFolder(path), (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError);
+        assert.match(error.message, /links outside the agent directory/);
+        return true;
+      });
+    });
+  }
+
+  it("loads beside an editor's lock file, a hidden link to nothing, in skills/ and simulations/", async () => {
+    const lunch = "- name: lunch\n  scenario: Order lunch.\n  assertion: Lunch is ordered.\n";
+    const path = await agentDir({
+      "instructions.md": "Be brief.\n",
+      "skills/think.md": skill,
+      "skills/.draft.md": skill,
+      "knowledge/pricing.md": "A penny.\n",
+      "simulations/calls.yaml": lunch,
+      "simulations/.draft.yaml": lunch.replace("lunch", "draft"),
+    });
+    // What Emacs leaves beside a file with unsaved edits: a link to who is editing it.
+    await link(path, "skills/.#think.md", "jean@laptop.4242:1732500000");
+    await link(path, "simulations/.#calls.yaml", "jean@laptop.4242:1732500000");
+
+    const folder = await loadFolder(path);
+
+    assert.equal(folder.instructions, "Be brief.");
+    assert.deepEqual(folder.skills.map((each) => each.name), ["think"]);
+    assert.deepEqual(folder.knowledge.map((document) => document.source), ["pricing.md"]);
+    assert.deepEqual(folder.simulations?.map((each) => each.name), ["lunch"]);
+  });
+
+  for (const linked of ["skills/old.md", "skills/report/old.txt", "knowledge/old.md", "simulations/old.yaml"]) {
+    it(`refuses ${linked} linked to nothing, saying so rather than skipping it or calling it a link out`, async () => {
+      const path = await agentDir({ "skills/report/SKILL.md": skill });
+      await link(path, linked, "gone");
+
+      await assert.rejects(() => loadFolder(path), (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError);
+        assert.equal(error.message, `${join(path, linked)} is a link to nothing`);
+        return true;
+      });
+    });
+  }
 
   it("reads skills in name order", async () => {
     const path = await agentDir({

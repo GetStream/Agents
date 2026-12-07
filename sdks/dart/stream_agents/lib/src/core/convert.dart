@@ -13,9 +13,9 @@ Session sessionOf(api.Session wire) => Session(
   userId: wire.userId,
   agentId: wire.agentId,
   isText: wire.text ?? false,
-  state: _named(SessionState.values, wire.state, SessionState.unknown),
-  mode: _named(SessionMode.values, wire.mode, SessionMode.unknown),
-  modality: _named(SessionModality.values, wire.modality, SessionModality.unknown),
+  state: SessionState(wire.state),
+  mode: SessionMode(wire.mode ?? ''),
+  modality: SessionModality(wire.modality),
   agent: wire.agent ?? '',
   configId: wire.configId ?? '',
   conversationId: wire.conversationId ?? '',
@@ -30,7 +30,7 @@ Session sessionOf(api.Session wire) => Session(
   projectId: wire.projectId ?? '',
   team: wire.team ?? '',
   custom: wire.custom ?? const {},
-  incognito: wire.incognito ?? false,
+  isIncognito: wire.incognito ?? false,
   forkedFrom: wire.forkedFrom ?? '',
   createdAt: wire.createdAt,
   closedAt: wire.closedAt,
@@ -42,7 +42,7 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
   id: wire.id,
   sessionId: wire.sessionId,
   said: wire.said ?? '',
-  status: _named(ResponseStatus.values, wire.status, ResponseStatus.unknown),
+  status: AgentResponseStatus(wire.status),
   error: wire.error ?? '',
   createdAt: wire.createdAt,
   finishedAt: wire.finishedAt,
@@ -51,71 +51,54 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
 ResponseItem itemOf(api.AgentResponseItem wire) => ResponseItem(
   responseId: wire.responseId,
   ordinal: wire.ordinal,
-  sessionId: wire.sessionId ?? '',
-  kind: switch (wire.kind) {
-    'said' => ItemKind.said,
-    'thought' => ItemKind.thought,
-    'tool_call' => ItemKind.toolCall,
-    'tool_result' => ItemKind.toolResult,
-    'answer' => ItemKind.answer,
-    'blocked' => ItemKind.blocked,
-    'error' => ItemKind.error,
-    _ => ItemKind.unknown,
-  },
-  type: wire.kind,
+  kind: ResponseItemKind(wire.kind),
   text: wire.text ?? '',
   toolName: wire.toolName ?? '',
   payload: wire.payload ?? const {},
   at: wire.at,
 );
 
-GuestUser guestOf(api.GuestUser wire) => GuestUser(
+Guest guestOf(api.GuestUser wire) => Guest(
   id: wire.id,
   token: wire.token,
   name: wire.name ?? '',
-  custom: wire.custom ?? const {},
+  custom: Map.unmodifiable(wire.custom ?? const {}),
   expiresAt: wire.expiresAt,
 );
 
 /// The request for a session. [agent] is the name to open it against when the options name
-/// no config of their own, and [userId] whose memories it reads.
+/// no config of their own.
 api.CreateSessionRequest createRequestOf(
   SessionOptions options, {
   required bool startVoice,
   String? agent,
-  String userId = '',
+  bool? watch,
 }) => api.CreateSessionRequest(
   id: _set(options.id),
   startVoice: startVoice ? true : null,
   agent: _set(options.agent) ?? (_set(options.configId) == null ? _set(agent) : null),
   configId: _set(options.configId),
-  greeting: greetingOf(options.greeting),
-  llm: _set(options.llm),
-  stt: _set(options.stt),
-  tts: _set(options.tts),
-  voice: _set(options.voice),
   title: options.title,
   description: options.description,
   projectId: options.projectId,
   custom: options.custom,
   incognito: options.incognito,
-  modelOverwrites: overwritesOf(options.modelOverwrites),
   // Unwatched, nothing here answers a call, so no tool is declared.
-  tools: !options.watch || options.tools.isEmpty
+  tools: !(watch ?? options.watch) || options.tools.isEmpty
       ? null
       : [for (final tool in options.tools) sessionToolOf(tool)],
-  tags: options.tags.isEmpty ? null : options.tags,
   returnUrl: _set(options.returnUrl),
-  // The router remembers only for a user id, and a device only ever means its own user.
+  // The router keeps a device's memories under the user in its token, so a device sends no user id.
   memory: switch (options.memory) {
     null => null,
     final memory => api.SessionMemory(
       appId: _set(memory.appId),
+      enabled: true,
       filter: memory.filter.isEmpty ? null : memory.filter,
-      userId: _set(userId),
     ),
   },
   timezone: _set(options.timezone),
+  ui: options.ui,
 );
 
 api.ForkSessionRequest forkRequestOf(ForkOptions options) => api.ForkSessionRequest(
@@ -130,7 +113,6 @@ api.ForkSessionRequest forkRequestOf(ForkOptions options) => api.ForkSessionRequ
   // Only ever false: true is the default, and sending the default is how a caller loses what
   // the parent was opened with.
   messages: options.withoutHistory ? false : null,
-  modelOverwrites: overwritesOf(options.modelOverwrites),
 );
 
 /// A tool as the router is told of it, when a session opens or while it runs.
@@ -152,38 +134,12 @@ api.SessionTool sessionToolOf(AgentTool tool) => api.SessionTool(
   },
 );
 
-api.Greeting? greetingOf(Greeting? greeting) =>
-    greeting == null ? null : api.Greeting(text: greeting.text, mode: greeting.mode?.name);
-
-api.ModelOverwrites? overwritesOf(ModelOverwrites? overwrites) => overwrites == null
-    ? null
-    : api.ModelOverwrites(
-        llm: _set(overwrites.llm),
-        stt: _set(overwrites.stt),
-        tts: _set(overwrites.tts),
-        sts: _set(overwrites.sts),
-        search: _set(overwrites.search),
-        thinking: overwrites.thinking?.name,
-        temperature: overwrites.temperature,
-        maxOutputTokens: overwrites.maxOutputTokens,
-        verbosity: overwrites.verbosity?.name,
-      );
-
 List<api.ImageSource>? imagesOf(List<AgentImage> images) => images.isEmpty
     ? null
-    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail)];
+    : [for (final image in images) api.ImageSource(url: image.url, detail: image.detail?.name)];
 
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;
-
-T _named<T extends Enum>(List<T> values, String? wire, T fallback) {
-  for (final value in values) {
-    if (value.name == wire) {
-      return value;
-    }
-  }
-  return fallback;
-}
 
 ScheduledTask scheduledTaskOf(api.ScheduledTask wire) => ScheduledTask(
   id: wire.id,
@@ -202,12 +158,12 @@ ScheduledTask scheduledTaskOf(api.ScheduledTask wire) => ScheduledTask(
     null => null,
     final hours => ScheduledTaskQuietHours(start: hours.start, end: hours.end),
   },
-  state: _named(ScheduledTaskState.values, wire.state, ScheduledTaskState.unknown),
+  state: ScheduledTaskState(wire.state),
   nextRunAt: _dateOrNull(wire.nextRunAt, 'ScheduledTask.next_run_at'),
   upcoming: [for (final at in wire.upcoming) _date(at, 'ScheduledTask.upcoming')],
   lastRunAt: _dateOrNull(wire.lastRunAt, 'ScheduledTask.last_run_at'),
   consecutiveFailures: wire.consecutiveFailures,
-  createdBy: _named(ScheduledTaskCreatedBy.values, wire.createdBy, ScheduledTaskCreatedBy.unknown),
+  createdBy: ScheduledTaskCreatedBy(wire.createdBy),
   sessionId: wire.sessionId,
   configId: wire.configId,
   custom: wire.custom ?? const {},
@@ -219,8 +175,8 @@ ScheduledTaskRun scheduledTaskRunOf(api.ScheduledTaskRun wire) => ScheduledTaskR
   id: wire.id,
   taskId: wire.taskId,
   scheduledFor: _date(wire.scheduledFor, 'ScheduledTaskRun.scheduled_for'),
-  trigger: _named(ScheduledTaskRunTrigger.values, wire.trigger, ScheduledTaskRunTrigger.unknown),
-  state: _named(ScheduledTaskRunState.values, wire.state, ScheduledTaskRunState.unknown),
+  trigger: ScheduledTaskRunTrigger(wire.trigger),
+  state: ScheduledTaskRunState(wire.state),
   deliveredTo: wire.deliveredTo,
   sessionId: wire.sessionId,
   attempts: wire.attempts,

@@ -55,11 +55,11 @@ To reach the Mac over the network instead, add `assistant.routerUrl` and
 `http://192.168.1.20:8098`. From Android 17 that is the local network, which the app then asks
 for when it opens.
 
-The chat asks for `xai/grok-4.7`, a model that streams its reasoning, so the router needs
-`XAI_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
+The chat runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
 Stream Chat is on `https://stream-io-repo.com` rather than Maven Central, which
 `settings.gradle.kts` adds. The sign-in card and `AIConversation`'s `contentPadding` need 7.17.0
-or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream-chat-android-ai-compose`,
+or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow` 7.23.0: `stream-chat-android-ai-compose`,
 `stream-chat-android-ai-a2ui` and `stream-chat-android-ai-openui` all take `streamChatAi` in
 `gradle/libs.versions.toml`.
 
@@ -131,10 +131,11 @@ or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream
   components read, and the phone keeps the choice. The agent
   writes the same UI whichever is chosen.
 - **Photos** from the composer's button, which opens the system photo picker, go with the
-  question, shrunk to 1280 pixels across and inline as JPEG data URIs (`Photos.kt`). The question
-  shows them at once; the router uploads them to the conversation's channel and writes them on
-  the person's message, where the chat shows them, and the model sees them with that question's
-  reply. From Android 9 a photo is turned the way the camera held it; before, it goes as stored.
+  question, shrunk to 1280 pixels across and inline as JPEG data URIs, which the SDK's transport
+  does. The question shows them at once; the router uploads them to the conversation's channel
+  and writes them on the person's message, where the chat shows them, and the model sees them
+  with that question's reply. From Android 9 a photo is turned the way the camera held it; before,
+  it goes as stored.
 - **Voice mode** is the waveform beside the composer. It starts voice on the open conversation,
   so the agent joins its call with the chat so far, and everything said on the call lands back in
   the chat. The chat's socket stays open and runs the tools, and a tool that asks first asks on a

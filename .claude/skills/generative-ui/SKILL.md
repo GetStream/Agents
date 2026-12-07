@@ -140,11 +140,15 @@ remove one with `name = null` (a `$variable` set to `null` stays). `MergeOpenUIS
 - `Turn.ui` (JavaScript, Dart, Swift and Kotlin `TurnUI`) is the turn's UI from the socket:
   `format`, `version`, `status` (Swift's and Kotlin's `isStreaming`), `content`, with patches merged onto the transcript's previous
   card. A patch with no card before it in this transcript, as after a reload, sets no `ui`:
-  Stream Chat's copy, which the router merged, is the one to show.
+  Stream Chat's copy, which the router merged, is the one to show. Kotlin and Dart take a
+  patch's base close to the router's: the latest earlier card that was completed and not
+  interrupted, in any format (`../sdk/notes/2026-11-23-ui-patch-base.md` lists where they still
+  differ). A patch whose base isn't OpenUI shows no `ui`, and `LiveUI` drops the preview it
+  had merged. Swift and JavaScript still merge onto the latest OpenUI card.
 - `LiveUI` lays the socket's UI over the Stream Chat reply while it is written, so the card draws
   at socket speed instead of at Chat's 150ms. JavaScript's `AgentChat` applies it to every
-  message it hands out; in Dart, the app calls `liveUI.observe` and `liveUI.overlay` itself
-  (`flutter_assistant/lib/agent_chat.dart`), and in Swift too (`swift_assistant`'s
+  message it hands out; in Dart, `AgentTransport` does it (`sdks/dart/stream_agents/lib/src/chat`),
+  and in Swift too (`swift_assistant`'s
   `AgentChat.swift`, which publishes each change inside an animation) and Kotlin
   (`android_assistant`'s `AgentTransport.kt`, which redraws the conversation when `observe` says
   what shows changed). Swift's, JavaScript's, Kotlin's and Dart's `TurnUI.content` also hold back

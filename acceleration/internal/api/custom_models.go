@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
@@ -22,10 +24,7 @@ var errNoCustomModels = notConfigured("models of your own are not available: no 
 var errNoModelKeys = notConfigured("a model's api key cannot be stored: no key encryption key configured")
 
 // errUnknownCustomModel is what a caller is told about a model that is not theirs, or not there.
-var errUnknownCustomModel = APIError{
-	Type: ErrorTypeNotFound, Code: codeModelNotFound,
-	Message: "there is no such model",
-}
+var errUnknownCustomModel = notFound("there is no such model")
 
 // errModelNameTaken is a create or a rename to a name another of the customer's models has.
 var errModelNameTaken = APIError{
@@ -39,7 +38,7 @@ func (s *Server) listCustomModels(ctx context.Context, request *listCustomModels
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -71,11 +70,13 @@ func (s *Server) createCustomModel(ctx context.Context, request *createCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
-	model := store.CustomModel{CustomerID: customerID}
+	// The id is made here rather than by Insert, since a key sealed under the app's data key is
+	// bound to it.
+	model := store.CustomModel{ID: store.NewID(), CustomerID: customerID}
 	if failure := s.fillCustomModel(ctx, &model, request.Body); failure != nil {
 		return nil, failure
 	}
@@ -91,7 +92,7 @@ func (s *Server) getCustomModel(ctx context.Context, request *getCustomModelRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -111,7 +112,7 @@ func (s *Server) updateCustomModel(ctx context.Context, request *updateCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -140,7 +141,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoCustomModels
 	}
 
@@ -155,10 +156,7 @@ func (s *Server) deleteCustomModel(ctx context.Context, request *deleteCustomMod
 
 // fillCustomModel writes a request over a model, checking what Huma's tags cannot: where
 // the endpoint is, and what the data policy says.
-func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request *CustomModelRequest) error {
-	if request == nil {
-		return invalidRequest("a request body is required")
-	}
+func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, request CustomModelRequest) error {
 	if failure := s.endpointComplaint(ctx, request.BaseUrl); failure != nil {
 		return failure
 	}
@@ -172,16 +170,14 @@ func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, 
 	}
 
 	if request.ApiKey != nil {
-		model.APIKeySealed, model.KEKVersion = nil, 0
+		model.APIKeySealed, model.KEKVersion, model.DataKeyVersion = nil, 0, nil
 		if *request.ApiKey != "" {
 			if s.secrets == nil {
 				return errNoModelKeys
 			}
-			sealed, err := s.secrets.SealWithAAD(*request.ApiKey, []byte(model.CustomerID))
-			if err != nil {
+			if err := llmrouter.SealKey(ctx, s.secrets, s.dataKeys, model, *request.ApiKey); err != nil {
 				return err
 			}
-			model.APIKeySealed, model.KEKVersion = sealed, s.secrets.CurrentVersion()
 		}
 	}
 	model.Name = request.Name
@@ -201,8 +197,10 @@ func (s *Server) fillCustomModel(ctx context.Context, model *store.CustomModel, 
 // a self-hosted one that allows private endpoints takes any http or https URL.
 func (s *Server) endpointComplaint(ctx context.Context, raw string) error {
 	if !s.privateModels {
+		// One answer for every refusal: egress's own errors tell a name that does not resolve
+		// from one that resolves to a private address.
 		if err := egress.ValidatePublicHTTPSURL(ctx, raw); err != nil {
-			return invalidRequest("base_url must be a public https URL: " + err.Error())
+			return invalidRequest("base_url must be a public https URL without userinfo, query or fragment")
 		}
 		return nil
 	}
@@ -235,7 +233,7 @@ func customModelOf(model store.CustomModel) CustomModel {
 
 // registerCustomModels declares the operations served in custom_models.go.
 func (s *Server) registerCustomModels(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listCustomModels",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models",
@@ -247,7 +245,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCustomModels)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "createCustomModel",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/models",
@@ -265,7 +263,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict, http.StatusNotImplemented},
 	}, s.createCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomModel",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/models/{id}",
@@ -277,7 +275,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomModel",
 		Method:      http.MethodPut,
 		Path:        "/v1/agents/models/{id}",
@@ -292,7 +290,7 @@ func (s *Server) registerCustomModels(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented},
 	}, s.updateCustomModel)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteCustomModel",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/models/{id}",
@@ -318,7 +316,7 @@ type listCustomModelsResponse struct {
 }
 
 type createCustomModelRequest struct {
-	Body *CustomModelRequest `required:"true"`
+	Body CustomModelRequest
 }
 
 type createCustomModelResponse struct {
@@ -334,8 +332,8 @@ type getCustomModelResponse struct {
 }
 
 type updateCustomModelRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *CustomModelRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body CustomModelRequest
 }
 
 type updateCustomModelResponse struct {
@@ -352,12 +350,22 @@ type CustomModelRequest struct {
 	BaseUrl                string    `json:"base_url" doc:"The endpoint root, up to and including /v1, that chat completions are posted under." minLength:"1" example:"https://model-abc123.api.baseten.co/environments/production/sync/v1"`
 	Model                  string    `json:"model" doc:"The id the endpoint serves the weights under." minLength:"1" example:"Qwen/Qwen3.8-27B"`
 	ApiKey                 *string   `json:"api_key,omitempty" doc:"Sent as a bearer token. Stored sealed and never returned. Left out of an update keeps the one stored; empty removes it." writeOnly:"true"`
-	ContextWindow          *int64    `json:"context_window,omitempty" doc:"Tokens the model accepts, so the router can refuse a conversation that would not fit. Omitted is unknown." minimum:"0"`
+	ContextWindow          *int64    `json:"context_window,omitempty" doc:"Tokens the model accepts, so the router can refuse a conversation that would not fit and keep its default reply cap within it. Omitted is unknown." minimum:"0"`
 	InputModalities        *[]string `json:"input_modalities,omitempty" doc:"Input kinds beyond text the model accepts, e.g. image."`
 	PerMillionInputTokens  *float64  `json:"per_million_input_tokens,omitempty" doc:"What the host bills per million input tokens in USD, so usage can say what a conversation cost. Omitted is free." minimum:"0"`
 	PerMillionOutputTokens *float64  `json:"per_million_output_tokens,omitempty" doc:"What the host bills per million output tokens in USD. Omitted is free." minimum:"0"`
 	TrainsOnData           *string   `json:"trains_on_data,omitempty" doc:"Whether the host trains on what it is sent. Declared with retention, or a session with a data policy is never routed here." enum:"yes,no,unknown"`
 	Retention              *string   `json:"retention,omitempty" doc:"How long the host keeps what it is sent: none, or a duration such as 30d or 24h." example:"none"`
+}
+
+// Resolve refuses a key that no vendor issues, as a provider key is refused. An empty key
+// removes the stored one, so it is not checked. The answer leaves the key out, since it is a
+// secret.
+func (r *CustomModelRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.ApiKey == nil || *r.ApiKey == "" || providerkeys.Valid(*r.ApiKey) {
+		return nil
+	}
+	return problems(invalid(prefix, "api_key", "must be "+providerkeys.KeyShape, nil))
 }
 
 // CustomModel is the CustomModel schema.

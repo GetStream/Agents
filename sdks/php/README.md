@@ -56,8 +56,8 @@ $client = new Client();
 Every argument falls back to the environment: `STREAM_ACCELERATION_URL`,
 `STREAM_ACCELERATION_CUSTOMER_ID`, `STREAM_API_KEY`, `STREAM_API_SECRET`,
 `STREAM_ACCELERATION_AUTHENTICATE`, so `new Client()` is usually enough. With no URL the client
-goes to Stream's hosted router in us-east4, through its authenticating proxy; `region: 'europe-west4'`
-or `STREAM_ACCELERATION_REGION` sends it to the hosted router in another region. Pass the client to
+goes to Stream's hosted router in the nearest healthy region, through its authenticating proxy; `region: 'europe-west4'`
+or `STREAM_ACCELERATION_REGION` pins it to one region. Pass the client to
 anything that talks to the router: `new Agent(..., client: $client)`.
 
 ## Conversations, responses, rewind and fork
@@ -356,6 +356,11 @@ up on it; without its own `timeout:` the router waits 30 seconds for a call. A r
 `HostingRefusedException`. A worker that also answers calls or messages hosts the tools with
 `$dispatch->host($client)` before `run()`, and `$dispatch->hosting` says whether the router
 accepted them.
+
+The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go to
+standard error by default; `new Client(logger: $logger)` sends them to any PSR-3 logger instead,
+and `new Client(logger: new NullLogger())` keeps it quiet.
 
 ## Guests
 

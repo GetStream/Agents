@@ -12,6 +12,15 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let callType: String
     /// Keys the transcript, and names the chat channel it is written to.
     public let agentID: String
+    /// The name the agent was addressed as, as its config was synced under. Kept on the session,
+    /// so renaming the config later does not rename what older sessions were opened against.
+    public let agent: String
+    /// The agent config the session ran under. Empty for one that spelled itself out.
+    public let configID: String
+    /// The session this one continued from, as a fork. Empty for one opened fresh.
+    public let forkedFrom: String
+    /// Whether the session writes nothing down: no transcript, no memory.
+    public let isIncognito: Bool
     public let isText: Bool
     public let state: State
     /// How the user took part. It only moves up, from text or voice to video.
@@ -30,20 +39,33 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let instructions: String
     public let llm: String
     public let createdAt: Date
+    /// When the agent last answered, or nil when it has not. The order `query` lists sessions in
+    /// by default, `SessionSort.lastMessageAt`, is this, or `createdAt` for one never answered.
+    public let lastResponseAt: Date?
+    /// When the session ended. Nil while it is still held.
+    public let closedAt: Date?
     /// When the conversation was pinned. Nil for one that is not pinned.
     public let pinnedAt: Date?
 
-    public enum State: String, Sendable {
-        case live
-        case ended
+    /// Whether the session is still held. A state the router added after this SDK shipped is
+    /// kept as it came.
+    public struct State: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let live = State(rawValue: "live")
+        public static let ended = State(rawValue: "ended")
     }
 
-    public enum Modality: String, Sendable {
-        case text
-        case voice
-        case video
-        /// A modality this SDK has never heard of.
-        case unknown
+    /// How the user took part. A modality the router added after this SDK shipped is kept as
+    /// it came.
+    public struct Modality: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let text = Modality(rawValue: "text")
+        public static let voice = Modality(rawValue: "voice")
+        public static let video = Modality(rawValue: "video")
     }
 
     init(_ schema: SessionPayload) {
@@ -51,9 +73,13 @@ public struct Session: Sendable, Hashable, Identifiable {
         callID = schema.callId
         callType = schema.callType
         agentID = schema.agentId
+        agent = schema.agent ?? ""
+        configID = schema.configId ?? ""
+        forkedFrom = schema.forkedFrom ?? ""
+        isIncognito = schema.incognito ?? false
         isText = schema.text ?? false
-        state = State(rawValue: schema.state.rawValue) ?? .ended
-        modality = Modality(rawValue: schema.modality.rawValue) ?? .unknown
+        state = State(rawValue: schema.state.rawValue)
+        modality = Modality(rawValue: schema.modality.rawValue)
         conversationID = schema.conversationId ?? ""
         userID = schema.userId
         projectID = schema.projectId ?? ""
@@ -64,6 +90,8 @@ public struct Session: Sendable, Hashable, Identifiable {
         instructions = schema.instructions ?? ""
         llm = schema.llm ?? ""
         createdAt = schema.createdAt
+        lastResponseAt = schema.lastResponseAt
+        closedAt = schema.closedAt
         pinnedAt = schema.pinnedAt
     }
 }
@@ -164,7 +192,8 @@ public indirect enum SessionFilter: Sendable, Hashable, Encodable {
 /// One step of the order a query lists conversations in.
 ///
 /// Leaving the sort out is `[.lastMessageAt()]`. `[.pinned]` or `[.pinned, .lastMessageAt()]`
-/// lists the pinned ones first. A device cannot sort by review score.
+/// lists the pinned ones first. A device cannot sort by review score, and there is no sort by
+/// relevance: the router sorts a text search, `Sessions.search`, by relevance and nothing else.
 public struct SessionSort: Sendable, Hashable, Encodable {
     let field: String
     let direction: Int
@@ -177,9 +206,6 @@ public struct SessionSort: Sendable, Hashable, Encodable {
 
     /// The pinned conversations first. It comes first in a sort, and `lastMessageAt` may follow.
     public static let pinned = SessionSort(field: "pinned", direction: -1)
-
-    /// Best match first. It only sorts a text search, which `Sessions.search` already sorts so.
-    public static let relevance = SessionSort(field: "relevance", direction: -1)
 }
 
 /// The body of `POST /v1/agents/sessions/query`.
@@ -246,21 +272,27 @@ public struct Response: Sendable, Hashable, Identifiable {
     public let createdAt: Date
     public let finishedAt: Date?
 
-    public enum Status: String, Sendable {
-        case running
-        case completed
-        case failed
+    /// How answering a response went. A status the router added after this SDK shipped is kept
+    /// as it came.
+    public struct Status: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let running = Status(rawValue: "running")
+        public static let completed = Status(rawValue: "completed")
+        public static let failed = Status(rawValue: "failed")
         /// Interrupted by the caller, which is not a failure: what was said still counts.
-        case cancelled
-        /// A status this SDK has never heard of.
-        case unknown
+        public static let cancelled = Status(rawValue: "cancelled")
+        /// Refused by the prompt injection screen. A rewind or a fork carries what it asked
+        /// forward as withheld.
+        public static let refused = Status(rawValue: "refused")
     }
 
     init(_ schema: AgentResponse) {
         id = schema.id
         sessionID = schema.sessionId
         said = schema.said ?? ""
-        status = Status(rawValue: schema.status.rawValue) ?? .unknown
+        status = Status(rawValue: schema.status.rawValue)
         error = schema.error ?? ""
         createdAt = schema.createdAt
         finishedAt = schema.finishedAt
@@ -275,25 +307,40 @@ public struct ResponseItem: Sendable, Hashable {
     public let ordinal: Int
     public let kind: Kind
     public let text: String
-    /// The tool called, for an item that records a tool call.
+    /// The tool called, for an item that records a tool call or its result.
     public let toolName: String
+    /// What the kind carries that `text` cannot, as the router wrote it: the `call_id` that ties a
+    /// tool call to its result, a result's `arguments` and `error`, a guardrail's reason. A tool
+    /// item a retention policy redacted has `redacted: true`, and no arguments. Empty for none.
+    public let payload: [String: RawJSON]
+    /// When it happened.
+    public let at: Date
 
-    public enum Kind: String, Sendable {
-        case said
-        case thought
-        case answer
-        case blocked
-        case error
-        /// A kind this SDK has never heard of.
-        case unknown
+    /// What an item records. A kind the router added after this SDK shipped is kept as it came.
+    public struct Kind: RawRepresentable, Sendable, Hashable {
+        public let rawValue: String
+        public init(rawValue: String) { self.rawValue = rawValue }
+
+        public static let said = Kind(rawValue: "said")
+        public static let thought = Kind(rawValue: "thought")
+        /// A tool the agent called. `payload["call_id"]` names the call, as its result does.
+        public static let toolCall = Kind(rawValue: "tool_call")
+        /// What a tool the agent called gave back, as `text`, with what it was called with as
+        /// `payload["arguments"]` and why it failed, if it did, as `payload["error"]`.
+        public static let toolResult = Kind(rawValue: "tool_result")
+        public static let answer = Kind(rawValue: "answer")
+        public static let blocked = Kind(rawValue: "blocked")
+        public static let error = Kind(rawValue: "error")
     }
 
     init(_ schema: AgentResponseItem) {
         responseID = schema.responseId
         ordinal = schema.ordinal
-        kind = Kind(rawValue: schema.kind.rawValue) ?? .unknown
+        kind = Kind(rawValue: schema.kind.rawValue)
         text = schema.text ?? ""
         toolName = schema.toolName ?? ""
+        payload = schema.payload ?? [:]
+        at = schema.at
     }
 }
 
@@ -334,9 +381,6 @@ public struct ForkOptions: Sendable {
     public var projectID: String?
     /// The fork's own labels, in place of the parent's.
     public var custom: [String: RawJSON]?
-    /// What to change about the models for the fork alone, which is the usual reason to fork:
-    /// asking the same question of another model.
-    public var modelOverwrites: ModelOverwrites?
     /// Keeps the fork off the record. The parent is kept as it was.
     public var incognito: Bool?
     /// Start the fork with none of the parent's history. Cannot be combined with
@@ -348,85 +392,3 @@ public struct ForkOptions: Sendable {
     }
 }
 
-/// What to change about the models for one conversation, over whatever its config decided.
-///
-/// `nil` leaves a field to the config. Instructions and tools are not here: a device that could
-/// rewrite those could make the agent another one.
-public struct ModelOverwrites: Sendable, Hashable {
-    /// A provider/model or a capability shortcut.
-    public var llm: String?
-    public var stt: String?
-    public var tts: String?
-    /// A speech-to-speech target, which opens no transcriber, model or voice.
-    public var sts: String?
-    public var search: String?
-    /// How hard the model reasons before answering. A model that does not reason ignores it.
-    public var thinking: Thinking?
-    /// Zero is a real request for a deterministic model, which nil is not.
-    public var temperature: Double?
-    /// Caps every reply, reasoning included.
-    public var maxOutputTokens: Int?
-    /// How much detail to give. A model that does not take it ignores it.
-    public var verbosity: Verbosity?
-
-    public enum Thinking: String, Sendable {
-        case none
-        case minimal
-        case low
-        case medium
-        case high
-    }
-
-    public enum Verbosity: String, Sendable {
-        case low
-        case medium
-        case high
-    }
-
-    public init(
-        llm: String? = nil, stt: String? = nil, tts: String? = nil, sts: String? = nil,
-        search: String? = nil, thinking: Thinking? = nil, temperature: Double? = nil,
-        maxOutputTokens: Int? = nil, verbosity: Verbosity? = nil
-    ) {
-        self.llm = llm
-        self.stt = stt
-        self.tts = tts
-        self.sts = sts
-        self.search = search
-        self.thinking = thinking
-        self.temperature = temperature
-        self.maxOutputTokens = maxOutputTokens
-        self.verbosity = verbosity
-    }
-
-    var schema: ModelOverwritesPayload {
-        .init(
-            llm: llm, maxOutputTokens: maxOutputTokens, search: search, sts: sts, stt: stt,
-            temperature: temperature, thinking: thinking.map { .init(rawValue: $0.rawValue) }, tts: tts,
-            verbosity: verbosity.map { .init(rawValue: $0.rawValue) })
-    }
-}
-
-/// What the agent says as it joins a call, before anyone speaks.
-public struct Greeting: Sendable, Hashable {
-    /// Empty means the agent waits to be spoken to.
-    public var text: String
-    /// Nil says it word for word, as `exact` does.
-    public var mode: Mode?
-
-    public enum Mode: String, Sendable {
-        /// Word for word.
-        case exact
-        /// The model rewords it on every call, so callers do not hear the same opening.
-        case variation
-    }
-
-    public init(_ text: String, mode: Mode? = nil) {
-        self.text = text
-        self.mode = mode
-    }
-
-    var schema: GreetingPayload {
-        .init(mode: mode.map { .init(rawValue: $0.rawValue) }, text: text)
-    }
-}

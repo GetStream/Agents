@@ -13,6 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -82,6 +83,36 @@ func NewFloor(client *Client, languages []string, finalize func() (bool, error),
 	return t
 }
 
+// floorMode is the failover and retake state of a floor that rules alone (NewFloor).
+type floorMode uint8
+
+const (
+	// floorActive means the floor rules on pauses and takes the other transcriber's words.
+	floorActive floorMode = iota
+	// floorSteppedAsideProbing means the floor stepped aside and is probing until the server
+	// answers again.
+	floorSteppedAsideProbing
+	// floorSteppedAsideReady means a probe succeeded and the floor will retake once the caller
+	// is quiet for retakeQuiet, or ask the other transcriber to settle first if a run is open.
+	floorSteppedAsideReady
+	// floorWaitingWriterClose means the floor asked the other transcriber once to settle its
+	// open run and waits for that run to close or speech to resume.
+	floorWaitingWriterClose
+)
+
+func (t *Transcriber) isSteppedAside() bool {
+	t.mu.Lock()
+	aside := t.floorMode != floorActive
+	t.mu.Unlock()
+	return aside
+}
+
+// Active reports whether this floor is currently ruling on pauses and taking the other
+// transcriber's words (i.e. opened with NewFloor and not stepped aside).
+func (t *Transcriber) Active() bool {
+	return t.words != nil && !t.isSteppedAside()
+}
+
 // Heard takes a transcript of the participant's audio from the transcriber that writes their
 // words, for a floor that rules alone (NewFloor), and says whether it took it: once the floor
 // has stepped aside it takes none. What the floor makes of the words goes out on Events.
@@ -89,13 +120,65 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 	if t.words == nil {
 		return false
 	}
-	if t.stepped.Load() {
+	t.mu.Lock()
+	if t.floorMode != floorActive {
 		// The words are the listener's, but whether the transcriber has a run open is what says
 		// the floor can be taken back without cutting into one.
-		t.writerOpen.Store(!transcript.Final())
+		t.writerOpen = !transcript.Final()
+		if !t.writerOpen && t.floorMode == floorWaitingWriterClose {
+			t.floorMode = floorSteppedAsideReady
+		}
+		t.mu.Unlock()
 		return false
 	}
 	interim, show, force := t.words.heard(transcript)
+	var deferredStop *Ruled
+	var deferredChecked Checked
+	var stopAsker Asker
+	var dropDeferred bool
+	if len(t.stopping) > 0 {
+		if t.pause.isEnded() {
+			dropDeferred = true
+			clear(t.stopping)
+			for _, checked := range t.stoppingChecked {
+				t.droppedStops = append(t.droppedStops, checked)
+			}
+			clear(t.stoppingChecked)
+		} else if text := strings.TrimSpace(t.words.soFar().Text); text != "" {
+			var bestEpoch int64 = -1
+			for epoch, s := range t.stopping {
+				if epoch > bestEpoch {
+					bestEpoch = epoch
+					cp := s
+					deferredStop = &cp
+				}
+			}
+			if deferredStop != nil {
+				deferredChecked = t.stoppingChecked[bestEpoch]
+				stopAsker = t.asker
+				deferredStop.Words = text
+				deferredStop.WordsMs = milliseconds(time.Since(deferredChecked.At))
+				for epoch, checked := range t.stoppingChecked {
+					if epoch != bestEpoch {
+						t.droppedStops = append(t.droppedStops, checked)
+					}
+				}
+				clear(t.stopping)
+				clear(t.stoppingChecked)
+			}
+		}
+	}
+	t.mu.Unlock()
+	if dropDeferred {
+		t.resumePlayout()
+		t.reportDroppedStops()
+	}
+	if deferredStop != nil && stopAsker != nil {
+		deferredChecked.Acted = true
+		stopAsker.Hearer().report(deferredChecked)
+		stopAsker.Overheard(transcript.Participant, *deferredStop)
+		t.reportDroppedStops()
+	}
 	if force {
 		t.force()
 	}
@@ -109,9 +192,18 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 // the session to another, which numbers its runs afresh: the run the last one had open is
 // over, its words as they stand.
 func (t *Transcriber) FailedOver() {
-	if t.words != nil {
-		t.words.failedOver()
+	if t.words == nil {
+		return
 	}
+	t.mu.Lock()
+	if t.floorMode != floorActive {
+		t.writerOpen = false
+		if t.floorMode == floorWaitingWriterClose {
+			t.floorMode = floorSteppedAsideReady
+		}
+	}
+	t.words.failedOver()
+	t.mu.Unlock()
 }
 
 // force asks the transcriber writing the words for the final of the run it has open.
@@ -133,8 +225,9 @@ func (t *Transcriber) force() {
 // has settled them (settle). t.mu is held.
 func (t *Transcriber) cutLocked(c pauseCheck, stopped time.Time) {
 	said, force := t.words.end(c.utterance, stopped)
-	t.running.Add(1)
-	go t.settle(c, said, force)
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.settle(c, said, force) })
+	}
 }
 
 // settle keeps the words of the utterance check c ended, once the transcriber writing them
@@ -172,8 +265,10 @@ func (t *Transcriber) wordsEnded() bool {
 func (t *Transcriber) endOnWords(participant stt.Participant, heard int64) {
 	utterance, length, asked := t.utterance+1, time.Duration(heard-t.start)*frame, time.Now()
 	said, force := t.words.end(utterance, asked.Add(-t.quiet))
-	t.running.Add(1)
-	go func() {
+	if !t.startRunning() {
+		return
+	}
+	goroutine.Go(t.call, func() {
 		defer t.running.Done()
 		if force {
 			t.force()
@@ -185,7 +280,7 @@ func (t *Transcriber) endOnWords(participant stt.Participant, heard int64) {
 			return
 		}
 		t.sendWords(participant, utterance, words, length, asked)
-	}()
+	})
 }
 
 // sendWords sends words as the final of utterance, with no check's ruling, the other
@@ -228,6 +323,41 @@ func (t *Transcriber) flushWords(participant stt.Participant, heard int64, why s
 		"participant", participant.ID, "utterance", utterance, "why", why, "words", len(strings.Fields(words.Text)))
 	t.sendWords(participant, utterance, words, time.Duration(heard-t.start)*frame, time.Now())
 	t.nextUtterance(heard)
+	return true
+}
+
+// Flush sends any words the other transcriber had written of the utterance being heard —
+// settled runs and any open partial alike — as a final of their own, before the floor is
+// closed because the other transcriber's session ended mid-call. Safe to call from the
+// listener's goroutine right before Close.
+func (t *Transcriber) Flush(participant stt.Participant) bool {
+	if t.words == nil || t.closed.Load() {
+		return false
+	}
+	t.mu.Lock()
+	if t.floorMode != floorActive {
+		t.mu.Unlock()
+		return false
+	}
+	utterance, words, resolvedCut, ok := t.words.flush()
+	if ok {
+		// Prevent a pending finish(epoch) waiter from resurrecting over.words as a duplicate
+		// final when flush resolved its cut (or flushed the same utterance the pause ended on).
+		if t.pause.state == pauseEndedAwaitingWords && (resolvedCut || (t.pause.ended != nil && t.pause.ended.Utterance == utterance)) {
+			t.pause.state = pauseDone
+		}
+		if t.over.utterance == utterance {
+			t.over.words = ""
+		}
+	}
+	t.mu.Unlock()
+	if !ok {
+		return false
+	}
+	floorWords.WithLabelValues("handover").Inc()
+	t.logger.Info("the chorus-asr floor flushed buffered words before closing",
+		"participant", participant.ID, "utterance", utterance, "words", len(strings.Fields(words.Text)))
+	t.sendWords(participant, utterance, words, 0, time.Now())
 	return true
 }
 
@@ -274,6 +404,10 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 		return
 	}
 	t.mu.Lock()
+	if t.floorMode != floorActive {
+		t.mu.Unlock()
+		return
+	}
 	switch {
 	case err == nil, !Misconfigured(err) && !Unreachable(err):
 		t.unruled = 0
@@ -290,21 +424,30 @@ func (t *Transcriber) checked(err error, deadline time.Duration, participant stt
 		err = fmt.Errorf("audiofloor: the server ruled on none of %d checks in %s, the last: %w",
 			t.unruled, t.now().Sub(t.unruledSince).Round(time.Second), err)
 	}
-	t.mu.Unlock()
-	if !t.stepped.CompareAndSwap(false, true) {
-		return
-	}
-	t.mu.Lock()
+	t.floorMode = floorSteppedAsideProbing
 	t.asideSince = time.Now()
+	t.writerOpen = t.words.openRun()
+	// Cancel any pending cut so giveUp cannot emit a duplicate final after Heard hands
+	// transcripts directly back to the listener.
+	t.words.cancelCut()
+	hadStopping := len(t.stopping) > 0
+	clear(t.stopping)
+	for _, checked := range t.stoppingChecked {
+		t.droppedStops = append(t.droppedStops, checked)
+	}
+	clear(t.stoppingChecked)
 	t.mu.Unlock()
-	t.writerOpen.Store(t.words.openRun())
+	if hadStopping {
+		t.resumePlayout()
+	}
+	t.reportDroppedStops()
 	floorHandovers.WithLabelValues("transcriber").Inc()
 	t.logger.Warn("the chorus-asr server can't rule on this participant's floor, so the transcriber writing the words ends their turns until it answers again",
 		"error", err)
 	t.emitter.Send(stt.Disconnected{Provider: ProviderName, Model: t.model, Reason: stack.Wrap(err).Error(), At: time.Now()})
-	// Asked from a check, itself one of t.running: Close has not begun to wait on it.
-	t.running.Add(1)
-	go t.probe(participant)
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.probe(participant) })
+	}
 }
 
 // pauseDeadline is how long a check at a pause has for its ruling (harness.HearDeadline): a
@@ -335,7 +478,11 @@ func (t *Transcriber) probe(participant stt.Participant) {
 		}
 		err := t.probeOnce(participant)
 		if err == nil {
-			t.answered.Store(true)
+			t.mu.Lock()
+			if t.floorMode == floorSteppedAsideProbing {
+				t.floorMode = floorSteppedAsideReady
+			}
+			t.mu.Unlock()
 			return
 		}
 		if t.ctx.Err() != nil {
@@ -374,6 +521,7 @@ func (t *Transcriber) probeOnce(participant stt.Participant) error {
 // session's goroutine.
 func (t *Transcriber) aside(pcm stt.PcmData, participant stt.Participant) error {
 	t.flushWords(participant, t.heard.Frames(), "aside")
+	spoke := false
 	for samples := pcm.Samples; len(samples) > 0; {
 		n := copy(t.frame[t.filled:], samples)
 		samples, t.filled = samples[n:], t.filled+n
@@ -384,28 +532,40 @@ func (t *Transcriber) aside(pcm stt.PcmData, participant stt.Participant) error 
 		if err := t.heard.Write(t.frame[:]); err != nil {
 			return err
 		}
-		score, err := t.detector.AnalyzeInt16(t.frame[:])
+		gate := t.gateFrame(t.frame[:])
+		score, err := t.detector.AnalyzeInt16(gate)
 		if err != nil {
 			return stack.Wrap(err)
 		}
 		t.windows++
-		if t.windows > detectorWarmup && score >= speechScore && level(t.frame[:]) >= voiceLevel {
+		if t.windows > detectorWarmup && score >= speechScore && level(gate) >= voiceLevel {
 			t.asideQuiet = 0
+			spoke = true
 		} else {
 			t.asideQuiet += frame
 		}
 	}
-	if !t.answered.Load() || t.asideQuiet < retakeQuiet {
-		return nil
+	var shouldForce, shouldRetake bool
+	t.mu.Lock()
+	if spoke && t.floorMode == floorWaitingWriterClose {
+		t.floorMode = floorSteppedAsideReady
 	}
-	if t.writerOpen.Load() {
-		if !t.retakeForced {
-			t.retakeForced = true
-			t.force()
+	if t.asideQuiet >= retakeQuiet && t.floorMode == floorSteppedAsideReady {
+		if t.writerOpen {
+			t.floorMode = floorWaitingWriterClose
+			shouldForce = true
+		} else {
+			shouldRetake = true
 		}
+	}
+	t.mu.Unlock()
+	if shouldForce {
+		t.force()
 		return nil
 	}
-	t.retake(participant)
+	if shouldRetake {
+		t.retake(participant)
+	}
 	return nil
 }
 
@@ -421,16 +581,16 @@ func (t *Transcriber) retake(participant stt.Participant) {
 	t.sent.ended(t.utterance + 1)
 	t.utterance++
 	t.start, t.ended, t.voiced, t.fresh, t.quiet, t.spoken, t.talked, t.toldAt = heard, heard, false, false, 0, 0, 0, 0
-	t.asideQuiet, t.retakeForced = 0, false
+	t.asideQuiet = 0
 	t.mu.Lock()
 	t.newUtteranceLocked()
 	t.unruled = 0
 	out := time.Since(t.asideSince)
+	t.words.restart(t.utterance + 1)
+	t.writerOpen = false
+	t.floorMode = floorActive
 	t.mu.Unlock()
 	t.reportDroppedStops()
-	t.words.restart(t.utterance + 1)
-	t.answered.Store(false)
-	t.stepped.Store(false)
 	floorHandovers.WithLabelValues("chorus-asr").Inc()
 	t.logger.Info("the chorus-asr server rules on this participant's floor again, so it ends their turns again",
 		"participant", participant.ID, "out_ms", out.Milliseconds())
@@ -511,13 +671,22 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 			if text == "" {
 				w.logger.Debug("words of a run the floor ended an utterance in, after it gave up waiting for its final, say nothing more than it ended on",
 					"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "text", transcript.Text)
+				if !transcript.Final() {
+					return stt.Transcript{}, false, false
+				}
+				if w.run == run {
+					w.open, w.run = "", 0
+				}
+				if c := w.cut; c != nil && c.run == run {
+					w.deliverLocked(c, "final")
+				}
 				return stt.Transcript{}, false, false
 			}
 			w.logger.Debug("words of a run the floor ended an utterance in came after it gave up waiting for its final: the ones past those it ended on are the next utterance's",
 				"provider", transcript.Provider, "run", run, "mode", transcript.Mode, "ended_on", w.spentText, "kept", text)
 		}
 	}
-	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run {
+	if c := w.cut; c != nil && c.run != 0 && run != 0 && run != c.run && !w.hasSettledLocked(run) {
 		// Another run began before the one the cut was in settled: that one is over, its
 		// words as they stand, and these are the next utterance's.
 		w.deliverLocked(c, "run")
@@ -540,7 +709,7 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	if w.began.IsZero() && text != "" {
 		w.began = time.Now()
 	}
-	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" {
+	if last := len(w.settled) - 1; last >= 0 && run != 0 && w.settled[last].run == run && w.open == "" && !(transcript.Final() && text == "") {
 		// The run its last final settled carries on, restated whole, as a transcriber that took
 		// the end of a run back does, or its final came again: these are its words now.
 		w.settled = w.settled[:last]
@@ -548,9 +717,16 @@ func (w *spoken) heard(transcript stt.Transcript) (interim stt.Transcript, show,
 	switch transcript.Mode {
 	case stt.ModeFinal:
 		if text != "" {
-			w.settled = append(w.settled, settledRun{run: run, text: text})
+			if idx := w.settledIndexLocked(run); idx >= 0 {
+				w.settled[idx].text = text
+			} else {
+				w.settled = append(w.settled, settledRun{run: run, text: text})
+			}
 		}
-		w.open, w.run, w.finalAt = "", 0, time.Now()
+		if w.run == 0 || run == 0 || w.run == run {
+			w.open, w.run = "", 0
+		}
+		w.finalAt = time.Now()
 	case stt.ModeDelta:
 		w.open, w.run = w.open+transcript.Text, run
 	default:
@@ -597,7 +773,7 @@ func (w *spoken) end(utterance int64, stopped time.Time) (<-chan Words, bool) {
 		c.said <- Words{}
 	}
 	c := &cut{utterance: utterance, at: time.Now(), said: make(chan Words, 1)}
-	if strings.TrimSpace(w.open) == "" && w.finalAt.After(stopped) {
+	if strings.TrimSpace(w.open) == "" && len(w.settled) > 0 && w.finalAt.After(stopped) {
 		w.deliverLocked(c, "settled")
 		return c.said, false
 	}
@@ -628,11 +804,43 @@ func (w *spoken) giveUp(c *cut) {
 	settled := "none"
 	switch {
 	case strings.TrimSpace(w.open) != "":
-		w.spent, w.spentText, settled = w.run, strings.TrimSpace(w.open), "partial"
+		open := strings.TrimSpace(w.open)
+		if w.spent != 0 && w.spent == w.run {
+			w.spentText = strings.TrimSpace(w.spentText + " " + open)
+		} else {
+			w.spent, w.spentText = w.run, open
+		}
+		settled = "partial"
 	case len(w.settled) > 0:
 		settled = "settled"
 	}
 	w.deliverLocked(c, settled)
+}
+
+func (w *spoken) settledIndexLocked(run int64) int {
+	if run == 0 {
+		return -1
+	}
+	for i := len(w.settled) - 1; i >= 0; i-- {
+		if w.settled[i].run == run {
+			return i
+		}
+	}
+	return -1
+}
+
+func (w *spoken) hasSettledLocked(run int64) bool {
+	return w.settledIndexLocked(run) >= 0
+}
+
+func (w *spoken) cancelCut() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if c := w.cut; c != nil {
+		c.timer.Stop()
+		w.cut = nil
+		c.said <- Words{}
+	}
 }
 
 // pastWords is the words of text past the first len(said) of them, "" when it has no more
@@ -648,7 +856,7 @@ func pastWords(text, said string) string {
 	from := len(ended)
 	if from > 0 {
 		last, next := bareWord(ended[from-1]), bareWord(fields[from-1])
-		if last != next && strings.HasPrefix(next, last) {
+		if last != "" && last != next && strings.HasPrefix(next, last) {
 			from--
 		}
 	}
@@ -680,6 +888,33 @@ func (w *spoken) take(utterance int64) (Words, bool) {
 		w.began = time.Time{}
 	}
 	return Words{Text: strings.TrimSpace(strings.Join(texts, " ")), Language: w.language}, true
+}
+
+// flush takes every word gathered of the utterance being heard — settled runs and any open
+// revision alike — for a transcriber session ending before the floor ended the utterance.
+// An in-flight cut waiting for its final is resolved with empty words so its waiter sends
+// nothing, and its utterance number and words are returned for synchronous delivery.
+func (w *spoken) flush() (utterance int64, words Words, resolvedCut, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	utterance = w.utterance
+	if c := w.cut; c != nil {
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+		utterance = c.utterance
+		w.cut = nil
+		resolvedCut = true
+		c.said <- Words{}
+	}
+	text := w.textLocked()
+	if text == "" {
+		return 0, Words{}, resolvedCut, false
+	}
+	words = Words{Text: text, Language: w.language}
+	w.settled, w.open, w.run, w.began = nil, "", 0, time.Time{}
+	w.utterance = utterance + 1
+	return utterance, words, resolvedCut, true
 }
 
 // stray says the transcriber has settled words of the utterance being heard, has nothing

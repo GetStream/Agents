@@ -43,7 +43,7 @@ func (s *DialogueSuite) connect(fake *fakeElevenLabs, options Options) (*Dialogu
 	}
 	provider := s.newDialogue(options)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(keypool.WithCaller(context.Background(), "tts", "eleven"), 5*time.Second)
 	s.T().Cleanup(cancel)
 	s.Require().NoError(provider.Start(ctx))
 
@@ -386,11 +386,14 @@ func (s *DialogueSuite) TestAServerErrorIsReported() {
 	s.True(failure.Fatal, "the server named the close code it is about to send")
 }
 
+// The keys are the router's own, read from the variable the provider reads, since only those
+// share one pool across sessions.
 func (s *DialogueSuite) TestAKeyWithNoQuotaLeftIsRestedForTheSessionsAfter() {
 	spent, spare := "elevenlabs-"+rand.Text(), "elevenlabs-"+rand.Text()
+	s.T().Setenv("ELEVENLABS_API_KEY", spent+","+spare)
 	fake := newFakeElevenLabs()
 	defer fake.close()
-	provider, conn := s.connect(fake, Options{APIKey: spent + "," + spare, VoiceID: "v1"})
+	provider, conn := s.connect(fake, Options{APIKey: keypool.Getenv("ELEVENLABS_API_KEY"), VoiceID: "v1"})
 	defer provider.Close()
 	before := refusals(s.T(), "quota_exceeded")
 
@@ -417,7 +420,7 @@ func (s *DialogueSuite) refusedBy(frames ...string) float64 {
 	defer fake.close()
 	provider, conn := s.connect(fake, Options{APIKey: "sk_" + rand.Text(), VoiceID: "v1"})
 	defer provider.Close()
-	before := refusals(s.T(), "invalid_key")
+	before := callerRefusals(s.T(), "invalid_key")
 
 	for _, frame := range frames {
 		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(frame)))
@@ -429,7 +432,7 @@ func (s *DialogueSuite) refusedBy(frames ...string) float64 {
 		}
 		return failures == len(frames)
 	})
-	return refusals(s.T(), "invalid_key") - before
+	return callerRefusals(s.T(), "invalid_key") - before
 }
 
 func (s *DialogueSuite) TestAnInvalidKeyFrameIsCountedOncePerConnection() {

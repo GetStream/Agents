@@ -6,6 +6,8 @@ import (
 	"errors"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
@@ -47,9 +49,10 @@ func (s *StoreSuite) TestARevokedKeyStopsWorkingButItsRowSurvives() {
 	app := s.app()
 	s.key(app.ID, "vak_live_bbbbbbbbbbbbbbbb00000000", nil)
 
-	s.Require().NoError(s.store.APIKeys.Revoke(s.ctx, "vak_live_bbbbbbbbbbbbbbbb00000000", "thierry"))
+	_, err := s.store.APIKeys.Revoke(s.ctx, app.ID, "vak_live_bbbbbbbbbbbbbbbb00000000", "thierry")
+	s.Require().NoError(err)
 
-	_, err := s.store.APIKeys.GetLive(s.ctx, "vak_live_bbbbbbbbbbbbbbbb00000000")
+	_, err = s.store.APIKeys.GetLive(s.ctx, "vak_live_bbbbbbbbbbbbbbbb00000000")
 	s.ErrorIs(err, ErrNoAPIKey)
 
 	// The audit trail of which key made which call has to outlive the key.
@@ -64,8 +67,10 @@ func (s *StoreSuite) TestRevokingAKeyTwiceSaysItWasAlreadyGone() {
 	app := s.app()
 	s.key(app.ID, "vak_live_cccccccccccccccc00000000", nil)
 
-	s.Require().NoError(s.store.APIKeys.Revoke(s.ctx, "vak_live_cccccccccccccccc00000000", "thierry"))
-	s.ErrorIs(s.store.APIKeys.Revoke(s.ctx, "vak_live_cccccccccccccccc00000000", "thierry"), ErrNoAPIKey)
+	_, err := s.store.APIKeys.Revoke(s.ctx, app.ID, "vak_live_cccccccccccccccc00000000", "thierry")
+	s.Require().NoError(err)
+	_, err = s.store.APIKeys.Revoke(s.ctx, app.ID, "vak_live_cccccccccccccccc00000000", "thierry")
+	s.ErrorIs(err, ErrNoAPIKey)
 }
 
 func (s *StoreSuite) TestAnExpiredKeyIsNotLive() {
@@ -93,30 +98,6 @@ func (s *StoreSuite) TestAnAppKeepsSeveralLiveKeysSoRotationIsNotAnOutage() {
 	}
 }
 
-func (s *StoreSuite) TestKeyUseIsRecordedOncePerIntervalRatherThanPerRequest() {
-	app := s.app()
-	s.key(app.ID, "vak_live_3333333333333333e00d6c93", nil)
-
-	s.Require().NoError(s.store.APIKeys.Touch(s.ctx, "vak_live_3333333333333333e00d6c93", time.Minute))
-	keys, err := s.store.APIKeys.Select(s.ctx, app.ID)
-	s.Require().NoError(err)
-	s.Require().NotNil(keys[0].LastUsedAt)
-	first := *keys[0].LastUsedAt
-
-	// A second use inside the interval is not written, because a synchronous update on
-	// every request would double the writes of a busy key.
-	s.Require().NoError(s.store.APIKeys.Touch(s.ctx, "vak_live_3333333333333333e00d6c93", time.Minute))
-	keys, err = s.store.APIKeys.Select(s.ctx, app.ID)
-	s.Require().NoError(err)
-	s.Equal(first, *keys[0].LastUsedAt)
-
-	// Once the interval has passed it is written again.
-	s.Require().NoError(s.store.APIKeys.Touch(s.ctx, "vak_live_3333333333333333e00d6c93", 0))
-	keys, err = s.store.APIKeys.Select(s.ctx, app.ID)
-	s.Require().NoError(err)
-	s.True(keys[0].LastUsedAt.After(first))
-}
-
 func (s *StoreSuite) TestAKeyRevokedOnOneReplicaStopsWorkingOnTheOther() {
 	replica := s.replica()
 	app := s.app()
@@ -127,7 +108,8 @@ func (s *StoreSuite) TestAKeyRevokedOnOneReplicaStopsWorkingOnTheOther() {
 		s.Require().NoError(err)
 	}
 
-	s.Require().NoError(s.store.APIKeys.Revoke(s.ctx, "vak_live_4444444444444444aaaaaaaa", "thierry"))
+	_, err := s.store.APIKeys.Revoke(s.ctx, app.ID, "vak_live_4444444444444444aaaaaaaa", "thierry")
+	s.Require().NoError(err)
 
 	s.Eventually(func() bool {
 		_, err := replica.APIKeys.GetLive(s.ctx, "vak_live_4444444444444444aaaaaaaa")
@@ -148,6 +130,61 @@ func (s *StoreSuite) TestAKeyCachedWhileLiveStopsWorkingWhenItLapses() {
 	}, 2*time.Second, 10*time.Millisecond, "a lapsed key read from the cache still works")
 }
 
+// A key revoked where nothing deletes its cached owner stops working when the cached owner
+// expires, so that expiry is the bound on how long such a key keeps working.
+func (s *StoreSuite) TestAKeysCachedOwnerExpiresWithinAMinute() {
+	if s.store.cache == nil {
+		s.T().Skip("ROUTER_REDIS_ADDR not set: the cache is what this bounds")
+	}
+	app := s.app()
+	key := s.key(app.ID, "vak_live_6666666666666666aaaaaaaa", nil)
+	_, err := s.store.APIKeys.GetLive(s.ctx, key.ID)
+	s.Require().NoError(err)
+
+	redis := s.store.sharedRedis()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(cacheKey("key", key.ID))).Build()).AsInt64()
+	s.Require().NoError(err)
+	s.Positive(ttl, "the owner is cached")
+	s.LessOrEqual(ttl, time.Minute.Milliseconds(), "a key revoked without telling the cache keeps working for as long as its owner is cached")
+}
+
+func (s *StoreSuite) TestAnAppCannotRevokeAnotherAppsKey() {
+	owner, other := s.app(), s.app()
+	key := s.key(owner.ID, "vak_live_7777777777777777aaaaaaaa", nil)
+
+	_, err := s.store.APIKeys.Revoke(s.ctx, other.ID, key.ID, "thierry")
+	s.ErrorIs(err, ErrNoAPIKey)
+
+	_, err = s.store.APIKeys.GetLive(s.ctx, key.ID)
+	s.NoError(err, "the key still works for the app that holds it")
+	keys, err := s.store.APIKeys.Select(s.ctx, owner.ID)
+	s.Require().NoError(err)
+	s.Nil(keys[0].RevokedAt)
+}
+
+func (s *StoreSuite) TestAKeySealedUnderAnOlderKEKStillAuthenticatesAfterRotation() {
+	before, err := auth.NewSealerWithKeyring(1, map[int]string{1: "first key"})
+	s.Require().NoError(err)
+	after, err := auth.NewSealerWithKeyring(2, map[int]string{1: "first key", 2: "second key"})
+	s.Require().NoError(err)
+	app := s.app()
+	id, secret, err := auth.NewCredential(auth.Live)
+	s.Require().NoError(err)
+	sealed, err := before.SealWithAAD(secret, APIKeyAAD(app.ID, id))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.APIKeys.Insert(s.ctx, &APIKey{ID: id, AppID: app.ID, Name: "ci", Env: "live", Sealed: sealed, KEKVersion: 1, Last4: "cret"}))
+
+	opens := testutil.ToFloat64(unboundOpens)
+
+	resolved, err := s.store.APIKeys.Lookup(after)(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal(secret, resolved.Secret)
+	s.Equal(opens, testutil.ToFloat64(unboundOpens), "a bound open is not counted as an unbound one")
+	stored := s.storedKey(id)
+	s.Equal(1, stored.KEKVersion, "a bound row is not written on use")
+	s.Equal(sealed, stored.Sealed)
+}
+
 func (s *StoreSuite) TestALookupResolvesAKeyToItsAppAndTheEndUsersItAdmits() {
 	sealer, err := auth.NewSealerWithKeyring(1, map[int]string{1: "store test key"})
 	s.Require().NoError(err)
@@ -156,7 +193,7 @@ func (s *StoreSuite) TestALookupResolvesAKeyToItsAppAndTheEndUsersItAdmits() {
 	s.Require().NoError(err)
 	id, secret, err := auth.NewCredential(auth.Live)
 	s.Require().NoError(err)
-	sealed, err := sealer.Seal(secret)
+	sealed, err := sealer.SealWithAAD(secret, APIKeyAAD(app.ID, id))
 	s.Require().NoError(err)
 	key := APIKey{ID: id, AppID: app.ID, Name: "ci", Env: "live", Sealed: sealed, KEKVersion: 1, Last4: "cret"}
 	s.Require().NoError(s.store.APIKeys.Insert(s.ctx, &key))
@@ -168,9 +205,6 @@ func (s *StoreSuite) TestALookupResolvesAKeyToItsAppAndTheEndUsersItAdmits() {
 		OrganizationID: app.OrganizationID, AppID: app.ID, Secret: secret,
 		Levels: auth.Levels{NoGuest: true},
 	}, resolved)
-	keys, err := s.store.APIKeys.Select(s.ctx, app.ID)
-	s.Require().NoError(err)
-	s.NotNil(keys[0].LastUsedAt, "its use is recorded")
 
 	unissued, _, err := auth.NewCredential(auth.Live)
 	s.Require().NoError(err)
@@ -189,9 +223,6 @@ func (s *StoreSuite) TestAPIKeyQueryBudgets() {
 		_, err := s.store.APIKeys.Select(s.ctx, app.ID)
 		s.Require().NoError(err)
 	}))
-	s.Equal(1, s.countQueries(func() { s.Require().NoError(s.store.APIKeys.Touch(s.ctx, key.ID, time.Hour)) }))
-	s.Equal(0, s.countQueries(func() { s.Require().NoError(s.store.APIKeys.Touch(s.ctx, key.ID, time.Hour)) }),
-		"a use inside the interval is not written")
 	s.Equal(0, s.countQueries(func() {
 		_, err := s.store.APIKeys.Lookup(nil)(s.ctx, "not-a-key")
 		s.ErrorIs(err, auth.ErrUnauthenticated)
@@ -205,7 +236,90 @@ func (s *StoreSuite) TestAPIKeyQueryBudgets() {
 		read()
 		s.Equal(0, s.countQueries(func() { s.Equal(0, s.countRedis(read)) }), "then the local cache answers")
 	}
-	s.Equal(1, s.countQueries(func() {
-		s.Equal(s.redisTrips(1), s.countRedis(func() { s.Require().NoError(s.store.APIKeys.Revoke(s.ctx, key.ID, "thierry")) }))
+	s.Equal(3+s.redisTrips(1), s.countQueries(func() {
+		s.Equal(s.redisTrips(1), s.countRedis(func() {
+			_, err := s.store.APIKeys.Revoke(s.ctx, app.ID, key.ID, "thierry")
+			s.Require().NoError(err)
+		}))
+	}), "begin, the write, its transaction's id when there is a cache, and commit: a write of a cached row runs detached in a transaction of its own")
+}
+
+// storedKey is the row of a key as Postgres holds it, past any cache.
+func (s *StoreSuite) storedKey(id string) APIKey {
+	var key APIKey
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&key).Where("id = ?", id).Scan(s.ctx))
+	return key
+}
+
+// sealedKey stores a fresh credential of the app, its secret sealed with the AAD given.
+func (s *StoreSuite) sealedKey(sealer *auth.Sealer, appID string, aad func(id string) []byte) (id, secret string) {
+	id, secret, err := auth.NewCredential(auth.Live)
+	s.Require().NoError(err)
+	sealed, err := sealer.SealWithAAD(secret, aad(id))
+	s.Require().NoError(err)
+	s.Require().NoError(s.store.APIKeys.Insert(s.ctx, &APIKey{
+		ID: id, AppID: appID, Name: "ci", Env: "live", Sealed: sealed, KEKVersion: sealer.CurrentVersion(), Last4: "cret",
 	}))
+	return id, secret
+}
+
+func unbound(string) []byte { return nil }
+
+func (s *StoreSuite) TestASecretCopiedOntoAnotherKeysRowDoesNotOpen() {
+	sealer, err := auth.NewSealerWithKeyring(1, map[int]string{1: "store test key"})
+	s.Require().NoError(err)
+	app, other := s.app(), s.app()
+	bindTo := func(appID string) func(string) []byte { return func(id string) []byte { return APIKeyAAD(appID, id) } }
+	copied, secret := s.sealedKey(sealer, app.ID, bindTo(app.ID))
+	sibling, _ := s.sealedKey(sealer, app.ID, bindTo(app.ID))
+	stranger, _ := s.sealedKey(sealer, other.ID, bindTo(other.ID))
+	blob := s.storedKey(copied).Sealed
+	for _, target := range []string{sibling, stranger} {
+		_, err := s.store.GlobalDB().NewUpdate().Model((*APIKey)(nil)).Set("secret_sealed = ?", blob).Where("id = ?", target).Exec(s.ctx)
+		s.Require().NoError(err)
+	}
+	lookup := s.store.APIKeys.Lookup(sealer)
+
+	resolved, err := lookup(s.ctx, copied)
+	s.Require().NoError(err)
+	s.Equal(secret, resolved.Secret, "the key the secret was sealed for still opens it")
+	for _, target := range []string{sibling, stranger} {
+		_, err := lookup(s.ctx, target)
+		s.Error(err, "a key of the same app and a key of another app both refuse the copied secret")
+		s.Equal(blob, s.storedKey(target).Sealed, "a refused secret is not written back")
+	}
+}
+
+func (s *StoreSuite) TestASecretDoesNotOpenOnceItsRowNamesAnotherApp() {
+	sealer, err := auth.NewSealerWithKeyring(1, map[int]string{1: "store test key"})
+	s.Require().NoError(err)
+	app, other := s.app(), s.app()
+	id, _ := s.sealedKey(sealer, app.ID, func(id string) []byte { return APIKeyAAD(app.ID, id) })
+	_, err = s.store.GlobalDB().NewUpdate().Model((*APIKey)(nil)).Set("app_id = ?", other.ID).Where("id = ?", id).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	_, err = s.store.APIKeys.Lookup(sealer)(s.ctx, id)
+	s.Error(err)
+}
+
+func (s *StoreSuite) TestAKeySealedBeforeSecretsWereBoundStillOpensAndIsCounted() {
+	before, err := auth.NewSealerWithKeyring(1, map[int]string{1: "first key"})
+	s.Require().NoError(err)
+	after, err := auth.NewSealerWithKeyring(2, map[int]string{1: "first key", 2: "second key"})
+	s.Require().NoError(err)
+	app := s.app()
+	id, secret := s.sealedKey(before, app.ID, unbound)
+	was := s.storedKey(id)
+	opens := testutil.ToFloat64(unboundOpens)
+
+	resolved, err := s.store.APIKeys.Lookup(after)(s.ctx, id)
+	s.Require().NoError(err)
+	s.Equal(secret, resolved.Secret)
+	s.GreaterOrEqual(testutil.ToFloat64(unboundOpens)-opens, 1.0, "the unbound open is counted")
+	stored := s.storedKey(id)
+	s.Equal(was.Sealed, stored.Sealed, "the row is not sealed again: the release before this one could not open it")
+	s.Equal(1, stored.KEKVersion)
+	opened, err := before.OpenWithAADVersion(stored.Sealed, nil, stored.KEKVersion)
+	s.Require().NoError(err, "the release before this one, which opens without an AAD, still opens the row")
+	s.Equal(secret, opened)
 }

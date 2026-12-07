@@ -65,7 +65,7 @@ The same with the API (operations in `acceleration/api/openapi.yaml`):
 |---|---|
 | The catalog | `GET /v1/agents/connectors` |
 | The app's own OAuth client | `PUT /v1/agents/connectors/{id}/oauth-client` |
-| A custom MCP connector | `POST /v1/agents/connectors` (`id` starts with `custom_`) |
+| A custom MCP or HTTP API connector | `POST /v1/agents/connectors` (`id` starts with `custom_`; `endpoint` or `http`) |
 | A connection | `POST /v1/agents/connections` (`connector_id`, `owner`, `auth_scheme`) |
 | OAuth consent | `POST /v1/agents/connections/{id}/authorizations` → open `launch_url` in a popup |
 | A token or key | `PUT /v1/agents/connections/{id}/credentials` |
@@ -165,12 +165,17 @@ no reply to show it on, so by voice the binding answers that it is not available
 `require_approval: ["create_issue", "delete_*"]` on a binding holds each call of a tool it names
 until the session's user allows it. The call's step is `awaiting_approval`, addressed to them, and
 nothing reaches the provider before they answer with `tool_approval` (`tool_call_id`, the reply's
-`request_id`, `allowed`), on their socket or their backend's. Declined, or not answered in ten
+`request_id`, `allowed`), on their socket or their backend's. They answer as the kind of caller
+that opened the session, as they reach it (`session.Owner.Reaches`): a guest token with a signed-in
+user's id is not them. Declined, or not answered in ten
 minutes, the call is not sent and the model is told. A session with nobody to ask (incognito, a
 run, a shared chat, an MCP event's) refuses the call at once. In a channel of a type
 `chat_channels` names, the call asks the writer of the message the reply answers, who answers
 with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` while a
-member of the channel; the backend may answer any (`api/conversations.go`, AI-3154). There the
+member of the channel. The hook names the writer by id alone, so any verified token of that id
+answers for them, unless they are the session's own user (a session opened through the API
+answering in the channel), who is asked as the kind of caller that opened it; the backend may
+answer any (`api/conversations.go`, AI-3154). There the
 writer has two minutes, not ten, when the Router opened the session for the message, as it does
 unless a session opened through the API answers in the channel: it answers one message for at
 most two minutes (`askTimeout`, `api/messagehooks.go`) and then closes that session, which stops
@@ -179,9 +184,10 @@ no round to say why, so the reply ends with a line that the approval expired, th
 waiting did not run (an earlier call of the reply may have), and that the person can ask again, and the step says "Not allowed in time" (`ExpireApprovals`, `conversation/parts.go`, AI-3302). An entry must match a tool the
 binding grants, and `sandbox: true` is refused beside it (`session/connector_approval.go`).
 Beside a sensitive connector (Nessy), a binding's write tool needs `require_approval`: the
-config is refused unless each tool it grants only reads (`read_only_tools`) or is held, and a
-`tool_patterns` binding needs an entry such as `*` that matches each pattern as written
-(`api/configs.go`, `sensitiveBindingsComplaint`). In agent.yaml it is `require_approval:` on
+config is refused unless each tool it grants only reads (`read_only_tools`, or an http tool's
+`read_only` at the digest the grant pins: one granted by name or at another revision's digest
+does not) or is held, and a `tool_patterns` binding needs an entry such as `*` that matches each pattern as written
+(`connectors/sensitive`, `ConfigComplaint`; across a parent and its child agents, `GraphComplaint`). In agent.yaml it is `require_approval:` on
 the connector entry. Tools a caller declares at createSession are not checked. The caller runs
 them, or a person's device does (`executor: client`). The router sends a client tool's
 arguments to the caller on the events socket (`api/sessionws.go`). Every channel member can
@@ -190,6 +196,43 @@ also read them in the conversation's tool part, but only when they are 512 bytes
 sends data on to anyone else, declare it with `approval`. On a voice call the router then asks
 the user and sends the call only on yes. In text the router does not ask: the caller's client
 must wait for `tool_approval` before it runs the tool.
+
+A fixed binding of the `whatsapp` connector may list `templates`, the approved WhatsApp message
+templates the agent may send (utility templates only, as below), each as `{name, language}` the way WhatsApp Manager shows them:
+`[{name: "appointment_reminder", language: "en_US"}]`. A name is lowercase letters, digits and
+`_`, a language a Meta code such as `en` or `en_US`, and a binding holds at most 32. The binding
+names the line's own connection, and that connection must have a `waba_id`. The router refuses
+templates on a binding of any other connector and on a session binding with 400
+`validation_failed` (`connectorBindingsComplaint`, `api/configs.go`), and on a fixed binding whose
+connection has no `waba_id` with 400 `validation_failed` too (`unboundConnectors`).
+The line's access token needs two Meta permissions: `whatsapp_business_messaging` to send, and
+`whatsapp_business_management` to read the templates
+(https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/).
+A token made with the first alone answers text, but the agent sees each template by name only and
+every send is refused; the model is told that the line's token lacks a permission.
+In agent.yaml it is `templates:` on a connector entry that also names its `connection:` (Go SDK).
+A session on a WhatsApp thread gets the tool `send_whatsapp_template` when the binding of the
+thread's line lists templates (`session/whatsapp_template_tool.go`). When the router cannot read
+the line's templates as the session opens, the session opens without the tool and logs a warning.
+The tool's description shows the model the header and body of each template as Meta lists them, so it can see what `{{1}}` or
+`{{first_name}}` stands for. It does not tell the model when to send which template: say that in the
+agent's instructions, for example "once an order is paid and the person has not written for a day,
+send jaspers_market_order_confirmation_v1". The model names a listed
+template and gives its variables. The channel bridge reads the template from Meta, fills it and sends it to the
+person, after the opt-out and sandbox checks a reply passes (`channelbridge/template.go`).
+Only a template in the `UTILITY` category is sent: Meta reports the refusals of a marketing template (a person who stopped
+marketing messages, a per-user limit) only in a status webhook the router does not read, so the tool refuses
+a marketing template and tells the model to use a utility one.
+A turn sends at most one template, since Meta bills each one: the tool refuses a second call in the
+same turn, and the person's next message starts a turn that may send one again.
+When the person taps a quick-reply button of a template, the agent gets the button's label as
+their message. A label that starts with «Stop» or «Unsubscribe», or holds «opt out», opts them out
+instead, such as «Stop updates» or «Unsubscribe from All». Any other label reaches the agent:
+«Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
+taken as the typed keyword.
+On a line without a `waba_id` the agent does not get the tap, since a template there came from your
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`. A tap there whose
+label opts out still opts the person out, and the router sends them the same one confirmation a typed STOP gets.
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
@@ -337,11 +380,11 @@ over HTTPS to a host in `sandbox.hosts`. Daytona's egress swaps it for the token
   ends TLS itself and refuses the proxy's certificate for a granted host (staging E2E,
   2026-10-22: `tls: bad certificate`).
 - Behind the proxy, the sandbox gets a placeholder (`va_ph_…`) in the env var. Every command and
-  run of code gets the proxy and the CA in its env, since netleash replaces the env vars a
-  sandbox is created with, but not those of one command or run (live probes, 2026-10-21):
+  run of code gets the CA in its env, and each run of code the proxy, since netleash replaces the
+  env vars a sandbox is created with, but not those of one command or run (live probes, 2026-10-21):
   - `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy` and `http_proxy` are
-    `http://sbx:<credential>@<proxy address>:<port>`; `NO_PROXY` and `no_proxy` are
-    `localhost,127.0.0.1,::1`;
+    `http://sbx:<credential>@<proxy address>:<port>`, with a credential of the run's own;
+    `NO_PROXY` and `no_proxy` are `localhost,127.0.0.1,::1`;
   - `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `GIT_SSL_CAINFO` name
     `/tmp/va-egress-ca-bundle.pem`, and `NODE_EXTRA_CA_CERTS` names the proxy's CA certificate,
     `/tmp/va-egress-ca.pem`;
@@ -365,10 +408,11 @@ over HTTPS to a host in `sandbox.hosts`. Daytona's egress swaps it for the token
   A host both cover is a grant's. A config with `network: true` and no `allowed_domains`, or with
   a `network_allow_list`, is refused when a session with a sandbox grant starts: the proxy reaches
   hosts by name only.
-- Known limit (accepted, Kanat 2026-10-22): the sandbox's proxy credential is in the env of every
-  command and run, so sandbox code can read it and send it out to a granted host or an allowed
-  domain. It is a proxy credential, never a token. It is the sandbox's own, it expires with the
-  sandbox's record, and it reaches only the sandbox's grants and allowed domains.
+- Known limit: a run's proxy credential is in its code's env, so the code can read it and send it
+  out to a granted host or an allowed domain. It is a proxy credential, never a token. It reaches
+  only the sandbox's grants and allowed domains, and it ends when its run ends: the proxy port is
+  open to the internet, so a copy works only while its run is in flight. A process an earlier
+  run left running gets a 407 once that run ends.
 - Sandbox code has root (`sudo` with no password, live probe 2026-10-21). No control inside the
   sandbox protects anything: code can change its env, its CA files and its routes. The controls
   are the token, which stays in the router; Daytona's network allow list, which lets the sandbox

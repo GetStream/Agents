@@ -8,7 +8,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent/streamedge"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
@@ -74,30 +73,4 @@ func edgeFor(clients *streamapp.Clients, phoneSettings config.Phone) (session.Ed
 			EchoCancellation: echo,
 		})
 	}, nil
-}
-
-// transcriptFor writes a session's transcript in the Stream app it is pinned to, with the
-// client already held for that app. timings has each reply carry how long its turn took, which
-// is for a developer and not for a customer.
-func transcriptFor(timings bool) session.TranscriptFactory {
-	return func(_ context.Context, spec session.Spec, stream streamapp.Bound, logger *slog.Logger) (session.Transcript, error) {
-		if stream.Client == nil {
-			return nil, errNoStreamApp
-		}
-		// The same reading the session's episode card names (Spec.TranscriptChannel).
-		channelType, channel := spec.ConversationChannel()
-		return chatlog.New(chatlog.Options{
-			AgentID:      spec.AgentID,
-			Channel:      channel,
-			ChannelType:  channelType,
-			Opened:       spec.PersistConversation,
-			CustomerID:   spec.CustomerID,
-			Team:         spec.ChannelTeam,
-			Agent:        chatlog.User{ID: spec.UserID, Name: spec.UserName},
-			VisibleTools: spec.VisibleTools,
-			Timings:      timings,
-			Client:       stream.Client,
-			Logger:       logger,
-		})
-	}
 }

@@ -133,6 +133,20 @@ func (s *ConnectionEventsSuite) TestADeletedConnectionStopsItsSubscription() {
 	s.Equal(http.StatusGone, s.provider.DeliverEvent(sub.URL, sub.Secret, sub.ID, "evt_"+s.utils.uuid(), issueCreated, map[string]any{}))
 }
 
+// TestADeletedConnectorStopsItsConnectionsSubscriptions: a forced delete of a custom connector
+// deletes its connections, and their subscriptions go in the same transaction.
+func (s *ConnectionEventsSuite) TestADeletedConnectorStopsItsConnectionsSubscriptions() {
+	connection := s.subscribed(s.binding(s.connection(), issueCreated))
+	sub := s.atTheFake(connection)[0]
+	var read Connection
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+connection, nil, &read))
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+read.ConnectorID+"?force=true", nil, nil))
+
+	s.Empty(s.held(connection))
+	s.Equal(http.StatusGone, s.provider.DeliverEvent(sub.URL, sub.Secret, sub.ID, "evt_"+s.utils.uuid(), issueCreated, map[string]any{}))
+}
+
 // TestADisconnectedConnectionStopsItsSubscription: a connection whose status is
 // disconnected, as a delete writes it, ends the subscription: the delivery is a 410 and the row
 // goes.
@@ -226,9 +240,7 @@ func (s *ConnectionEventsSuite) TestARowLockedByAnotherRoutersClaimIsNotLookedFo
 	locked := store.ConnectionEventSubscription{CustomerID: s.customerID(), ConnectionID: "gone-" + s.utils.uuid(),
 		ConfigID: s.utils.uuid(), Binding: "crm", Event: issueCreated, Key: "key", Token: s.utils.uuid(),
 		SecretSealed: []byte("sealed"), KEKVersion: 1, Status: store.ConnectionEventPending, NextAttemptAt: &due}
-	added, err := s.store.ConnectionEventSubscriptions.Insert(ctx, &locked)
-	s.Require().NoError(err)
-	s.Require().True(added)
+	s.orphanSubscription(&locked)
 	claim, err := s.store.GlobalDB().BeginTx(ctx, nil)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = claim.Rollback() })
@@ -371,22 +383,22 @@ func (s *ConnectionEventsSuite) TestABindingsEventsAreReadBackAsWritten() {
 	s.Equal("Say what broke.", value(events[0].Instructions))
 }
 
-// TestWithNoSubscriptionsAnIdleWorkerLooksTwiceALease: a router with connectors on and no
-// subscription looks at start and then once a lease, a claim and when the next one is due
-// each time: about 2 queries a lease, as eventforward's idle worker (#778), and never a busy
-// loop. Its own service over its own pool, so the suite's router's queries are not counted;
+// TestWithNoSubscriptionsAnIdleWorkerLooksNoMoreThanTwiceALease: a router with connectors on
+// and no subscription looks at start and then once a lease, a claim and when the next one is
+// due each time: about 2 queries a lease, as eventforward's idle worker (#778), and never a busy
+// loop. A slow machine makes the count lower, never higher, so the test checks only the upper
+// limit. TestAnIdleRouterTakesARowAnotherRouterAddsWithinALease checks that the worker looks
+// again. Its own service over its own pool, so the suite's router's queries are not counted;
 // every subscription row is dropped first, as a deployment with no connections has none.
-func (s *ConnectionEventsSuite) TestWithNoSubscriptionsAnIdleWorkerLooksTwiceALease() {
+func (s *ConnectionEventsSuite) TestWithNoSubscriptionsAnIdleWorkerLooksNoMoreThanTwiceALease() {
 	_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connection_event_subscriptions")
 	s.Require().NoError(err)
+	started := time.Now()
 	queries := s.idleWorker(idleLease)
 
 	s.Require().Eventually(func() bool { return queries.Load() >= 2 }, settleFor, 10*time.Millisecond)
-	time.Sleep(idleWindow)
-
-	looks := idleWindow / idleLease
-	s.GreaterOrEqual(queries.Load(), int64(2*looks-2), "it looked again once a lease")
-	s.LessOrEqual(queries.Load(), int64(2*looks+4), "and no more often")
+	s.Never(func() bool { return queries.Load() > int64(2*(time.Since(started)/idleLease)+4) },
+		idleWindow, 10*time.Millisecond, "it looks no more than twice a lease")
 }
 
 // TestAnIdleRouterTakesARowAnotherRouterAddsWithinALease: router A adds a subscription due now
@@ -399,11 +411,18 @@ func (s *ConnectionEventsSuite) TestAnIdleRouterTakesARowAnotherRouterAddsWithin
 	left := store.ConnectionEventSubscription{CustomerID: s.customerID(), ConnectionID: "gone-" + s.utils.uuid(),
 		ConfigID: s.utils.uuid(), Binding: "crm", Event: issueCreated, Key: "key", Token: s.utils.uuid(),
 		SecretSealed: []byte("sealed"), KEKVersion: 1, Status: store.ConnectionEventPending, NextAttemptAt: &due}
-	added, err := s.store.ConnectionEventSubscriptions.Insert(context.Background(), &left)
-	s.Require().NoError(err)
-	s.Require().True(added)
+	s.orphanSubscription(&left)
 
 	s.Eventually(func() bool { return len(s.held(left.ConnectionID)) == 0 }, 4*idleLease, 10*time.Millisecond)
+}
+
+// orphanSubscription stores sub, of a connection that is gone, as a router before deletes took
+// a connection's subscriptions with it could leave one: Insert refuses it.
+func (s *ConnectionEventsSuite) orphanSubscription(sub *store.ConnectionEventSubscription) {
+	now := time.Now().UTC()
+	sub.ID, sub.Arguments, sub.CreatedAt, sub.UpdatedAt = "ces_"+s.utils.uuid(), map[string]any{}, now, now
+	_, err := s.store.GlobalDB().NewInsert().Model(sub).Exec(context.Background())
+	s.Require().NoError(err)
 }
 
 // idleLease and idleWindow are the lease of an idle worker under test and how long it is
@@ -465,7 +484,7 @@ name: CRM
 endpoints:
   mcp: ` + s.provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))

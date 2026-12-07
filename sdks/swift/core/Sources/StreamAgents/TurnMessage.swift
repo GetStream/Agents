@@ -104,14 +104,24 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
                 fields["duration_ms"] = round.duration.map(Self.milliseconds)
                 steps.append(Step(type: "ai_reasoning", fields: fields))
             case .toolCall(let call):
+                // As the router keeps a call's step in Chat (conversation/parts.go): the title its
+                // tool was declared with, where it is, how it is going while it runs, how long it
+                // took once it ended, and what a declined one shows.
                 var fields: [String: RawJSON] = [
-                    "id": .string(call.id), "name": .string(call.name), "status": .string(call.status.rawValue),
+                    "id": .string(call.id), "name": .string(call.tool), "status": .string(Self.status(of: call)),
                 ]
-                if !call.summary.isEmpty {
-                    fields["summary"] = .string(call.summary)
+                if !call.displayTitle.isEmpty {
+                    fields["display_title"] = .string(call.displayTitle)
                 }
-                fields["duration_ms"] = call.duration.map(Self.milliseconds)
-                if call.status == .running, let waiting = approvals.first(where: { $0.id == call.id }) {
+                if !call.status.isFinished, !call.progress.isEmpty {
+                    fields["summary"] = .string(call.progress)
+                } else if call.status == .cancelled, call.rejectedAt != nil, !call.error.isEmpty {
+                    fields["summary"] = .string(call.error)
+                }
+                if call.status.isFinished {
+                    fields["duration_ms"] = .number(Double(call.durationMS))
+                }
+                if !call.status.isFinished, let waiting = approvals.first(where: { $0.id == call.id }) {
                     fields["status"] = .string("awaiting_approval")
                     fields["target_user_id"] = .string(userID)
                     fields["approval"] = .dictionary(Self.approval(waiting))
@@ -122,6 +132,18 @@ public struct TurnMessage: Sendable, Hashable, Identifiable {
         self.steps = steps
         self.reasoning = reasoning
         customData = turns.last(where: { $0.ui != nil })?.ui.map { ["ai_ui": $0.customData] } ?? [:]
+    }
+
+    /// A call's status as a kept step's: `running` until it ends, then how it ended. A status the
+    /// router added later is passed on, which Stream's views read as still in progress.
+    private static func status(of call: ToolCallState) -> String {
+        switch call.status {
+        case .inProgress, .waiting: "running"
+        case .success: "completed"
+        case .failed: "failed"
+        case .cancelled: "cancelled"
+        default: call.status.rawValue
+        }
     }
 
     private static func milliseconds(_ interval: TimeInterval) -> RawJSON {

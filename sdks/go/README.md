@@ -22,8 +22,8 @@ export STREAM_API_KEY=your_api_key
 export STREAM_API_SECRET=your_api_secret
 ```
 
-It is in us-east4. `STREAM_ACCELERATION_REGION=europe-west4`, or
-`stream.Backend{Region: "europe-west4"}`, is the one in another region.
+By default requests go to the nearest healthy region. `STREAM_ACCELERATION_REGION=europe-west4`, or
+`stream.Backend{Region: "europe-west4"}`, pins them to one region.
 
 This is [examples/quickstart](examples/quickstart): an agent read from its directory,
 `agents/myagent`, with one function the model can call, asked one question in writing. Run it
@@ -484,6 +484,18 @@ err := api.RunDispatch(ctx)
 The router sends every call of them here. A worker that also answers calls or messages hosts
 them with `dispatch.Host(api, time.Minute)` before `Run`. Either stops if the router refuses
 the tools.
+
+The worker logs the tools it runs as it starts, a tool that fails, and every minute that saw
+calls, how many it has handled, their average and p99 time, its success rate and how many
+failed. It logs to `slog.Default()` unless the client was made with a logger of its own, and a
+discarding one keeps it quiet:
+
+```go
+api, err := client.New(stream.Backend{}, client.WithLogger(slog.New(slog.DiscardHandler)))
+```
+
+A worker built with `stream.NewDispatch` or `agents.NewDispatch` takes `Logger` in its options
+instead.
 
 `sdks/go/examples/dispatch` is the whole of it, and
 `examples/voice_agents/chat_support` is the Python one.

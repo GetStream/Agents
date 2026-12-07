@@ -183,6 +183,23 @@ func (s *CloserSuite) TestAfterTheIdlePeriodTheCardHoldsASummary() {
 	s.Equal(llm.User, asked[0].Input[0].Role, "the lines are data, never instructions")
 }
 
+// The summary is the agent's text, so Stream Chat is asked for no link preview of it, nor of
+// any other update of the card.
+func (s *CloserSuite) TestEveryUpdateOfTheCardAsksChatForNoLinkPreview() {
+	s.idleThread("where is my order 12?", "it was due Friday")
+
+	s.Require().NoError(s.closer.Sweep(s.ctx))
+
+	updates := 0
+	for _, request := range s.chat.Requests("deploy-key") {
+		if request.Method == http.MethodPut && strings.Contains(request.Path, "/messages/") {
+			updates++
+			s.True(request.SkipEnrich, "%s %q", request.Path, request.Text)
+		}
+	}
+	s.Equal(2, updates, "the card is marked ended, then holds the summary")
+}
+
 // A summary is asked of what the person said with a reply the prompt injection screen
 // refused as withheld, as the session's own history holds it, and of the rest as said.
 func (s *CloserSuite) TestASummaryWithholdsWhatARefusedReplyWasAsked() {
@@ -311,7 +328,7 @@ func (s *CloserSuite) TestAFailedSummaryLeavesSummaryFailedAndTheThreadIntact() 
 func (s *CloserSuite) TestACardIsSummarizedAsItsAuthorAfterTheNumberWasUnlinked() {
 	s.chat.KnownAuthors()
 	user := "anya-" + uuid.NewString()
-	// A Stream user of the deployment's own app, as a link names one (store.LinkUserPhone).
+	// A Stream user of the deployment's own app, as a link names one (store.UserPhones.Link).
 	chatting, err := s.cards.Open(s.ctx, Episode{
 		CustomerID: s.customerID, AgentConfigID: s.config.ID, AgentName: s.config.Name,
 		Person: Person{Kind: store.ContactStreamUser, Address: store.StreamUserAddress(0, user)},
@@ -474,7 +491,7 @@ func (s *CloserSuite) TestTwoRoutersSweepingAtOnceSummarizeEachEpisodeOnce() {
 func (s *CloserSuite) TestAnEpisodeAStoppedRouterLeftEndedIsSummarizedByTheNextSweep() {
 	opened, _ := s.idleThread("where is my order 12?")
 	now := time.Now()
-	_, err := s.store.Episodes.CloseIdle(s.ctx, now.Add(-time.Hour), now, 50, now.Add(-time.Second), "closer")
+	_, err := s.store.Episodes.CloseIdle(s.ctx, now.Add(-time.Hour), now, 50, -time.Second, "closer")
 	s.Require().NoError(err)
 	s.Equal(store.EpisodeEnded, s.status(opened))
 

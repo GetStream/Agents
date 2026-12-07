@@ -119,6 +119,6 @@ refresh:
 rate_limit:
   # Per org: row 16 of «Axes where providers differ», here the tenant.
   per: tenant
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp

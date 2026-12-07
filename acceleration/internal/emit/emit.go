@@ -1,4 +1,5 @@
-// Package emit fans provider events out to a single consumer channel.
+// Package emit delivers one provider's events to a single consumer channel, blocking
+// the provider when the consumer falls behind.
 //
 // Providers hold an Emitter rather than managing a channel and its close semantics
 // themselves, which is the same problem for every modality: events arrive on the
@@ -8,6 +9,7 @@ package emit
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // Emitter delivers events of one type to a single consumer.
@@ -41,6 +43,36 @@ func (e *Emitter[E]) Send(event E) {
 	select {
 	case e.ch <- event:
 	case <-e.ctx.Done():
+	}
+}
+
+// SendWithin queues event if the buffer has room or the consumer frees a slot within wait,
+// reporting whether it was delivered. It returns false if the Emitter closes first or wait
+// expires, so shutdown paths cannot deadlock on a consumer that stopped reading.
+func (e *Emitter[E]) SendWithin(event E, wait time.Duration) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.closed {
+		return false
+	}
+
+	// Deliver immediately when the buffer has room so a zero or negative wait still
+	// succeeds without racing a pre-expired timer.
+	select {
+	case e.ch <- event:
+		return true
+	default:
+	}
+
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case e.ch <- event:
+		return true
+	case <-e.ctx.Done():
+		return false
+	case <-timer.C:
+		return false
 	}
 }
 

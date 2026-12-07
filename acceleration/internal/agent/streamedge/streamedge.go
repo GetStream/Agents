@@ -37,6 +37,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -119,6 +120,9 @@ type Edge struct {
 
 	client *rtc.Client
 	call   *rtc.Call
+	// ctx is the context of the call that Join got. The goroutines that decode the audio
+	// of a participant start under it.
+	ctx context.Context
 
 	mu sync.Mutex
 	// listening holds what stops the decoding of each subscribed track, so a track that
@@ -193,6 +197,7 @@ var publisherPeer = pc.PeerConfig{Config: webrtc.Configuration{ICEServers: []web
 // agent's own audio track.
 func (e *Edge) Join(ctx context.Context) error {
 	started := time.Now()
+	e.ctx = ctx
 	client, err := e.connect()
 	if err != nil {
 		return err
@@ -236,15 +241,17 @@ func (e *Edge) Join(ctx context.Context) error {
 		"subscribe_ms", subscribeMs,
 		"publish_ms", float64(time.Since(publishStarted).Microseconds())/1000,
 		"join_ms", float64(time.Since(started).Microseconds())/1000)
-	go e.reportICE(ctx, started)
+	goroutine.Go(ctx, func() { e.reportICE(ctx, started) })
 
 	e.logger.Info("joined the call",
 		"user", e.options.User.ID, "session", e.call.SessionID.Load(), "tracks", len(subscriptions))
 	sfu := e.SFU()
 	e.logger.Info("joined an sfu", "sfu_edge", sfu.Edge, "sfu_host", sfu.Host)
-	go watchSFU(e.SFU, sfuCheckEvery, e.leftDone, func(was, now agent.SFU) {
-		e.logger.Info("moved to another sfu",
-			"was_sfu_edge", was.Edge, "sfu_edge", now.Edge, "sfu_host", now.Host)
+	goroutine.Go(ctx, func() {
+		watchSFU(e.SFU, sfuCheckEvery, e.leftDone, func(was, now agent.SFU) {
+			e.logger.Info("moved to another sfu",
+				"was_sfu_edge", was.Edge, "sfu_edge", now.Edge, "sfu_host", now.Host)
+		})
 	})
 	return nil
 }
@@ -284,8 +291,9 @@ func videoOff(err error) bool {
 	})
 }
 
-// noVideo is a join refused for an account or a server that runs no video. It reads as the
-// refusal it wraps, so the answer a caller gets keeps Stream's words, and it is agent.ErrNoVideo.
+// noVideo is the error when Stream does not let the agent join the call, because Stream Video is
+// not enabled for the account or for the server. Its text is the text of the Stream error, for
+// the log. errors.Is finds agent.ErrNoVideo in it.
 type noVideo struct{ error }
 
 func (noVideo) Is(target error) bool { return target == agent.ErrNoVideo }
@@ -323,6 +331,14 @@ func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
 // DropSpeech throws away published speech that has not been heard yet, satisfying
 // agent.Playout.
 func (e *Edge) DropSpeech() { e.speaker.drop() }
+
+// PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
+// agent.PausablePlayout.
+func (e *Edge) PauseSpeech() { e.speaker.pause() }
+
+// ResumeSpeech resumes sending queued frames after PauseSpeech, satisfying
+// agent.PausablePlayout.
+func (e *Edge) ResumeSpeech() { e.speaker.resume() }
 
 // PlayoutStats counts what the outgoing queue has done with the agent's speech, satisfying
 // agent.PlayoutCounter.
@@ -545,7 +561,7 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 	e.quality.listening(stream)
 
 	e.logger.Debug("listening to a participant", "participant", participant.UserID)
-	go e.hear(reader, stream, participant, stop)
+	goroutine.Go(e.ctx, func() { e.hear(reader, stream, participant, stop) })
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is

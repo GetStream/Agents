@@ -9,10 +9,10 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
-	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 // FloorSuite is a floor that rules alone (NewFloor): the server is asked about each pause and
@@ -30,7 +30,15 @@ type FloorSuite struct {
 }
 
 func TestFloorSuite(t *testing.T) {
-	suite.Run(t, new(FloorSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *FloorSuite { return new(FloorSuite) })
+}
+
+func (s *FloorSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAFloorCountsNoCheckHeldBackWhileTheServerAsksForTime":         true,
+		"TestAFloorThatStepsAsideMidUtteranceSendsTheRunsItHadSettled":     true,
+		"TestANoisyTailEndsTheTurnOnTheOtherTranscribersWordsHoldingStill": true,
+	}
 }
 
 func (s *FloorSuite) SetupTest() {
@@ -137,6 +145,21 @@ func (s *FloorSuite) TestAPauseIsAskedAboutAloneAndEndsOnTheOtherTranscribersWor
 
 	s.say(4000, false)
 	s.none()
+}
+
+// A floor that rules alone (NewFloor) never asks the server to transcribe, only to decide
+// on the last Window (16 s) of audio; first pause checks on utterances longer than Window
+// must cap the audio sent to Window rather than uploading the whole utterance.
+func (s *FloorSuite) TestFirstPauseCheckCapsAudioAtWindowWhenFloorRulesAlone() {
+	s.say(20000, true)
+	s.writes(1, stt.ModeFinal, "Long monologue that exceeds sixteen seconds.")
+	s.say(220, false)
+
+	_ = s.final()
+	asked := s.requests()
+	s.Require().NotEmpty(asked)
+	maxSamples := int(Window/time.Second)*SampleRate + frameSamples*2
+	s.LessOrEqual(asked[0], maxSamples, "NewFloor first pause check must cap audio at Window")
 }
 
 // A run of speech the other transcriber ends on its own while the caller talks on, as it may at
@@ -370,7 +393,7 @@ func (s *FloorSuite) TestANoisyTailWithARunOpenAsksForItsFinal() {
 		// next frame waits for that too: the turn ended at this frame.
 		s.Eventually(func() bool {
 			s.transcriber.mu.Lock()
-			out, ended := s.transcriber.still.inFlight, s.transcriber.pause.ended != nil
+			out, ended := s.transcriber.still.inFlight, s.transcriber.pause.isEnded()
 			s.transcriber.mu.Unlock()
 			return !out && (!ended || s.askedForFinals() > 0)
 		}, 5*time.Second, time.Millisecond)
@@ -482,7 +505,7 @@ func (s *FloorSuite) rulesAgain() {
 	s.server.mu.Unlock()
 	s.Require().Eventually(func() bool {
 		s.say(100, false)
-		return !s.transcriber.stepped.Load()
+		return !s.transcriber.isSteppedAside()
 	}, 5*time.Second, time.Millisecond, "the floor never took the floor back")
 	back := next[stt.Connected](&s.transcribing)
 	s.Equal(ProviderName, back.Provider)
@@ -538,8 +561,296 @@ func (s *FloorSuite) TestAFloorTakesTheFloorBackOnlyWithNothingOpenAtTheOtherTra
 		return s.askedForFinals() > asked
 	}, 5*time.Second, time.Millisecond, "the other transcriber was not asked to settle its run")
 	s.say(1000, false)
-	s.True(s.transcriber.stepped.Load(), "not with a run open")
+	s.True(s.transcriber.isSteppedAside(), "not with a run open")
 	s.False(s.writes(9, stt.ModeFinal, "And one more."))
+	s.rulesAgain()
+}
+
+// A final from the other transcriber arriving concurrently with the floor stepping aside
+// must not leave the floor thinking a run is still open and unable to retake once the
+// server answers again.
+func (s *FloorSuite) TestConcurrentFinalDuringStepAsideDoesNotWedgeRetake() {
+	p := stt.Participant{ID: "p"}
+	s.transcriber.probeFirst, s.transcriber.probeCap = 10*time.Millisecond, 20*time.Millisecond
+	s.True(s.writes(1, stt.ModeReplacement, "hello there"))
+
+	// Hold words.mu while checked() transitions to stepped-aside so a concurrent Heard(final)
+	// races with snapshotting words.openRun().
+	s.transcriber.words.mu.Lock()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+	}()
+	time.Sleep(5 * time.Millisecond)
+	go func() {
+		defer wg.Done()
+		s.writes(1, stt.ModeFinal, "Hello there.")
+	}()
+	time.Sleep(5 * time.Millisecond)
+	s.transcriber.words.mu.Unlock()
+	wg.Wait()
+
+	gone := next[stt.Disconnected](&s.transcribing)
+	s.Require().False(gone.Clean)
+
+	// The server is healthy for probes and the caller is quiet with no open run: the floor
+	// must retake without waiting for another transcript.
+	var back bool
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !back {
+		s.say(100, false)
+		select {
+		case event := <-s.transcriber.Events():
+			if _, ok := event.(stt.Connected); ok {
+				back = true
+			}
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	s.Require().True(back, "the floor never took the floor back after a concurrent final during step-aside")
+	s.True(s.writes(2, stt.ModeReplacement, "next turn"), "the floor takes words again after retake")
+}
+
+// Resuming speech while waiting for the other transcriber to close its run resets the
+// one-shot force guard so a later quiet window with an open run asks the other transcriber
+// to settle again.
+func (s *FloorSuite) TestResumedSpeechWhileWaitingForWriterCloseForcesAgainOnNextQuietWindow() {
+	s.transcriber.probeFirst, s.transcriber.probeCap = 20*time.Millisecond, 80*time.Millisecond
+	s.stepAside()
+	asked := s.askedForFinals()
+	s.False(s.writes(9, stt.ModeReplacement, "first phrase"))
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+
+	s.Require().Eventually(func() bool {
+		s.say(100, false)
+		return s.askedForFinals() == asked+1
+	}, 5*time.Second, time.Millisecond, "the other transcriber was not asked to settle its first open run")
+
+	// Staying quiet does not ask a second time for the same quiet window.
+	s.say(600, false)
+	s.Equal(asked+1, s.askedForFinals(), "force is called once per quiet window")
+
+	// Speech resumes and a new quiet window arrives while a run is still open: force must
+	// be called again.
+	s.say(600, true)
+	s.False(s.writes(10, stt.ModeReplacement, "second phrase"))
+	s.say(600, false)
+	s.Equal(asked+2, s.askedForFinals(), "resumed speech did not allow forcing again on the next quiet window")
+
+	s.False(s.writes(10, stt.ModeFinal, "Second phrase."))
+	s.rulesAgain()
+}
+
+// A final closing the forced run followed by a new open run before the next audio frame
+// resets the force guard so the new run is forced on the next quiet frame.
+func (s *FloorSuite) TestNewOpenRunAfterFinalWhileSteppedAsideIsForcedAgain() {
+	s.transcriber.probeFirst, s.transcriber.probeCap = 20*time.Millisecond, 80*time.Millisecond
+	s.stepAside()
+	asked := s.askedForFinals()
+	s.False(s.writes(9, stt.ModeReplacement, "first run"))
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+
+	s.Require().Eventually(func() bool {
+		s.say(100, false)
+		return s.askedForFinals() == asked+1
+	}, 5*time.Second, time.Millisecond, "first open run was not forced")
+
+	// First run closes and a second run opens before the next audio chunk arrives.
+	s.False(s.writes(9, stt.ModeFinal, "First run."))
+	s.False(s.writes(10, stt.ModeReplacement, "second run"))
+	s.say(100, false)
+	s.Equal(asked+2, s.askedForFinals(), "second open run after final was not forced")
+
+	s.False(s.writes(10, stt.ModeFinal, "Second run."))
+	s.rulesAgain()
+}
+
+// If the other transcriber fails over while the floor is stepped aside with an open run,
+// the open run is over and the floor can retake once the server answers and the caller is quiet.
+func (s *FloorSuite) TestWriterFailoverWhileSteppedAsideClearsOpenRunAndAllowsRetake() {
+	s.transcriber.probeFirst, s.transcriber.probeCap = 20*time.Millisecond, 80*time.Millisecond
+	s.stepAside()
+	asked := s.askedForFinals()
+	s.False(s.writes(9, stt.ModeReplacement, "interrupted run"))
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+
+	s.Require().Eventually(func() bool {
+		s.say(100, false)
+		return s.askedForFinals() == asked+1
+	}, 5*time.Second, time.Millisecond, "open run was not forced")
+
+	s.transcriber.FailedOver()
+	s.rulesAgain()
+}
+
+// Concurrent checked, Heard, FailedOver, and audio calls across failover and retake cycles
+// must stay race-free and always allow the floor to retake once quiet with no open run.
+func (s *FloorSuite) TestConcurrentFailoverAndHeardTransitionsAreRaceFree() {
+	p := stt.Participant{ID: "p"}
+	s.transcriber.probeFirst, s.transcriber.probeCap = 10*time.Millisecond, 20*time.Millisecond
+
+	for cycle := range 10 {
+		run := int64(cycle*10 + 1)
+		s.writes(run, stt.ModeReplacement, "talking")
+
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+		}()
+		go func() {
+			defer wg.Done()
+			s.writes(run, stt.ModeFinal, "Talking.")
+			if cycle%2 == 0 {
+				s.writes(run+1, stt.ModeReplacement, "more")
+				s.writes(run+1, stt.ModeFinal, "More.")
+			} else {
+				s.writes(run+1, stt.ModeReplacement, "cut off")
+				s.transcriber.FailedOver()
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+		}()
+		wg.Wait()
+
+		s.Require().Eventually(func() bool {
+			s.say(100, false)
+			return !s.transcriber.isSteppedAside()
+		}, 5*time.Second, time.Millisecond, "floor wedged on cycle %d", cycle)
+	}
+	s.True(s.writes(999, stt.ModeReplacement, "recovered"), "floor takes words after concurrent cycles")
+}
+
+// A probe that answers after the floor is already active must not transition floorActive
+// back to a stepped-aside state.
+func (s *FloorSuite) TestLateProbeAnswerDoesNotRevertActiveFloor() {
+	s.transcriber.probeFirst, s.transcriber.probeCap = 30*time.Millisecond, 60*time.Millisecond
+	s.stepAside()
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+	afterRetake := time.Now()
+	s.transcriber.retake(stt.Participant{ID: "p"})
+
+	s.Require().Eventually(func() bool {
+		return len(s.decidedSince(afterRetake)) > 0
+	}, 5*time.Second, time.Millisecond, "the in-flight probe never answered")
+	time.Sleep(30 * time.Millisecond)
+
+	s.False(s.transcriber.isSteppedAside(), "late probe answer reverted an active floor")
+	s.True(s.writes(11, stt.ModeReplacement, "still active"), "floor still takes words")
+}
+
+// A second checked failure while the floor is already stepped aside must not emit another
+// Disconnected event or reset floorMode back to probing.
+func (s *FloorSuite) TestSecondCheckedFailureWhileSteppedAsideDoesNotEmitDisconnectOrResetMode() {
+	p := stt.Participant{ID: "p"}
+	s.transcriber.probeFirst, s.transcriber.probeCap = 10*time.Millisecond, 20*time.Millisecond
+	s.server.mu.Lock()
+	s.server.failDecide = true
+	s.server.mu.Unlock()
+
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+	gone := next[stt.Disconnected](&s.transcribing)
+	s.Require().False(gone.Clean)
+
+	// A second failure while probing must not emit another Disconnected.
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+	select {
+	case event := <-s.transcriber.Events():
+		s.Failf("unexpected event", "second checked failure while probing emitted %T", event)
+	default:
+	}
+
+	// Let a probe succeed so floorMode becomes floorSteppedAsideReady, then fail the server
+	// again so a reset to probing could not recover on its own.
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+	s.Require().Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.floorMode == floorSteppedAsideReady
+	}, 5*time.Second, time.Millisecond, "probe never reached ready state")
+
+	s.server.mu.Lock()
+	s.server.failDecide = true
+	s.server.mu.Unlock()
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+
+	// Quiet audio must still retake immediately, and the next event must be Connected with
+	// no second Disconnected before it.
+	s.say(600, false)
+	s.False(s.transcriber.isSteppedAside(), "second checked failure reset floorMode and prevented retake")
+	select {
+	case event := <-s.transcriber.Events():
+		_, ok := event.(stt.Connected)
+		s.Require().True(ok, "expected Connected after retake, got %T", event)
+	case <-time.After(time.Second):
+		s.Fail("expected Connected event after retake")
+	}
+}
+
+// Stepping aside while the other transcriber already has an open run must snapshot
+// writerOpen so the floor asks it to settle before retaking even if no further transcript
+// arrives while stepped aside.
+func (s *FloorSuite) TestSteppingAsideMidRunForcesWriterBeforeRetakeWithoutFurtherTranscripts() {
+	p := stt.Participant{ID: "p"}
+	s.transcriber.probeFirst, s.transcriber.probeCap = 10*time.Millisecond, 20*time.Millisecond
+	s.True(s.writes(1, stt.ModeReplacement, "still talking"))
+	asked := s.askedForFinals()
+
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+	gone := next[stt.Disconnected](&s.transcribing)
+	s.Require().False(gone.Clean)
+
+	s.Require().Eventually(func() bool {
+		s.say(100, false)
+		return s.askedForFinals() > asked || !s.transcriber.isSteppedAside()
+	}, 5*time.Second, time.Millisecond, "the floor neither forced nor retook")
+	s.Require().Equal(asked+1, s.askedForFinals(), "force must be called for the run open before step-aside")
+	s.True(s.transcriber.isSteppedAside(), "must not retake while the pre-step-aside run is still open")
+	s.say(600, false)
+	s.True(s.transcriber.isSteppedAside(), "still stepped aside until the open run closes")
+
+	s.False(s.writes(1, stt.ModeFinal, "Still talking."))
+	s.rulesAgain()
+}
+
+// An interim transcript arriving while waiting for the other transcriber to close its run
+// must keep floorWaitingWriterClose so the next quiet audio chunk does not call force again.
+func (s *FloorSuite) TestInterimWhileWaitingForWriterCloseDoesNotForceAgain() {
+	s.transcriber.probeFirst, s.transcriber.probeCap = 20*time.Millisecond, 80*time.Millisecond
+	s.stepAside()
+	asked := s.askedForFinals()
+	s.False(s.writes(9, stt.ModeReplacement, "first partial"))
+	s.server.mu.Lock()
+	s.server.failDecide = false
+	s.server.mu.Unlock()
+
+	s.Require().Eventually(func() bool {
+		s.say(100, false)
+		return s.askedForFinals() == asked+1
+	}, 5*time.Second, time.Millisecond, "open run was not forced")
+
+	// Another interim for the still-open run must not reset floorWaitingWriterClose.
+	s.False(s.writes(9, stt.ModeReplacement, "first partial revised"))
+	s.say(600, false)
+	s.Equal(asked+1, s.askedForFinals(), "interim while waiting for writer close must not trigger a second force")
+	s.True(s.transcriber.isSteppedAside(), "still stepped aside while the run is open")
+
+	s.False(s.writes(9, stt.ModeFinal, "First partial revised."))
 	s.rulesAgain()
 }
 
@@ -551,7 +862,7 @@ func (s *FloorSuite) TestAFloorWhoseServerStaysDownIsAskedLessOftenAndNotAfterCl
 	aside := time.Now()
 	time.Sleep(450 * time.Millisecond)
 	s.say(1000, false)
-	s.True(s.transcriber.stepped.Load(), "still aside")
+	s.True(s.transcriber.isSteppedAside(), "still aside")
 	s.False(s.writes(9, stt.ModeReplacement, "hello"))
 	probes := s.decidedSince(aside)
 	s.Require().GreaterOrEqual(len(probes), 3, "asked again: %v", probes)
@@ -596,7 +907,7 @@ func (s *FloorSuite) TestChecksOverTheAgentOutOfTheirShortDeadlineDoNotMakeTheFl
 	}
 	s.GreaterOrEqual(len(s.decidedSince(time.Time{})), failoverAfter+2, "checks over the agent were asked")
 	time.Sleep(300 * time.Millisecond)
-	s.False(s.transcriber.stepped.Load(), "the floor stands")
+	s.False(s.transcriber.isSteppedAside(), "the floor stands")
 	s.True(s.writes(1, stt.ModeReplacement, "wait"), "the words are still the floor's")
 }
 
@@ -692,7 +1003,7 @@ func (s *FloorSuite) TestAFloorThatStepsAsideMidUtteranceSendsTheRunsItHadSettle
 	time.Sleep(300 * time.Millisecond)
 	s.say(220, false)
 	s.answered()
-	s.Require().True(s.transcriber.stepped.Load(), "the floor stepped aside")
+	s.Require().True(s.transcriber.isSteppedAside(), "the floor stepped aside")
 	s.say(100, false)
 
 	end := s.final()
@@ -723,7 +1034,7 @@ func (s *FloorSuite) TestAFloorThatTakesTheFloorBackSendsAFinalWrittenAsItSteppe
 	end := s.final()
 	s.Equal("Yeah, zip is 46281.", end.Text)
 	s.True(end.Floor)
-	s.False(s.transcriber.stepped.Load())
+	s.False(s.transcriber.isSteppedAside())
 	s.say(1000, true)
 	s.True(s.writes(10, stt.ModeFinal, "Two tickets to Bilbao, please."), "the words are the floor's again")
 	s.say(220, false)
@@ -851,7 +1162,7 @@ func (s *FloorSuite) TestNoWordTheOtherTranscriberWritesIsLost() {
 			time.Sleep(300 * time.Millisecond)
 			s.say(220, false)
 			s.answered()
-			s.Require().True(s.transcriber.stepped.Load())
+			s.Require().True(s.transcriber.isSteppedAside())
 			s.say(100, false)
 			wrote(r, 5, stt.ModeFinal, "Zip is 46281.")
 		}},
@@ -903,6 +1214,149 @@ func (s *FloorSuite) TestNoWordTheOtherTranscriberWritesIsLost() {
 	}
 }
 
+// When the transcriber writing a participant's words closes mid-utterance, Flush delivers both
+// settled runs and any unfinalized partial as one final before Close tears down the floor.
+func (s *FloorSuite) TestFlushEmitsSettledAndOpenWordsBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(600, true)
+	s.True(s.writes(1, stt.ModeFinal, "And"))
+	s.True(s.writes(2, stt.ModeReplacement, "now in Spanish"))
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("And now in Spanish", final.Text)
+	s.Equal(int64(1), final.Utterance)
+	s.False(s.transcriber.Flush(participant), "a closed floor flushes nothing")
+}
+
+// If the floor already cut an utterance and is waiting for the other transcriber's final when
+// that transcriber closes, Flush resolves the pending cut synchronously so the words are not
+// lost to Close cancelling the cut waiter.
+func (s *FloorSuite) TestFlushResolvesPendingCutBeforeClose() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	final := s.final()
+	s.Equal("Tell me in Japanese", final.Text)
+	s.Equal(int64(1), final.Utterance)
+}
+
+// If an over-agent check already populated over.words on a pending cut, Flush must emit the
+// final exactly once rather than letting finish(epoch) resurrect over.words as a duplicate.
+func (s *FloorSuite) TestFlushDoesNotDuplicateOverAgentWordsOnPendingCut() {
+	participant := stt.Participant{ID: "p"}
+	s.say(1000, true)
+	s.True(s.writes(1, stt.ModeReplacement, "Tell me in Japanese"))
+	s.say(220, false)
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, 5*time.Second, 10*time.Millisecond, "the floor never cut the utterance")
+
+	// Simulate an over-agent check having recorded words for utterance 1.
+	s.transcriber.mu.Lock()
+	s.transcriber.over.utterance = 1
+	s.transcriber.over.words = "Tell me"
+	s.transcriber.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Require().NoError(s.transcriber.Close())
+
+	var finals []stt.Transcript
+	for event := range s.transcriber.Events() {
+		if said, ok := event.(stt.Transcript); ok && said.Mode == stt.ModeFinal {
+			finals = append(finals, said)
+		}
+	}
+	s.Require().Len(finals, 1, "expected exactly one flushed final, got %+v", finals)
+	s.Equal("Tell me in Japanese", finals[0].Text)
+}
+
+// Flush is a no-op when the floor has no buffered words.
+func (s *FloorSuite) TestFlushReturnsFalseWhenEmpty() {
+	s.False(s.transcriber.Flush(stt.Participant{ID: "p"}))
+	s.noFinal()
+}
+
+// When giveUp ended a run on partial words (spentText), a later interim may add a word to
+// w.open and then ModeFinal may revise back to spentText (pastWords == ""). That ModeFinal
+// must still clear w.open so the retracted word does not leak into the next utterance.
+func (s *FloorSuite) TestPastWordsEmptyFinalClearsOpenPartial() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.spent = 1
+	s.transcriber.words.spentText = "I want to book"
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeReplacement, Utterance: 1, Text: "I want to book a",
+	}))
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: participant, Mode: stt.ModeFinal, Utterance: 1, Text: "I want to book",
+	}))
+
+	s.transcriber.words.mu.Lock()
+	open, run := s.transcriber.words.open, s.transcriber.words.run
+	s.transcriber.words.mu.Unlock()
+	s.Empty(open, "retracted partial must be cleared when its run finalizes with no new words")
+	s.Zero(run)
+}
+
+// An empty final for the same run number as the last settled run must not erase the
+// already-settled words.
+func (s *FloorSuite) TestEmptyFinalForSameRunPreservesSettledWords() {
+	s.True(s.writes(5, stt.ModeFinal, "hello there"))
+	s.True(s.writes(5, stt.ModeFinal, ""))
+	s.transcriber.words.mu.Lock()
+	got := s.transcriber.words.textLocked()
+	s.transcriber.words.mu.Unlock()
+	s.Equal("hello there", got, "empty final for an already-settled run must not pop settled words")
+}
+
+// When an earlier utterance's cut was already delivered (w.cut == nil) while finish(epoch)
+// is still awaiting settle, Flush of the next utterance must not mark the earlier pause done
+// and swallow the already-cut utterance's final.
+func (s *FloorSuite) TestFlushOfNextUtteranceDoesNotSwallowAlreadyCutPause() {
+	participant := stt.Participant{ID: "p"}
+	s.transcriber.mu.Lock()
+	s.transcriber.pause.state = pauseEndedAwaitingWords
+	s.transcriber.pause.ended = &Ruled{Utterance: 1}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.words.mu.Lock()
+	s.transcriber.words.utterance = 2
+	s.transcriber.words.settled = []settledRun{{run: 2, text: "next turn words"}}
+	s.transcriber.words.mu.Unlock()
+
+	s.True(s.transcriber.Flush(participant))
+	s.Equal("next turn words", s.final().Text)
+
+	s.transcriber.mu.Lock()
+	state := s.transcriber.pause.state
+	s.transcriber.mu.Unlock()
+	s.Equal(pauseEndedAwaitingWords, state, "flushing utterance 2 must not mark utterance 1's pause done")
+}
+
+// Close running concurrently with ProcessAudio must not race WaitGroup.Add against
+// WaitGroup.Wait or panic.
+func (s *FloorSuite) TestCloseDuringConcurrentProcessAudioDoesNotRaceWaitGroup() {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 10 {
+			s.say(200, true)
+			s.say(240, false)
+		}
+	}()
+	time.Sleep(5 * time.Millisecond)
+	s.Require().NoError(s.transcriber.Close())
+	<-done
+}
+
 // bareWords is text as its words, lower case and without punctuation.
 func bareWords(text string) []string {
 	var out []string
@@ -912,6 +1366,207 @@ func bareWords(text string) []string {
 		}
 	}
 	return out
+}
+
+func (s *FloorSuite) TestShortBargeInStopDeferredUntilExternalSTTWritesWords() {
+	// Agent is speaking; caller says a short 200 ms word ("Stop") and pauses 200 ms.
+	// Chorus rules Stop at the pause before external STT emits any words.
+	// Once external STT delivers "Stop" to Heard, Overheard must fire immediately.
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred while external STT had no words")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.overheard, "must not call Overheard with empty words")
+	s.agent.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Stop")
+	s.Eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return len(s.agent.overheard) == 1
+	}, 2*time.Second, 10*time.Millisecond, "deferred Stop was never delivered when external STT wrote words")
+	s.agent.mu.Lock()
+	got := s.agent.overheard[0]
+	s.agent.mu.Unlock()
+	s.Equal("Stop", got.Words)
+	s.Equal(harness.Stop, got.Ruling.Floor)
+}
+
+func (s *FloorSuite) TestDeferredStopWithoutWordsResumesPlayoutWhenUtteranceHitsCap() {
+	// If Chorus rules Stop before external STT writes words and no words ever arrive,
+	// playout must resume when the standing pause hits cap rather than staying muted.
+	resumed := make(chan struct{}, 4)
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.resumedCh = resumed
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.say(200, true)
+	s.say(240, false)
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred")
+
+	// Advance silence past cap (2500 ms) without writing any words.
+	s.say(2400, false)
+	select {
+	case <-resumed:
+	case <-time.After(2 * time.Second):
+		s.Fail("playout was never resumed when deferred stop hit cap without words")
+	}
+}
+
+func (s *FloorSuite) TestDoubleGiveUpOnSameRunAccumulatesSpentWordsWithoutPhantomTurn() {
+	// Two consecutive cuts that give up waiting for ModeFinal on the same long run must
+	// accumulate spentText ("one two three four five") so a subsequent ModeFinal carrying
+	// no new words does not spawn a phantom duplicate turn.
+	s.settles = false
+	s.say(400, true)
+	s.writes(1, stt.ModeReplacement, "one two three")
+	s.say(240, false)
+	s.Equal("one two three", s.final().Text)
+
+	s.say(400, true)
+	s.writes(1, stt.ModeReplacement, "one two three four five")
+	s.say(240, false)
+	s.Equal("four five", s.final().Text)
+
+	s.writes(1, stt.ModeFinal, "one two three four five")
+	_, came := s.quietUntilFinal(runLead + 300*time.Millisecond)
+	s.False(came, "final with no words past the accumulated spent prefix must not emit a phantom turn")
+}
+
+func (s *FloorSuite) TestLateEmptyFinalOfSpentRunDoesNotHijackNextUtteranceCut() {
+	// After run 1 gave up and set w.spent = 1, a late ModeFinal for run 1 with no new words
+	// must not bind utterance 2's cut (c.run == 0) and close utterance 2 with empty words.
+	w := &spoken{utterance: 1, logger: slog.New(slog.DiscardHandler)}
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "hello world"})
+	c1, _ := w.end(1, time.Now().Add(-time.Second))
+	w.mu.Lock()
+	w.cut.until = time.Now().Add(-time.Millisecond)
+	cut1 := w.cut
+	w.mu.Unlock()
+	w.giveUp(cut1)
+	s.Equal("hello world", (<-c1).Text)
+
+	// Utterance 2 ends before external STT emits run 2; w.cut has c.run == 0.
+	c2, _ := w.end(2, time.Now())
+
+	// Late ModeFinal for spent run 1 arrives with no new words.
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeFinal, Text: "hello world"})
+
+	// Utterance 2's cut must still be open for run 2.
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeFinal, Text: "next turn"})
+	select {
+	case got := <-c2:
+		s.Equal("next turn", got.Text)
+	case <-time.After(time.Second):
+		s.Fail("utterance 2 never received run 2's final")
+	}
+}
+
+func (s *FloorSuite) TestOutOfOrderFinalDoesNotDuplicateEarlierRunOrWipeOpenRun() {
+	// Providers like Muse can start run 2 while run 1 is still unfinalized, then emit run 1's
+	// final. That final must replace run 1 in settled without duplicating it or wiping run 2.
+	w := &spoken{utterance: 1, logger: slog.New(slog.DiscardHandler)}
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "hello"})
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeReplacement, Text: "goodbye"})
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeFinal, Text: "Hello."})
+
+	s.Equal("Hello. goodbye", w.soFar().Text)
+}
+
+func (s *FloorSuite) TestEndDoesNotDeliverEmptySettledWhenPreviousFinalJustLanded() {
+	// When an earlier utterance's ModeFinal arrived after utterance 2's voice stopped
+	// (setting w.finalAt > stopped and clearing w.settled), end() for utterance 2 must wait
+	// for utterance 2's words rather than delivering empty words immediately.
+	w := &spoken{utterance: 2, logger: slog.New(slog.DiscardHandler)}
+	stopped := time.Now().Add(-50 * time.Millisecond)
+	w.mu.Lock()
+	w.finalAt = time.Now()
+	w.mu.Unlock()
+
+	c2, _ := w.end(2, stopped)
+	select {
+	case got := <-c2:
+		s.Failf("end delivered early with empty settled runs", "got %q", got.Text)
+	default:
+	}
+
+	w.heard(stt.Transcript{Utterance: 2, Mode: stt.ModeFinal, Text: "Yes"})
+	select {
+	case got := <-c2:
+		s.Equal("Yes", got.Text)
+	case <-time.After(time.Second):
+		s.Fail("utterance 2 never delivered after run 2 arrived")
+	}
+}
+
+func (s *FloorSuite) TestVoicedFramesDuringTurnEndingPauseCheckArePreservedAsNextUtterance() {
+	// Short speech spoken during the HTTP RTT of a turn-ending pause check must not be
+	// dropped when the check returns ended == true.
+	gate := make(chan struct{})
+	s.server.mu.Lock()
+	s.server.decideGate = gate
+	s.server.mu.Unlock()
+
+	s.say(300, true)
+	s.writes(1, stt.ModeFinal, "Book a flight")
+	s.say(220, false)
+	s.Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld >= 1
+	}, time.Second, 10*time.Millisecond)
+
+	// Caller says a short follow-up during the check's HTTP RTT and stops.
+	s.say(120, true)
+	close(gate)
+
+	first := s.final()
+	s.Equal("Book a flight", first.Text)
+
+	// External STT delivers the follow-up's words; silence after the preserved voiced frames
+	// must run utterance 2's pause check rather than dropping the follow-up.
+	s.writes(2, stt.ModeFinal, "to Paris")
+	s.say(300, false)
+	second := s.final()
+	s.Equal("to Paris", second.Text)
+}
+
+func (s *FloorSuite) TestSteppingAsideCancelsPendingCutWithoutDuplicateFinal() {
+	// When the floor steps aside while a cut is active, the pending cut must be cancelled so
+	// giveUp cannot later emit a duplicate final after Heard hands transcripts to the caller.
+	w := s.transcriber.words
+	w.heard(stt.Transcript{Utterance: 1, Mode: stt.ModeReplacement, Text: "pending words"})
+	said, _ := w.end(1, time.Now())
+
+	s.transcriber.checked(fmt.Errorf("server down: %w", ErrUnsupported), pauseDeadline(), stt.Participant{ID: "p"})
+	s.False(s.transcriber.Active(), "floor should have stepped aside")
+
+	select {
+	case got := <-said:
+		s.Empty(got.Text, "stepping aside must cancel the pending cut with empty words")
+	case <-time.After(time.Second):
+		s.Fail("pending cut was not cancelled on step-aside")
+	}
 }
 
 func TestPastWords(t *testing.T) {
@@ -924,6 +1579,7 @@ func TestPastWords(t *testing.T) {
 		{"What time do you open?", "wh", "What time do you open?"},
 		{"What time do you open?", "what", "time do you open?"},
 		{"by the window", "", "by the window"},
+		{"hello — world", "hello —", "world"},
 	}
 	for _, test := range cases {
 		if got := pastWords(test.text, test.said); got != test.want {

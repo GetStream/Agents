@@ -56,14 +56,13 @@ agent is stored in: `--dart-define=CUSTOMER_ID=` and
 there with `configure` and run the backend with that app's `STREAM_API_KEY` and
 `STREAM_API_SECRET` instead of a customer id.
 
-The chat asks for `xai/grok-4.7`, a model that reads photos and streams its reasoning, so the
-router needs `XAI_API_KEY`. A call needs `GOOGLE_API_KEY`, `DEEPGRAM_API_KEY` and
+The chat runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one. The agent needs `GOOGLE_API_KEY`, `DEEPGRAM_API_KEY` and
 `INWORLD_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or
 `PERPLEXITY_API_KEY`.
 
-The AI components and the A2UI renderer are `stream_chat_flutter_ai` and
-`stream_chat_flutter_ai_a2ui` 0.2.0 from pub.dev. The OpenUI renderer is the app's own
-(`lib/openui_renderer.dart`) until Stream's is published.
+The AI components and the A2UI and OpenUI renderers are `stream_chat_flutter_ai`,
+`stream_chat_flutter_ai_a2ui` and `stream_chat_flutter_ai_openui` 0.3.0 from pub.dev.
 
 ## Gmail and Linear
 
@@ -137,7 +136,7 @@ swift_assistant's `go run ./configure` again, which binds both:
   `StreamIcons`. The composer's slots and the agent's messages are registered with
   `streamAIComponentBuilders`.
 - **Photos** from the composer's button go with the question, shrunk to 1280 pixels across,
-  turned the way the camera held them, and inline as JPEG data URIs (`photos.dart`). The question
+  turned the way the camera held them, and inline as JPEG data URIs (`AgentTransport.images`). The question
   shows them at once; the router uploads them to the conversation's channel and writes them on
   the person's message, where the chat shows them, and the model sees them with that question's
   reply.
@@ -208,9 +207,10 @@ also the app's own. Tapping a free table asks to reserve it.
   as `session` while it is given.
 - **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
   as the model writes it (`ui_delta`, then `ui_completed`), and writes it on the reply's message
-  in Chat later, on a slower tick. `AgentChat` reads each turn's UI into the SDK's `LiveUI`, which
-  shows it on the reply until the message's own `ai_ui` is complete. Each part of the card
-  animates in as it arrives, and the reply's text gives way to it rather than jumping.
+  in Chat later, on a slower tick. The SDK's `AgentTransport` reads each turn's UI into its
+  `LiveUI`, which shows it on the reply until the message's own `ai_ui` is complete. Each part
+  of the card animates in as it arrives, and the reply's text gives way to it rather than
+  jumping.
 - **A change to the last card is a patch.** Asked to change the card it just wrote, the agent
   writes only the statements that change, in an ```` ```openui-patch ```` block. The router
   merges them into that card before it writes the message, and the SDK does the same with what
@@ -224,8 +224,9 @@ also the app's own. Tapping a free table asks to reserve it.
   reduce-motion setting.
 - **Settings › Brand** chooses the accent and corners the UI wears: Stream Default, Ember
   Hospitality or Nordic Mobility (`brand_theme.dart`), kept between launches. Cards already on
-  screen take it on at once: the A2UI and OpenUI renderers and the app's widgets read it from
-  the widget tree. The agent writes the same UI whichever is chosen.
+  screen take it on at once: the brand is an `A2UITheme` and an `OpenUITheme` over the
+  conversation, which the renderers read from the widget tree, as the app's widgets do. The
+  agent writes the same UI whichever is chosen.
 
 ## What is not here yet
 

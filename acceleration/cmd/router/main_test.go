@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -36,11 +38,11 @@ func TestBuildSessionsSupportsAnLLMOnlyDeployment(t *testing.T) {
 	}, Registry: llmrouter.DefaultRegistry(), Logger: logger})
 	require.NoError(t, err)
 	t.Cleanup(model.Close)
-	manager, err := buildSessions(config.Defaults(), &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, logger)
+	manager, err := buildSessions(config.Defaults(), &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	t.Cleanup(func() { require.NoError(t, manager.Shutdown()) })
-	missing, err := buildSessions(config.Defaults(), &api.Streams{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, logger)
+	missing, err := buildSessions(config.Defaults(), &api.Streams{}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
 	require.NoError(t, err)
 	require.Nil(t, missing)
 }
@@ -58,7 +60,7 @@ func TestBuildSessionsGivesTheProxyBrokerItsProxy(t *testing.T) {
 	settings.CodeSandbox.Broker, settings.CodeSandbox.ProxyPublicURL = config.CodeSandboxBrokerProxy, "http://203.0.113.7:8091"
 	settings.CodeSandbox.ProxyCACert = "cert"
 
-	_, err = buildSessions(settings, &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, logger)
+	_, err = buildSessions(settings, &api.Streams{LLM: model}, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, session.Connectors{}, nil, nil, nil, nil, nil, logger)
 	require.ErrorContains(t, err, "redis.addr")
 
 	address := os.Getenv("ROUTER_REDIS_ADDR")
@@ -68,8 +70,8 @@ func TestBuildSessionsGivesTheProxyBrokerItsProxy(t *testing.T) {
 	liveClient, err := redisready.Retry(address, func() (*live.Client, error) { return live.New(live.Options{Address: address}) })
 	require.NoError(t, err)
 	t.Cleanup(liveClient.Close)
-	manager, err := buildSessions(settings, &api.Streams{LLM: model}, nil, nil, liveClient, nil, nil, nil, nil, nil, nil, nil, nil,
-		session.Connectors{}, nil, nil, nil, nil, logger)
+	manager, err := buildSessions(settings, &api.Streams{LLM: model}, nil, liveClient, nil, nil, nil, nil, nil, nil, nil, nil,
+		session.Connectors{}, nil, nil, nil, nil, nil, logger)
 	require.NoError(t, err)
 	require.NotNil(t, manager)
 	t.Cleanup(func() { require.NoError(t, manager.Shutdown()) })
@@ -105,8 +107,8 @@ func TestADeploymentWithNoDefaultDailyLimitStillCapsAnAppThatSetsOne(t *testing.
 // with no sessions holds nothing, with or without an idle scheduled-task
 // worker, as before the worker counted.
 func TestAnIdleRouterHoldsTheDrainForNothing(t *testing.T) {
-	require.Zero(t, running(nil, nil, nil, nil, nil, nil, nil))
-	require.Zero(t, running(nil, scheduling.NewScheduler(nil, nil, nil), nil, nil, nil, nil, nil))
+	require.Zero(t, running(nil, nil, nil, nil, nil, nil))
+	require.Zero(t, running(nil, scheduling.NewScheduler(nil, nil, nil), nil, nil, nil, nil))
 }
 
 // TestKnowledgeURLsAreNotServedWithoutRedis: with a database, a knowledge base and a crawler
@@ -176,6 +178,38 @@ func TestTheRoutersSentryEventsKeepAProvidersReasonAndNotTheKeyItEchoed(t *testi
 	reason := "502 Bad Gateway: upstream error: failed to connect to local service\nrequest headers: [redacted]"
 	require.Equal(t, reason, sent[0].Exception[len(sent[0].Exception)-1].Value)
 	require.Equal(t, reason, sent[0].Breadcrumbs[0].Message)
+}
+
+// A request's staff keys never reach Sentry: sentry-go scrubs every header whose name holds
+// "key" (data_collection_filter.go, defaultSensitiveTerms), and the router's options keep that.
+// The client header beside them shows the request's headers are sent at all.
+func TestTheRoutersSentryEventsCarryNoStaffKey(t *testing.T) {
+	keys := map[string]string{"X-Activity-Key": rand.Text(), "X-Ops-Key": rand.Text(), "X-Manage-Key": rand.Text()}
+	options := sentryOptions()
+	var sent []*sentry.Event
+	redact := options.BeforeSend
+	options.BeforeSend = func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+		sent = append(sent, redact(event, hint))
+		return nil
+	}
+	client, err := sentry.NewClient(options)
+	require.NoError(t, err)
+	scope := sentry.NewScope()
+	request := httptest.NewRequest(http.MethodGet, "/v1/ops/activity", nil)
+	request.Header.Set("X-Stream-Client", "stream-agents-go")
+	for header, key := range keys {
+		request.Header.Set(header, key)
+	}
+	scope.SetRequest(request)
+	sentry.NewHub(client, scope).CaptureException(errors.New("boom"))
+
+	require.Len(t, sent, 1)
+	require.NotNil(t, sent[0].Request)
+	require.Equal(t, "stream-agents-go", sent[0].Request.Headers["X-Stream-Client"])
+	for header, key := range keys {
+		require.NotContains(t, sent[0].Request.Headers[header], key, header)
+		require.NotEmpty(t, sent[0].Request.Headers[header], "the header is sent, its value scrubbed: "+header)
+	}
 }
 
 // The logger main builds takes a key out of a startup failure: a config path that names one is

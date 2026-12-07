@@ -3,80 +3,45 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// errNoSessions is what every session path says on a deployment that only inspects routing.
-// It is a 404 rather than a 501 because the resource genuinely is not there: this router
-// runs no conversations, so it holds no sessions to find.
-var errNoSessions = notConfigured("this deployment does not run sessions")
+var errNoSessions = apierr.ErrNoSessions
 
-// configFor resolves whichever way the caller addressed the agent.
-//
-// A name is the one a person actually knows the agent by, so it is worth supporting even
-// though it costs a lookup. Both at once is refused rather than picking one: there is no
-// sensible answer when they disagree, and quietly preferring the id would leave a caller
-// wondering why the name they wrote had no effect.
+// configFor finds the config a caller named (agentconfig.Resolve), under customerID.
 func (s *Server) configFor(ctx context.Context, customerID string, configID, name *string) (*store.AgentConfig, error) {
-	id, named := value(configID), value(name)
-	switch {
-	case id == "" && named == "":
-		return nil, nil
-	case id != "" && named != "":
-		return nil, invalidRequest("name an agent by config_id or by agent, not both")
-	case s.store == nil:
-		return nil, errNoConfigs
-	}
-
-	teams, err := s.teamsGateFor(ctx, customerID)
-	if err != nil {
-		return nil, err
-	}
-	if id != "" {
-		found, err := s.store.AgentConfigs.Get(ctx, customerID, id)
-		if err != nil {
-			return nil, errUnknownConfig
-		}
-		if teams.refuses(found) {
-			return nil, errUnknownConfig
-		}
-		return &found, nil
-	}
-
-	found, err := s.store.AgentConfigs.GetByName(ctx, customerID, named)
-	if errors.Is(err, store.ErrNoAgentConfig) {
-		// Refused rather than started unconfigured. A typo in a name would otherwise get a
-		// working session with default instructions, which is far harder to notice than an
-		// error: the agent answers, just not as the agent that was asked for.
-		return nil, notFound("there is no agent called " + named)
-	}
-	if err != nil {
-		return nil, invalidRequest(err.Error())
-	}
-	if teams.refuses(found) {
-		return nil, notFound("there is no agent called " + named)
-	}
-	return &found, nil
+	return agentconfig.Resolve(ctx, s.store, s.userTeams, customerID, configID, name)
 }
 
 // resumeSession carries a conversation on with what the caller says about its tools.
 func (s *Server) resumeSession(ctx context.Context, request *resumeSessionRequest) (*getSessionResponse, error) {
+	if failure, refused := actingfor.Refuse(ctx, "ResumeSession"); refused {
+		return nil, failure
+	}
 	var over resumed
 	if body := request.Body; body != nil {
 		over.toolTimeoutMs = body.ToolTimeoutMs
@@ -100,6 +65,9 @@ func (s *Server) resumeSession(ctx context.Context, request *resumeSessionReques
 
 // forkSession continues a conversation as a new one.
 func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (*forkSessionResponse, error) {
+	if failure, refused := actingfor.Refuse(ctx, "ForkSession"); refused {
+		return nil, failure
+	}
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
 		return nil, errMissingCustomer
@@ -117,7 +85,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if request.Body != nil {
 		body = *request.Body
 	}
-
 	// A named agent on the fork replaces the parent's config wholesale, which is the point:
 	// asking the same question of a different agent is the reason to fork.
 	config, failure := s.configFor(ctx, customerID, body.ConfigId, body.Agent)
@@ -151,6 +118,12 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 		if err := currentConfig(); err != nil {
 			return nil, err
 		}
+		// A backend naming the fork's project names its tag (Spec.NameProject), whatever the parent's.
+		if body.ProjectId == nil || KindFrom(ctx) != auth.KindServer {
+			if err := s.readProjectTag(ctx, parent.Stored); err != nil {
+				return nil, err
+			}
+		}
 	}
 	spec, err := forkSpec(parent, body, config, current, thread)
 	if err != nil {
@@ -183,10 +156,20 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if recalled != nil {
 		spec.Recall = &session.Recall{Messages: recalled}
 	}
+	if spec.ForkPoint, err = s.forkPoint(ctx, parent, body); err != nil {
+		return nil, err
+	}
 	spec.CustomerID = customerID
+	spec.NameProject(body.ProjectId, KindFrom(ctx))
 	// A voice fork is keyed under the call it joins, which the request names.
 	ctx = s.threadConversation(ctx, customerID, &spec)
 	spec.Caller = CallerFrom(ctx)
+	// The parent's tools go to the fork only for the kind of caller that declared them, as
+	// they do for a conversation carried on (rowTools): a backend's tool on its end user's
+	// fork would be the device's to answer (Session.seatRuns).
+	if spec.CallerKind != KindFrom(ctx) {
+		spec.Tools = nil
+	}
 	spec.CallerKind = KindFrom(ctx)
 	if body.Messages == nil || *body.Messages {
 		spec.Documents = s.forkedDocuments(ctx, parent, value(body.ResponseId), spec.Caller.UserID)
@@ -200,7 +183,12 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 		return nil, err
 	}
 	if err != nil {
-		return nil, refusedRequest(err)
+		s.logNotConfigured(ctx, customerID, err)
+		// The caller gets a fixed message. The request log keeps the error of Stream.
+		if errors.Is(err, agent.ErrNoVideo) {
+			recordFailure(ctx, err, "")
+		}
+		return nil, refusedRequest(refusalFor(ctx, err))
 	}
 	return &forkSessionResponse{Body: sessionOf(ctx, created)}, nil
 }
@@ -217,7 +205,7 @@ func (s *Server) getSessionTokens(ctx context.Context, request *getSessionTokens
 	}
 	row, err := s.store.Sessions.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownSession
+		return nil, unknownOr(err, store.ErrNoSession, errUnknownSession)
 	}
 	spent, err := s.tokensOf(ctx, customerID, sessionSpan(row))
 	if err != nil {
@@ -310,41 +298,38 @@ func (s *Server) saySession(ctx context.Context, request *saySessionRequest) (*s
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil || request.Body.Text == "" {
-		return nil, invalidRequest("there is nothing to say")
+	if found.Spec().Native() {
+		return nil, errSayNative
 	}
 
+	// Anything else that stops it is the voice's, whose text names its vendor.
 	if err := found.Say(ctx, request.Body.Text); err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	return nil, nil
 }
+
+// errSayNative refuses exact words to a speech-to-speech model, which says what it makes of a
+// prompt rather than a script.
+var errSayNative = invalidRequest("a speech-to-speech agent cannot say exact words: use respond")
 
 // respondSession answers a piece of text through the model.
 func (s *Server) respondSession(ctx context.Context, request *respondSessionRequest) (*respondSessionResponse, error) {
 	// It answers once the turn starts, as createResponse does; a voice note's transcription is
 	// the turn's cost.
 	leaveUncosted(ctx)
-	if request.Body != nil {
-		if err := refuseOversizeWithoutAudio(request.Body.Audio, sizeOfRespond(request.Body)); err != nil {
-			return nil, err
-		}
-	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure
 	}
 	defer sent()
-	if request.Body == nil || (request.Body.Text == "" && request.Body.Audio == nil && len(value(request.Body.Images)) == 0) {
-		return nil, invalidRequest("there is nothing to answer")
-	}
 	wires := make([]wireImage, 0, len(value(request.Body.Images)))
 	for _, sent := range value(request.Body.Images) {
 		wires = append(wires, wireImage{URL: sent.Url, Detail: string(value(sent.Detail))})
 	}
 	images, err := imagesFromWire(wires)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidContent(err)
 	}
 
 	id := value(request.Body.RequestId)
@@ -368,11 +353,23 @@ func (s *Server) respondSession(ctx context.Context, request *respondSessionRequ
 	return &respondSessionResponse{Status: http.StatusNoContent}, nil
 }
 
-// sizeOfRespond is what a respond body holds besides a voice note, counted as sizeOfResponse
+// Resolve refuses a respond body that asks nothing, or is over the limit a body with no voice
+// note is held to, before the session is looked for.
+func (r *RespondRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if err := refuseOversizeWithoutAudio(r.Audio, r.size()); err != nil {
+		return []error{err}
+	}
+	if r.Text == "" && r.Audio == nil && len(value(r.Images)) == 0 {
+		return problems(invalid(prefix, "text", "there is nothing to answer", nil))
+	}
+	return nil
+}
+
+// size is what a respond body holds besides a voice note, counted as CreateResponseRequest.size
 // counts a createResponse body.
-func sizeOfRespond(body *RespondRequest) int {
-	size := len(body.Text)
-	for _, image := range value(body.Images) {
+func (r RespondRequest) size() int {
+	size := len(r.Text)
+	for _, image := range value(r.Images) {
 		size += len(image.Url)
 	}
 	return size
@@ -398,9 +395,6 @@ func (s *Server) interruptSession(ctx context.Context, request *interruptSession
 
 // rewindSession carries a conversation on from the end of one of its responses.
 func (s *Server) rewindSession(ctx context.Context, request *rewindSessionRequest) (*struct{}, error) {
-	if request.Body == nil || request.Body.ResponseId == "" {
-		return nil, invalidRequest("name the response to carry on from")
-	}
 	if s.store == nil {
 		return nil, errNoStore
 	}
@@ -438,7 +432,7 @@ func (s *Server) getSessionCommand(ctx context.Context, request *getSessionComma
 
 	receipt, err := found.Command(request.RequestId)
 	if err != nil {
-		return nil, errUnknownCommand
+		return nil, unknownOr(err, conversation.ErrCommandNotFound, errUnknownCommand)
 	}
 	return &getSessionCommandResponse{Body: receiptOf(receipt)}, nil
 }
@@ -457,7 +451,8 @@ func (s *Server) interruptSessionCommand(ctx context.Context, request *interrupt
 	if err != nil {
 		// The stop was taken but its durable outcome is not known, so the caller is told
 		// to keep the intent and retry this command id rather than that it stopped.
-		return nil, unavailable(err.Error())
+		recordFailure(ctx, err, stack.Trace(err))
+		return nil, unavailable("the command's outcome could not be read; retry with the same request id")
 	}
 	return &interruptSessionCommandResponse{Body: receiptOf(receipt)}, nil
 }
@@ -480,10 +475,6 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 	if failure != nil {
 		return nil, failure
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	body := request.Body
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
@@ -498,12 +489,38 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 		settings.Verbosity = &verbosity
 	}
 	if err := found.SetSettings(ctx, settings); err != nil {
-		if errors.Is(err, session.ErrCardedToNative) {
-			return nil, errCardedSessionToNative
-		}
-		return nil, invalidRequest(err.Error())
+		return nil, settingsRefused(ctx, err)
 	}
 	return &setSessionSettingsResponse{Body: sessionOf(ctx, found)}, nil
+}
+
+// settingsRefused gives the error for the caller when a change of the models of a running
+// session fails.
+//
+// A network, vendor or database failure is a failure of the router. settingsRefused returns it
+// unchanged, and the caller gets a 500. A provider key of the app that the router cannot open gets
+// the same 503 as in refusedRequest.
+//
+// When the new model fails the test request, the caller gets a fixed message, and the request log
+// keeps the error. A money refusal or a quota refusal of the test request keeps its text.
+//
+// All other errors are a refusal of the change, and they keep their text.
+func settingsRefused(ctx context.Context, err error) error {
+	failed, cannotAnswer := errors.AsType[*agent.CannotAnswerError](err)
+	_, moneyRefused := moneyError(err)
+	switch {
+	case errors.Is(err, session.ErrCardedToNative):
+		return errCardedSessionToNative
+	case errors.Is(err, routing.ErrCustomerKeyUnavailable):
+		return errProviderKeyUnavailable
+	case dependencyFailed(err), errors.Is(err, llmrouter.ErrCustomModelKey):
+		return err
+	case cannotAnswer && !moneyRefused && !errors.Is(err, quota.ErrExhausted):
+		recordFailure(ctx, err, "")
+		return invalidRequest(fmt.Sprintf("the model %q cannot answer", failed.Target))
+	default:
+		return invalidRequest(err.Error())
+	}
 }
 
 // errCardedSessionToNative is what setSessionSettings and updateSession answer a move onto a
@@ -512,13 +529,11 @@ func (s *Server) setSessionSettings(ctx context.Context, request *setSessionSett
 var errCardedSessionToNative = APIError{Type: ErrorTypeInvalidRequest, Code: codeCardedSessionToNative,
 	Message: "a session that started with the person's episode cards cannot move onto a speech-to-speech model; start a new session to use one"}
 
-// errUnknownSession is what a caller is told about a session that is not theirs, which is the
-// same thing they are told about one that never existed.
-var errUnknownSession = APIError{Type: ErrorTypeNotFound, Code: codeSessionNotFound, Message: "no such session"}
+var errUnknownSession = apierr.ErrUnknownSession
 
 // errUnknownCommand is what a caller is told about a command this conversation never
 // accepted, which is the same thing they are told about one they may not touch.
-var errUnknownCommand = APIError{Type: ErrorTypeNotFound, Code: codeCommandNotFound, Message: "no such command"}
+var errUnknownCommand = notFound("no such command")
 
 // session finds a session belonging to the calling customer.
 func (s *Server) session(ctx context.Context, id string) (*session.Session, error) {
@@ -555,12 +570,13 @@ func (s *Server) storedOrLiveSession(ctx context.Context, id string) (session.Fo
 	if live, ok := s.sessions.Get(id, owner); ok {
 		return session.Found{Live: live}, nil
 	}
-	if s.store == nil {
+	// The store refuses an empty id as an error of its own, which is not ErrNoSession.
+	if s.store == nil || id == "" {
 		return session.Found{}, errUnknownSession
 	}
 	row, err := s.storedSession(ctx, owner.CustomerID, id)
 	if err != nil {
-		return session.Found{}, errUnknownSession
+		return session.Found{}, unknownOr(err, store.ErrNoSession, errUnknownSession)
 	}
 	// The row carries who opened it, which is what the live path checks through the
 	// manager. Skipping it here would let one of a customer's users read another's.
@@ -636,6 +652,13 @@ func (r resumed) onto(ctx context.Context, running *session.Session) {
 // itself, to tell money that may not be paid from money that could not be checked (unpaid).
 func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) error, over resumed) (*session.Session, func(), error) {
 	found, failure := s.session(ctx, id)
+	// Only for an end user still in its config's team, running or ended here, as one carried on
+	// from its row is.
+	if failure == nil {
+		if failure = s.refuseOutsideTeam(ctx, found.Spec().CustomerID, found.Spec().ConfigID); failure != nil {
+			return nil, nil, failure
+		}
+	}
 	var spec session.Spec
 	switch {
 	case failure == nil && (found.State() != session.Ended || !found.Spec().PersistConversation):
@@ -647,13 +670,34 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		// Ended here, so the spec it ran on is still at hand, tools and instructions included.
 		// It is carried on in writing, whether or not it ended on a call.
 		spec = found.Spec().Written()
-		// Only for an end user still in its config's team, as one carried on from its row is.
-		if failure = s.refuseOutsideTeam(ctx, spec.CustomerID, spec.ConfigID); failure != nil {
-			return nil, nil, failure
-		}
 		spec.Phone, spec.Edge = nil, nil
 		spec.Reopened = found.CreatedAt()
+		// A fork cut at a response reads its parent's turns again as one carried on from its
+		// row does, so a parent deleted since is not read out of what the fork was opened with.
+		// One that cannot be read keeps what it was opened with, and so does one with no cut,
+		// which was opened with a read of its parent's channel that nothing recorded can stand
+		// in for.
+		if spec.ForkPoint != nil && spec.ForkPoint.ResponseID != "" {
+			recall, err := s.forkRecall(ctx, store.AgentSession{
+				ID: id, CustomerID: spec.CustomerID, ForkedFrom: spec.ForkedFrom, ForkPoint: spec.ForkPoint,
+			})
+			if err != nil {
+				s.unreadForkRecall(ctx, id, err)
+			} else {
+				spec.Recall = recall
+			}
+		}
+		// Its spec has the tools and timeout of whoever carried it on last. Another kind of
+		// caller takes the ones its row keeps for that kind.
+		if spec.CallerKind != KindFrom(ctx) {
+			if failure = s.toolsFromRow(ctx, &spec); failure != nil {
+				return nil, nil, failure
+			}
+		}
 	case errors.Is(failure, errUnknownSession):
+		if failure = s.refuseHomedElsewhere(ctx, id); failure != nil {
+			return nil, nil, failure
+		}
 		if spec, failure = s.reopenedFromRow(ctx, id); failure != nil {
 			return nil, nil, failure
 		}
@@ -683,10 +727,80 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		return nil, nil, err
 	}
 	if err != nil {
-		return nil, nil, refuse(err)
+		return nil, nil, refuse(refusalFor(ctx, err))
 	}
 	events, detach := reopened.Watch()
-	return reopened, func() { go holdUntilAnswered(reopened, events, detach) }, nil
+	return reopened, func() { goroutine.Go(ctx, func() { holdUntilAnswered(reopened, events, detach) }) }, nil
+}
+
+// errSessionElsewhere is a session carried on outside the shard it lives in, which has its
+// rows. onOwningNode sends a request about one there; what reaches here did not come that way.
+var errSessionElsewhere = conflict("this session lives in another region and is carried on there")
+
+// refuseHomedElsewhere refuses to carry on a session that lives in another shard.
+func (s *Server) refuseHomedElsewhere(ctx context.Context, id string) error {
+	if s.store == nil {
+		return nil
+	}
+	customer, _ := CustomerFrom(ctx)
+	home, err := s.store.SessionHomes.Elsewhere(ctx, customer, id)
+	if err != nil {
+		return err
+	}
+	if home != "" {
+		return errSessionElsewhere
+	}
+	return nil
+}
+
+// toolsFromRow gives spec, ended here and last carried on by another kind of caller, the tools
+// and timeout its row keeps. The row keeps them for the kind of caller that opened it
+// (Sessions.Upsert), so a device carrying on its backend's conversation leaves the backend
+// its tools. With no row it has no tools.
+func (s *Server) toolsFromRow(ctx context.Context, spec *session.Spec) error {
+	spec.Tools = nil
+	if s.store == nil {
+		return nil
+	}
+	// As for reopenedFromRow: a failed flush reads the row as it is.
+	_ = s.sessions.FlushRecords(ctx)
+	row, err := s.store.Sessions.Get(ctx, spec.CustomerID, spec.ID)
+	if errors.Is(err, store.ErrNoSession) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	rowTools(ctx, spec, row)
+	return nil
+}
+
+// errProjectTagUnread refuses to carry on or fork a session whose project tag a shard that did
+// not answer may say.
+var errProjectTagUnread = unavailable("what the session's usage is tagged with could not be read; try again shortly")
+
+// readProjectTag gives row the project tag its usage has (store.Sessions.ReadProjectTag).
+func (s *Server) readProjectTag(ctx context.Context, row *store.AgentSession) error {
+	err := s.store.Sessions.ReadProjectTag(ctx, row)
+	if errors.Is(err, store.ErrProjectTagUnread) {
+		// A caller that hung up cuts the read off, which says nothing of a shard.
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			s.logger.Error("could not read a session's project tag", "session", row.ID, "error", err)
+		}
+		return errProjectTagUnread
+	}
+	return err
+}
+
+// rowTools gives spec the caller's tools and how long they are waited for, as row keeps them.
+// The tools go only to the kind of caller that declared them: a backend's tool carried on by
+// its end user's device would be the device's to answer (Session.seatRuns).
+func rowTools(ctx context.Context, spec *session.Spec, row store.AgentSession) {
+	spec.ToolTimeoutMs = row.ToolTimeoutMs
+	spec.Tools = nil
+	if row.CallerKind == string(KindFrom(ctx)) {
+		spec.Tools = session.DeclaredTools(row.CallerTools)
+	}
 }
 
 // reopenRaceWait bounds how long a request that lost a reopen waits for the winner to be held.
@@ -733,6 +847,7 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 			return session.Spec{}, failure
 		}
 		spec = session.FromConfig(*config)
+		actAs(&spec, config.Identity)
 	}
 	spec.ID = row.ID
 	spec.Reopened = row.CreatedAt
@@ -740,7 +855,12 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	spec.Text = true
 	spec.PersistConversation = true
 	spec.ConversationID = row.ConversationID
-	spec.Title, spec.Description, spec.Project = row.Title, row.Description, row.Project
+	spec.Title, spec.Description = row.Title, row.Description
+	if err := s.readProjectTag(ctx, row); err != nil {
+		return session.Spec{}, err
+	}
+	spec.KeepProject(*row)
+	spec.KeepTags(*row)
 	spec.Custom = row.Custom
 	spec.ModelOverwrites = row.ModelOverwrites
 	if row.ResumeHistory != (store.ResumeHistory{}) {
@@ -749,15 +869,16 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	if !row.FloorControl.IsZero() {
 		spec.FloorControl = row.FloorControl
 	}
-	spec.ForkedFrom = row.ForkedFrom
+	spec.ForkedFrom, spec.ForkPoint = row.ForkedFrom, row.ForkPoint
+	// One whose parent cannot be read goes on with its own turns alone.
+	recall, err := s.forkRecall(ctx, *row)
+	if err != nil {
+		s.unreadForkRecall(ctx, row.ID, err)
+	}
+	spec.Recall = recall
 	// The caller's tools and how long they are waited for go on with the chat, as they do
 	// for one carried on in the process that held it (Spec.Written).
-	spec.ToolTimeoutMs = row.ToolTimeoutMs
-	// Tools only for the kind of caller that declared them: a backend's tool carried on by its
-	// end user's device would be the device's to answer (Session.seatRuns).
-	if row.CallerKind == string(KindFrom(ctx)) {
-		spec.Tools = session.DeclaredTools(row.CallerTools)
-	}
+	rowTools(ctx, &spec, *row)
 	// The caller's connections go on with the chat; the session checks each against the
 	// config as it is now and the caller asking, as it did when the chat opened.
 	spec.ConnectorSelections = selectionsOf(*row)
@@ -779,6 +900,57 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 		return session.Spec{}, err
 	}
 	return spec.Holding(session.Call{Type: call.CallType, ID: call.CallID}), nil
+}
+
+// forkRecall is the history a fork carried on reads out of its parent again: the parent's
+// recorded turns on the path to the response the fork was cut at, as they stood then, whatever
+// the parent said, rewound or regenerated since. A whole fork was cut at its parent's last
+// response when it was made (forkSession), so the parent's later turns are not its. A fork
+// that carried none, one of a parent that had recorded nothing, and one made before its fork
+// point was kept have none.
+//
+// A parent deleted since, or its response at the cut, leaves the fork without its parent's
+// turns: what was deleted is not handed to a model again. A read that fails is the error,
+// which the caller copes with rather than refuse the fork its own turns.
+func (s *Server) forkRecall(ctx context.Context, fork store.AgentSession) (*session.Recall, error) {
+	point := fork.ForkPoint
+	if fork.ForkedFrom == "" || point == nil || !point.Messages || point.ResponseID == "" || s.store == nil {
+		return nil, nil
+	}
+	parent, err := s.store.Sessions.Get(ctx, fork.CustomerID, fork.ForkedFrom)
+	if errors.Is(err, store.ErrNoSession) {
+		if s.forkRecallLogs.Due("deleted:"+fork.CustomerID, time.Minute) {
+			s.logger.InfoContext(ctx, "a reopened fork's parent was deleted; it goes on without its parent's turns",
+				"session", fork.ID, "parent", fork.ForkedFrom)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	exchanges, err := s.store.Responses.ExchangesAt(ctx, fork.CustomerID, parent.ID, point.ResponseID)
+	if errors.Is(err, store.ErrUnknownResponse) {
+		if s.forkRecallLogs.Due("deleted:"+fork.CustomerID, time.Minute) {
+			s.logger.InfoContext(ctx, "a reopened fork's fork point was deleted; it goes on without its parent's turns",
+				"session", fork.ID, "parent", parent.ID, "response", point.ResponseID)
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(exchanges) == 0 {
+		return nil, nil
+	}
+	return &session.Recall{Messages: session.HistoryOf(exchanges)}, nil
+}
+
+// unreadForkRecall logs a reopened fork whose parent's turns could not be read, at most once a
+// minute per app: every reopen of every fork of that app would say so while the store is down.
+func (s *Server) unreadForkRecall(ctx context.Context, fork string, err error) {
+	if customer, _ := CustomerFrom(ctx); s.forkRecallLogs.Due(customer, time.Minute) {
+		s.logger.WarnContext(ctx, "could not read a reopened fork's parent turns", "session", fork, "error", err)
+	}
 }
 
 // selectionsOf are the connections a stored session's caller chose for its session bindings.
@@ -856,132 +1028,12 @@ func sessionsOf(ctx context.Context, found []session.Found, calls map[string]sto
 	return listed
 }
 
-// specOf turns a request into what the session package needs, over whatever config it
-// named. The customer comes from the trusted header rather than the body: a caller naming
-// its own would be billing somebody else.
-//
-// The request wins wherever it says anything, so a caller can reuse a configuration and
-// still change one thing about this call. A field the request omits is one the config
-// decides, and a field neither mentions falls to the session defaults.
+// actAs gives a session the user its config's identity sets wherever it named none.
+func actAs(spec *session.Spec, identity store.AgentIdentity) { controller.ActAs(spec, identity) }
+
+// specOf turns a request into what the session package needs, over whatever config it named.
 func specOf(request CreateSessionRequest, customerID string, config *store.AgentConfig) session.Spec {
-	var spec session.Spec
-	if config != nil {
-		spec = session.FromConfig(*config)
-	}
-	spec.ID = value(request.Id)
-	spec.CustomerID = customerID
-	// A phone call is a call from the start. Anything else is held in writing until voice
-	// is started, which start_voice does as the session opens.
-	spec.Text = !value(request.StartVoice) && request.Phone == nil
-	if request.Call != nil {
-		spec.CallType, spec.CallID = request.Call.Type, request.Call.Id
-	}
-	// Over the config's team tag: the backend opening it knows which team the work is for.
-	if request.Team != nil {
-		spec.Team = *request.Team
-	}
-	// The conversation is kept in Stream Chat unless it is incognito, which Normalize turns
-	// off, so any Chat client can read it back, typed and spoken.
-	spec.PersistConversation = true
-	spec.ConversationID = value(request.LegacyConversationId)
-	for _, said := range value(request.History) {
-		spec.History = append(spec.History, conversation.HistoryLine{
-			Role: string(said.Role), Text: said.Text, Name: value(said.Name), At: value(said.CreatedAt),
-		})
-	}
-
-	spec.Incognito = value(request.Incognito)
-	if value(request.Instructions) != "" {
-		spec.Instructions = *request.Instructions
-	}
-	spec.NoUI = request.Ui != nil && !*request.Ui
-	spec.Title = override(spec.Title, request.Title)
-	spec.Description = override(spec.Description, request.Description)
-	spec.Project = override(spec.Project, request.ProjectId)
-	if request.Custom != nil {
-		spec.Custom = *request.Custom
-	}
-	spec.ResumeHistory = resumeHistoryOr(spec.ResumeHistory, request.ResumeHistory)
-	spec.FloorControl = floorControlOr(spec.FloorControl, request.FloorControl)
-	if request.ModelOverwrites != nil {
-		spec.ModelOverwrites = modelOverwritesOf(*request.ModelOverwrites)
-	}
-
-	spec.Timezone = strings.TrimSpace(value(request.Timezone))
-	spec.UserID = override(spec.UserID, request.UserId)
-	spec.UserName = override(spec.UserName, request.UserName)
-	spec.AgentID = override(spec.AgentID, request.AgentId)
-	if request.Greeting != nil {
-		var mode string
-		spec.Greeting, mode = greetingOf(request.Greeting)
-		spec.VaryGreeting = mode == store.GreetingVariation
-	}
-	spec.Navigating = override(spec.Navigating, request.Navigating)
-	spec.LLMTarget = override(spec.LLMTarget, request.Llm)
-	spec.STTTarget = override(spec.STTTarget, request.Stt)
-	spec.TTSTarget = override(spec.TTSTarget, request.Tts)
-	spec.STSTarget = override(spec.STSTarget, request.Sts)
-	spec.SearchTarget = override(spec.SearchTarget, request.Search)
-	spec.Voice = override(spec.Voice, request.Voice)
-	spec.MaxTokens = override(spec.MaxTokens, request.MaxTokens)
-	spec.ToolTimeoutMs = override(spec.ToolTimeoutMs, request.ToolTimeoutMs)
-	spec.MaxToolRounds = override(spec.MaxToolRounds, request.MaxToolRounds)
-	spec.Backchannel = override(spec.Backchannel, request.Backchannel)
-	spec.MinConfidence = override(spec.MinConfidence, request.MinConfidence)
-
-	if request.Languages != nil {
-		spec.LanguageHints = *request.Languages
-	}
-	if request.Keyterms != nil {
-		spec.Keyterms = *request.Keyterms
-	}
-	for _, chosen := range value(request.ConnectorBindings) {
-		spec.ConnectorSelections = append(spec.ConnectorSelections,
-			session.ConnectorSelection{Name: chosen.Name, ConnectionID: chosen.ConnectionId})
-	}
-	spec.ReturnURL = value(request.ReturnUrl)
-	// Cost labels are merged rather than replaced: a config labels which agent the spend
-	// belongs to and a call labels which conversation, and both are worth billing on.
-	if request.Tags != nil {
-		if spec.Tags == nil {
-			spec.Tags = routing.Tags{}
-		}
-		for key, tag := range *request.Tags {
-			spec.Tags[key] = tag
-		}
-	}
-	if request.Memory != nil {
-		spec.Memory = session.MemorySpec{
-			UserID: value(request.Memory.UserId),
-			AppID:  value(request.Memory.AppId),
-		}
-		if request.Memory.Filter != nil {
-			spec.Memory.Filter = *request.Memory.Filter
-		}
-	}
-	if request.Phone != nil {
-		spec.Phone = &session.PhoneSpec{
-			Number:       request.Phone.Number,
-			Vendor:       value(request.Phone.Vendor),
-			VendorCallID: value(request.Phone.VendorCallId),
-		}
-		if plan := request.Phone.Voicemail; plan != nil {
-			spec.Voicemail = &session.VoicemailPlan{}
-			if plan.Action == VoicemailActionLeaveMessage {
-				spec.Voicemail.Message = value(plan.Message)
-			}
-		}
-	}
-	if request.Video != nil {
-		spec.VideoSource = override(spec.VideoSource, request.Video.Source)
-		spec.VideoMaxFrames = override(spec.VideoMaxFrames, request.Video.MaxFrames)
-	}
-	if request.Tools != nil {
-		for _, tool := range *request.Tools {
-			spec.Tools = append(spec.Tools, toolOf(tool))
-		}
-	}
-	return spec
+	return controller.SpecOf(request, customerID, config)
 }
 
 // declaredTools are the caller's own tools, as a session's model is offered them.
@@ -994,111 +1046,11 @@ func declaredTools(tools []SessionTool) []harness.Tool {
 }
 
 // toolOf is one of the caller's tools as the session offers it.
-func toolOf(tool SessionTool) harness.Tool {
-	declared := harness.Tool{
-		Name: tool.Name, Description: tool.Description, DisplayTitle: value(tool.DisplayTitle),
-		Interruptible: value(tool.Interruptible), Timeout: time.Duration(value(tool.TimeoutMs)) * time.Millisecond,
-	}
-	if tool.Parameters != nil {
-		declared.Parameters = *tool.Parameters
-	}
-	if tool.Executor != nil && *tool.Executor == SessionToolExecutorClient {
-		declared.Client = true
-	}
-	if approval := tool.Approval; approval != nil && approval.Title != "" {
-		declared.Approval = &harness.ToolApproval{
-			Title: approval.Title, Message: value(approval.Message), ReasonArgument: value(approval.ReasonArgument),
-			AllowTitle: value(approval.AllowTitle), DeclineTitle: value(approval.DeclineTitle),
-		}
-	}
-	return declared
-}
+func toolOf(tool SessionTool) harness.Tool { return controller.ToolOf(tool) }
 
-// sessionOf renders a session for the wire. Its instructions go only to a backend: they are
-// the backend's to set, and a brief the person using the agent is not meant to see would be
-// read straight off their own session.
+// sessionOf renders a session for whoever makes the request: its instructions go only to a backend.
 func sessionOf(ctx context.Context, found *session.Session) Session {
-	spec := found.Spec()
-	stt, model, voice, think := found.Resolved()
-	instructions := spec.Instructions
-
-	rendered := Session{
-		ConversationId: &spec.ConversationID, ContextTruncated: &spec.ContextTruncated,
-		Id:        found.ID(),
-		CallId:    spec.CallID,
-		CallType:  spec.CallType,
-		UserId:    spec.UserID,
-		AgentId:   spec.AgentID,
-		State:     SessionState(found.State()),
-		Modality:  SessionModality(found.Modality()),
-		CreatedAt: found.CreatedAt(),
-	}
-	if found.CapturesVideo() {
-		rendered.Video = &SessionVideo{Source: &spec.VideoSource, MaxFrames: &spec.VideoMaxFrames}
-	}
-	if spec.Text {
-		rendered.Text = &spec.Text
-	}
-	describe(&rendered, spec)
-	if stt != "" {
-		rendered.Stt = &stt
-	}
-	if model != "" {
-		rendered.Llm = &model
-	}
-	if voice != "" {
-		rendered.Tts = &voice
-	}
-	if think != "" {
-		rendered.Subagent = &think
-	}
-	if speech := found.Speech(); speech != "" {
-		rendered.Sts = &speech
-	}
-	_, speaking := found.Voice()
-	rendered.Voice = optional(speaking)
-	mode := SessionMode(found.Mode())
-	rendered.Mode = &mode
-	if instructions != "" && ServerSideFrom(ctx) {
-		rendered.Instructions = &instructions
-	}
-	return rendered
-}
-
-// describe puts the caller's own labels on a rendered session. They are the same fields on
-// either side of the wire, so a caller reads back what they asked for rather than having to
-// remember it.
-func describe(rendered *Session, spec session.Spec) {
-	if spec.AgentName != "" {
-		rendered.Agent = &spec.AgentName
-	}
-	if spec.ConfigID != "" {
-		rendered.ConfigId = &spec.ConfigID
-	}
-	if spec.Incognito {
-		rendered.Incognito = &spec.Incognito
-	}
-	if spec.Title != "" {
-		rendered.Title = &spec.Title
-	}
-	if spec.Description != "" {
-		rendered.Description = &spec.Description
-	}
-	if spec.Project != "" {
-		rendered.ProjectId = &spec.Project
-	}
-	if team := usage.Team(spec.Attribution.UsageCategories); team != "" {
-		rendered.Team = &team
-	}
-	if len(spec.Custom) > 0 {
-		rendered.Custom = &spec.Custom
-	}
-	if spec.ForkedFrom != "" {
-		rendered.ForkedFrom = &spec.ForkedFrom
-	}
-	if !spec.ModelOverwrites.Empty() {
-		rendered.ModelOverwrites = modelOverwritesFor(spec.ModelOverwrites)
-	}
+	return controller.SessionOf(ServerSideFrom(ctx), found)
 }
 
 // storedSessionOf renders a session that ended, from the row that outlived it and its latest
@@ -1120,6 +1072,7 @@ func storedSessionOf(row store.AgentSession, call store.Call) Session {
 	if row.State == store.SessionClosed {
 		rendered.State = Ended
 	}
+	rendered.Region = optional(row.Region)
 	// A session whose latest call had no Stream call was held in writing.
 	if call.CallID == "" {
 		text := true
@@ -1177,84 +1130,20 @@ func mergeStored(rendered *Session, row *store.AgentSession) {
 	rendered.PinnedAt = row.PinnedAt
 }
 
-// SessionEndReason is why a session ended: a session.EndReasons value a row can keep.
-type SessionEndReason string
+type (
+	SessionEndReason = schema.SessionEndReason
+	SessionEndFault  = schema.SessionEndFault
+	SessionEndStage  = schema.SessionEndStage
+)
 
-func (SessionEndReason) Schema(registry huma.Registry) *huma.Schema {
-	var values, meanings []string
-	for _, info := range session.EndReasons {
-		// A session that never opened has no row to keep its reason on.
-		if info.Stage == session.StageStarting {
-			continue
-		}
-		values = append(values, string(info.Reason))
-		meanings = append(meanings, string(info.Reason)+", "+info.Meaning+
-			" (fault "+string(info.Fault)+", stage "+string(info.Stage)+")")
-	}
-	return namedEnum(registry, "SessionEndReason", "Why the session ended, with whose fault it was and the stage it came at: "+
-		strings.Join(meanings, "; ")+".", values...)
-}
-
-// SessionEndFault is whose doing a session's end was.
-type SessionEndFault string
-
-func (SessionEndFault) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndFault", "Whose doing a session's end was: none, the agent or the app ended it; caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier; customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend limits.",
-		string(session.FaultNone), string(session.FaultCaller), string(session.FaultRouter), string(session.FaultVendor),
-		string(session.FaultCarrier), string(session.FaultCustomerConfig), string(session.FaultCustomerCredit))
-}
-
-// SessionEndStage is how far a session had got when it ended.
-type SessionEndStage string
-
-func (SessionEndStage) Schema(registry huma.Registry) *huma.Schema {
-	return namedEnum(registry, "SessionEndStage", "How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.",
-		string(session.StageRinging), string(session.StageConversation))
-}
-
-// modelOverwritesOf reads what the caller asked to change about the models. The name is
-// longer than it wants to be because overwritesOf already means the per-provider option
-// blocks a router config carries, which are a different thing entirely.
+// modelOverwritesOf reads what the caller asked to change about the models.
 func modelOverwritesOf(sent ModelOverwrites) store.ModelOverwrites {
-	return store.ModelOverwrites{
-		LLM: value(sent.Llm), STT: value(sent.Stt), TTS: value(sent.Tts),
-		STS: value(sent.Sts), Search: value(sent.Search),
-		Thinking:        string(value(sent.Thinking)),
-		Temperature:     sent.Temperature,
-		MaxOutputTokens: sent.MaxOutputTokens,
-		Verbosity:       string(value(sent.Verbosity)),
-	}
+	return controller.ModelOverwritesOf(sent)
 }
 
 // modelOverwritesFor renders them back, so a caller reads what they asked for.
 func modelOverwritesFor(held store.ModelOverwrites) *ModelOverwrites {
-	rendered := &ModelOverwrites{
-		Temperature: held.Temperature, MaxOutputTokens: held.MaxOutputTokens,
-	}
-	if held.LLM != "" {
-		rendered.Llm = &held.LLM
-	}
-	if held.STT != "" {
-		rendered.Stt = &held.STT
-	}
-	if held.TTS != "" {
-		rendered.Tts = &held.TTS
-	}
-	if held.STS != "" {
-		rendered.Sts = &held.STS
-	}
-	if held.Search != "" {
-		rendered.Search = &held.Search
-	}
-	if held.Thinking != "" {
-		thinking := ModelOverwritesThinking(held.Thinking)
-		rendered.Thinking = &thinking
-	}
-	if held.Verbosity != "" {
-		verbosity := ModelOverwritesVerbosity(held.Verbosity)
-		rendered.Verbosity = &verbosity
-	}
-	return rendered
+	return controller.ModelOverwritesFor(held)
 }
 
 // forkSpec is the parent's spec with the fork's request written over it.
@@ -1278,6 +1167,12 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		// The fork's own call is agent:<fork id>, never the call the parent was on.
 		spec = parent.Live.Spec().Written().Holding(session.Call{})
 		spec.Phone, spec.Edge = nil, nil
+		// Nor what the parent was as one conversation: the placed call it was, the hand-out it
+		// answered, and when it first opened if it was carried on.
+		spec.Voicemail, spec.Navigating = nil, false
+		spec.CampaignID, spec.ContactID = "", ""
+		spec.Dispatched, spec.HandedOutBy = false, ""
+		spec.Reopened = time.Time{}
 		parentID = parent.Live.ID()
 		if spec.Incognito {
 			return session.Spec{}, stack.Wrap(errors.New(
@@ -1294,12 +1189,15 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec = session.Spec{AgentName: row.AgentName, ConfigID: row.ConfigID}
 		if current != nil {
 			spec = session.FromConfig(*current)
+			actAs(&spec, current.Identity)
 		}
 		spec.Text = true
 		// The conversation goes on after its history, which a greeting would interrupt:
 		// a reopen says none either (sessionToAnswer).
 		spec.Greeting = ""
-		spec.Title, spec.Description, spec.Project = row.Title, row.Description, row.Project
+		spec.Title, spec.Description = row.Title, row.Description
+		spec.KeepProject(*row)
+		spec.KeepTags(*row)
 		spec.Custom, spec.ModelOverwrites = row.Custom, row.ModelOverwrites
 		spec.ConnectorSelections = selectionsOf(*row)
 		spec.ReturnURL = row.ReturnURL
@@ -1324,9 +1222,10 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// fork and a half-replaced agent would be neither one.
 	if config != nil {
 		fresh := session.FromConfig(*config)
+		actAs(&fresh, config.Identity)
 		fresh.Text = true
 		fresh.Title, fresh.Description = spec.Title, spec.Description
-		fresh.Project, fresh.Custom = spec.Project, spec.Custom
+		fresh.Project, fresh.ProjectTag, fresh.Custom = spec.Project, spec.ProjectTag, spec.Custom
 		fresh.ConnectorSelections = spec.ConnectorSelections
 		fresh.ReturnURL = spec.ReturnURL
 		fresh.NoUI = spec.NoUI
@@ -1337,7 +1236,6 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	spec.ForkedFrom = parentID
 	spec.Title = override(spec.Title, request.Title)
 	spec.Description = override(spec.Description, request.Description)
-	spec.Project = override(spec.Project, request.ProjectId)
 	spec.ToolTimeoutMs = override(spec.ToolTimeoutMs, request.ToolTimeoutMs)
 	spec.Incognito = value(request.Incognito)
 	if request.Custom != nil {
@@ -1351,19 +1249,48 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// sharing the parent's would have two sessions writing into one transcript.
 	spec.ID = ""
 	spec.ConversationID = ""
-	spec.AgentID = ""
+	spec.AgentID, spec.AgentIDName = "", ""
 
 	// History comes across by default: the usual reason to fork is to carry on from what was
 	// already said. It needs a channel at both ends -- the parent's to read and the fork's to
-	// write -- and a parent that kept none has none to hand over. Recall is cleared rather than inherited, because a fork of a fork
-	// reads its own parent and not its grandparent: the parent's channel already holds both.
+	// write -- and a parent that kept none has none to hand over. Recall is cleared rather than
+	// inherited, so a fork of a fork reads its own parent and not its grandparent. The parent's
+	// channel holds only the parent's own turns, not the ones it was forked with, so the
+	// grandparent's turns do not come across.
 	spec.PersistConversation = true
 	spec.Recall = nil
 	if recall != nil && (request.Messages == nil || *request.Messages) {
 		spec.PersistConversation = true
 		spec.Recall = recall
 	}
+	// Nothing said before the parent opened comes across either.
+	if request.Messages != nil && !*request.Messages {
+		spec.History = nil
+	}
 	return spec, nil
+}
+
+// forkPoint is where a fork's history out of its parent stops, kept on its row so the fork reads
+// the same history when it is carried on (forkRecall): the response the request named, or for
+// a fork of all of it the parent's last response now, so the parent's later turns are never
+// the fork's. A parent that has recorded no response yet has no cut.
+func (s *Server) forkPoint(ctx context.Context, parent session.Found, request ForkSessionRequest) (*store.ForkPoint, error) {
+	point := &store.ForkPoint{Messages: request.Messages == nil || *request.Messages, ResponseID: value(request.ResponseId)}
+	if !point.Messages || point.ResponseID != "" || s.store == nil {
+		return point, nil
+	}
+	// A running parent may have answered something the writer has not caught up with yet.
+	if parent.Live != nil {
+		if err := parent.Live.FlushRecords(ctx); err != nil {
+			return nil, err
+		}
+	}
+	leaf, err := s.store.Responses.ActiveLeaf(ctx, OwnerFrom(ctx).CustomerID, parent.ID())
+	if err != nil {
+		return nil, err
+	}
+	point.ResponseID = leaf
+	return point, nil
 }
 
 var errForkNeedsHistory = errors.New(
@@ -1429,20 +1356,13 @@ func (s *Server) forkedDocuments(ctx context.Context, parent session.Found, unti
 
 // value reads an optional field, which the generated types carry as pointers.
 func value[T any](pointer *T) T {
-	if pointer == nil {
-		var zero T
-		return zero
-	}
-	return *pointer
+	return schema.Value(pointer)
 }
 
 // override prefers what the request said over what the config did. An omitted field is
 // the config's to decide, which is the whole point of naming one.
 func override[T any](base T, requested *T) T {
-	if requested == nil {
-		return base
-	}
-	return *requested
+	return schema.Override(base, requested)
 }
 
 // Persistent personal sessions use the same caller binding as their Chat channel.
@@ -1452,7 +1372,7 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 
 // registerSessions declares the operations served in sessions.go.
 func (s *Server) registerSessions(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSession",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}",
@@ -1470,7 +1390,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionTokens",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tokens",
@@ -1485,7 +1405,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSessionTokens)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "forkSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/fork",
@@ -1493,7 +1413,8 @@ func (s *Server) registerSessions(api huma.API) {
 		Description: "Opens a session from another's spec, carrying its history across by default, and " +
 			"records where it came from. The usual reason is to ask the same question of a different " +
 			"model without losing the original answer, which is why anything in the request is " +
-			"written over what the parent was opened with.\n" +
+			"written over what the parent was opened with. Models are the backend's to change: a device " +
+			"sending `model_overwrites` is refused with a 403, and its fork keeps the parent's overwrites, or runs on the config it names.\n" +
 			"The parent is untouched and keeps running if it was running. Forking an incognito " +
 			"session is refused rather than answered with an empty conversation: there is nothing " +
 			"recorded to fork from, and pretending otherwise would hand back a session that quietly " +
@@ -1502,10 +1423,11 @@ func (s *Server) registerSessions(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 		Responses: map[string]*huma.Response{
 			"201": {Description: "The fork is running"},
+			"403": errorResponse("`model_overwrites` sent by an end user's device, or an agent config the caller may not use"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.forkSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "resumeSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/resume",
@@ -1520,7 +1442,7 @@ func (s *Server) registerSessions(api huma.API) {
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resumeSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "rewindSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/rewind",
@@ -1549,7 +1471,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.rewindSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "saySession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/say",
@@ -1562,7 +1484,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.saySession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:     "respondSession",
 		Method:          http.MethodPost,
 		Path:            "/v1/agents/sessions/{id}/respond",
@@ -1581,7 +1503,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.respondSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSession",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/interrupt",
@@ -1594,7 +1516,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.interruptSession)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getSessionCommand",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}",
@@ -1607,7 +1529,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "interruptSessionCommand",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sessions/{id}/commands/{request_id}/interrupt",
@@ -1627,7 +1549,7 @@ func (s *Server) registerSessions(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.interruptSessionCommand)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "setSessionSettings",
 		Method:      http.MethodPatch,
 		Path:        "/v1/agents/sessions/{id}/settings",
@@ -1681,18 +1603,18 @@ type resumeSessionRequest struct {
 }
 
 type rewindSessionRequest struct {
-	Id   string                `path:"id" doc:"The session, as returned when it was created."`
-	Body *RewindSessionRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RewindSessionRequest
 }
 
 type saySessionRequest struct {
-	Id   string      `path:"id" doc:"The session, as returned when it was created."`
-	Body *SayRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SayRequest
 }
 
 type respondSessionRequest struct {
-	Id   string          `path:"id" doc:"The session, as returned when it was created."`
-	Body *RespondRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body RespondRequest
 }
 
 type interruptSessionRequest struct {
@@ -1718,8 +1640,8 @@ type interruptSessionCommandResponse struct {
 }
 
 type setSessionSettingsRequest struct {
-	Id   string                  `path:"id" doc:"The session, as returned when it was created."`
-	Body *SessionSettingsRequest `required:"true"`
+	Id   string `path:"id" doc:"The session, as returned when it was created."`
+	Body SessionSettingsRequest
 }
 
 type setSessionSettingsResponse struct {
@@ -1735,8 +1657,8 @@ type ForkSessionRequest struct {
 	Incognito       *bool                   `json:"incognito,omitempty" doc:"Hold the fork off the record. The parent still exists; this conversation onwards is simply not kept."`
 	ToolTimeoutMs   *int                    `json:"tool_timeout_ms,omitempty" doc:"How long the fork's model waits for the result of a tool the caller or a worker runs, in milliseconds, as on createSession. Omitted keeps a running parent's; a fork of a conversation that ended has 30 seconds. Zero is 30 seconds, as on createSession."`
 	Messages        *bool                   `json:"messages,omitempty" doc:"Carry the parent's history into the fork, so the new conversation continues from what was already said. False starts the same configuration over from nothing, which is what comparing two answers to the same opening question wants." default:"true"`
-	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty"`
-	ProjectId       *string                 `json:"project_id,omitempty"`
+	ModelOverwrites *ModelOverwrites        `json:"model_overwrites,omitempty" doc:"Server-side only: a device sending it is refused with a 403." serverside:"true"`
+	ProjectId       *string                 `json:"project_id,omitempty" doc:"What the fork belongs to. Omitted, the parent's is kept. Sent server-side it is also the \"project\" cost tag, as on createSession; a device's groups the fork, whose cost tag stays the project a backend named for its parent. A tag spelled out in a running parent's tags, or the agent config's, wins."`
 	ResponseId      *string                 `json:"response_id,omitempty" doc:"Carry the parent's history only up to the end of this response, so the fork continues from that point rather than from where the parent is now. The history is read from what the parent recorded, which also lets a parent that kept no Chat transcript be forked with its history. Cannot be combined with messages false."`
 	Title           *string                 `json:"title,omitempty"`
 }
@@ -1759,79 +1681,23 @@ func (*ResumeSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schem
 	return schema
 }
 
-// ModelOverwrites What to change about the models for one session, over whatever its agent config decided.
-// It is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send.
-type ModelOverwrites struct {
-	Llm             *string                   `json:"llm,omitempty" doc:"A provider/model or a capability shortcut, in place of the config's."`
-	MaxOutputTokens *int                      `json:"max_output_tokens,omitempty" doc:"Caps the reply, reasoning included. Omitted leaves the provider's default."`
-	Search          *string                   `json:"search,omitempty"`
-	Sts             *string                   `json:"sts,omitempty" doc:"A speech-to-speech target. Naming one here makes the session native even if the config did not, which means no transcriber, model or voice is opened."`
-	Stt             *string                   `json:"stt,omitempty"`
-	Temperature     *float64                  `json:"temperature,omitempty" doc:"How random the answer is. Omitted leaves the provider's own default, which is not the same as zero: zero is a real request for a deterministic model."`
-	Thinking        *ModelOverwritesThinking  `json:"thinking,omitempty" doc:"How hard to reason before answering. It becomes the reasoning effort on the request, which is the vocabulary the providers that support one already speak, and means nothing to a model that does not reason." enum:"none,minimal,low,medium,high"`
-	Tts             *string                   `json:"tts,omitempty"`
-	Verbosity       *ModelOverwritesVerbosity `json:"verbosity,omitempty" doc:"How much detail to give. Dropped for models that do not take it." enum:"low,medium,high"`
-}
-
-func (*ModelOverwrites) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["max_output_tokens"].Format = ""
-	schema.Description = "What to change about the models for one session, over whatever its agent config decided.\nIt is one object rather than a dozen fields at the top level because it is one idea: everything here overrides the config, and a caller reading a session back wants to see what they changed in one place rather than diffed against a config they would have to fetch. Only the safe knobs are here. Instructions and tools are not, because a caller able to rewrite those could make a session impersonate a different agent. A backend sets one session's instructions with the instructions of CreateSessionRequest instead, which a device may not send."
-	return schema
-}
-
-// ModelOverwritesThinking is the ModelOverwritesThinking schema.
-type ModelOverwritesThinking string
-
-// Defines values for ModelOverwritesThinking.
-const (
-	ModelOverwritesThinkingHigh    ModelOverwritesThinking = "high"
-	ModelOverwritesThinkingLow     ModelOverwritesThinking = "low"
-	ModelOverwritesThinkingMedium  ModelOverwritesThinking = "medium"
-	ModelOverwritesThinkingMinimal ModelOverwritesThinking = "minimal"
-	ModelOverwritesThinkingNone    ModelOverwritesThinking = "none"
+type (
+	ModelOverwrites          = schema.ModelOverwrites
+	ModelOverwritesThinking  = schema.ModelOverwritesThinking
+	ModelOverwritesVerbosity = schema.ModelOverwritesVerbosity
 )
 
-// Valid indicates whether the value is a known member of the ModelOverwritesThinking enum.
-func (e ModelOverwritesThinking) Valid() bool {
-	switch e {
-	case ModelOverwritesThinkingHigh:
-		return true
-	case ModelOverwritesThinkingLow:
-		return true
-	case ModelOverwritesThinkingMedium:
-		return true
-	case ModelOverwritesThinkingMinimal:
-		return true
-	case ModelOverwritesThinkingNone:
-		return true
-	default:
-		return false
-	}
-}
-
-// ModelOverwritesVerbosity is the ModelOverwritesVerbosity schema.
-type ModelOverwritesVerbosity string
-
-// Defines values for ModelOverwritesVerbosity.
 const (
-	ModelOverwritesVerbosityHigh   ModelOverwritesVerbosity = "high"
-	ModelOverwritesVerbosityLow    ModelOverwritesVerbosity = "low"
-	ModelOverwritesVerbosityMedium ModelOverwritesVerbosity = "medium"
-)
+	ModelOverwritesThinkingHigh    = schema.ModelOverwritesThinkingHigh
+	ModelOverwritesThinkingLow     = schema.ModelOverwritesThinkingLow
+	ModelOverwritesThinkingMedium  = schema.ModelOverwritesThinkingMedium
+	ModelOverwritesThinkingMinimal = schema.ModelOverwritesThinkingMinimal
+	ModelOverwritesThinkingNone    = schema.ModelOverwritesThinkingNone
 
-// Valid indicates whether the value is a known member of the ModelOverwritesVerbosity enum.
-func (e ModelOverwritesVerbosity) Valid() bool {
-	switch e {
-	case ModelOverwritesVerbosityHigh:
-		return true
-	case ModelOverwritesVerbosityLow:
-		return true
-	case ModelOverwritesVerbosityMedium:
-		return true
-	default:
-		return false
-	}
-}
+	ModelOverwritesVerbosityHigh   = schema.ModelOverwritesVerbosityHigh
+	ModelOverwritesVerbosityLow    = schema.ModelOverwritesVerbosityLow
+	ModelOverwritesVerbosityMedium = schema.ModelOverwritesVerbosityMedium
+)
 
 // RespondRequest is the RespondRequest schema.
 type RespondRequest struct {
@@ -1847,9 +1713,26 @@ type RewindSessionRequest struct {
 	ResponseId string `json:"response_id" doc:"The response to carry on from. It is kept; everything after it is not."`
 }
 
+// Resolve refuses a rewind that names no response.
+func (r *RewindSessionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.ResponseId == "" {
+		return problems(invalid(prefix, "response_id", "name the response to carry on from", nil))
+	}
+	return nil
+}
+
 // SayRequest is the SayRequest schema.
 type SayRequest struct {
 	Text string `json:"text"`
+}
+
+// Resolve refuses words that are none. A minLength would put the rule in the spec, and the
+// SDKs generated from it, for what is one rule among those Resolve holds the request to.
+func (r *SayRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.Text == "" {
+		return problems(invalid(prefix, "text", "there is nothing to say", nil))
+	}
+	return nil
 }
 
 // SessionSettingsRequest What to change about one running session's models. A field left out is left as it is. The same safe knobs as ModelOverwrites, plus the voice.

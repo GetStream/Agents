@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -105,7 +110,7 @@ func (s *AnthropicSuite) TestAnImageReachesClaude() {
 		Role: llm.User,
 		Parts: []llm.ContentPart{
 			{Text: "what flower"},
-			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8}}},
+			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}},
 		},
 	}}})
 	s.Require().NoError(err)
@@ -116,7 +121,7 @@ func (s *AnthropicSuite) TestAnImageReachesClaude() {
 	content := body["messages"].([]any)[0].(map[string]any)["content"].([]any)
 	image := content[1].(map[string]any)
 	s.Equal("image", image["type"])
-	s.Equal(map[string]any{"type": "base64", "media_type": "image/jpeg", "data": "/9g="}, image["source"])
+	s.Equal(map[string]any{"type": "base64", "media_type": "image/jpeg", "data": "/9j/"}, image["source"])
 }
 
 func (s *AnthropicSuite) TestTheKeyAndWorkspaceAreNamedOnEveryRequest() {
@@ -291,6 +296,52 @@ func (s *AnthropicSuite) TestExplicitCachingMarksOnlyTheToolsAndInstructions() {
 	s.Nil(lastBlockOf(messages[len(messages)-1])["cache_control"])
 }
 
+func (s *AnthropicSuite) TestAnHourLongCacheKeepsTheToolsAndInstructionsForAnHour() {
+	params := toolRound(1)
+	params.PromptCacheOptions.TTL = time.Hour
+	_, err := s.collect(s.provider(Options{}), params)
+	s.Require().NoError(err)
+
+	hour := map[string]any{"type": "ephemeral", "ttl": "1h"}
+	body := s.sent()[0].body
+	tools := body["tools"].([]any)
+	s.Equal(hour, tools[len(tools)-1].(map[string]any)["cache_control"])
+	system := body["system"].([]any)
+	s.Equal(hour, system[len(system)-1].(map[string]any)["cache_control"])
+	// Anthropic refuses a longer-lived breakpoint after a shorter one, and the conversation
+	// comes after both.
+	messages := body["messages"].([]any)
+	s.Equal(ephemeral, lastBlockOf(messages[len(messages)-1])["cache_control"])
+	s.Equal(ephemeral, lastBlockOf(messages[0])["cache_control"])
+	s.Equal(2, strings.Count(string(s.sent()[0].raw), `"ttl":"1h"`))
+}
+
+func (s *AnthropicSuite) TestNoTTLOrFiveMinutesSendsTheRequestAsBefore() {
+	_, err := s.collect(s.provider(Options{}), toolRound(1))
+	s.Require().NoError(err)
+	params := toolRound(1)
+	params.PromptCacheOptions.TTL = 5 * time.Minute
+	_, err = s.collect(s.provider(Options{}), params)
+	s.Require().NoError(err)
+
+	s.Equal(string(s.sent()[0].raw), string(s.sent()[1].raw))
+	s.NotContains(string(s.sent()[0].raw), `"ttl"`)
+}
+
+func (s *AnthropicSuite) TestHourLongCacheWritesAreCountedApart() {
+	s.answerWith(http.StatusOK, stream(
+		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":40,"cache_creation_input_tokens":2000,"cache_creation":{"ephemeral_5m_input_tokens":500,"ephemeral_1h_input_tokens":1500},"cache_read_input_tokens":30000,"output_tokens":1}}}`,
+		textBlock(0, "done"),
+		`{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":120}}`,
+	))
+
+	response, err := s.collect(s.provider(Options{}), toolRound(1))
+	s.Require().NoError(err)
+
+	s.Equal(llm.InputTokensDetails{CachedTokens: 30000, CacheWriteTokens: 2000, CacheWrite1hTokens: 1500}, response.Usage.InputTokensDetails)
+	s.Equal(int64(32040), response.Usage.InputTokens)
+}
+
 func (s *AnthropicSuite) TestUsageCountsTheWholePromptWithItsCachedAndWrittenParts() {
 	s.answerWith(http.StatusOK, stream(
 		`{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"usage":{"input_tokens":40,"cache_creation_input_tokens":2000,"cache_read_input_tokens":30000,"output_tokens":1}}}`,
@@ -369,7 +420,7 @@ func (s *AnthropicSuite) TestAToolCallIsReplayedWithItsResultStraightAfterIt() {
 		{Role: llm.User, Content: "are you there?"},
 		{Role: llm.ToolResult, ToolCallID: "toolu_1", Parts: []llm.ContentPart{
 			{Text: "a photo of roses"},
-			{Image: &llm.ImagePart{MIME: "image/png", Data: []byte{1}}},
+			{Image: &llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\n")}},
 		}},
 	}})
 	s.Require().NoError(err)
@@ -672,6 +723,35 @@ func (s *AnthropicSuite) TestAnErrorMidStreamFailsTheResponse() {
 	s.True(llm.Transient(err), "overloaded is Anthropic's own and passes")
 }
 
+// A rate limit Anthropic sends in the stream after a 200 is counted on the key the request went
+// out on, as a 429 before the stream began is; an overload is not.
+func (s *AnthropicSuite) TestARateLimitMidStreamIsCountedOnTheKeyItWasSentOn() {
+	for _, tc := range []struct {
+		errorType string
+		counted   float64
+	}{
+		{"rate_limit_error", 1},
+		{"overloaded_error", 0},
+		{"api_error", 0},
+		{"timeout_error", 0},
+	} {
+		keyVar := "ANTHROPIC_STREAM_" + rand.Text() + "_API_KEY"
+		s.T().Setenv(keyVar, "sk-ant-"+rand.Text())
+		s.answerWith(http.StatusOK, strings.TrimSuffix(stream(textBlock(0, "par")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")+
+			"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\""+tc.errorType+"\",\"message\":\"busy\"}}\n\n")
+		provider, err := New(Options{APIKey: keypool.Getenv(keyVar), BaseURL: s.server.URL, Model: "claude-opus-5-5"})
+		s.Require().NoError(err)
+
+		_, err = s.collect(provider, llm.ResponseParams{Input: []llm.Message{{Role: llm.User, Content: "hi"}}})
+		s.Require().NoError(provider.Close())
+
+		s.ErrorContains(err, "busy", tc.errorType)
+		s.True(llm.Transient(err), tc.errorType)
+		s.Equal(tc.counted, keypooltest.Refused(s.T(), keyVar, "429"), tc.errorType)
+		s.Equal(tc.counted, keypooltest.RateLimited(s.T(), keyVar, "0"), tc.errorType)
+	}
+}
+
 func (s *AnthropicSuite) TestARefusalMidStreamIsNotTransient() {
 	s.answerWith(http.StatusOK, strings.TrimSuffix(stream(textBlock(0, "par")), "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")+
 		"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Not this\"}}\n\n")
@@ -769,4 +849,20 @@ func thinkingBlock(index int, thinking, signature string) string {
 
 func stop(reason string, outputTokens int) string {
 	return fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":{"output_tokens":%d}}`, reason, outputTokens)
+}
+
+func (s *AnthropicSuite) TestAProviderWithNoEndpointAsksAnthropicsOwnMessagesURL() {
+	s.T().Setenv(compatEnvVar, "")
+	provider, err := New(Options{APIKey: "test", Model: "claude-opus-5-5"})
+	s.Require().NoError(err)
+	var asked string
+	stopped := errors.New("stop before the network")
+	_, err = provider.(*LLM).Client().Messages.New(s.T().Context(), anthropic.MessageNewParams{Model: "claude-opus-5-5", MaxTokens: 1},
+		option.WithMaxRetries(0),
+		option.WithMiddleware(func(request *http.Request, _ option.MiddlewareNext) (*http.Response, error) {
+			asked = request.URL.String()
+			return nil, stopped
+		}))
+	s.Require().ErrorIs(err, stopped)
+	s.Equal("https://api.anthropic.com/v1/messages", asked)
 }

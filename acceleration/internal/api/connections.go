@@ -12,6 +12,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -22,16 +23,14 @@ var errNoConnections = notConfigured("connections are not available: no database
 
 // errConnectorsOff is the answer to a create on a deployment with no scheme registered, which is
 // what cmd/router builds with connectors.enabled off (newConnectorRegistry).
-var errConnectorsOff = notConfigured("connections cannot be created: connectors are not enabled on this deployment")
+var errConnectorsOff = notConfigured("connections cannot be created: connectors are not enabled on this deployment").
+	Because("connectors are not enabled on this deployment")
 
 // errNoSuchConnection is the one answer for a connection the caller may not have: none was
 // made, it is another app's, another user's, or it was deleted. One answer, so a guessed id
 // learns nothing (architecture doc, PolicyContract: «a guessed connection id gives
 // not-found»).
-var errNoSuchConnection = APIError{
-	Type: ErrorTypeNotFound, Code: codeConnectionNotFound,
-	Message: "no such connection",
-}
+var errNoSuchConnection = notFound("no such connection")
 
 // Connection is one account at one connector, as a caller is shown it. Its stored
 // credentials are never part of it.
@@ -124,7 +123,7 @@ func (ConnectionOwnerType) Schema(registry huma.Registry) *huma.Schema {
 	// AgentLogSource has user too. When two enums share a constant name oapi-codegen prefixes
 	// both with their type (enumsConflict, pkg/codegen/codegen.go:1553 in v2.8.0), which would
 	// rename the Go SDK's User, Agent, System and Tool. Naming these constants keeps the
-	// others as they were, as PhoneOperation does in api/legacy.yaml.
+	// others as they were, as PhoneOperation does.
 	registry.Map()["ConnectionOwnerType"].Extensions = map[string]any{
 		"x-enum-varnames": []string{"ConnectionOwnerTypeApp", "ConnectionOwnerTypeUser"},
 	}
@@ -167,7 +166,7 @@ type ConnectionRequest struct {
 	ConnectorID string            `json:"connector_id" minLength:"1" doc:"A built-in, such as slack, or one of the app's own."`
 	Owner       ConnectionOwner   `json:"owner"`
 	AuthScheme  string            `json:"auth_scheme,omitempty" doc:"One of the connector's schemes. Omitted is its only one, or else its only one that is not a static token or key (bearer, api_key), such as oauth2_code for github; a connector with several others needs it named."`
-	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern."`
+	Inputs      map[string]string `json:"inputs,omitempty" doc:"Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern."`
 	Label       string            `json:"label,omitempty" maxLength:"120" doc:"A name to tell connections apart by."`
 }
 
@@ -219,7 +218,7 @@ type connectionResponse struct {
 // end user's device only ever sees the consent that backend sends it to (architecture doc,
 // one-way door 7: owner identity comes only from the trusted principal).
 func (s *Server) registerConnections(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "createConnection",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/connections",
@@ -235,7 +234,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"201": {Description: "The pending connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnection)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listConnections",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections",
@@ -247,7 +246,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connections"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnections)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getConnection",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/connections/{id}",
@@ -259,7 +258,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnection)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "exportConnectionToken",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/connections/{id}/token",
@@ -279,7 +278,7 @@ func (s *Server) registerConnections(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.exportConnectionToken)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteConnection",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/connections/{id}",
@@ -304,6 +303,9 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	if !ok {
 		return nil, errMissingCustomer
 	}
+	if failure, refused := actingfor.Refuse(ctx, "CreateConnection"); refused {
+		return nil, failure
+	}
 	if s.store == nil {
 		return nil, errNoConnections
 	}
@@ -315,29 +317,30 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	sent := request.Body
 	ownerID, err := ownerOf(ctx, sent.Owner)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidRequest(err.Error()).Because("the owner is not one a connection can have")
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, sent.ConnectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID))
+		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID)).Because("no such connector")
 	}
 	if err != nil {
 		return nil, err
 	}
+	nameConnector(ctx, definition.ID)
 	scheme := sent.AuthScheme
 	if scheme == "" {
 		chosen, found := defaultScheme(definition.Manifest, s.connectors.Schemes)
 		if !found {
 			return nil, invalidRequest(fmt.Sprintf("auth_scheme is required: %s allows %s",
-				definition.ID, strings.Join(definition.Manifest.Schemes, ", ")))
+				definition.ID, strings.Join(definition.Manifest.Schemes, ", "))).Because("auth_scheme is required")
 		}
 		scheme = chosen
 	}
 	// Resolve is what every later use of the connection reads it through, so an input it
 	// refuses here is one the connection could never be used with. Its errors name the input.
-	profile, err := definition.Manifest.Resolve(scheme, sent.Inputs, nil)
+	profile, err := definition.Resolve(scheme, sent.Inputs, nil)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, invalidRequest(err.Error()).Because("the connector's manifest refused the auth_scheme or an input")
 	}
 
 	connection := store.ConnectorConnection{
@@ -351,14 +354,14 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		Label:              strings.TrimSpace(sent.Label),
 	}
 	err = s.store.ConnectorConnections.Insert(ctx, s.connectors, &connection)
-	// Deleted since it was read above (DeleteConnectorDefinition), so answered as one never made.
+	// Deleted since it was read above (store.ConnectorDefinitions.Delete), so answered as one never made.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID))
+		return nil, invalidRequest(fmt.Sprintf("no such connector: %q", sent.ConnectorID)).Because("no such connector")
 	}
 	if errors.Is(err, store.ErrUnregisteredScheme) {
 		known := slices.Sorted(maps.Keys(s.connectors.Schemes))
 		return nil, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has (%s)",
-			scheme, strings.Join(known, ", ")))
+			scheme, strings.Join(known, ", "))).Because("this deployment does not have the auth_scheme")
 	}
 	// Every other refusal a caller can cause is above, so what the store refuses here is a bug.
 	if err != nil {
@@ -556,7 +559,7 @@ func (s *Server) revokeAtProvider(ctx context.Context, connection store.Connecto
 	revoked, err := s.revokeHeld(ctx, connection, held)
 	if err != nil {
 		s.logger.Error("could not revoke a grant at the provider", "after", after, "connection", connection.ID,
-			"connector", connection.ConnectorID, "error", err)
+			"connector", connection.ConnectorID, "error", core.LoggedError(err))
 	}
 	return revoked
 }
@@ -620,7 +623,7 @@ func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConne
 	if !found {
 		return false, stack.Wrap(fmt.Errorf("%w: %q", store.ErrUnregisteredScheme, connection.AuthScheme))
 	}
-	manifest, err := definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, held.Metadata)
+	manifest, err := definition.Resolve(connection.AuthScheme, connection.Inputs, held.Metadata)
 	if err != nil {
 		return false, err
 	}
@@ -633,19 +636,12 @@ func (s *Server) revokeHeld(ctx context.Context, connection store.ConnectorConne
 // connectionDeleted lets go of what a connection the store just soft deleted still has
 // outside its row, as deleteConnection and deleteConnector both leave it.
 func (s *Server) connectionDeleted(ctx context.Context, customerID string, connection store.DeletedConnection, ended core.CredentialChange) {
-	// Its outbound client goes too. A session holding a copy is refused by the resolver, and
-	// by its dispatcher's check before every call.
+	// Its MCP event subscriptions went with the row, in the delete's transaction
+	// (store.softDeleteConnections), so a delivery to one is answered 410. Its outbound client
+	// goes too. A session holding a copy is refused by the resolver, and by its dispatcher's
+	// check before every call.
 	if s.connectorTransports != nil {
 		s.connectorTransports.Close(core.ConnectionRef{CustomerID: customerID, ConnectionID: connection.ID})
-	}
-	// So do its MCP event subscriptions: a delivery to one is answered 410 from here on. The
-	// connection is deleted whatever happens here, so a failure is logged, not answered with a
-	// 500 a retry would turn into a 404: a row left behind goes at its next delivery or its
-	// next look, which comes a day later at most (mcpevents.refreshAt, retryWait, waitUntil).
-	if s.mcpEvents != nil {
-		if err := s.mcpEvents.Stop(ctx, customerID, connection.ID); err != nil {
-			s.logger.Error("could not drop a deleted connection's MCP event subscriptions", "connection", connection.ID, "error", err)
-		}
 	}
 	// The delete dropped its credentials. One that held none, pending since it was made, had
 	// no grant to revoke.
@@ -686,14 +682,14 @@ func (s *Server) auditGrant(ctx context.Context, customerID, connectionID, conne
 // that names it (core.ClientNamer), so the connection's reads show it (AI-990 F16). The consent
 // is committed when it is called, so a row that cannot be written is logged and the consent
 // stands. Detached, as auditGrant is: only the next consent would write it again.
-func (s *Server) recordClient(ctx context.Context, connectionID string, credentials core.StoredCredentials) {
+func (s *Server) recordClient(ctx context.Context, customerID, connectionID string, credentials core.StoredCredentials) {
 	client, ok := core.ClientOf(s.connectors.Schemes, credentials)
 	if !ok {
 		return
 	}
 	ctx, cancel := detachedWrite(ctx)
 	defer cancel()
-	err := s.store.ConnectorConnections.PutClient(ctx, connectionID, store.ConnectorConnectionClient{
+	err := s.store.ConnectorConnections.PutClient(ctx, customerID, connectionID, store.ConnectorConnectionClient{
 		Registration: client.Registration, ClientID: client.ID,
 	})
 
@@ -719,6 +715,7 @@ func (s *Server) reachableConnection(ctx context.Context, id string) (store.Conn
 	if err != nil {
 		return store.ConnectorConnection{}, err
 	}
+	nameConnector(ctx, connection.ConnectorID)
 	return connection, nil
 }
 
@@ -771,8 +768,8 @@ func actingUser(ctx context.Context) string {
 // copied by name, so a column added to the row stays hidden until it is added here. Sealed
 // credentials, cached tools and last_error are left out: the first is never shown, and the
 // other two are for the operations that write them (T18, T12). uses are the bindings that
-// name it (store.ConnectorConnectionUses), definition how its revision compares with its
-// connector's (store.ConnectorDefinitionStatuses), and client the OAuth client its grant was
+// name it (store.ConnectorConnections.Uses), definition how its revision compares with its
+// connector's (store.ConnectorDefinitions.Statuses), and client the OAuth client its grant was
 // issued to, nil when none is recorded (store.ConnectorConnection.Client), and validation what
 // its last validate found, nil before the first (store.ConnectorConnection.Validation).
 func connectionOf(connection store.ConnectorConnection, uses []store.ConnectionUse, definition store.DefinitionStatus,

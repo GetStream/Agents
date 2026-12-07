@@ -89,7 +89,7 @@ const driftThreshold = 0.01
 // driftExamples is how many rows a drifting model is shown with.
 const driftExamples = 10
 
-func runPrices(args []string, settings config.Config, logger *slog.Logger) error {
+func runPrices(args []string, settings config.Config) error {
 	if len(args) == 0 {
 		return errors.New(pricesUsage)
 	}
@@ -214,9 +214,10 @@ func openPriceStore(settings config.Config) (*store.Store, error) {
 		return nil, errors.New("this needs a database: set postgres.dsn")
 	}
 	return store.OpenShards(store.Options{
+		Shard:    settings.Shard,
 		DSN:      settings.Postgres.DSN,
 		ShardDSN: settings.Postgres.ShardDSN,
-		Shards:   settings.Postgres.Shards,
+		Shards:   settings.Shards,
 	})
 }
 

@@ -5,10 +5,11 @@ Map<String, Object?> sessionJson({
   String id = 's1',
   String state = 'live',
   String conversationId = '',
+  String callId = '',
 }) => {
   'agent': 'docs',
   'agent_id': 'a1',
-  'call_id': '',
+  'call_id': callId,
   'call_type': 'agent',
   'config_id': 'c1',
   'conversation_id': conversationId,

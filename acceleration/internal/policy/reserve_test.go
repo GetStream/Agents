@@ -152,7 +152,7 @@ func (s *PolicySuite) dropHolds(client rueidis.Client, organization string) int 
 func (s *PolicySuite) sharer(redis rueidis.Client, change ...func(*Settings)) *reading {
 	enforcer := s.billed(append([]func(*Settings){sharing(redis)}, change...)...)
 	s.T().Cleanup(func() { s.dropHolds(s.direct(), s.org) })
-	enforcer.Join(s.app, s.org, openTier)
+	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 	return enforcer
 }
@@ -411,7 +411,7 @@ func (s *PolicySuite) TestRedisDownAdmitsFromMemoryThenRefuses() {
 func (s *PolicySuite) TestWithoutRedisHoldsStayLocalAndNeverRefuse() {
 	s.usage().Credit(s.T(), s.org, 1_000_000)
 	enforcer := s.billed(func(settings *Settings) { settings.FlushMaxLag = 50 * time.Millisecond })
-	enforcer.Join(s.app, s.org, openTier)
+	enforcer.Join(s.T().Context(), s.app, s.org, openTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.Require().NoError(enforcer.Reserve(s.owner(), newID(), 400_000, time.Minute))
@@ -533,8 +533,8 @@ func (s *PolicySuite) TestAGrantsRemainingNeverRisesPastTheTruthAcrossItsCount()
 	}, time.Second, 2*time.Millisecond, "the other router counts the hold")
 	truth.Store(1_000_000 - cost)
 
-	s.spendAs(store.Request{UsageID: id, CustomerID: s.app, CostMicros: cost, LimitGrants: []int64{grant.ID}})
-	_, err := s.store.LimitGrantUses.InsertMany(s.ctx, []store.GrantUse{{GrantID: grant.ID, UsageID: id, Micros: cost}})
+	s.spendAs(store.Request{UsageID: id, CustomerID: s.app, OrganizationID: s.org, CostMicros: cost, LimitGrants: []int64{grant.ID}})
+	_, err := s.store.LimitGrantUses.InsertMany(s.ctx, []store.GrantUse{{GrantID: grant.ID, OrganizationID: s.org, UsageID: id, Micros: cost}})
 	s.Require().NoError(err)
 	a.Written([]routing.Acked{{UsageID: id, OrganizationID: s.org, CostMicros: cost}})
 	a.Counted([]routing.Acked{{UsageID: id, OrganizationID: s.org, CostMicros: cost}})

@@ -85,7 +85,7 @@ func (*OfferedTool) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 func (s *Server) registerSessionTools(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listSessionTools",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/sessions/{id}/tools",
@@ -99,7 +99,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.listSessionTools)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "addSessionTools",
 		Method:        http.MethodPost,
 		Path:          "/v1/agents/sessions/{id}/tools",
@@ -127,7 +127,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 			http.StatusNotFound, http.StatusConflict},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.addSessionTools)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "removeSessionTool",
 		Method:        http.MethodDelete,
 		Path:          "/v1/agents/sessions/{id}/tools/{name}",
@@ -197,6 +197,9 @@ func toolsChanged(err error) error {
 		return errToolsFixed
 	case errors.Is(err, agent.ErrSpeechEnded):
 		return unavailable(agent.ErrSpeechEnded.Error())
+	case dependencyFailed(err):
+		// A speech-to-speech model given its tools over its connection, which failed.
+		return err
 	default:
 		// What is left is the tools themselves, such as one with no description.
 		return invalidRequest(err.Error())
@@ -220,7 +223,7 @@ func (s *Server) listSessionTools(ctx context.Context, request *listSessionTools
 			loadings[tool.Name] = ToolLoading(found.Live.ToolLoading(tool.Name))
 		}
 	} else {
-		stored, err := s.store.SessionTools.Get(ctx, request.Id)
+		stored, err := s.store.SessionTools.Get(ctx, found.Stored.CustomerID, request.Id)
 		if errors.Is(err, store.ErrNoSessionTools) {
 			return nil, errNoSessionTools
 		}

@@ -13,7 +13,7 @@ import (
 )
 
 // ChannelThread links one external thread, such as a Slack thread, to the thread channel the
-// channel bridge writes it into (20261007003100_channel_threads.sql).
+// channel bridge writes it into.
 type ChannelThread struct {
 	bun.BaseModel `bun:"table:channel_threads,alias:ct"`
 
@@ -72,9 +72,7 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 	proposed := thread.ChannelID
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	thread.LastInboundAt, thread.CreatedAt = now, now
-	if thread.ThreadParts == nil {
-		thread.ThreadParts = map[string]string{}
-	}
+	thread.ThreadParts = orEmptyMap(thread.ThreadParts)
 	_, err = r.store.global.NewInsert().Model(thread).
 		On("CONFLICT (customer_id, connector_id, provider_unit_id, thread_key) DO UPDATE").
 		Set("connection_id = EXCLUDED.connection_id").
@@ -85,6 +83,30 @@ func (r *ChannelThreads) Link(ctx context.Context, thread *ChannelThread) (creat
 		return false, stack.Wrap(fmt.Errorf("store: link channel thread: %w", err))
 	}
 	return thread.ChannelID == proposed, nil
+}
+
+// ChannelThreadKey names an external thread of a customer: the connector, the provider unit
+// and the thread key.
+type ChannelThreadKey struct {
+	ConnectorID, ProviderUnitID, ThreadKey string
+}
+
+// MarkInbound records a message on each of a customer's external threads as the thread's last
+// inbound one, as Link does, in one statement. It links nothing: a thread with no channel stays
+// without one.
+func (r *ChannelThreads) MarkInbound(ctx context.Context, customerID string, threads []ChannelThreadKey) error {
+	tuples := make([][]string, len(threads))
+	for i, thread := range threads {
+		tuples[i] = []string{thread.ConnectorID, thread.ProviderUnitID, thread.ThreadKey}
+	}
+	_, err := r.store.global.NewUpdate().Model((*ChannelThread)(nil)).
+		Set("last_inbound_at = ?", time.Now().UTC().Truncate(time.Microsecond)).
+		Where("customer_id = ? AND (connector_id, provider_unit_id, thread_key) IN (?)", customerID, bun.In(tuples)).
+		Exec(ctx)
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: mark channel thread inbound: %w", err))
+	}
+	return nil
 }
 
 // Get returns the external thread linked to a thread channel, or ErrNoChannelThread.
@@ -134,9 +156,8 @@ func (r *ChannelThreads) SetChatPerson(ctx context.Context, channelID, person st
 }
 
 // SetStarter records starter as the person who started a thread channel's chat, by the contact
-// map address the episode their message opens has
-// (20261217090000_agent_config_episode_cards_record.sql). One already recorded is left as it
-// is, so the first admitted message's author stays the chat's starter.
+// map address the episode their message opens has. One already recorded is left as it is, so
+// the first admitted message's author stays the chat's starter.
 func (r *ChannelThreads) SetStarter(ctx context.Context, channelID, starter string) error {
 	if channelID == "" || starter == "" {
 		return stack.Wrap(errors.New("store: a channel id and a starter are required"))

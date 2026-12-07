@@ -7,7 +7,6 @@ import {
   Client,
   RouterError,
   Session,
-  signToken,
   type AgentHandle,
   type WebSocketConstructor,
 } from "../../src/index.js";
@@ -19,6 +18,7 @@ import {
   uniqueId,
   unreachable,
 } from "./target.js";
+import { signToken } from "../../src/backend.js";
 
 /**
  * A WebSocket that carries credentials in headers, which the standard one cannot.
@@ -201,14 +201,13 @@ describe(
       const session = await agentOf(page).sessions.create({
         title,
         project_id: "qa",
-        llm: model,
         watch: false,
       });
       opened.push({ api: page, id: session.id });
 
-      assert.equal(session.created.text, true);
-      assert.equal(session.created.state, "live");
-      assert.equal(session.created.title, title);
+      assert.equal(session.state.getLatestValue().session.text, true);
+      assert.equal(session.state.getLatestValue().session.state, "live");
+      assert.equal(session.state.getLatestValue().session.title, title);
       assert.match(session.conversationId, /^agent:support-[0-9a-f-]{36}$/);
 
       const found = await agentOf(page).sessions.search(title, { limit: 50 });
@@ -251,7 +250,7 @@ describe(
 
       // Unwatched, so that when this stops being a todo it reports what it is about. Held as
       // a page it failed on the socket instead, which is a different limitation entirely.
-      const session = await agentOf(mine).sessions.create({ llm: model, watch: false });
+      const session = await agentOf(mine).sessions.create({ watch: false });
       opened.push({ api: mine, id: session.id });
 
       const listed = await agentOf(theirs).sessions.query();
@@ -280,10 +279,7 @@ describe(
       // What Backend.socketURL builds: credentials in the query string, because that is
       // all a browser has.
       const page = await asUser(uniqueId("browser"));
-      const session = await Session.open(page, {
-        agent_id: uniqueId("conv"),
-        llm: model,
-      });
+      const session = await Session.open(page, agentName ? { agent: agentName } : {});
       opened.push({ api: page, id: session.id });
       await session.close();
     });
@@ -360,8 +356,8 @@ describe(
       const forked = await parent.fork({ title: "asked again" });
       opened.push({ api: page, id: forked.id });
 
-      assert.equal(forked.created.forked_from, parent.id);
-      assert.equal(forked.created.title, "asked again");
+      assert.equal(forked.state.getLatestValue().session.forked_from, parent.id);
+      assert.equal(forked.state.getLatestValue().session.title, "asked again");
       assert.notEqual(
         forked.conversationId,
         parent.conversationId,

@@ -22,7 +22,7 @@ STREAM_ACCELERATION_URL=http://localhost:8080
 STREAM_ACCELERATION_CUSTOMER_ID=acme
 ```
 
-Unset, the hosted router in us-east4 is used. For another region, set
+Unset, the hosted router in the nearest healthy region is used. To pin one region, set
 `STREAM_ACCELERATION_REGION=europe-west4` (or pass `region="europe-west4"`) instead of a URL.
 
 ## The whole pipeline, remotely
@@ -479,6 +479,13 @@ of 30. A tool takes the same `interruptible`, `timeout` and `needs_approval` as
 gives up on it. The worker declares its tools again whenever it reconnects, and `run_dispatch`
 raises `RouterError` if the router refuses them. A worker that also answers calls or messages
 hosts them with `dispatch.host(client)` before `dispatch.run()`.
+
+The worker logs the tools it runs as it starts, a tool that raises, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. The lines go
+to the `vision_agents.plugins.stream.tools` logger, which prints to stderr at INFO when the app
+has not configured logging and otherwise follows the app's configuration.
+`stream.Client(log=False)` keeps it quiet, and `log` also takes a `logging.Logger` of the app's
+own to send the lines elsewhere.
 
 ## Calling somebody
 

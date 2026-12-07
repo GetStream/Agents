@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -22,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -160,6 +162,11 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modality := routing.Modality(r.PathValue("modality"))
+	if !Modality(modality).Valid() {
+		writeError(w, APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the modality %q does not exist", quote.Value(string(modality)))})
+		return
+	}
 	if s.streams == nil {
 		writeError(w, errNoStreams)
 		return
@@ -177,11 +184,21 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 	defer connection.Close()
 	connection.SetReadLimit(maxSocketMessage)
 	out := &socket{connection: connection, started: make(chan struct{})}
+	// The frames say little of a failure that is not the caller's, so the access line says it
+	// all, with the stack it entered on.
+	record := func(err error) {
+		trace := ""
+		if dependencyFailed(err) {
+			trace = stack.Trace(err)
+		}
+		recordFailure(r.Context(), err, trace)
+	}
 
-	opening, err := readStart(connection, modality)
+	opening, err := readStart(out, modality)
 	if err != nil {
+		record(err)
 		out.failed(err)
-		out.end(err)
+		recordClose(r.Context(), out.end(err))
 		return
 	}
 
@@ -192,8 +209,13 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 
 	config, err := s.routerOptions(ctx, customerID, opening.ConfigID)
 	if err != nil {
+		record(err)
+		// Anything but a refusal is the database's.
+		if _, refused := errors.AsType[APIError](err); !refused {
+			err = internalError()
+		}
 		out.failed(err)
-		out.end(err)
+		recordClose(r.Context(), out.end(err))
 		return
 	}
 	speech, voice, model, conversation := opening.options(config)
@@ -206,8 +228,9 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		Tags:       tagsSent(&opening.Tags),
 	}
 	if err := request.Tags.Validate(); err != nil {
-		out.failed(err)
-		out.end(err)
+		record(err)
+		out.failed(startRefused{err})
+		recordClose(r.Context(), out.end(startRefused{err}))
 		return
 	}
 
@@ -235,10 +258,11 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 	}
 	stopWatching()
 	if err != nil {
+		record(err)
 		out.failed(err)
 	}
 	out.frame(frame{"type": "closed"})
-	out.end(err)
+	recordClose(r.Context(), out.end(err))
 }
 
 // serves reports whether this deployment routes a modality over a socket.
@@ -267,13 +291,13 @@ func (s *Server) streamSTT(
 	// A start frame is options the same way a stored config is, so it is held to the same
 	// standard: a mode nothing recognises is refused rather than ignored.
 	if err := held.Validate(); err != nil {
-		return err
+		return startRefused{err}
 	}
 	// The cap a session is held to, counted the same way. Deepgram takes whatever it is
 	// sent, and the providers that do refuse a long list each word it differently.
 	if keyterms := stt.CleanKeyterms(held.Keyterms); len(keyterms) > stt.MaxKeyterms {
-		return stack.Wrap(fmt.Errorf("stt: at most %d keyterms may be named, and this asks for %d",
-			stt.MaxKeyterms, len(keyterms)))
+		return startRefused{stack.Wrap(fmt.Errorf("stt: at most %d keyterms may be named, and this asks for %d",
+			stt.MaxKeyterms, len(keyterms)))}
 	}
 
 	session, err := s.streams.STT.Start(ctx, sttrouter.Request{
@@ -313,7 +337,7 @@ func (s *Server) streamSTT(
 			if failover, ok := event.(stt.Failover); ok {
 				// The caller hears only of the next model; the vendor's reason is said here.
 				s.logger.Info("the transcriber refused the session, the next model took it over",
-					"customer", request.CustomerID, "call", request.CallID, "from", failover.From,
+					"app_id", request.CustomerID, "call", request.CallID, "from", failover.From,
 					"provider", failover.Provider, "model", failover.Model, "error", failover.Err)
 			}
 			if encoded, ok := sttFrame(event); ok {
@@ -321,17 +345,20 @@ func (s *Server) streamSTT(
 				if transcript, settled := event.(stt.Transcript); settled && transcript.Final() {
 					cost.stamp(encoded)
 				}
-				if err := out.frame(encoded); err != nil {
-					return
-				}
+				// After a failed write the loop keeps reading and drops the events. The session stops at the
+				// first event nobody takes, and what it would have billed after that is lost. The connection
+				// fails every later write at once, so the dropped events cost no I/O.
+				_ = out.frame(encoded)
 			}
 		}
 	}()
 
+	var unpaid error
 	speaker := stt.Participant{ID: "caller"}
 	for {
 		kind, payload, err := out.connection.ReadMessage()
 		if err != nil {
+			out.stopped = err
 			break
 		}
 		if kind != websocket.BinaryMessage {
@@ -342,14 +369,28 @@ func (s *Server) streamSTT(
 		}
 		pcm := audio.FromBytes(payload, sampleRate, 1)
 		if err := session.ProcessAudio(pcm, speaker); err != nil {
+			if _, refused := moneyError(err); refused {
+				// The session has ended. The caller is told why after its last transcript.
+				unpaid = err
+				break
+			}
 			out.failed(err)
 		}
 	}
 
 	session.Close()
 	writing.Wait()
-	return nil
+	return unpaid
 }
+
+// maxUtteranceIDLength is the longest id, in bytes, that a speak frame may carry. The session
+// remembers the last 256 ids it settled, so an id of megabytes would stay in memory for as long as
+// the socket is open. It is the length a request_id may have on the HTTP API (maxEchoedID).
+const maxUtteranceIDLength = maxEchoedID
+
+// errUtteranceIDTooLong answers a speak frame whose id is over maxUtteranceIDLength.
+var errUtteranceIDTooLong = invalidRequest(fmt.Sprintf(
+	"the id of a speak frame is longer than %d bytes: send a shorter id", maxUtteranceIDLength))
 
 // streamTTS speaks what the caller sends and returns the audio as binary frames.
 func (s *Server) streamTTS(
@@ -361,7 +402,7 @@ func (s *Server) streamTTS(
 	// A start frame is options the same way a stored config is, so a retention nothing
 	// could be measured against is refused rather than ignored.
 	if err := held.Validate(); err != nil {
-		return err
+		return startRefused{err}
 	}
 
 	session, err := s.streams.TTS.Start(ctx, ttsrouter.Request{
@@ -397,9 +438,10 @@ func (s *Server) streamTTS(
 	go func() {
 		defer writing.Done()
 		for event := range session.Events() {
-			if err := writeTTS(out, event, cost); err != nil {
-				return
-			}
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeTTS(out, event, cost)
 		}
 	}()
 
@@ -414,12 +456,16 @@ func (s *Server) streamTTS(
 			Voice    string `json:"voice"`
 			Language string `json:"language"`
 		}
-		if err := out.connection.ReadJSON(&command); err != nil {
+		if err := out.readJSON(&command); err != nil {
 			break
 		}
 
 		switch command.Type {
 		case "speak":
+			if len(command.ID) > maxUtteranceIDLength {
+				out.failed(errUtteranceIDTooLong)
+				continue
+			}
 			final := true
 			if command.Final != nil {
 				final = *command.Final
@@ -482,7 +528,7 @@ func (s *Server) streamLLM(
 
 	for {
 		var command respond
-		if err := out.connection.ReadJSON(&command); err != nil {
+		if err := out.readJSON(&command); err != nil {
 			break
 		}
 
@@ -490,12 +536,12 @@ func (s *Server) streamLLM(
 		case "respond":
 			params, err := command.params(held)
 			if err != nil {
-				out.failed(err)
+				out.failed(invalidRequest(err.Error()))
 				continue
 			}
 			if llm.HasImage(params.Input) && !session.Capabilities().Accepts(llm.ModalityImage) {
-				out.failed(fmt.Errorf("llm: %s does not accept %s input",
-					session.Model(), llm.ModalityImage))
+				out.failed(invalidRequest(fmt.Sprintf("llm: %s does not accept %s input",
+					session.Model(), llm.ModalityImage)))
 				continue
 			}
 			// Responses overlap, so a backend's each add up what they cost apart.
@@ -574,11 +620,12 @@ func (s *Server) streamSTS(
 	// A start frame is options the same way a stored config is, so a turn detector
 	// nothing recognises is refused rather than ignored.
 	if err := held.Validate(); err != nil {
-		return err
+		return startRefused{err}
 	}
 
 	session, err := s.streams.STS.Start(ctx, stsrouter.Request{
 		CustomerID:    request.CustomerID,
+		Caller:        request.Caller,
 		AgentID:       request.AgentID,
 		CallID:        request.CallID,
 		Tags:          request.Tags,
@@ -605,6 +652,7 @@ func (s *Server) streamSTS(
 		sampleRate = defaultSampleRate
 	}
 	updates := newCallUpdates(session, held.Instructions, s.logger)
+	cost := unitCostOf(ctx)
 
 	var writing sync.WaitGroup
 	writing.Add(1)
@@ -612,9 +660,10 @@ func (s *Server) streamSTS(
 		defer writing.Done()
 		for event := range session.Events() {
 			updates.heard(event)
-			if err := writeSTS(out, event); err != nil {
-				return
-			}
+			// After a failed write the loop keeps reading and drops the events. The session stops at the
+			// first event nobody takes, and what it would have billed after that is lost. The connection
+			// fails every later write at once, so the dropped events cost no I/O.
+			_ = writeSTS(out, event, cost)
 		}
 	}()
 
@@ -642,10 +691,12 @@ func (s *Server) streamSTS(
 		}
 	}()
 
+	var unpaid error
 	speaker := stt.Participant{ID: "caller"}
 	for {
 		kind, payload, err := out.connection.ReadMessage()
 		if err != nil {
+			out.stopped = err
 			break
 		}
 		out.connection.SetReadDeadline(time.Now().Add(pongWait))
@@ -653,6 +704,10 @@ func (s *Server) streamSTS(
 		if kind == websocket.BinaryMessage {
 			pcm := audio.FromBytes(payload, sampleRate, 1)
 			if err := session.ProcessAudio(pcm, speaker); err != nil {
+				if _, refused := moneyError(err); refused {
+					unpaid = err
+					break
+				}
 				out.failed(err)
 			}
 			continue
@@ -660,17 +715,21 @@ func (s *Server) streamSTS(
 
 		var command converse
 		if err := json.Unmarshal(payload, &command); err != nil {
-			out.failed(fmt.Errorf("unreadable frame: %w", err))
+			out.failed(invalidRequest("unreadable frame: " + err.Error()))
 			continue
 		}
 		if err := command.apply(session, updates, out, speaker); err != nil {
+			if _, refused := moneyError(err); refused {
+				unpaid = err
+				break
+			}
 			out.failed(err)
 		}
 	}
 
 	session.Close()
 	writing.Wait()
-	return nil
+	return unpaid
 }
 
 // converse is a JSON frame on the speech-to-speech socket. Type says which fields matter.
@@ -712,18 +771,18 @@ func (c converse) apply(session *stsrouter.Session, updates *callUpdates, out *s
 	case "frame":
 		image, err := imageFromURL(c.ImageURL, "")
 		if err != nil {
-			return err
+			return invalidContent(err)
 		}
 		return session.SendFrame(image)
 	case "tool_result":
 		parts, err := parseToolOutput(c.Output)
 		if err != nil {
-			return err
+			return invalidContent(err)
 		}
 		var text string
 		for _, part := range parts {
 			if part.Image != nil {
-				return errors.New("a speech-to-speech model takes a tool's result as text, not as an image")
+				return invalidRequest("a speech-to-speech model takes a tool's result as text, not as an image")
 			}
 			text += part.Text
 		}
@@ -746,7 +805,7 @@ func (c converse) apply(session *stsrouter.Session, updates *callUpdates, out *s
 	case "interrupt":
 		return session.Interrupt(c.PlayedMs)
 	default:
-		return fmt.Errorf("unknown frame %q", c.Type)
+		return invalidRequest(fmt.Sprintf("unknown frame %q", c.Type))
 	}
 }
 
@@ -780,33 +839,57 @@ func stsAudioMessage(chunk sts.AudioChunk) []byte {
 
 // writeSTS sends one conversation event: binary for the model's voice, JSON for everything
 // it heard, said and asked for.
-func writeSTS(out *socket, event sts.Event) error {
+func writeSTS(out *socket, event sts.Event, cost *unitCost) error {
 	switch typed := event.(type) {
 	case sts.AudioChunk:
 		return out.binary(stsAudioMessage(typed))
 	case sts.SpeechStarted:
-		return out.frame(frame{"type": "speech_started", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_started", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioStartMs != nil {
+			encoded["audio_start_ms"] = *typed.AudioStartMs
+		}
+		return out.frame(encoded)
 	case sts.SpeechStopped:
-		return out.frame(frame{"type": "speech_stopped", "participant": typed.Participant.ID})
+		encoded := frame{"type": "speech_stopped", "participant": typed.Participant.ID}
+		if typed.ItemID != "" {
+			encoded["segment_id"] = typed.ItemID
+		}
+		if typed.AudioEndMs != nil {
+			encoded["audio_end_ms"] = *typed.AudioEndMs
+		}
+		if typed.Answered {
+			encoded["answered"] = true
+		}
+		return out.frame(encoded)
 	case sts.InputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type":        "input_transcript",
 			"participant": typed.Participant.ID,
 			"mode":        string(typed.Mode),
 			"text":        typed.Text,
 			"language":    typed.Language,
-		})
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.OutputTranscript:
-		return out.frame(frame{
+		encoded := frame{
 			"type": "output_transcript",
 			"id":   typed.ResponseID,
 			"mode": string(typed.Mode),
 			"text": typed.Text,
-		})
+		}
+		if typed.Generation > 0 {
+			encoded["generation"] = typed.Generation
+		}
+		stampTranscriptMeta(encoded, typed.SegmentID, typed.EventID, typed.Revision, typed.Snapshot, typed.ProviderFinality, typed.GroupClosed, typed.CaptureStatus, typed.StartMs, typed.EndMs)
+		return out.frame(encoded)
 	case sts.ResponseStarted:
 		return out.frame(frame{"type": "response_started", "id": typed.ResponseID, "generation": typed.Generation})
 	case sts.ResponseComplete:
-		return out.frame(frame{
+		encoded := frame{
 			"type":                  "response_complete",
 			"id":                    typed.ResponseID,
 			"generation":            typed.Generation,
@@ -821,7 +904,21 @@ func writeSTS(out *socket, event sts.Event) error {
 			"output_tokens":         typed.Usage.OutputTokens,
 			"input_audio_tokens":    typed.Usage.InputAudioTokens,
 			"output_audio_tokens":   typed.Usage.OutputAudioTokens,
-		})
+		}
+		if typed.Text != "" {
+			encoded["text"] = typed.Text
+		}
+		if typed.Usage.InputTextTokens > 0 {
+			encoded["input_text_tokens"] = typed.Usage.InputTextTokens
+		}
+		if typed.Usage.OutputTextTokens > 0 {
+			encoded["output_text_tokens"] = typed.Usage.OutputTextTokens
+		}
+		if typed.Usage.ReasoningTokens > 0 {
+			encoded["reasoning_tokens"] = typed.Usage.ReasoningTokens
+		}
+		cost.stamp(encoded)
+		return out.frame(encoded)
 	case sts.ToolCall:
 		return out.frame(frame{
 			"type":      "tool_call",
@@ -844,6 +941,41 @@ func writeSTS(out *socket, event sts.Event) error {
 		})
 	default:
 		return nil
+	}
+}
+
+func stampTranscriptMeta(
+	encoded frame,
+	segmentID, eventID string,
+	revision int,
+	snapshot string,
+	finality sts.Finality,
+	groupClosed bool,
+	status sts.CaptureStatus,
+	startMs, endMs *int64,
+) {
+	if segmentID != "" {
+		encoded["segment_id"] = segmentID
+	}
+	if eventID != "" {
+		encoded["event_id"] = eventID
+	}
+	if revision > 0 {
+		encoded["revision"] = revision
+		encoded["snapshot"] = snapshot
+	}
+	if finality != "" {
+		encoded["provider_finality"] = string(finality)
+	}
+	encoded["group_closed"] = groupClosed
+	if status != "" {
+		encoded["capture_status"] = string(status)
+	}
+	if startMs != nil {
+		encoded["start_ms"] = *startMs
+	}
+	if endMs != nil {
+		encoded["end_ms"] = *endMs
 	}
 }
 
@@ -1047,19 +1179,19 @@ const defaultSampleRate = 16000
 //
 // A frame naming a config need not name a target, because the config it names may hold
 // one. A frame naming neither is refused: nothing about it says what to route to.
-func readStart(connection *websocket.Conn, modality routing.Modality) (start, error) {
-	connection.SetReadDeadline(time.Now().Add(startWait))
-	defer connection.SetReadDeadline(time.Time{})
+func readStart(out *socket, modality routing.Modality) (start, error) {
+	out.connection.SetReadDeadline(time.Now().Add(startWait))
+	defer out.connection.SetReadDeadline(time.Time{})
 
 	var opening start
-	if err := connection.ReadJSON(&opening); err != nil {
+	if err := out.readJSON(&opening); err != nil {
 		return start{}, errors.New("the socket opens with a start frame naming the target")
 	}
 	if opening.Type != "" && opening.Type != "start" {
-		return start{}, errors.New("the first frame must be a start frame")
+		return start{}, startRefused{errors.New("the first frame must be a start frame")}
 	}
 	if !opening.names(modality) && opening.ConfigID == "" {
-		return start{}, errors.New("routing needs a target, either sent or held in a config")
+		return start{}, startRefused{errors.New("routing needs a target, either sent or held in a config")}
 	}
 	return opening, nil
 }
@@ -1249,6 +1381,30 @@ type socket struct {
 	// it. Nil when nothing waits on it.
 	started   chan struct{}
 	startOnce sync.Once
+	// stopped is why the caller's reads stopped: the read's error, or errUnreadableFrame for a
+	// frame that is not JSON of the shape read. Only the goroutine reading the socket sets it.
+	stopped error
+}
+
+// startRefused marks a failure as the caller's start frame refused, for the close_reason of a
+// stream socket. It reads as the failure itself, so the caller is sent the same frames. None
+// of the failures it marks is a routing.ErrRequest or a refusal about money, so the close code
+// is the same too.
+type startRefused struct{ error }
+
+// readJSON reads the caller's next frame into v as ReadJSON does, keeping why the caller's
+// reads stopped when the read fails or the frame is not JSON of v's shape.
+func (s *socket) readJSON(v any) error {
+	_, payload, err := s.connection.ReadMessage()
+	if err != nil {
+		s.stopped = err
+		return err
+	}
+	if err := json.NewDecoder(bytes.NewReader(payload)).Decode(v); err != nil {
+		s.stopped = errUnreadableFrame
+		return err
+	}
+	return nil
 }
 
 // frame sends one JSON message under the write deadline.
@@ -1289,15 +1445,20 @@ func (s *socket) failed(err error) {
 		s.frame(frame{"type": "error", "error": answer.Message, "code": answer.Code, "error_type": answer.Type})
 		return
 	}
-	s.frame(frame{"type": "error", "error": store.RedactLogText(err.Error())})
+	failed := frame{"type": "error", "error": store.RedactLogText(refusalText(err))}
+	if answer, ok := errors.AsType[APIError](err); ok && answer.Code == codeInvalidImage {
+		failed["code"] = codeInvalidImage
+	}
+	s.frame(failed)
 }
 
 // end sends the close frame after the last frame: 1000, or a failure code with the failure,
 // redacted by errorText, as the reason. A request the router refused (routing.ErrRequest),
 // or refused for money, is the caller's to change, so it ends with 1008, policy violation;
 // any other failure, as often a provider's as a caller's, with 1011, an unexpected condition
-// (RFC 6455 section 7.4.1, https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1).
-func (s *socket) end(failure error) {
+// (RFC 6455 section 7.4.1, https://www.rfc-editor.org/rfc/rfc6455#section-7.4.1). It says
+// why the socket closed (closedWith).
+func (s *socket) end(failure error) socketEnd {
 	code, reason := websocket.CloseNormalClosure, ""
 	if failure != nil {
 		code, reason = websocket.CloseInternalServerErr, errorText(failure)
@@ -1309,6 +1470,26 @@ func (s *socket) end(failure error) {
 		}
 	}
 	closeSocket(s.connection, code, reason)
+	return s.closedWith(failure, code)
+}
+
+// closedWith is why the socket closed with code, on failure or once the caller's reads stopped.
+// A frame the router could not read, a start frame it would not take (startRefused, or an
+// APIError such as a config the caller does not have) and a refusal sent as 1008 are refused.
+// Any other failure, a provider's or the router's own (an internal APIError, such as a config
+// the database could not read), is server_error.
+func (s *socket) closedWith(failure error, code int) socketEnd {
+	_, refused := errors.AsType[startRefused](failure)
+	answer, answered := errors.AsType[APIError](failure)
+	switch {
+	case errors.Is(s.stopped, errUnreadableFrame):
+		return socketEnd{cause: refusedByRouter, code: code}
+	case s.stopped != nil:
+		return readEnd(s.stopped)
+	case code == websocket.ClosePolicyViolation, refused, answered && answer.Type != ErrorTypeInternal:
+		return socketEnd{cause: refusedByRouter, code: code}
+	}
+	return socketEnd{cause: serverFailed, code: code}
 }
 
 // closeSocket sends the close frame after the last frame and reads until the caller answers
@@ -1359,9 +1540,5 @@ func closeReason(message string) string {
 	if len(message) <= maxCloseReason {
 		return message
 	}
-	cut := maxCloseReason
-	for !utf8.RuneStart(message[cut]) {
-		cut--
-	}
-	return message[:cut]
+	return quote.CutAtRune(message, maxCloseReason)
 }

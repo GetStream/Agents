@@ -4,8 +4,10 @@ package urls
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -17,6 +19,7 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -33,10 +36,6 @@ const dsnEnvVar = "ROUTER_POSTGRES_DSN"
 
 // redisEnvVar is where the tests look for a Redis to queue the reads on.
 const redisEnvVar = "ROUTER_REDIS_ADDR"
-
-// redisDB keeps the tests' queue apart from a router running against the same Redis,
-// which would otherwise take the reads for itself.
-const redisDB = 13
 
 // crawler is a reader with no web behind it: it answers with whatever the test wrote down.
 // failures is how many reads fail before one works, which is what a crawl that failed for
@@ -177,6 +176,8 @@ func (b *base) Stored(context.Context, string) (knowledge.Billed, error) {
 	return knowledge.Billed{}, knowledge.ErrNoNamespace
 }
 
+func (b *base) MinimumQueried() int64 { return 0 }
+
 func (b *base) Provider() string { return "kept" }
 
 func (b *base) Close() error { return nil }
@@ -194,14 +195,26 @@ func (b *base) ids() []string {
 	return stored
 }
 
+// exampleOrPublic lets the pages these tests read on example.com through without a DNS
+// lookup, and hands every other url to the router's own check.
+func exampleOrPublic(ctx context.Context, raw string) error {
+	if u, err := url.Parse(raw); err == nil && u.User == nil &&
+		(u.Hostname() == "example.com" || strings.HasSuffix(u.Hostname(), ".example.com")) {
+		return nil
+	}
+	return egress.ValidatePublicPageURL(ctx, raw)
+}
+
 type URLsSuite struct {
 	suite.Suite
-	ctx     context.Context
-	store   *store.Store
-	redis   asynq.RedisClientOpt
-	reader  *crawler
-	base    *base
-	service *Service
+	ctx         context.Context
+	store       *store.Store
+	redis       asynq.RedisClientOpt
+	queuePrefix string
+	queue       string
+	reader      *crawler
+	base        *base
+	service     *Service
 	// recorder records the knowledge rows the service writes, into the suite's database.
 	recorder *routing.Recorder
 }
@@ -218,7 +231,10 @@ func (s *URLsSuite) SetupSuite() {
 	}
 
 	s.ctx = context.Background()
-	s.redis = asynq.RedisClientOpt{Addr: address, DB: redisDB}
+	s.redis = asynq.RedisClientOpt{Addr: address}
+	s.queuePrefix = "urls-test-" + rand.Text()[:10]
+	// urls.New uses Options.Queue as a prefix and enqueues tasks on "<prefix>:knowledge".
+	s.queue = s.queuePrefix + ":" + defaultQueue
 
 	// A database of this suite's own, since it empties the queued urls between tests.
 	opened, err := store.Open(testenv.Database(dsn, "knowledge"))
@@ -228,6 +244,11 @@ func (s *URLsSuite) SetupSuite() {
 }
 
 func (s *URLsSuite) TearDownSuite() {
+	if s.queue != "" {
+		inspector := asynq.NewInspector(s.redis)
+		_ = inspector.DeleteQueue(s.queue, true)
+		_ = inspector.Close()
+	}
 	if s.store != nil {
 		s.Require().NoError(s.store.Close())
 	}
@@ -248,13 +269,13 @@ func (s *URLsSuite) SetupTest() {
 
 	// Whatever a test before this one left queued would be read into this one's base.
 	inspector := asynq.NewInspector(s.redis)
-	_ = inspector.DeleteQueue(defaultQueue, true)
+	_ = inspector.DeleteQueue(s.queue, true)
 	s.Require().NoError(inspector.Close())
 
 	// A small chunk so a page cuts into several passages without needing a long fixture,
 	// which is what the tests about orphans and removal depend on.
 	service, err := New(Options{
-		Store: s.store, Redis: s.redis, Reader: s.reader, Knowledge: metered.NewKnowledge(s.base, s.recorder, nil),
+		Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic, Knowledge: metered.NewKnowledge(s.base, s.recorder, nil),
 		ChunkSize: 200, Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond, RefreshInterval: 10 * time.Millisecond,
 	})
 	s.Require().NoError(err)
@@ -287,7 +308,7 @@ func (s *URLsSuite) drained(page store.KnowledgeURL) {
 	inspector := asynq.NewInspector(s.redis)
 	defer inspector.Close()
 	s.Require().Eventually(func() bool {
-		_, err := inspector.GetTaskInfo(defaultQueue, page.ID)
+		_, err := inspector.GetTaskInfo(s.queue, page.ID)
 		return errors.Is(err, asynq.ErrTaskNotFound) || errors.Is(err, asynq.ErrQueueNotFound)
 	}, 10*time.Second, 10*time.Millisecond)
 }
@@ -442,7 +463,22 @@ func (s *URLsSuite) TestAPageIsNotReadAgainBeforeItsIntervalHasPassed() {
 
 func (s *URLsSuite) TestANegativeRefreshIntervalIsRefused() {
 	_, err := s.service.Add(s.ctx, "acme", Subscription{Namespace: "docs", URL: "https://example.com/pricing", RefreshHours: -1})
-	s.Error(err)
+	s.ErrorIs(err, ErrRefused)
+	s.ErrorContains(err, "refresh_hours cannot be negative")
+}
+
+// A refusal is the caller's to read, so it says what to correct and is marked as such.
+func (s *URLsSuite) TestASubscriptionTheCallerHasToCorrectIsRefusedInItsWords() {
+	for refused, wanted := range map[string]Subscription{
+		"a namespace is required":           {URL: "https://example.com/pricing"},
+		"a url is required":                 {Namespace: "docs"},
+		"is not a page that can be fetched": {Namespace: "docs", URL: "mailto:sales@example.com"},
+		"names no host":                     {Namespace: "docs", URL: "https:///pricing"},
+	} {
+		_, err := s.service.Add(s.ctx, "acme", wanted)
+		s.ErrorIs(err, ErrRefused, refused)
+		s.ErrorContains(err, refused)
+	}
 }
 
 func (s *URLsSuite) TestAReadThatFailedOnceIsTriedAgain() {
@@ -458,12 +494,13 @@ func (s *URLsSuite) TestAReadThatFailedOnceIsTriedAgain() {
 func (s *URLsSuite) TestAPageThatCouldNotBeReadIsKeptWithTheReason() {
 	// The caller asked for this url to be part of the knowledge base. Telling them why it
 	// is not, on a row they can retry, is more use than refusing and forgetting.
-	s.reader.serve("", errors.New("CRAWL_NOT_FOUND"))
+	s.reader.serve("", errors.New("exa: 500 from https://api.exa.ai/contents: CRAWL_NOT_FOUND"))
 
 	page := s.added(Subscription{Namespace: "docs", URL: "https://example.com/gone"})
 
 	s.Equal(store.KnowledgeURLFailed, page.State, "every retry failed")
-	s.Contains(page.Error, "CRAWL_NOT_FOUND")
+	s.Equal("urls: the page could not be read", page.Error,
+		"the crawler's answer names its host and body, so the caller reads a reason of ours")
 	s.Nil(page.LastIndexedAt, "nothing was ever read, which is not the same as broken since")
 	s.Zero(page.Passages)
 	s.Empty(s.base.ids(), "a page that could not be read writes nothing")
@@ -471,7 +508,7 @@ func (s *URLsSuite) TestAPageThatCouldNotBeReadIsKeptWithTheReason() {
 
 func (s *URLsSuite) TestAPageOfACustomerWhoMayNotPayIsNeverRead() {
 	s.Require().NoError(s.service.Close())
-	service, err := New(Options{Store: s.store, Redis: s.redis, Reader: s.reader,
+	service, err := New(Options{Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic,
 		Knowledge: metered.NewKnowledge(s.base, s.recorder, unpaid{}), Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond})
 	s.Require().NoError(err)
 	s.service = service
@@ -483,6 +520,15 @@ func (s *URLsSuite) TestAPageOfACustomerWhoMayNotPayIsNeverRead() {
 	s.Contains(page.Error, policy.ErrNoCredits.Error())
 	s.Zero(s.readsMade(), "a read nobody can be billed for is never made")
 	s.Empty(s.base.ids())
+}
+
+func (s *URLsSuite) TestAPageWithNoTextIsKeptWithThatReason() {
+	s.reader.serve("", nil)
+
+	page := s.added(Subscription{Namespace: "docs", URL: "https://example.com/blank"})
+
+	s.Equal(store.KnowledgeURLFailed, page.State)
+	s.Equal(errEmpty.Error(), page.Error, "a reason the caller can act on is still theirs to read")
 }
 
 func (s *URLsSuite) TestAPageThatFailedCanBeReadAgainOnceItIsBack() {
@@ -512,7 +558,7 @@ func (s *URLsSuite) TestRemovingAPageTakesItsPassagesWithIt() {
 func (s *URLsSuite) TestAPageRemovedBeforeItWasReadWritesNothing() {
 	// Nothing is reading until the page is gone, so the read finds nothing to read into.
 	s.Require().NoError(s.service.Close())
-	service, err := New(Options{Store: s.store, Redis: s.redis, Reader: s.reader,
+	service, err := New(Options{Store: s.store, Redis: s.redis, Queue: s.queuePrefix, Reader: s.reader, PublicURL: exampleOrPublic,
 		Knowledge: metered.NewKnowledge(s.base, s.recorder, nil), Limits: ingest.DefaultLimits, CheckInterval: 10 * time.Millisecond})
 	s.Require().NoError(err)
 	s.service = service
@@ -628,6 +674,45 @@ func (s *URLsSuite) TestSomethingThatIsNotAFetchablePageIsRefused() {
 	listed, err := s.service.List(s.ctx, "acme", "docs")
 	s.Require().NoError(err)
 	s.Empty(listed)
+}
+
+// The crawler fetches what is stored, so a page on the router's own network, the cloud
+// metadata server or a host spelled to slip past an address check is refused when added.
+func (s *URLsSuite) TestAPageThatIsNotPublicIsRefusedAndNotStored() {
+	for _, address := range []string{
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://2130706433/",
+		"http://0xa9fea9fe/",
+		"http://127.0.0.1:6379/",
+		"http://internal-llm:8000/v1/models",
+		"http://example.com@169.254.169.254/",
+		"https://user:secret@example.com/pricing",
+	} {
+		_, err := s.service.Add(s.ctx, "acme", Subscription{Namespace: "docs", URL: address})
+		s.ErrorIsf(err, ErrRefused, "%s should be refused", address)
+		s.ErrorContains(err, "is not a public page")
+	}
+
+	listed, err := s.service.List(s.ctx, "acme", "docs")
+	s.Require().NoError(err)
+	s.Empty(listed)
+	s.Zero(s.readsMade())
+}
+
+// A page is checked again when it is read, so one stored before the check, or whose name has
+// since moved to a private address, fails without the crawler being asked.
+func (s *URLsSuite) TestAStoredPageThatIsNotPublicIsNeverRead() {
+	page := store.KnowledgeURL{CustomerID: "acme", Namespace: "docs",
+		URL: "http://169.254.169.254/latest/meta-data/", State: store.KnowledgeURLPending}
+	s.Require().NoError(s.store.KnowledgeURLs.Insert(s.ctx, &page))
+
+	read := s.reindexed(page)
+
+	s.Equal(store.KnowledgeURLFailed, read.State)
+	s.Equal("urls: the page could not be read", read.Error)
+	s.Zero(s.readsMade(), "the crawler was never asked for it")
+	s.Empty(s.base.ids())
 }
 
 func (s *URLsSuite) TestKnowledgeIsNeverSharedSoANamespaceIsRequired() {

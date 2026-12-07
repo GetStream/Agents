@@ -77,7 +77,7 @@ func (s *AppHooksSuite) TestAChannelAnotherRouterIsAnsweringWaitsForItsTurn() {
 	s.answeringIn("callouts")
 	channel := s.groupChannel("callouts", nil)
 	cid := "callouts:" + channel
-	taken, err := s.store.ChannelTurns.Take(context.Background(), store.ChannelTurn{StreamAppPK: s.appID(), CID: cid, LeasedBy: "another-router", LeaseUntil: time.Now().Add(time.Minute)})
+	taken, err := s.store.ChannelTurns.Take(context.Background(), store.ChannelTurn{StreamAppPK: s.appID(), CID: cid, LeasedBy: "another-router", Lease: time.Minute})
 	s.Require().NoError(err)
 	s.Require().True(taken)
 
@@ -88,7 +88,7 @@ func (s *AppHooksSuite) TestAChannelAnotherRouterIsAnsweringWaitsForItsTurn() {
 	s.Require().NoError(s.store.ChannelTurns.Release(context.Background(), s.appID(), cid, "another-router"))
 	s.Eventually(func() bool { return s.replies(cid) == 1 }, settleFor, 20*time.Millisecond, "answered once let go")
 	s.Eventually(func() bool {
-		free, err := s.store.ChannelTurns.Take(context.Background(), store.ChannelTurn{StreamAppPK: s.appID(), CID: cid, LeasedBy: "the-next-router", LeaseUntil: time.Now().Add(time.Minute)})
+		free, err := s.store.ChannelTurns.Take(context.Background(), store.ChannelTurn{StreamAppPK: s.appID(), CID: cid, LeasedBy: "the-next-router", Lease: time.Minute})
 		return err == nil && free
 	}, settleFor, 20*time.Millisecond, "the turn that answered let go of the channel")
 }
@@ -382,12 +382,13 @@ func (s *ChatInboundQueueSuite) TestAQueuedDeliveryInAChannelOfANamedTypeWhoseAn
 		Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"}, Channels: store.AgentAnswersIn{Chat: []store.ChatChannel{{Type: named}}}}))
 	s.channelID = "team-" + s.utils.uuid()
 	s.writesInType(named, s.channelID, nil)
-	queued := s.queue(s.ofType(named))
-	started, err := s.store.ChatInbounds.StartAnswer(context.Background(), suiteStreamApp, queued, time.Now())
-	s.Require().NoError(err)
-	s.Require().True(started)
+	queued := s.queueTask(s.ofType(named))
+	// Pre-settle via the async fence before answering.
+	answer, settled := s.router.answerOnce(context.Background(), hookOrigin{app: suiteStreamApp, queuedMessage: queued.MessageID}, messageEvent{ChannelID: s.channelID})
+	s.Require().True(answer)
+	s.Require().True(settled)
 
-	s.Require().NoError(s.router.AnswerChatInbound(context.Background(), s.row(queued)))
+	s.Require().NoError(s.router.AnswerAsyncChatInbound(context.Background(), queued))
 
 	s.nobodyAnswered(named + ":" + s.channelID)
 }

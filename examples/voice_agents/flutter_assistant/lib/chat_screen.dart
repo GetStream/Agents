@@ -70,7 +70,12 @@ class _ChatScreenState extends State<ChatScreen> {
   );
 
   /// What the screen is built from, merged once rather than on every build.
-  late final _shown = Listenable.merge([_conversation, _chat.failure, _chat.sessionFailure]);
+  late final _shown = Listenable.merge([
+    _conversation,
+    _chat.isReading,
+    _chat.failure,
+    _chat.sessionFailure,
+  ]);
 
   /// Why the conversation could not be opened, or null.
   String? _failure;
@@ -85,22 +90,17 @@ class _ChatScreenState extends State<ChatScreen> {
   /// The answers to the tools that ask first, and to the sign-ins the agent's connectors wait
   /// for, as the person signed in here.
   ///
-  /// A sign-in opens in the browser, which the router hands back to this app once the provider
-  /// has answered; Not now ends the tool call without it.
+  /// A question the router holds itself, or one asked before the app was last closed, is
+  /// answered from what its reply shows. A sign-in opens in the browser, which the router hands
+  /// back to this app once the provider has answered; Not now ends the tool call without it.
   late final _approver = AIToolApprover(
     identity: const AIClientIdentity(userId: Assistant.userId),
-    decide: (call, decision) async {
-      final session = _openSession();
-      // The session drops an answer to a call it is not waiting on, such as one asked before
-      // the app was last closed, which would leave the card saying it was sent.
-      if (!session.approvals.value.any((request) => request.id == call.id)) {
-        throw StateError('This question is no longer waiting for an answer.');
-      }
-      session.decide(call.id, allowed: decision == AIToolApprovalDecision.allowed);
-    },
+    decide: (call, decision) =>
+        _chat.decide(call, allowed: decision == AIToolApprovalDecision.allowed),
     authorizer: AIToolAuthorizer(
       connect: (call, url) => SignIn.open(url),
-      decline: (call) async => _openSession().declineLogin(call.id),
+      // A conversation from the list shows its cards while its session opens, so this waits for it.
+      decline: (call) async => (await _chat.open()).declineLogin(call.id),
     ),
   );
 
@@ -123,11 +123,13 @@ class _ChatScreenState extends State<ChatScreen> {
         icon: const Icon(Icons.graphic_eq),
       ),
       // A reply's text gives way to its UI as the UI arrives, rather than jumping. Only then:
-      // a reply that is only text grows as it streams, which an animation would hold back.
+      // a reply that is only text grows as it streams, which an animation would hold back. And
+      // only while it is written: a reply shown again, such as in a conversation from the list,
+      // holds still as its cards fill in.
       assistantMessage: (context, props) => SmoothSize(
         duration: const Duration(milliseconds: 350),
         curve: Curves.easeInOut,
-        animates: props.message.uiDocument != null,
+        animates: props.message.uiDocument != null && props.isGenerating,
         child: AIAssistantMessageView(
           text: props.text,
           isGenerating: props.isGenerating,
@@ -161,17 +163,6 @@ class _ChatScreenState extends State<ChatScreen> {
     _chat.usedSessionId.removeListener(_usedChanged);
     unawaited(_leave(_chat));
     super.dispose();
-  }
-
-  /// The conversation's session, for answering what it asks.
-  ///
-  /// Throws a [StateError] while the conversation is not open.
-  AgentSession _openSession() {
-    final session = _chat.session;
-    if (session == null) {
-      throw StateError('The conversation is not open yet. Try again in a moment.');
-    }
-    return session;
   }
 
   /// Closes [chat], which deletes a new conversation's session that was never used.
@@ -246,8 +237,9 @@ class _ChatScreenState extends State<ChatScreen> {
         listenable: _shown,
         builder: (context, _) {
           final activity = _conversation.activity;
+          final isReading = _chat.isReading.value;
           final isWelcoming =
-              _conversation.messages.isEmpty && _conversation.pendingMessage == null;
+              _conversation.messages.isEmpty && _conversation.pendingMessage == null && !isReading;
           final takesQuestions = _chat.takesQuestions;
           return Stack(
             children: [
@@ -255,32 +247,36 @@ class _ChatScreenState extends State<ChatScreen> {
                 // The person's messages in bubbles, the agent's as their steps and then their
                 // answer. What the person asks shows at once, and Stream's copy takes its
                 // place, photos and all. Each question goes to the top as it is asked, and its
-                // reply writes itself out below it without moving what is on screen.
-                child: NotificationListener<ScrollUpdateNotification>(
-                  onNotification: (notification) {
-                    if (notification.dragDetails != null) {
-                      FocusManager.instance.primaryFocus?.unfocus();
-                    }
-                    return false;
-                  },
-                  child: AgentChatScope(
-                    chat: _chat,
-                    child: BrandThemeScope(
-                      child: AIConversationView.conversation(
-                        conversation: _conversation,
-                        ui: _chat.ui,
-                        footer: _conversation.status.isAnswering && activity?.text != null
-                            ? AITypingIndicatorView(text: activity!.text!)
-                            : null,
-                        emptyContent: Padding(
-                          padding: EdgeInsets.only(bottom: _barHeight),
-                          child: const _Welcome(),
+                // reply writes itself out below it without moving what is on screen. A
+                // conversation from the list shows once its messages are read, so the list opens
+                // at its end rather than greeting a new conversation meanwhile.
+                child: isReading
+                    ? const Center(child: CircularProgressIndicator.adaptive())
+                    : NotificationListener<ScrollUpdateNotification>(
+                        onNotification: (notification) {
+                          if (notification.dragDetails != null) {
+                            FocusManager.instance.primaryFocus?.unfocus();
+                          }
+                          return false;
+                        },
+                        child: AgentChatScope(
+                          chat: _chat,
+                          child: BrandThemeScope(
+                            child: AIConversationView.conversation(
+                              conversation: _conversation,
+                              ui: _chat.ui,
+                              footer: _conversation.status.isAnswering && activity?.text != null
+                                  ? AITypingIndicatorView(text: activity!.text!)
+                                  : null,
+                              emptyContent: Padding(
+                                padding: EdgeInsets.only(bottom: _barHeight),
+                                child: const _Welcome(),
+                              ),
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
+                            ),
+                          ),
                         ),
-                        padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + _barHeight),
                       ),
-                    ),
-                  ),
-                ),
               ),
               Positioned(
                 left: 0,
@@ -308,8 +304,8 @@ class _ChatScreenState extends State<ChatScreen> {
     return _failure ??
         _chat.failure.value ??
         (error == null ? null : _describe(error)) ??
-        // The socket dropped, such as when the phone changed networks: the tools and the
-        // questions they ask stop until the conversation is opened again.
+        // The socket stopped for good, such as when the router refused it back: the tools and
+        // the questions they ask stop until the conversation is opened again.
         _chat.sessionFailure.value;
   }
 

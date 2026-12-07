@@ -200,6 +200,7 @@ func newBackend(t *testing.T) *backend {
 		stored := acceleration.AgentConfig{
 			Id: "config-" + request.Name, Name: request.Name, Instructions: request.Instructions,
 			Subagent: request.Subagent, Llm: request.Llm, Tags: request.Tags,
+			SyncHash:  &request.Hash,
 			CreatedAt: time.Now(), UpdatedAt: time.Now(),
 		}
 		if !router.ignoresUI {
@@ -1074,6 +1075,35 @@ func TestSyncSendsTheImageTargetTheAgentDeclared(t *testing.T) {
 	}
 }
 
+// agent.yaml's prompt_cache_ttl goes as written, and a file that names none sends none, so the
+// stored one stays.
+func TestSyncSendsThePromptCacheTTLTheAgentDeclared(t *testing.T) {
+	hour := acceleration.PromptCacheTtl1h
+	for _, c := range []struct {
+		declared string
+		want     *acceleration.PromptCacheTtl
+	}{
+		{"mode: text\nprompt_cache_ttl: 1h\n", &hour},
+		{"mode: text\nllm: openai/gpt-5.6\n", nil},
+	} {
+		root := filepath.Join(t.TempDir(), "cached")
+		write(t, root, "agent.yaml", c.declared)
+		router := newBackend(t)
+		agent := agentOn(t, router, Options{Dir: root})
+
+		if _, err := agent.Sync(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		router.mu.Lock()
+		got := router.syncs[0].PromptCacheTtl
+		router.mu.Unlock()
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: prompt_cache_ttl went as %v, not %v", c.declared, got, c.want)
+		}
+	}
+}
+
 func describe(floorControl *acceleration.FloorControl) string {
 	raw, _ := json.Marshal(floorControl)
 	return string(raw)
@@ -1512,14 +1542,39 @@ func TestAMemoryFilterSaysWhoTheMemoriesAreAboutAndWhatNarrowsThem(t *testing.T)
 	if memory.UserId == nil || *memory.UserId != "123" {
 		t.Fatalf("the memories are about %+v", memory.UserId)
 	}
+	if !memory.Enabled {
+		t.Error("a filter naming a user does not turn memory on")
+	}
 	if memory.Filter == nil || (*memory.Filter)["tenant"] != "acme" {
 		t.Errorf("the filter is %+v", memory.Filter)
 	}
 	if _, leaked := (*memory.Filter)["user_id"]; leaked {
 		t.Error("who the memories are about is not also a label")
 	}
+	if memoryOf(map[string]string{"tenant": "acme"}).Enabled {
+		t.Error("a filter naming no user turns memory on")
+	}
 	if memoryOf(nil) != nil {
 		t.Error("without a filter nothing is recalled and nothing is sent")
+	}
+}
+
+func TestAMemoryFilterWithAnEmptyUserLeavesMemoryOff(t *testing.T) {
+	for name, filter := range map[string]map[string]string{
+		"no user":                   {"plan": "pro"},
+		"an empty user":             {"user_id": ""},
+		"an empty user and a label": {"user_id": "", "plan": "pro"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			memory := memoryOf(filter)
+
+			if memory.Enabled {
+				t.Error("memory is on with no user to remember for")
+			}
+			if memory.UserId != nil {
+				t.Errorf("the memories are about %q", *memory.UserId)
+			}
+		})
 	}
 }
 
@@ -1825,6 +1880,42 @@ func TestSyncSendsRequireApprovalOnEachBindingThatSetsIt(t *testing.T) {
 		t.Errorf("linear went with require_approval %v", *linear.RequireApproval)
 	}
 	if strings.Count(string(router.syncRaw[0]), `"require_approval"`) != 1 {
+		t.Errorf("body = %s", router.syncRaw[0])
+	}
+}
+
+// TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem catches a loader that drops the
+// templates key, or one that sends an empty templates list on a binding without any.
+func TestSyncSendsTemplatesOnlyOnTheBindingThatListsThem(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    connection: line\n    templates:\n"+
+		"      - {name: appointment_reminder, language: en_US}\n      - {name: appointment_reminder, language: pt_BR}\n"+
+		"  - linear\n")
+	router := newBackend(t)
+	router.answerConnections(func(*http.Request) acceleration.ConnectionPage {
+		return connectionPage("", listedConnection("line", "support"))
+	})
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent := router.syncs[0].Connectors
+	if sent == nil || len(*sent) != 2 {
+		t.Fatalf("connectors went as %+v", sent)
+	}
+	whatsapp, linear := (*sent)[0], (*sent)[1]
+	want := []acceleration.WhatsAppTemplate{{Name: "appointment_reminder", Language: "en_US"}, {Name: "appointment_reminder", Language: "pt_BR"}}
+	if whatsapp.Templates == nil || !reflect.DeepEqual(*whatsapp.Templates, want) {
+		t.Errorf("whatsapp went as %+v", whatsapp)
+	}
+	if linear.Templates != nil {
+		t.Errorf("linear went with templates %v", *linear.Templates)
+	}
+	if strings.Count(string(router.syncRaw[0]), `"templates"`) != 1 {
 		t.Errorf("body = %s", router.syncRaw[0])
 	}
 }
@@ -2232,6 +2323,43 @@ func TestSyncFailsWhenConnectionsCannotBeListed(t *testing.T) {
 
 // The router does nothing for a hash it already stored (acceleration/internal/api/sync.go:180),
 // so the sync that finds the connection has to send another one.
+func TestAnUnchangedDirectoryIsSyncedToARouterItWasNeverSyncedTo(t *testing.T) {
+	// Synced to a local router first, then pointed at the hosted one: the stamp the first
+	// sync left matches the directory, but the second router keeps nothing of it.
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nllm: openai/gpt-5.6\n")
+	local, hosted := newBackend(t), newBackend(t)
+	if _, err := agentOn(t, local, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	hosted.mu.Lock()
+	hosted.configs = []acceleration.AgentConfig{{Id: "config-concierge", Name: "concierge", CreatedAt: time.Now(), UpdatedAt: time.Now()}}
+	hosted.mu.Unlock()
+
+	stored, err := agentOn(t, hosted, Options{Dir: root}).Sync(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hosted.mu.Lock()
+	synced := len(hosted.syncs)
+	hosted.mu.Unlock()
+	if synced != 1 {
+		t.Fatalf("the router that never had the directory got %d syncs", synced)
+	}
+	if stored.Llm == nil || *stored.Llm != "openai/gpt-5.6" {
+		t.Errorf("the sync answered the router's old config: %+v", stored)
+	}
+	if _, err := agentOn(t, hosted, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	hosted.mu.Lock()
+	defer hosted.mu.Unlock()
+	if len(hosted.syncs) != 1 {
+		t.Errorf("an unchanged directory the router has was sent again: %d syncs", len(hosted.syncs))
+	}
+}
+
 func TestASyncThatLeftAConnectorOutAddsItOnceTheConnectionExists(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
 	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: issues\n    connection: company\n")

@@ -1,5 +1,5 @@
 import { API_KEY_ENV, API_SECRET_ENV, REDACTED, env, signToken } from "./backend.js";
-import { ConfigurationError, errorOf } from "./errors.js";
+import { ConfigurationError, errorOf } from "./errors/index.js";
 
 /** Where Stream's API is. The video paths are served from the same host as chat's. */
 const STREAM_API = "https://chat.stream-io-api.com";

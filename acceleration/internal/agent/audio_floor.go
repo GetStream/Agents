@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -304,6 +305,9 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 	if utterance == 0 || turn.Unfinished {
 		return
 	}
+	// The checks keep the number their transcriber gave, and the words' number is negative once
+	// another transcriber took over (replacedNumber).
+	utterance = max(utterance, -utterance)
 	v.mu.Lock()
 	var claimed []store.FloorCheck
 	if v.floors[participant] == nil {
@@ -368,9 +372,9 @@ func (v *audioFloor) heard(inbound InboundAudio) {
 // writes them (Agent.consumeSTT), and asks it for its final when it ends an utterance, where
 // it can be told. Nil is one that could not be opened, whose turns that transcriber ends as
 // it would with no floor.
-func (v *audioFloor) rules(participant stt.Participant, session *sttrouter.Session, languages []string, asker audiofloor.Asker) *audiofloor.Transcriber {
+func (v *audioFloor) rules(ctx context.Context, participant stt.Participant, session *sttrouter.Session, languages []string, asker audiofloor.Asker) *audiofloor.Transcriber {
 	floor := audiofloor.NewFloor(v.client, languages, session.Finalize, v.logger.With("participant", participant.ID))
-	if err := floor.Start(context.Background()); err != nil {
+	if err := floor.Start(ctx); err != nil {
 		v.logger.Warn("chorus-asr will not rule on a participant's floor", "participant", participant.ID, "error", err)
 		return nil
 	}
@@ -501,10 +505,13 @@ func transcriptOf(participant stt.Participant, ruled audiofloor.Ruled) stt.Trans
 // model has not ended: a silence is the line's, which the agent may fill with a check-in, only
 // once nobody is talking. Their words come at a pause or at the turn's end, and with interims
 // off or the words so far unstable, a caller counting slowly was checked in on mid-count.
-func (p pauseAsker) Hearing(stt.Participant) {
+func (p pauseAsker) Hearing(participant stt.Participant) {
 	p.a.mu.Lock()
-	defer p.a.mu.Unlock()
 	p.a.lastHeardAt = time.Now()
+	p.a.mu.Unlock()
+	if p.a.converse != nil && p.a.converse.cadence != nil {
+		p.a.converse.cadence.Speaking(participant, 0)
+	}
 }
 
 // Speaking says the agent is talking, as Moment tells the model.
@@ -521,28 +528,164 @@ func (p pauseAsker) Speaking() bool {
 // (overlapRuled): its own voice heard back on the caller's line is dropped from the words
 // first, as from any chorus-asr transcript, and an echo alone, or a murmur, is no reason to
 // stop. Whether the caller had heard any of the agent's answer when they began says whether
-// a stop's words are spent on it (answerHeardBefore).
+// a stop's words are spent on it (answerHeardBefore). Any non-interrupting outcome lifts an
+// active soft playout pause immediately.
 func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Ruled) {
 	a := p.a
 	left, ok := a.droppingEcho(transcriptOf(participant, ruled), "a check over the agent")
 	if !ok {
+		a.resumePlayout()
 		return
 	}
 	if !takesFloor(left) {
 		a.logger.Debug("a check over the agent ruled on a murmur, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.resumePlayout()
+		return
+	}
+	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
+		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
+			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.resumePlayout()
 		return
 	}
 	state := a.floor()
+	if state.Quiet && state.Speaking != "" && a.speechPending() {
+		state.Quiet = false
+	}
 	// The reply held for the caller's lone greeting answers it, and a stop on it would cut
 	// that reply, as the flow controller is not asked about it either.
 	if held := a.converse.greetedBy(participant.ID); held != "" && held == state.Unheard.turnID &&
 		greetsAlone(unrepeated(left, a.converse.cadence.Repeating(participant.ID))) {
 		a.logger.Debug("a check over the agent ruled on a greeting the held reply answers, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
+		a.resumePlayout()
 		return
 	}
-	a.act(a.converse.Overheard(ruled.Ruling, participant, left, ruled.Utterance, a.answerHeardBefore(ruled.Began), state))
+	actions := a.converse.Overheard(ruled.Ruling, participant, left, ruled.Utterance, a.answerHeardBefore(ruled.Began), state)
+	if !slices.ContainsFunc(actions, func(act Action) bool {
+		return act.Kind == ActInterrupt || act.Kind == ActShorten
+	}) {
+		a.resumePlayout()
+	}
+	a.act(actions)
+}
+
+func (p pauseAsker) PausePlayout()  { p.a.pausePlayout() }
+func (p pauseAsker) ResumePlayout() { p.a.resumePlayout() }
+
+// maxPlayoutPause bounds how long playout can stay muted waiting on a floor check.
+const maxPlayoutPause = 800 * time.Millisecond
+
+func (a *Agent) pausePlayout() {
+	playout, ok := a.options.Edge.(PausablePlayout)
+	if !ok || !a.actsOnChorusASR() {
+		return
+	}
+	a.playoutMu.Lock()
+	defer a.playoutMu.Unlock()
+
+	now := time.Now()
+	a.mu.Lock()
+	turnID := a.speakingTurn
+	eligible := a.canSoftPauseLocked(turnID)
+	a.mu.Unlock()
+	if !eligible {
+		return
+	}
+
+	playout.PauseSpeech()
+	if !playout.SpeechPending() {
+		playout.ResumeSpeech()
+		return
+	}
+
+	a.mu.Lock()
+	if !a.canSoftPauseLocked(turnID) {
+		a.mu.Unlock()
+		playout.ResumeSpeech()
+		return
+	}
+	a.playoutPaused = true
+	a.playoutPausedTurn = turnID
+	a.playoutPausedFrom = now
+	if ctx := a.ctx; ctx != nil {
+		pausedAt := now
+		a.running.Add(1)
+		a.playoutPauseTimer = time.AfterFunc(maxPlayoutPause, func() {
+			goroutine.Go(ctx, func() {
+				defer a.running.Done()
+				a.resumePlayoutAt(pausedAt)
+			})
+		})
+	}
+	a.mu.Unlock()
+	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID)
+}
+
+func (a *Agent) canSoftPauseLocked(turnID string) bool {
+	return !a.closed && !a.switching.Load() && !a.interrupting && !a.playoutPaused &&
+		turnID != "" && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
+}
+
+func (a *Agent) resumePlayout() { a.resumePlayoutAt(time.Time{}) }
+
+func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
+	a.playoutMu.Lock()
+	defer a.playoutMu.Unlock()
+
+	now := time.Now()
+	a.mu.Lock()
+	if !a.playoutPaused || (!pausedAt.IsZero() && !a.playoutPausedFrom.Equal(pausedAt)) {
+		a.mu.Unlock()
+		return
+	}
+	pausedTurn := a.playoutPausedTurn
+	_, pausedFrom := a.clearPlayoutPauseLocked(now)
+	a.voiceOut.resumed(pausedFrom, now)
+	if pausedTurn != "" && a.speakingTurn == pausedTurn {
+		a.lastSpokeAt = now
+	}
+	a.mu.Unlock()
+
+	if playout, ok := a.options.Edge.(PausablePlayout); ok {
+		playout.ResumeSpeech()
+	}
+	if !pausedAt.IsZero() {
+		a.logger.Debug("resumed agent playout after pause timeout", "turn", pausedTurn)
+	}
+}
+
+func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom time.Time) {
+	if a.playoutPauseTimer != nil {
+		timer := a.playoutPauseTimer
+		a.playoutPauseTimer = nil
+		if timer.Stop() {
+			a.running.Done()
+		}
+	}
+	if !a.playoutPaused {
+		return false, time.Time{}
+	}
+	paused, pausedFrom = true, a.playoutPausedFrom
+	if now.After(pausedFrom) {
+		a.pausedTotal += now.Sub(pausedFrom)
+	}
+	a.playoutPaused = false
+	a.playoutPausedFrom = time.Time{}
+	return paused, pausedFrom
+}
+
+func (a *Agent) pausedTotalAtLocked(now time.Time) time.Duration {
+	paused := a.pausedTotal
+	if a.playoutPaused && !a.playoutPausedFrom.IsZero() && now.After(a.playoutPausedFrom) {
+		paused += now.Sub(a.playoutPausedFrom)
+	}
+	return paused
+}
+
+func (a *Agent) pausedSinceLocked(pausedAtStart time.Duration, now time.Time) time.Duration {
+	return max(0, a.pausedTotalAtLocked(now)-pausedAtStart)
 }
 
 // GivenWay says the agent has given the floor up to the caller over the turn it is on: it
@@ -559,6 +702,18 @@ func (p pauseAsker) GivenWay() bool {
 // spent by (answerHeardBefore): some of its answer to their turn, as its voice played it, or
 // a line of its own.
 func (p pauseAsker) HeardBefore(at time.Time) bool { return p.a.answerHeardBefore(at) }
+
+// PreSpeculate starts speculating a reply on a free-floor pause check that reached the soft
+// end-of-turn bar with words in hand, held until the official bar confirms.
+func (p pauseAsker) PreSpeculate(participant stt.Participant, text string) {
+	p.a.preSpeculate(participant, text)
+}
+
+// CancelPreSpeculate drops a pre-EOT speculation when the caller resumes speaking before
+// the turn ends.
+func (p pauseAsker) CancelPreSpeculate(participant stt.Participant) {
+	p.a.cancelPreSpeculation(participant.ID)
+}
 
 // answerHeardBefore says whether the caller had heard any of the agent's answer to their turn, the
 // speech a stop over it silences, before at, when they began the utterance the stop was ruled

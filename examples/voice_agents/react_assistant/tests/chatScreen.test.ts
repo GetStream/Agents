@@ -1,29 +1,15 @@
+// @vitest-environment happy-dom
 import { StateStore } from "@stream-io/state-store";
-import type { Session, Tools } from "@stream-io/stream-agents";
+import type { AgentHandle, Schemas, Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
 import type { VoiceSession } from "@stream-io/stream-agents/video";
-import { describe, expect, it } from "vitest";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it } from "vitest";
 
-import { ChatScreen, THINK_HARDER_ID, type ChatScreenDeps } from "../src/chatScreen";
+import { latestCallUITurn, THINK_HARDER_ID, useChatScreen, type ChatScreen, type ChatScreenDeps } from "../src/chatScreen";
 import { offerOf, RESERVE_TABLE, reserveTable, type DiningTable } from "../src/reserveTable";
 
 type Message = { id: string; text: string; custom: Record<string, unknown> };
-
-/** A `get`/`subscribe` store, as `session.state` and `session.conversation` are. */
-function store<T extends object>(initial: T) {
-  let value = initial;
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    set(patch: Partial<T>) {
-      value = { ...value, ...patch };
-      for (const listener of [...listeners]) listener();
-    },
-  };
-}
 
 /** A stream-chat 10 channel: its messages are its paginator's. */
 class FakeChannel {
@@ -54,13 +40,27 @@ class FakeChannel {
 class FakeSession {
   /** The channel the conversation is kept in, which an incognito session has none of. */
   conversationId = "agent:kept";
-  live = true;
   closed = 0;
+  detached = 0;
   deleted = 0;
   voiceStarted = false;
+  /** How many times voice was asked to stop. */
+  voiceStops = 0;
   readonly asked: { text: string; options: Record<string, unknown> }[] = [];
-  readonly state = store<{ kind: string; skills: readonly string[] }>({ kind: "idle", skills: [] });
-  readonly conversation = store({ failure: "", failureContext: "", failureAt: 0, turns: [] });
+  /** What a session publishes, here as it is when nothing has happened yet. */
+  readonly state = new StateStore<SessionState>({
+    // `user_id` is who the agent joins the call as: the router's own name for it, by default.
+    session: { id: "s", agent_id: "juno", user_id: "vision-agent", call_id: "" } as Schemas["Session"],
+    connection: { kind: "connected" },
+    turns: [],
+    toolCalls: new Map(),
+    approvals: [],
+    activity: { kind: "idle", skills: [] },
+    failure: undefined,
+    isOnCall: false,
+    speech: undefined,
+    isAwaitingSpeech: false,
+  });
   readonly responses = {
     create: async (text: string, options: Record<string, unknown> = {}) => {
       this.asked.push({ text, options });
@@ -68,8 +68,16 @@ class FakeSession {
     },
   };
   readonly voice = {
-    start: async () => void (this.voiceStarted = true),
-    stop: async () => void (this.voiceStarted = false),
+    // As the session's own does: the router's answer says the agent is on the call, or not.
+    start: async () => {
+      this.voiceStarted = true;
+      this.state.partialNext({ isOnCall: true });
+    },
+    stop: async () => {
+      this.voiceStops += 1;
+      this.voiceStarted = false;
+      this.state.partialNext({ isOnCall: false });
+    },
   };
   /** The tools given to the session since it opened, by name, as the router holds them. */
   readonly added = new Map<string, Tools>();
@@ -98,9 +106,18 @@ class FakeSession {
   }
   interrupt() {}
   decide() {}
+  asks() {
+    return false;
+  }
+  prunes() {
+    return () => undefined;
+  }
   declineLogin() {}
   async close() {
     this.closed += 1;
+  }
+  async detach() {
+    this.detached += 1;
   }
   async delete() {
     this.deleted += 1;
@@ -111,6 +128,29 @@ class FakeSession {
  * A router whose sessions open when the test says (`open()`), each on `channel`, beside Stream,
  * which hands back the conversation's channel at once.
  */
+/** Who else is on a call, as the Video SDK's call state says: told at once, then of each change. */
+class Participants {
+  private readonly listeners = new Set<(value: { userId: string }[]) => void>();
+  constructor(private value: { userId: string }[] = []) {}
+  subscribe(listener: (value: { userId: string }[]) => void) {
+    this.listeners.add(listener);
+    listener(this.value);
+    return { unsubscribe: () => void this.listeners.delete(listener) };
+  }
+  next(value: { userId: string }[]) {
+    this.value = value;
+    for (const listener of [...this.listeners]) listener(value);
+  }
+}
+
+/** The agent on the call, as the session's `user_id` names it. */
+const AGENT_ON_CALL = { userId: "vision-agent" };
+/** Somebody else on the call. */
+const GUEST = { userId: "guest" };
+
+/** The call voice mode joins, whose other participants are the agent and whoever else came. */
+const voiceCall = { state: { remoteParticipants$: new Participants() } };
+
 function router(channel = new FakeChannel()) {
   const sessions: FakeSession[] = [];
   const asked: (string | undefined)[] = [];
@@ -127,17 +167,50 @@ function router(channel = new FakeChannel()) {
     channel: async () => channel,
     approver: () => ({ userId: "juno-owner", clientId: "test", decide: async () => undefined }),
     voiceOf: () =>
-      ({ join: async () => undefined, leave: async () => undefined }) as unknown as VoiceSession,
+      ({
+        join: async () => undefined,
+        leave: async () => undefined,
+        state: new StateStore<{ call: unknown }>({ call: voiceCall }),
+      }) as unknown as VoiceSession,
   };
   return { deps, sessions, asked, open: () => release() };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+/** The pages a test mounted, unmounted after it. */
+const pages: Root[] = [];
+
+afterEach(() => {
+  for (const page of pages.splice(0)) act(() => page.unmount());
+});
+
+/** The screen `useChatScreen` makes in a mounted component, as the app's conversation pane does. */
+function screenOf(
+  sessionId: string | undefined,
+  deps: ChatScreenDeps,
+  onStarted: (sessionId: string) => void,
+  conversationId?: string,
+): ChatScreen {
+  let screen: ChatScreen | undefined;
+  const agent = { name: "juno" } as AgentHandle;
+  function Pane() {
+    screen = useChatScreen({ agent, sessionId, deps, onStarted, conversationId });
+    return null;
+  }
+  const page = createRoot(document.createElement("div"));
+  pages.push(page);
+  act(() => page.render(createElement(Pane)));
+  if (!screen) throw new Error("the pane made no screen");
+  return screen;
+}
+
 describe("ChatScreen", () => {
   it("opens no session for a new conversation until the person writes", async () => {
     const { deps, asked, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     await settle();
     expect(asked).toEqual([]);
@@ -149,7 +222,7 @@ describe("ChatScreen", () => {
 
   it("deletes a new conversation's session the person left without sending", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     screen.draftChanged("Remind me");
     open();
     await settle();
@@ -164,7 +237,7 @@ describe("ChatScreen", () => {
 
   it("shows a question at once and asks it under the id it shows with", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
 
     screen.conversation.send({ text: "What's on my calendar today?" });
     const pending = screen.conversation.state.getLatestValue().pendingMessage;
@@ -178,7 +251,7 @@ describe("ChatScreen", () => {
 
   it("asks with more time to reason when Think harder is picked", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
 
     screen.conversation.send({ text: "Plan a weekend in Lisbon", chatOption: { id: THINK_HARDER_ID, title: "Think harder" } });
@@ -189,7 +262,7 @@ describe("ChatScreen", () => {
 
   it("sends what the person did in a reply's UI as the question's UI action", async () => {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     const uiAction = { message_id: "r1", format: "a2ui", name: "pick", payload: { day: 2 } };
 
@@ -199,9 +272,16 @@ describe("ChatScreen", () => {
     expect(sessions[0]?.asked[0]?.options.uiAction).toEqual(uiAction);
   });
 
-  it("offers neither editing nor regenerating, which the router can't do", () => {
+  it("offers editing and regenerating, which the transport branches", () => {
     const { deps } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
+
+    expect(screen.conversation.actions).toMatchObject({ edit: true, regenerate: true, rate: true });
+  });
+
+  it("offers neither editing nor regenerating in an incognito chat, which keeps nothing to branch from", () => {
+    const { deps } = router();
+    const screen = screenOf(undefined, { ...deps, incognito: true }, () => undefined);
 
     expect(screen.conversation.actions).toMatchObject({ edit: false, regenerate: false, rate: true });
   });
@@ -209,7 +289,7 @@ describe("ChatScreen", () => {
   it("names a new conversation to the list once it is asked something, and keeps it on leaving", async () => {
     const { deps, sessions, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen(undefined, deps, (id) => started.push(id));
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
     open();
 
     screen.conversation.send({ text: "Plan a weekend in Lisbon" });
@@ -218,14 +298,16 @@ describe("ChatScreen", () => {
     await settle();
 
     expect(started).toEqual(["new-1"]);
-    expect(sessions[0]?.closed).toBe(1);
+    // Let go of, not ended: the conversation goes on for the person's other devices.
+    expect(sessions[0]?.detached).toBe(1);
+    expect(sessions[0]?.closed).toBe(0);
     expect(sessions[0]?.deleted).toBe(0);
   });
 
   it("counts a new conversation talked to as used: it joins the list and is kept", async () => {
     const { deps, sessions, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen(undefined, deps, (id) => started.push(id));
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
     open();
 
     await screen.talk();
@@ -239,13 +321,149 @@ describe("ChatScreen", () => {
     expect(sessions[0]?.voiceStarted).toBe(false);
   });
 
+  it("closes voice mode when the conversation ends under it", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    sessions[0]!.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode when voice stops on another device, before the agent was seen on the call", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    // The socket's joined with on_call false: the session stays connected, in writing.
+    sessions[0]!.state.partialNext({ isOnCall: false });
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("does not stop voice again when it stopped on another device, which could end a call started since", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+
+    sessions[0]!.state.partialNext({ isOnCall: false });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.get().isVoiceShown).toBe(false);
+    expect(sessions[0]!.voiceStops).toBe(0);
+  });
+
+  it("still stops voice when the person hangs up", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.talk();
+
+    screen.hangUp();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(sessions[0]!.voiceStops).toBe(1);
+    expect(sessions[0]!.state.getLatestValue().isOnCall).toBe(false);
+  });
+
+  it("closes voice mode at once when the conversation ended as voice started", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.chat.prepare();
+    // The router ends the conversation as voice starts.
+    const session = sessions[0]!;
+    session.voice.start = async () => {
+      session.voiceStarted = true;
+      session.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } });
+    };
+
+    await screen.talk();
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("shows over the call only the UI the agent made on it, not the chat's from before", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    await screen.chat.prepare();
+    const session = sessions[0]!;
+    const card = (id: string): Turn => ({
+      id,
+      speaker: "agent",
+      text: "",
+      ui: { format: "a2ui", status: "complete", content: "{}" },
+      at: 0,
+    });
+    // A plan the chat wrote, with its card, before voice mode opened.
+    session.state.partialNext({ turns: [card("chat-plan")] });
+    const shown = () => latestCallUITurn(session.state.getLatestValue().turns, screen.get().turnsBeforeCall)?.id;
+    expect(shown()).toBeUndefined();
+
+    await screen.talk();
+    expect(shown()).toBeUndefined();
+
+    session.state.partialNext({ turns: [card("chat-plan"), card("call-card")] });
+    expect(shown()).toBe("call-card");
+  });
+
+  it("closes voice mode when the agent leaves the call, which the session's socket does not say", async () => {
+    const { deps, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    voiceCall.state.remoteParticipants$.next([]);
+    await screen.talk();
+    voiceCall.state.remoteParticipants$.next([AGENT_ON_CALL]);
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    voiceCall.state.remoteParticipants$.next([]);
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("closes voice mode when the agent leaves the call though somebody else stays on it", async () => {
+    const { deps, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    voiceCall.state.remoteParticipants$.next([]);
+    await screen.talk();
+    voiceCall.state.remoteParticipants$.next([AGENT_ON_CALL, GUEST]);
+    expect(screen.get().isVoiceShown).toBe(true);
+
+    voiceCall.state.remoteParticipants$.next([GUEST]);
+
+    expect(screen.get().isVoiceShown).toBe(false);
+  });
+
+  it("keeps voice mode and the agent's call when somebody else comes and goes before the agent joins", async () => {
+    const { deps, sessions, open } = router();
+    const screen = screenOf(undefined, deps, () => undefined);
+    open();
+    voiceCall.state.remoteParticipants$.next([]);
+    await screen.talk();
+
+    voiceCall.state.remoteParticipants$.next([GUEST]);
+    voiceCall.state.remoteParticipants$.next([]);
+    await settle();
+
+    expect(screen.get().isVoiceShown).toBe(true);
+    expect(sessions[0]?.voiceStarted).toBe(true);
+  });
+
   it("shows a listed conversation's messages before its session is open", async () => {
     const earlier: Message[] = [
       { id: "q1", text: "Plan a weekend in Lisbon", custom: {} },
       { id: "r1", text: "Here is a plan", custom: { ai_generated: true } },
     ];
     const { deps, sessions } = router(new FakeChannel(earlier));
-    const screen = new ChatScreen("session-1", deps, () => undefined, "agent:session-1");
+    const screen = screenOf("session-1", deps, () => undefined, "agent:session-1");
     expect(screen.chat.state.getLatestValue().isLoaded).toBe(false);
 
     await settle();
@@ -257,7 +475,7 @@ describe("ChatScreen", () => {
   it("carries a listed conversation on without naming it to the list again", async () => {
     const { deps, asked, open } = router();
     const started: string[] = [];
-    const screen = new ChatScreen("session-1", deps, (id) => started.push(id));
+    const screen = screenOf("session-1", deps, (id) => started.push(id));
     open();
 
     screen.conversation.send({ text: "Make it three days" });
@@ -270,15 +488,69 @@ describe("ChatScreen", () => {
   it("says why a conversation could not be opened", async () => {
     const { deps } = router();
     const failing: ChatScreenDeps = { ...deps, open: async () => Promise.reject(new Error("the router is down")) };
-    const screen = new ChatScreen("session-1", failing, () => undefined);
+    const screen = screenOf("session-1", failing, () => undefined);
 
     await settle();
     expect(screen.get().failure).toContain("the router is down");
   });
 
+  it("says why the session would not open once, and not after a question opened one", async () => {
+    const { deps, sessions, open } = router();
+    let refuse = true;
+    const flaky: ChatScreenDeps = {
+      ...deps,
+      open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
+    };
+    const screen = screenOf(undefined, flaky, () => undefined);
+    open();
+
+    screen.draftChanged("Remind me");
+    await settle();
+    expect(screen.get().failure).toContain("refused the socket");
+
+    // The question says why it failed, with Try again: the screen does not say it a second time.
+    screen.conversation.send({ text: "Remind me to call mum" });
+    await settle();
+    await settle();
+    expect(screen.conversation.state.getLatestValue().error?.message).toContain("refused the socket");
+    expect(screen.get().failure).toBeUndefined();
+
+    refuse = false;
+    screen.conversation.retry();
+    await settle();
+    await settle();
+
+    expect(sessions).toHaveLength(1);
+    expect(screen.conversation.state.getLatestValue().error).toBeUndefined();
+    expect(screen.get().failure).toBeUndefined();
+  });
+
+  it("lets go of why the session would not open once one does", async () => {
+    const { deps, open } = router();
+    let refuse = true;
+    const flaky: ChatScreenDeps = {
+      ...deps,
+      open: async (sessionId) => (refuse ? Promise.reject(new Error("the router refused the socket")) : deps.open(sessionId)),
+    };
+    const screen = screenOf(undefined, flaky, () => undefined);
+    open();
+
+    screen.draftChanged("Remind me");
+    await settle();
+    expect(screen.get().failure).toContain("refused the socket");
+
+    refuse = false;
+    screen.draftChanged("Remind me to");
+    await settle();
+    await settle();
+
+    expect(screen.get().session).toBeDefined();
+    expect(screen.get().failure).toBeUndefined();
+  });
+
   it("asks nothing more of the router once the screen is left", async () => {
     const { deps, asked, open } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
     open();
     screen.leave();
 
@@ -299,7 +571,7 @@ describe("a card's own tool", () => {
   /** A carried-on conversation whose session is open. */
   async function opened() {
     const { deps, sessions, open } = router();
-    const screen = new ChatScreen("session-1", deps, () => undefined);
+    const screen = screenOf("session-1", deps, () => undefined);
     open();
     await settle();
     return { screen, session: sessions[0]! };
@@ -399,7 +671,7 @@ describe("a card's own tool", () => {
 
   it("is not given before the conversation has a session", async () => {
     const { deps } = router();
-    const screen = new ChatScreen(undefined, deps, () => undefined);
+    const screen = screenOf(undefined, deps, () => undefined);
 
     await screen.bring(RESERVE_TABLE, offerOf(tables), reserveTable(tables, "Alex", () => undefined));
 

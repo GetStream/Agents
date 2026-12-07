@@ -67,7 +67,17 @@ jobs:
       GOTOOLCHAIN: local
       GOFLAGS: ''
     steps:
-      - uses: actions/checkout@v7
+      # Anonymous checkout: the org IP allow list refuses only signed-in requests, and this job
+      # makes no other GitHub call, so it runs on a free standard runner.
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/$REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
 
       - name: 'Go SDK: set up Go 1.25.0'
         if: ${{ !cancelled() }}

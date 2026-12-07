@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -23,13 +24,8 @@ const RequestIDHeader = "X-Request-Id"
 // request logs.
 const maxRequestIDLength = 128
 
-type requestIDContextKey struct{}
-
 // RequestIDFrom returns the identifier withRequestID gave the request.
-func RequestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDContextKey{}).(string)
-	return id
-}
+func RequestIDFrom(ctx context.Context) string { return reqctx.RequestIDFrom(ctx) }
 
 // withRequestID gives every request an identifier and answers with it.
 //
@@ -43,7 +39,7 @@ func withRequestID(next http.Handler) http.Handler {
 			id = uuid.NewString()
 		}
 		w.Header().Set(RequestIDHeader, id)
-		ctx := context.WithValue(r.Context(), requestIDContextKey{}, id)
+		ctx := reqctx.WithRequestID(r.Context(), id)
 		// The connector audit rows the request causes, such as a refresh, name it too.
 		ctx = core.WithCorrelation(ctx, core.Correlation{RequestID: id})
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -63,14 +59,17 @@ func validRequestID(id string) bool {
 }
 
 // requestFailure is the error behind a request's answer, left for withRequestLog to report:
-// the answer itself is deliberately vaguer than the error. It also holds the name of the
-// operation that served the request (nameOperation) and the app of a hook it verified
-// (loggedHook).
+// the answer itself is deliberately vaguer than the error. It also holds what else the access
+// line says about the request: the name of the operation that served it (nameOperation), the
+// connector it is about (nameConnector), the app of a hook it verified (loggedHook) and why the
+// socket it upgraded to closed (recordClose).
 type requestFailure struct {
 	err       error
 	trace     string
 	operation string
+	connector string
 	app       string
+	closed    socketEnd
 }
 
 type requestFailureContextKey struct{}
@@ -79,6 +78,22 @@ type requestFailureContextKey struct{}
 func nameOperation(ctx context.Context, name string) {
 	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
 		failure.operation = name
+	}
+}
+
+// nameConnector names the connector the request is about for the access line. Pass the id of a
+// connector the router found, never an id the caller sent, which could hold a secret.
+func nameConnector(ctx context.Context, id string) {
+	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
+		failure.connector = id
+	}
+}
+
+// recordClose names why the request's socket closed, for its access line. Only the handler's
+// own goroutine may call it, once its socket's other goroutines have stopped.
+func recordClose(ctx context.Context, ended socketEnd) {
+	if failure, ok := ctx.Value(requestFailureContextKey{}).(*requestFailure); ok {
+		failure.closed = ended
 	}
 }
 
@@ -111,6 +126,10 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 		}
 		return waiting
 	}
+	if errors.Is(errors.Join(errs...), streamapp.ErrTokenKeyUnavailable) {
+		recordFailure(ctx.Context(), errors.Join(errs...), "")
+		return errStreamTokenUnavailable
+	}
 	if answer, ok := moneyError(errors.Join(errs...)); ok {
 		recordFailure(ctx.Context(), errors.Join(errs...), "")
 		for name, values := range moneyHeaders(errors.Join(errs...)) {
@@ -126,6 +145,13 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 		failure := invalidRequest(invalid.Error())
 		failure.Code = codeValidationFailed
 		return failure
+	}
+	// A Resolve may return an APIError for a refusal that has a status or a code of its own.
+	for _, err := range errs {
+		if failure, ok := errors.AsType[APIError](err); ok {
+			recordFailure(ctx.Context(), failure, "")
+			return failure
+		}
 	}
 	if status < http.StatusInternalServerError {
 		if len(errs) > 0 {
@@ -154,6 +180,11 @@ func answerFailure(ctx huma.Context, status int, message string, errs ...error) 
 // writeFailure answers a request served by hand that failed in a way that is not the
 // caller's, the way answerFailure answers an operation that did.
 func writeFailure(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, streamapp.ErrTokenKeyUnavailable) {
+		recordFailure(r.Context(), err, "")
+		writeError(w, errStreamTokenUnavailable)
+		return
+	}
 	if answer, ok := moneyError(err); ok {
 		recordFailure(r.Context(), err, "")
 		for name, values := range moneyHeaders(err) {

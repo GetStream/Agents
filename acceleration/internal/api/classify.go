@@ -25,26 +25,14 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		return nil, errMissingCustomer
 	}
 	if s.streams == nil || s.streams.DecisionModel == nil {
-		return nil, notFound("this deployment does not route classification")
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if text, ok := request.Body.State.(string); request.Body.State == nil || ok && strings.TrimSpace(text) == "" {
-		return nil, invalidRequest("there is nothing to judge")
+		return nil, notConfigured("this deployment does not route classification")
 	}
 
 	asked, err := decisionRequestOf(request.Body)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
-	}
-	if err := asked.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	tags := tagsSent(request.Body.Tags)
-	if err := tags.Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
 
 	held := options.Classifier{Target: value(request.Body.Target)}
 	if _, err := s.streams.DecisionModel.Resolve(ctx, held.Route(), nil); err != nil {
@@ -57,13 +45,13 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		Options:    held,
 	})
 	if err != nil {
-		return nil, classifyFailed(err)
+		return nil, classifyFailed(ctx, err)
 	}
 	defer session.Close()
 
 	result, err := session.Classify(ctx, asked)
 	if err != nil {
-		return nil, classifyFailed(err)
+		return nil, classifyFailed(ctx, err)
 	}
 
 	answers := make(map[string]ClassifyAnswer, len(result.Answers))
@@ -86,21 +74,36 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 
 // classifyFailed tells a caller whether waiting is worth it. A rate limit and an overloaded
 // or unreachable provider come back on their own, so they are not reported as the
-// request's fault; anything else is.
-func classifyFailed(err error) error {
+// request's fault; anything else is. What the provider said is left for the request log.
+func classifyFailed(ctx context.Context, err error) error {
 	switch {
 	case errors.Is(err, decisionmodel.ErrRateLimited):
-		return rateLimited(err.Error())
+		recordFailure(ctx, err, stack.Trace(err))
+		return rateLimited("the classifier is being asked too often: try again shortly")
 	case errors.Is(err, decisionmodel.ErrUnavailable):
-		return unavailable(err.Error())
+		recordFailure(ctx, err, stack.Trace(err))
+		return unavailable("the classifier could not answer just now: try again shortly")
 	}
 	return refusedRequest(err)
+}
+
+// Resolve refuses what a classification request may not hold, before the classifier is asked.
+func (r *ClassifyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var state *huma.ErrorDetail
+	if text, ok := r.State.(string); r.State == nil || ok && strings.TrimSpace(text) == "" {
+		state = invalid(prefix, "state", "there is nothing to judge", nil)
+	}
+	asked, err := decisionRequestOf(*r)
+	if err == nil {
+		err = asked.Validate()
+	}
+	return problems(state, problemOf(prefix, "questions", err), tagsProblem(prefix, r.Tags))
 }
 
 // decisionRequestOf builds the questions through decisionmodel's constructors, which are what keep each
 // type paired with the criteria it means. A choice with nothing to choose from or a score
 // with nowhere to land is refused here, since a classifier would answer it with nonsense.
-func decisionRequestOf(body *ClassifyRequest) (decisionmodel.Request, error) {
+func decisionRequestOf(body ClassifyRequest) (decisionmodel.Request, error) {
 	questions := make(map[string]decisionmodel.Question, len(body.Questions))
 	for id, question := range body.Questions {
 		switch question.Type {
@@ -151,7 +154,7 @@ func classifyAnswerOf(asked decisionmodel.QuestionType, answer decisionmodel.Ans
 
 // registerClassify declares the operations served in classify.go.
 func (s *Server) registerClassify(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "classify",
 		Method:      http.MethodPost,
 		Path:        "/v1/classify",
@@ -177,7 +180,7 @@ func (s *Server) registerClassify(api huma.API) {
 }
 
 type classifyRequest struct {
-	Body *ClassifyRequest `required:"true"`
+	Body ClassifyRequest
 }
 
 type classifyResponse struct {

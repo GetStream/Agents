@@ -343,6 +343,24 @@ func (s *RealtimeSuite) TestAToolCallCarriesItsArguments() {
 	s.JSONEq(`{"city":"Paris"}`, call.Arguments)
 }
 
+func (s *RealtimeSuite) TestTheCallsOfOneResponseAreOneRound() {
+	provider := s.newProvider(OpenAI)
+
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_1", Name: "get_weather"})
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "call_2", Name: "get_time"})
+	provider.handleMessage(created("r2"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r2", CallID: "call_3", Name: "get_weather"})
+
+	var rounds []string
+	for _, event := range s.drain(provider) {
+		if call, ok := event.(sts.ToolCall); ok {
+			rounds = append(rounds, call.Round)
+		}
+	}
+	s.Equal([]string{"r1", "r1", "r2"}, rounds, "a response's calls are one round, and the next response's calls another")
+}
+
 func (s *RealtimeSuite) TestTheFramesXAISendsDecodeDespiteTheirStringDetails() {
 	provider := s.newProvider(XAI)
 
@@ -385,26 +403,25 @@ func (s *RealtimeSuite) settled(provider *STS) sts.Usage {
 	return completes[0].Usage
 }
 
-// TestXAIUsageIsReadFromTheTopOfResponseDone: xAI leaves response.usage empty and reports
-// what the reply cost beside it, at the top of the event.
-func (s *RealtimeSuite) TestXAIUsageIsReadFromTheTopOfResponseDone() {
+// TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated: xAI reports no tokens on
+// response.done, only its running total of billable audio at the top of the event. A reply
+// that streamed speech is billed by that total, with no tokens estimated for it.
+func (s *RealtimeSuite) TestAnXAIReplyIsBilledByTheAudioXAICountsAndIsNotEstimated() {
 	provider := s.newProvider(XAI)
-	s.True(provider.Capabilities().Usage)
 
 	var finished serverEvent
 	s.Require().NoError(json.Unmarshal(xaiResponseDone, &finished))
 	provider.handleMessage(created("resp_1"))
+	provider.handleMessage(audioDelta("resp_1", 24_000)) // a second
 	provider.handleMessage(finished)
 
-	s.Equal(sts.Usage{InputTokens: 7, OutputTokens: 119, InputTextTokens: 7, OutputTextTokens: 7, OutputAudioTokens: 112,
-		BilledAudioMs: 2_000, AudioBilled: true},
-		s.settled(provider))
+	s.Equal(sts.Usage{BilledAudioMs: 10_000, AudioBilled: true}, s.settled(provider))
 }
 
 // xaiDone is a reply xAI settled with its running total of billable audio at seconds.
 func xaiDone(id string, seconds float64) serverEvent {
 	return serverEvent{Type: eventResponseDone, Response: &response{ID: id, Status: "completed", Usage: &usage{}},
-		Usage: &usage{OutputTokens: 10, BillableAudioSeconds: &seconds}}
+		Usage: &usage{BillableAudioSeconds: &seconds}}
 }
 
 // TestXAIBillsTheGrowthOfItsBillableAudio uses the totals of a recorded push-to-talk
@@ -850,3 +867,225 @@ func (s *RealtimeSuite) TestAVendorThatReportsNoUsageIsNotEstimated() {
 
 	s.Equal(sts.Usage{}, s.settled(provider), "Qwen-Audio never counts a reply, so there is nothing to stand in for")
 }
+
+func (s *RealtimeSuite) TestCloseWithFullEmitterBufferDoesNotDeadlock() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(created("resp_1"))
+	// Fill the remaining slots of the emitter buffer without draining Events().
+	for range sts.EmitterBuffer - 1 {
+		provider.handleMessage(audioDelta("resp_1", 240))
+	}
+
+	closed := make(chan error, 1)
+	go func() {
+		closed <- provider.Close()
+	}()
+
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(2*closeGrace + time.Second):
+		s.FailNow("Close deadlocked on a full emitter buffer")
+	}
+}
+
+// The ResponseComplete of the reply open at close is that reply's only bill, so a consumer that
+// is behind by more than closeGrace when the call hangs up must still get it once it reads on.
+func (s *RealtimeSuite) TestAReaderPausedAtCloseStillGetsTheOpenReplyBilled() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(created("resp_1"))
+	for range sts.EmitterBuffer - 1 {
+		provider.handleMessage(audioDelta("resp_1", 240))
+	}
+	closed := make(chan error, 1)
+	go func() { closed <- provider.Close() }()
+
+	time.Sleep(closeGrace + 500*time.Millisecond)
+
+	var completes []sts.ResponseComplete
+	for event := range provider.Events() {
+		if complete, ok := event.(sts.ResponseComplete); ok {
+			completes = append(completes, complete)
+		}
+	}
+	s.Require().NoError(<-closed)
+	s.Require().Len(completes, 1, "the reply open at close was never settled, so never billed")
+	s.Equal("resp_1", completes[0].ResponseID)
+	s.Positive(completes[0].Usage.OutputTokens)
+}
+
+// A consumer that stopped reading must not keep the session's events open for good: after
+// settleWait the last bill is given up and the event channel closes.
+func (s *RealtimeSuite) TestAReaderThatStoppedReadingDoesNotHoldTheEventsOpen() {
+	previous := settleWait
+	settleWait = 50 * time.Millisecond
+	defer func() { settleWait = previous }()
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(created("resp_1"))
+	for range sts.EmitterBuffer - 1 {
+		provider.handleMessage(audioDelta("resp_1", 240))
+	}
+	s.Require().NoError(provider.Close())
+
+	time.Sleep(20 * settleWait)
+
+	var completes []sts.ResponseComplete
+	for event := range provider.Events() {
+		if complete, ok := event.(sts.ResponseComplete); ok {
+			completes = append(completes, complete)
+		}
+	}
+	s.Empty(completes, "the events stayed open for a consumer away longer than settleWait")
+}
+
+// Two replies open at close share one settleWait: a consumer that stopped reading holds the
+// events open for one settleWait in all, not one per open reply.
+func (s *RealtimeSuite) TestAStoppedReaderWithTwoOpenRepliesHoldsTheEventsForOneSettleWait() {
+	previous := settleWait
+	settleWait = 200 * time.Millisecond
+	defer func() { settleWait = previous }()
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(created("resp_1"))
+	provider.handleMessage(created("resp_2"))
+	for len(provider.Events()) < cap(provider.Events()) {
+		provider.handleMessage(audioDelta("resp_2", 240))
+	}
+	s.Require().NoError(provider.Close())
+
+	// With a settleWait per reply, the second bill is still waiting here and the drain below
+	// takes it.
+	time.Sleep(3 * settleWait / 2)
+
+	var completes []sts.ResponseComplete
+	for event := range provider.Events() {
+		if complete, ok := event.(sts.ResponseComplete); ok {
+			completes = append(completes, complete)
+		}
+	}
+	s.Empty(completes, "the events stayed open for more than one settleWait")
+}
+
+func (s *RealtimeSuite) TestCloseDeliversResponseCompleteWhenSlowReaderCatchesUp() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(created("resp_1"))
+	for range sts.EmitterBuffer - 1 {
+		provider.handleMessage(audioDelta("resp_1", 240))
+	}
+
+	closed := make(chan error, 1)
+	go func() {
+		closed <- provider.Close()
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+
+	var completes []sts.ResponseComplete
+	for event := range provider.Events() {
+		if complete, ok := event.(sts.ResponseComplete); ok {
+			completes = append(completes, complete)
+		}
+	}
+
+	select {
+	case err := <-closed:
+		s.Require().NoError(err)
+	case <-time.After(2*closeGrace + time.Second):
+		s.FailNow("Close did not return after slow reader caught up")
+	}
+
+	s.Require().Len(completes, 1)
+	s.Equal("resp_1", completes[0].ResponseID)
+	s.True(completes[0].Interrupted)
+}
+
+func (s *RealtimeSuite) TestAsyncCompletedForPriorTurnIsNotDowngradedWhileNextTurnSpeaks() {
+	provider := s.newProvider(OpenAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Transcript: "First turn.",
+	})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-2"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-2", Transcript: "Second turn.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeFinal, heard[0].Mode)
+	s.Equal("item-1", heard[0].SegmentID)
+	s.Equal("First turn.", heard[0].Text)
+	s.Equal(sts.FinalityFinal, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal("item-2", heard[1].SegmentID)
+	s.Equal("Second turn.", heard[1].Text)
+}
+
+func (s *RealtimeSuite) TestXAIInProgressStatusStaysReplacementAcrossPause() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventSpeechStopped, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-1", ItemID: "item-1", Status: "in_progress", Transcript: "Hi, I'd like",
+	})
+	provider.handleMessage(serverEvent{
+		Type: eventInputCompleted, EventID: "ev-2", ItemID: "item-1", Transcript: "Hi, I'd like a table.",
+	})
+
+	var heard []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			heard = append(heard, typed)
+		}
+	}
+	s.Require().Len(heard, 2)
+	s.Equal(stt.ModeReplacement, heard[0].Mode)
+	s.Equal(sts.FinalityProvisional, heard[0].ProviderFinality)
+	s.Equal(stt.ModeFinal, heard[1].Mode)
+	s.Equal(sts.FinalityFinal, heard[1].ProviderFinality)
+}
+
+func (s *RealtimeSuite) TestInputTranscriptionFailureEmitsError() {
+	provider := s.newProvider(OpenAI)
+	provider.handleMessage(serverEvent{Type: eventInputFailed, Error: &apiError{Code: "transcribe_failed", Message: "audio unreadable"}})
+
+	var errs []sts.Error
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.Error); ok {
+			errs = append(errs, typed)
+		}
+	}
+	s.Require().Len(errs, 1)
+	s.Equal("input_transcription", errs[0].Context)
+	s.ErrorContains(errs[0].Err, "audio unreadable")
+}
+
+func (s *RealtimeSuite) TestToolCallFlushesPendingRestatement() {
+	provider := s.newProvider(XAI)
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverEvent{Type: eventSpeechStarted, ItemID: "item-1"})
+	provider.handleMessage(serverEvent{Type: eventInputCompleted, ItemID: "item-1", Status: "in_progress", Transcript: "Check weather"})
+	provider.handleMessage(created("r1"))
+	provider.handleMessage(serverEvent{Type: eventArgumentsDone, ResponseID: "r1", CallID: "c1", Name: "weather", Arguments: `{}`})
+
+	var finals []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1)
+	s.Equal("Check weather", finals[0].Text)
+}
+

@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -15,7 +16,12 @@ import (
 
 // errUserPolicyQuotaOnly answers a user's policy that sets anything but a quota.
 var errUserPolicyQuotaOnly = invalidRequest("a user's policy holds a quota only: data_policy, prompt_injection, " +
-	"allowed_models, tags, require_own_stream_app and balance_warning_micros are set on the app or the organization")
+	"prompt_injection_fail_closed, allowed_models, tags, require_own_stream_app and balance_warning_micros are set on " +
+	"the app or the organization")
+
+// customerPolicyPath is the route of a customer's policy, whose {id} of a user's policy is
+// <app>/<user id>.
+const customerPolicyPath = "/v1/manage/organizations/{organization_id}/policies/{scope}/{id}"
 
 // UserPolicy is one end user's own quota, what they are held to, and what they spent today.
 type UserPolicy struct {
@@ -138,7 +144,7 @@ type updateCustomerPolicyRequest struct {
 func (s *Server) registerUserPolicies(api huma.API) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listUserPolicies",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users",
@@ -148,7 +154,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
 	}, s.listUserPolicies)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getUserPolicy",
 		Method:      http.MethodGet,
 		Path:        "/v1/policies/users/{user_id}",
@@ -159,7 +165,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
 	}, s.getUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateUserPolicy",
 		Method:      http.MethodPut,
 		Path:        "/v1/policies/users/{user_id}",
@@ -172,7 +178,7 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
 	}, s.updateUserPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID:   "deleteUserPolicy",
 		Method:        http.MethodDelete,
 		Path:          "/v1/policies/users/{user_id}",
@@ -187,10 +193,10 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
 	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getCustomerPolicy",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/organizations/{organization_id}/policies/{scope}/{id}",
+		Path:        customerPolicyPath,
 		Summary:     "Read a customer's policy",
 		Description: "An organization's, an app's or one end user's policy, as the customer's own read answers it." + staff,
 		Tags:        []string{staffTag},
@@ -198,10 +204,10 @@ func (s *Server) registerUserPolicies(api huma.API) {
 		Responses:   map[string]*huma.Response{"200": {Description: "The policy"}},
 		Errors:      manageErrs,
 	}, s.getCustomerPolicy)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "updateCustomerPolicy",
 		Method:      http.MethodPut,
-		Path:        "/v1/manage/organizations/{organization_id}/policies/{scope}/{id}",
+		Path:        customerPolicyPath,
 		Summary:     "Replace a customer's policy",
 		Description: "Held to the customer's own rules: a user's policy holds a quota only, a budget is a 400 " +
 			"budget_moved (spend limits are /v1/manage/spend/limits), and an organization's " +
@@ -226,6 +232,15 @@ func (s *Server) userPolicyCaller(ctx context.Context) (string, error) {
 		return "", errNoPolicies
 	}
 	return customerID, nil
+}
+
+// refuseReservedUserID refuses a user id that Stream keeps for itself (validation.UserID). name is the field the id
+// came in, and the error names it.
+func refuseReservedUserID(name, userID string) (APIError, bool) {
+	if refused := validation.UserID(name, userID); refused != nil {
+		return invalidRequest(name + " " + refused.Message), true
+	}
+	return APIError{}, false
 }
 
 // checkUserID holds a user id to Stream Chat's rule, as a spend limit's is.
@@ -317,7 +332,7 @@ func (s *Server) deleteUserPolicy(ctx context.Context, request *userIDRequest) (
 // audits the change under auditedAs.
 func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent *Quota, auditedAs string) error {
 	id := store.UserScopeID(appID, userID)
-	before, err := s.configs.Policies.Get(ctx, store.ScopeUser, id)
+	before, err := s.store.Policies.Get(ctx, store.ScopeUser, id)
 	if err != nil {
 		return err
 	}
@@ -340,14 +355,14 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 
 // userPolicyOf is a user's own quota, what they are held to and what they spent today.
 func (s *Server) userPolicyOf(ctx context.Context, appID, userID string) (UserPolicy, error) {
-	own, err := s.configs.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
+	own, err := s.store.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
 	if err != nil {
 		return UserPolicy{}, err
 	}
 	held := s.quota.Effective(ctx, appID, userID)
 	messages, tokens, reset, err := s.quota.Today(ctx, appID, userID)
 	if err != nil {
-		s.logger.Error("could not read what a user spent today", "customer", appID, "error", err)
+		s.logger.Error("could not read what a user spent today", "app_id", appID, "error", err)
 	}
 	return UserPolicy{
 		UserId: userID, Quota: quotaFor(own.Quota),
@@ -439,8 +454,8 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 	auditedAs := id
 	if scope == store.ScopeUser {
 		appID, userID, _ := store.SplitUserScopeID(id)
-		if sent.DataPolicy != nil || sent.PromptInjection != nil || sent.AllowedModels != nil ||
-			sent.Tags != nil || sent.RequireOwnStreamApp != nil || sent.BalanceWarningMicros != nil {
+		if sent.DataPolicy != nil || sent.PromptInjection != nil || sent.PromptInjectionFailClosed != nil ||
+			sent.AllowedModels != nil || sent.Tags != nil || sent.RequireOwnStreamApp != nil || sent.BalanceWarningMicros != nil {
 			return nil, errUserPolicyQuotaOnly
 		}
 		if err := s.saveUserPolicy(ctx, appID, userID, sent.Quota, appID); err != nil {
@@ -454,7 +469,7 @@ func (s *Server) updateCustomerPolicy(ctx context.Context, request *updateCustom
 	}
 	policy, err := s.savePolicy(ctx, scope, id, sent, auditedAs)
 	if err != nil {
-		return nil, invalidRequest(err.Error())
+		return nil, err
 	}
 	return &policyResponse{Body: policy}, nil
 }

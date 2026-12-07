@@ -119,7 +119,7 @@ func (s *ConnectionProxySuite) SetupSuite() {
 	code, err := oauth2code.New(oauth2code.Config{
 		HTTP: s.provider.Client(),
 		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-			return ConnectorClients(s.store, s.sealer, func(string) string { return "" })(ctx, ref, m, registration)
+			return ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(ctx, ref, m, registration)
 		},
 		PublicEndpoint: func(context.Context, string) error { return nil },
 	})
@@ -330,7 +330,7 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWithOnlyPlainHeadersIsLog
 	s.Empty(s.echoed(answer).Header.Values(auth.ServerTokenHeader), "the provider did not get the router's server token")
 	line := s.logged.line(s.T(), "a direct call's provider answered with an error", id)
 	s.Contains(line, `provider_body="{\"method\":\"GET\",\"path\":\"[redacted]\",\"query\":\"\",`)
-	s.Contains(line, `\"Accept-Language\":[\"en\"],\"[redacted],\"User-Agent\"`)
+	s.Contains(line, `\"Accept-Language\":[\"en\"],\"Authorization\":\"[redacted]\",\"User-Agent\":[\"probe/1`)
 	s.Contains(line, `\"User-Agent\":[\"probe/1 +https://docs.example\"]`)
 	for _, sent := range []string{token, serverToken} {
 		s.False(strings.Contains(s.logged.String(), sent), "neither the connection's token nor the server token is logged")
@@ -1029,7 +1029,7 @@ func (s *ConnectionProxySuite) connectedInAnotherApp(id string) (*testClient, st
 }
 
 // awayFromAMinuteBoundary waits out a minute that ends in under five seconds, so the calls a
-// test counts next fall in one of the cap's windows (core.Limiter.Take).
+// test counts next fall in one of the cap's windows (core.Limiter.Admit).
 func awayFromAMinuteBoundary() {
 	if left := time.Until(time.Now().Truncate(time.Minute).Add(time.Minute)); left < 5*time.Second {
 		time.Sleep(left)
@@ -1052,10 +1052,10 @@ func (s *ConnectionProxyOffSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// TestTheConnectionEndpointsAnswerAsOnBase: the answers base ad3fffd0 gave with connectors off
-// (probe, <scratchpad>/pr-w3d-t44/probe-base.txt): a missing connection is connection_not_found
-// and a list without owner_type a validation failure, which since AI-1293 lists the app's own
-// as owner_type=app does.
+// TestTheConnectionEndpointsAnswerAsOnBase: with connectors off, the connection endpoints
+// answer as at commit ad3fffd0. Only the code for a missing resource is different. A missing
+// connection is a 404 not_found. A list without owner_type shows the connections of the app. A
+// list with owner_type=app shows the same connections.
 func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 	// An app of its own with one connection: the fixture's app is shared, and a connection
 	// another suite made there was validated between the two lists below, so they differed.
@@ -1074,7 +1074,7 @@ func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connections/x", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"connection_not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#connection_not_found"}}`, withoutDuration(body))
+	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, withoutDuration(body))
 
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/connections", nil)
 	appStatus, apps := s.serverClient.call(http.MethodGet, "/v1/agents/connections?owner_type=app", nil)

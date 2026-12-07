@@ -24,7 +24,7 @@ func (s *transcribing) holding(ms int, voiced bool) (stt.Transcript, time.Durati
 		s.say(20, voiced)
 		s.Eventually(func() bool {
 			s.transcriber.mu.Lock()
-			out := s.transcriber.still.inFlight || s.transcriber.pause.inFlight || s.transcriber.interimOut.Load()
+			out := s.transcriber.still.inFlight || s.transcriber.pause.state == pauseChecking || s.transcriber.interimOut.Load()
 			s.transcriber.mu.Unlock()
 			return !out
 		}, 5*time.Second, time.Millisecond)
@@ -243,4 +243,55 @@ func (s *PausesSuite) TestTheWordsHoldStillAsLongAsTheAgentsPointWaits() {
 func (s *PausesSuite) firstCheck() time.Duration {
 	first, _, _ := s.transcriber.checkTimes()
 	return first
+}
+
+// Resuming speech after a checked pause must reset the still-words clock; otherwise a
+// 350-450 ms thinking pause followed by new speech trips checkHeld before STT emits the
+// new words, cutting the caller off mid-sentence even when Chorus returns wait.
+func (s *FloorSuite) TestResumingAfterCheckedPauseDoesNotTripCheckHeldMidPhrase() {
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "What I actually wanted to ask was")
+	_, _, ended := s.holding(600, true)
+	s.Require().False(ended)
+
+	// Thinking pause long enough for a pause check (which returns wait at p_eot=0.01).
+	_, _, ended = s.holding(400, false)
+	s.Require().False(ended, "pause check returned wait")
+
+	// Caller resumes speaking; STT takes ~400 ms before emitting the next word.
+	// Elapsed since last word is 1400 ms (> stillFor) with >50% voiced, but checkHeld
+	// must NOT fire right after resuming from a checked pause.
+	_, _, ended = s.holding(400, true)
+	s.Require().False(ended, "resuming speech after a checked pause must not end the turn mid-phrase")
+}
+
+func (s *FloorSuite) TestHeldCheckDoesNotAdvanceStillClockWhileAgentSpeaks() {
+	// Words written by external STT while the agent is speaking must not advance stillWords
+	// in NewFloor; otherwise the turn ends immediately as soon as the agent goes quiet.
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.mu.Unlock()
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "uh huh")
+	_, _, ended := s.holding(1400, true)
+	s.Require().False(ended, "must not end while agent is speaking")
+
+	// Agent finishes speaking; the still clock must start fresh rather than firing immediately.
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.mu.Unlock()
+	_, _, ended = s.holding(200, true)
+	s.Require().False(ended, "must not end immediately after agent stops speaking on words from while it spoke")
+}
+
+// newUtteranceLocked must invalidate t.still so a stale checkHeld from an ended utterance
+// cannot fire during quiet frames and rewind t.start/t.ended or emit a duplicate ruling.
+func (s *PausesSuite) TestNewUtteranceInvalidatesStaleCheckHeld() {
+	s.transcriber.mu.Lock()
+	s.transcriber.still = stillWords{utterance: 1, inFlight: true}
+	s.transcriber.newUtteranceLocked()
+	utterance, inFlight := s.transcriber.still.utterance, s.transcriber.still.inFlight
+	s.transcriber.mu.Unlock()
+	s.Zero(utterance, "newUtteranceLocked must clear still.utterance")
+	s.False(inFlight, "newUtteranceLocked must clear still.inFlight")
 }

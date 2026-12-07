@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
@@ -168,6 +169,25 @@ func (s *SchedulerSuite) TestADueTaskIsDeliveredAndCompleted() {
 	s.Require().Len(runs, 1)
 	s.Equal(store.ScheduledTaskRunDelivered, runs[0].State)
 	s.Equal("conversation", runs[0].DeliveredTo)
+}
+
+func (s *SchedulerSuite) TestAWorkerLeavesTheTasksOfAnotherShardToIt() {
+	deliver := &deliverer{}
+	now := time.Now().UTC().Truncate(time.Second)
+	european := s.task(now.Add(-2*time.Minute), func(task *store.ScheduledTask) { task.UserID = "user-" + uuid.NewString() })
+	s.Require().NoError(s.db.Users.Seen(s.ctx, european.CustomerID, european.UserID, store.UserKindAuthenticated))
+	s.Require().NoError(s.db.Users.Served(s.ctx, european.CustomerID, european.UserID, "europe-west4"))
+	anyones := s.task(now.Add(-time.Minute), nil)
+	s.started(deliver.deliver, func(scheduler *Scheduler) {
+		scheduler.SetShard(store.ShardClaim{Shard: "us-east4", Routing: shardmap.Map{Default: "us-east4"},
+			Shards: []string{"europe-west4"}})
+	})
+
+	s.Require().Eventually(func() bool {
+		return s.read(anyones).State == store.ScheduledTaskCompleted
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Empty(deliver.callsFor(european.ID), "claimed with the task due after it")
+	s.Equal(store.ScheduledTaskActive, s.read(european).State)
 }
 
 func (s *SchedulerSuite) TestARecurringTaskAdvancesToItsNextOccurrence() {
@@ -382,6 +402,140 @@ func (s *SchedulerSuite) TestAScheduleThatDoesNotReadFailsUnderItsReason() {
 	s.Equal(ReasonUnreadable, *runs[0].Error)
 }
 
+// A task stored before a new repeat's INTERVAL was capped at 1000 keeps running at the
+// interval it was given.
+func (s *SchedulerSuite) TestATaskStoredWithAnIntervalPastTheNewCapIsDeliveredAndMovesOn() {
+	deliver := &deliverer{}
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	task := s.task(due, func(task *store.ScheduledTask) { task.RRule = "FREQ=DAILY;INTERVAL=5000" })
+	s.started(deliver.deliver, nil)
+
+	s.Require().Eventually(func() bool {
+		read := s.read(task)
+		return read.NextRunAt != nil && read.NextRunAt.After(time.Now())
+	}, 10*time.Second, 10*time.Millisecond)
+	read := s.read(task)
+	s.Equal(store.ScheduledTaskActive, read.State)
+	s.Equal(due.AddDate(0, 0, 5000), *read.NextRunAt)
+	s.Len(deliver.callsFor(task.ID), 1)
+	runs := s.runs(task)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunDelivered, runs[0].State)
+}
+
+// An INTERVAL that would overflow rrule-go is refused as it is read, not left to
+// panic in the worker: the task is paused as unreadable, not failed.
+func (s *SchedulerSuite) TestATaskStoredWithAnIntervalThatWouldOverflowIsPausedAsUnreadable() {
+	deliver := &deliverer{}
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), func(task *store.ScheduledTask) {
+		task.RRule = "FREQ=MONTHLY;INTERVAL=9223372036854775807"
+	})
+	s.started(deliver.deliver, nil)
+
+	s.Require().Eventually(func() bool {
+		return s.read(task).State == store.ScheduledTaskPaused
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Empty(deliver.callsFor(task.ID))
+	runs := s.runs(task)
+	s.Require().Len(runs, 1)
+	s.Equal(ReasonUnreadable, *runs[0].Error)
+}
+
+// A panic is a failure like any other: the task goes on to its next occurrence rather than
+// pausing, so one panic in a delivery path every task shares does not stop them all.
+func (s *SchedulerSuite) TestARunThatPanicsFailsLikeAnyFailureAndTheWorkerDeliversTheOthers() {
+	deliver := &deliverer{}
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, func(task *store.ScheduledTask) {
+		task.RRule = "FREQ=DAILY"
+		task.ConsecutiveFailures = 2
+	})
+	scheduler := s.started(func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+		if claimed.Task.ID == panicking.ID {
+			panic("a delivery that could not go on")
+		}
+		return deliver.deliver(ctx, claimed)
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().Eventually(func() bool {
+		runs := s.runs(panicking)
+		return len(runs) == 1 && runs[0].State == store.ScheduledTaskRunFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(ReasonFailed, *s.runs(panicking)[0].Error)
+	read := s.read(panicking)
+	s.Equal(store.ScheduledTaskActive, read.State, "a panic does not pause the task")
+	s.Require().NotNil(read.NextRunAt)
+	s.Equal(due.AddDate(0, 0, 1), *read.NextRunAt, "the task goes on to its next occurrence")
+	s.Equal(3, read.ConsecutiveFailures, "the panic counts as one more failure")
+
+	// Made only once the panic was recorded, so only a worker still claiming delivers it.
+	other := s.task(due, nil)
+	scheduler.Kick()
+	s.Require().Eventually(func() bool {
+		return s.read(other).State == store.ScheduledTaskCompleted
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(store.ScheduledTaskRunDelivered, s.runs(other)[0].State)
+}
+
+func (s *SchedulerSuite) TestAFifthFailureInARowThatPanicsFailsTheTask() {
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, func(task *store.ScheduledTask) {
+		task.RRule = "FREQ=DAILY"
+		task.ConsecutiveFailures = maxConsecutiveFailures - 1
+	})
+	s.started(func(context.Context, store.ClaimedScheduledTask) (string, string, error) {
+		panic("a delivery that could not go on")
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().Eventually(func() bool {
+		return s.read(panicking).State == store.ScheduledTaskFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(maxConsecutiveFailures, s.read(panicking).ConsecutiveFailures)
+}
+
+// Paused, a one-shot would wait forever: it has no later occurrence to resume to.
+func (s *SchedulerSuite) TestAOneShotWhoseRunPanicsFails() {
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, nil)
+	s.started(func(context.Context, store.ClaimedScheduledTask) (string, string, error) {
+		panic("a delivery that could not go on")
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().Eventually(func() bool {
+		return s.read(panicking).State == store.ScheduledTaskFailed
+	}, 10*time.Second, 10*time.Millisecond)
+	s.Equal(1, s.read(panicking).ConsecutiveFailures)
+	runs := s.runs(panicking)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunFailed, runs[0].State)
+}
+
+// The pause wrote the run missed while it was delivered: the recover, which cannot tell, writes
+// no failure over it.
+func (s *SchedulerSuite) TestARunThatPanicsAfterAPauseWroteItMissedStaysMissed() {
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	panicking := s.task(due, func(task *store.ScheduledTask) { task.RRule = "FREQ=DAILY" })
+	paused := make(chan error, 1)
+	scheduler := s.started(func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+		stored, err := s.db.ScheduledTasks.Get(ctx, claimed.Task.CustomerID, claimed.Task.ID)
+		if err == nil {
+			stored.State = store.ScheduledTaskPaused
+			err = s.db.ScheduledTasks.Update(ctx, &stored)
+		}
+		paused <- err
+		panic("a delivery that could not go on")
+	}, func(scheduler *Scheduler) { scheduler.SetFinishRetries(nil) })
+
+	s.Require().NoError(<-paused)
+	s.Require().Eventually(func() bool { return scheduler.Running() == 0 }, 10*time.Second, 10*time.Millisecond)
+	runs := s.runs(panicking)
+	s.Require().Len(runs, 1)
+	s.Equal(store.ScheduledTaskRunMissed, runs[0].State, "the pause's outcome stands")
+	read := s.read(panicking)
+	s.Equal(store.ScheduledTaskPaused, read.State, "the pause decides, not the worker")
+	s.Zero(read.ConsecutiveFailures)
+}
+
 func (s *SchedulerSuite) TestAFifthFailureInARowFailsTheTask() {
 	deliver := &deliverer{err: errors.New("the conversation would not take it")}
 	due := time.Now().UTC().Add(-30 * time.Minute).Truncate(time.Second)
@@ -546,6 +700,39 @@ func (s *SchedulerSuite) TestAHeldTaskIsDeliveredWhenTheHoldEnds() {
 	s.Equal(store.ScheduledTaskRunDelivered, runs[0].State)
 	s.Equal(2, runs[0].Attempts)
 	s.Require().NotNil(runs[0].PostponedUntil, "the hold is on the run")
+}
+
+func (s *SchedulerSuite) TestAnOccurrenceHeldAfterAFailedAttemptIsDeliveredAfterTheHoldUnderThatReason() {
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), nil)
+	var mu sync.Mutex
+	var calls []store.ClaimedScheduledTask
+	deliver := func(_ context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+		if claimed.Task.ID != task.ID {
+			return "conversation", claimed.Task.SessionID, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, claimed)
+		switch len(calls) {
+		case 1:
+			return "", "", &Failure{Reason: ReasonOnACall, Err: errors.New("the user is on a call")}
+		case 2:
+			return "", "", &Postponed{Until: time.Now().Add(300 * time.Millisecond)}
+		}
+		return "conversation", claimed.Task.SessionID, nil
+	}
+	s.started(deliver, func(scheduler *Scheduler) {
+		scheduler.retries = []time.Duration{10 * time.Millisecond}
+	})
+
+	s.Require().Eventually(func() bool {
+		return s.read(task).State == store.ScheduledTaskCompleted
+	}, 10*time.Second, 10*time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	s.Require().Len(calls, 3, "failed, held, then delivered after the hold")
+	s.Require().NotNil(calls[2].Run.Error, "the claim after the hold reads why the attempt before it failed")
+	s.Equal(ReasonOnACall, *calls[2].Run.Error)
 }
 
 func (s *SchedulerSuite) TestAHeldOccurrenceIsCountedFromTheHoldAndNotFromWhenItCameDue() {
@@ -991,6 +1178,97 @@ func (s *SchedulerSuite) TestADrainStopsARetryWaitAndLeavesTheRunToItsLease() {
 	s.Require().Len(runs, 1, "under the same run")
 	s.Equal(store.ScheduledTaskRunDelivered, runs[0].State)
 	s.Len(other.callsFor(task.ID), 1)
+}
+
+// lostDuringItsRetryWait has a worker fail task's first attempt with failure, then stops it while
+// it waits to retry, as a router that crashes or loses its lease leaves the run. Before the
+// failure, first runs with that worker and the attempt's claim. It returns the deliveries a second
+// worker made once the run went stale and it took the run over.
+func (s *SchedulerSuite) lostDuringItsRetryWait(task store.ScheduledTask, failure error, first func(*Scheduler, store.ClaimedScheduledTask)) []store.ClaimedScheduledTask {
+	var lost *Scheduler
+	var attempts atomic.Int32
+	lost = NewScheduler(s.db, func(ctx context.Context, claimed store.ClaimedScheduledTask) (string, string, error) {
+		if claimed.Task.ID != task.ID {
+			return "conversation", claimed.Task.SessionID, nil
+		}
+		attempts.Add(1)
+		if first != nil {
+			first(lost, claimed)
+		}
+		return "", "", failure
+	}, slog.New(slog.DiscardHandler))
+	lost.retries = []time.Duration{time.Hour}
+	lost.Start(s.ctx)
+	s.Require().Eventually(func() bool {
+		return attempts.Load() == 1
+	}, 10*time.Second, 10*time.Millisecond, "the first attempt was made")
+	lost.Close()
+	runs := s.runs(task)
+	s.Require().Len(runs, 1)
+	s.Require().Equal(store.ScheduledTaskRunRunning, runs[0].State, "the run is left to its lease")
+
+	// The run ages past the store's stale-run time and its lease lapses, as the stopped worker
+	// leaves them.
+	_, err := s.db.GlobalDB().NewUpdate().Model((*store.ScheduledTaskRun)(nil)).
+		Set("started_at = now() - interval '1 hour'").
+		Where("id = ?", runs[0].ID).
+		Exec(s.ctx)
+	s.Require().NoError(err)
+	_, err = s.db.GlobalDB().NewUpdate().Model((*store.ScheduledTask)(nil)).
+		Set("lease_until = now() - interval '1 second'").
+		Where("customer_id = ?", task.CustomerID).
+		Where("id = ?", task.ID).
+		Exec(s.ctx)
+	s.Require().NoError(err)
+	other := &deliverer{}
+	s.started(other.deliver, nil)
+	s.Require().Eventually(func() bool {
+		return s.read(task).State == store.ScheduledTaskCompleted
+	}, 10*time.Second, 10*time.Millisecond, "another worker delivers the occurrence")
+	s.EqualValues(1, attempts.Load(), "the stopped worker made no retry")
+	calls := other.callsFor(task.ID)
+	s.Require().Len(calls, 1)
+	s.Equal(runs[0].ID, calls[0].Run.ID, "under the same run")
+	return calls
+}
+
+func (s *SchedulerSuite) TestAWorkerTakingARunOverReadsTheReasonItsLastAttemptFailedUnder() {
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), nil)
+
+	calls := s.lostDuringItsRetryWait(task, &Failure{Reason: ReasonOnACall, Err: errors.New("the user is on a call")}, nil)
+
+	s.Require().NotNil(calls[0].Run.Error, "the delivery is rebuilt with the reason the last attempt failed under")
+	s.Equal(ReasonOnACall, *calls[0].Run.Error)
+	s.Nil(s.runs(task)[0].Error, "a delivered run says nothing failed")
+}
+
+func (s *SchedulerSuite) TestAWorkerClosedAsItsAttemptFailsStillRecordsTheReason() {
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), nil)
+	// The router closes as the attempt fails: what it was given to work under has ended.
+	closing := func(lost *Scheduler, _ store.ClaimedScheduledTask) { lost.cancel() }
+
+	calls := s.lostDuringItsRetryWait(task, &Failure{Reason: ReasonOnACall, Err: errors.New("the user is on a call")}, closing)
+
+	s.Require().NotNil(calls[0].Run.Error, "the reason is recorded after the close")
+	s.Equal(ReasonOnACall, *calls[0].Run.Error)
+}
+
+func (s *SchedulerSuite) TestAWorkerTakingARunOverAfterItsCallReadsHowTheCallEnded() {
+	task := s.task(time.Now().UTC().Add(-time.Minute).Truncate(time.Second), nil)
+	// A [phone, whatsapp] task: nobody answered the call, and WhatsApp failed too. It runs on the
+	// worker's goroutine, so it checks without stopping the test there.
+	called := func(_ *Scheduler, claimed store.ClaimedScheduledTask) {
+		call := "call-" + uuid.NewString()
+		took, _, err := s.db.ScheduledTaskRuns.TakeCall(s.ctx, task.CustomerID, claimed.Run.ID, call)
+		s.NoError(err)
+		s.True(took)
+		s.NoError(s.db.ScheduledTaskRuns.SetCallReason(s.ctx, task.CustomerID, claimed.Run.ID, call, ReasonNotAnswered))
+	}
+
+	calls := s.lostDuringItsRetryWait(task, &Failure{Reason: ReasonUnreachable, Err: errors.New("whatsapp: no window")}, called)
+
+	s.Require().NotNil(calls[0].Run.Error)
+	s.Equal(ReasonNotAnswered, *calls[0].Run.Error, "how the call ended is the run's reason, as before")
 }
 
 func (s *SchedulerSuite) TestADrainLetsARetryAttemptInFlightFinish() {

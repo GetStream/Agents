@@ -121,13 +121,13 @@ func (s *OAuthClientsSuite) TestAPutWithAProviderAppAndItsSigningSecretIsTheAppT
 		slackApp(app, signing), &answered))
 
 	s.Equal(app, answered.ProviderAppID)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, "slack_bot", app)
+	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
 	s.Equal(s.customerID(), record.CustomerID)
 	s.Equal(core.ClientCustomer, record.Registration)
 	s.NotContains(string(record.SigningSecretSealed), signing, "sealed at rest")
-	found, ok, err := ConnectorClients(s.store, s.sealer, func(string) string { return "" })(context.Background(),
+	found, ok, err := ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(context.Background(),
 		core.ConnectionRef{CustomerID: s.customerID()}, core.ResolvedManifest{ConnectorID: "slack_bot"}, core.ClientCustomer)
 	s.Require().NoError(err)
 	s.True(ok)
@@ -180,7 +180,7 @@ func (s *OAuthClientsSuite) TestASecondCustomerClaimingTheSameAppIsAConflict() {
 
 	s.Equal(http.StatusConflict, status)
 	s.Equal(errProviderAppTaken.Message, failure)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, "slack_bot", app)
+	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.Require().NoError(err)
 	s.Equal(first, record.CustomerID)
 	s.Equal("first-signing", secret)
@@ -198,7 +198,7 @@ func (s *OAuthClientsSuite) TestPuttingTheClientAgainWithoutTheSigningSecretRemo
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(app, ""), &answered))
 
 	s.Equal(app, answered.ProviderAppID)
-	_, _, err := ProviderApp(context.Background(), s.store, s.sealer, "slack_bot", app)
+	_, _, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
@@ -235,7 +235,7 @@ func (s *OAuthClientsSuite) TestALinqAccountIsAProviderAppWithoutAClient() {
 
 	s.Empty(answered.ClientID)
 	s.Equal(app, answered.ProviderAppID)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, "linq", app)
+	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
 	s.Equal(s.customerID(), record.CustomerID)
@@ -517,7 +517,7 @@ func (s *OAuthClientsSuite) TestTheLookupFindsTheAppsOwnClientWithTheSecretPutLa
 func (s *OAuthClientsSuite) TestTheAppsOwnClientNeverStandsInForTheOperators() {
 	s.put("github", confidentialClient("the-apps-secret"))
 	environment := map[string]string{"GITHUB_MCP_CLIENT_ID": "operators", "GITHUB_MCP_CLIENT_SECRET": "operators-secret"}
-	lookup := ConnectorClients(s.store, s.sealer, func(name string) string { return environment[name] })
+	lookup := ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })
 
 	found, ok, err := lookup(context.Background(), core.ConnectionRef{CustomerID: s.customerID()}, githubManifest(), core.ClientOperator)
 
@@ -527,6 +527,45 @@ func (s *OAuthClientsSuite) TestTheAppsOwnClientNeverStandsInForTheOperators() {
 	_, ok, err = s.lookup("github", core.ClientOperator)
 	s.Require().NoError(err)
 	s.False(ok, "no operator client in an empty environment")
+}
+
+// TestACustomDefinitionNamingTheOperatorsClientNeverGetsItFromTheEnvironment: a custom
+// definition stored with registration operator and client.env GITHUB, as an import stored them
+// before it was held to the API's rules, gets no client. The built-in github, with the same
+// client.env, gets the environment's.
+func (s *OAuthClientsSuite) TestACustomDefinitionNamingTheOperatorsClientNeverGetsItFromTheEnvironment() {
+	environment := map[string]string{"GITHUB_MCP_CLIENT_ID": "operators", "GITHUB_MCP_CLIENT_SECRET": "operators-secret"}
+	lookup := ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })
+	custom := "custom_imported" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.storeDefinition(custom, custom, `{"registration": ["operator"], "auth_method": "client_secret_post", "env": "GITHUB"}`)
+
+	_, customFound, customErr := lookup(context.Background(), s.ref(), s.resolved(custom), core.ClientOperator)
+	builtin, builtinFound, builtinErr := lookup(context.Background(), s.ref(), s.resolved("github"), core.ClientOperator)
+
+	s.Require().NoError(customErr)
+	s.False(customFound, "a custom definition's manifest is its customer's")
+	s.Require().NoError(builtinErr)
+	s.True(builtinFound)
+	s.Equal(oauth2code.Client{ID: "operators", Secret: "operators-secret"}, builtin)
+}
+
+// TestACustomDefinitionNamedAsABuiltInNeverGetsTheOperatorsRecord: a custom definition whose
+// manifest's id is github's finds no record of the operator's app kept for the app's github,
+// which the built-in finds.
+func (s *OAuthClientsSuite) TestACustomDefinitionNamedAsABuiltInNeverGetsTheOperatorsRecord() {
+	s.providerApp("github", core.ClientOperator, "operators-record-secret", "")
+	custom := "custom_imported" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.storeDefinition(custom, "github", `{"registration": ["operator"], "auth_method": "client_secret_post"}`)
+	lookup := ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })
+
+	_, customFound, customErr := lookup(context.Background(), s.ref(), s.resolved(custom), core.ClientOperator)
+	builtin, builtinFound, builtinErr := lookup(context.Background(), s.ref(), s.resolved("github"), core.ClientOperator)
+
+	s.Require().NoError(customErr)
+	s.False(customFound, "the record is the built-in's")
+	s.Require().NoError(builtinErr)
+	s.True(builtinFound)
+	s.Equal("operators-record-secret", builtin.Secret)
 }
 
 func (s *OAuthClientsSuite) TestASecretMovedToAnotherConnectorDoesNotOpen() {
@@ -585,19 +624,19 @@ func (s *OAuthClientsSuite) TestASigningSecretIsOpenedOnlyForTheProviderAppItSig
 	s.useApp(s.data.createApp())
 	second := s.providerApp("github", core.ClientCustomer, "second-client-secret", "second-signing-secret")
 
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, "github", first.ProviderAppID)
+	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "github", first.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(first.CustomerID, record.CustomerID)
 	s.Equal("first-signing-secret", secret)
 
-	record, secret, err = ProviderApp(context.Background(), s.store, s.sealer, "github", second.ProviderAppID)
+	record, secret, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(second.CustomerID, record.CustomerID)
 	s.Equal("second-signing-secret", secret)
 
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, "github", "A"+strings.ReplaceAll(s.utils.uuid(), "-", ""))
+	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", "A"+strings.ReplaceAll(s.utils.uuid(), "-", ""))
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, "gong", first.ProviderAppID)
+	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "gong", first.ProviderAppID)
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "the app is github's")
 }
 
@@ -614,14 +653,14 @@ WHERE source.connector_id = 'github' AND source.provider_app_id = ?
   AND target.connector_id = 'github' AND target.provider_app_id = ?`, first.ProviderAppID, second.ProviderAppID)
 	s.Require().NoError(err)
 
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, "github", second.ProviderAppID)
+	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
 	s.ErrorContains(err, "does not open")
 }
 
 func (s *OAuthClientsSuite) TestAProviderAppWithoutASigningSecretIsNotFound() {
 	app := s.providerApp("github", core.ClientCustomer, "client-secret", "")
 
-	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, "github", app.ProviderAppID)
+	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "github", app.ProviderAppID)
 
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	s.Empty(secret, "no event verifies under an empty key")
@@ -631,14 +670,15 @@ func (s *OAuthClientsSuite) TestASigningSecretSealedUnderAnOlderKeyIsSealedAgain
 	app := s.providerApp("github", core.ClientCustomer, "client-secret", "signing-secret")
 	rotated := s.rotatedKeyring()
 
-	_, secret, err := ProviderApp(context.Background(), s.store, rotated, "github", app.ProviderAppID)
+	record, secret, err := ProviderApp(context.Background(), s.store, rotated, nil, "github", app.ProviderAppID)
 
 	s.Require().NoError(err)
 	s.Equal("signing-secret", secret)
+	resealSigningSecret(context.Background(), s.store, rotated, nil, record, secret)
 	found, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
 	s.Require().NoError(err)
 	s.Equal(2, found.SigningKEKVersion)
-	_, secret, err = ProviderApp(context.Background(), s.store, s.onlyTheNewKey(), "github", app.ProviderAppID)
+	_, secret, err = ProviderApp(context.Background(), s.store, s.onlyTheNewKey(), nil, "github", app.ProviderAppID)
 	s.Require().NoError(err, "the old key can go")
 	s.Equal("signing-secret", secret)
 }
@@ -647,7 +687,7 @@ func (s *OAuthClientsSuite) TestAClientSecretSealedUnderAnOlderKeyIsSealedAgainO
 	id := s.customConnector("  registration: [managed]")
 	s.providerApp(id, core.ClientManaged, "the-routers-secret", "")
 	lookup := func(secrets *auth.Sealer) (oauth2code.Client, bool, error) {
-		return ConnectorClients(s.store, secrets, func(string) string { return "" })(context.Background(),
+		return ConnectorClients(s.store, secrets, nil, func(string) string { return "" })(context.Background(),
 			core.ConnectionRef{CustomerID: s.customerID()}, core.ResolvedManifest{ConnectorID: id}, core.ClientManaged)
 	}
 
@@ -712,11 +752,11 @@ func (s *OAuthClientsSuite) put(connector string, client ConnectorOAuthClientReq
 // lookup is what oauth2_code finds for the app's connection to connector, with no operator
 // variables set.
 func (s *OAuthClientsSuite) lookup(connector string, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-	manifest := core.ResolvedManifest{ConnectorID: connector}
+	manifest := core.ResolvedManifest{ConnectorID: connector, Builtin: !strings.HasPrefix(connector, store.CustomPrefix)}
 	if connector == "github" {
 		manifest = githubManifest()
 	}
-	return ConnectorClients(s.store, s.sealer, func(string) string { return "" })(context.Background(),
+	return ConnectorClients(s.store, s.sealer, nil, func(string) string { return "" })(context.Background(),
 		core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: s.utils.uuid()}, manifest, registration)
 }
 
@@ -745,7 +785,7 @@ endpoints:
 schemes: [oauth2_code]
 client:
 ` + client + `
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `))
@@ -755,10 +795,38 @@ sources:
 	return id
 }
 
+// storeDefinition writes a custom definition id of the test's app straight into the table,
+// as an import wrote one: its manifest's own id is manifestID, its client client (JSON), its
+// endpoints an MCP server and a token endpoint of its customer's.
+func (s *OAuthClientsSuite) storeDefinition(id, manifestID, client string) {
+	manifest := `{"id": "` + manifestID + `", "revision": 1, "name": "Imported", "schemes": ["oauth2_code"],
+		"endpoints": {"mcp": "https://mcp.example/mcp", "authorize": "https://example.com/authorize", "token": "https://example.com/token"},
+		"client": ` + client + `, "sources": [{"kind": "mcp", "endpoint": "mcp"}]}`
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"INSERT INTO connector_definitions (customer_id, id, revision, name, manifest) VALUES (?, ?, 1, 'Imported', ?::jsonb)",
+		s.customerID(), id, manifest)
+	s.Require().NoError(err)
+}
+
+// resolved is the latest revision of connector as the test's app sees it, resolved for an
+// oauth2_code connection as a consent resolves it.
+func (s *OAuthClientsSuite) resolved(connector string) core.ResolvedManifest {
+	definition, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), connector)
+	s.Require().NoError(err)
+	resolved, err := definition.Resolve(oauth2code.Name, nil, nil)
+	s.Require().NoError(err)
+	return resolved
+}
+
+// ref is a connection of the test's app.
+func (s *OAuthClientsSuite) ref() core.ConnectionRef {
+	return core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: s.utils.uuid()}
+}
+
 // githubManifest is the part of the built-in github manifest the lookup reads: its id and the
 // prefix of the operator's variables (providers/github.yaml, client.env).
 func githubManifest() core.ResolvedManifest {
-	return core.ResolvedManifest{ConnectorID: "github", Client: core.ClientPolicy{Env: "GITHUB"}}
+	return core.ResolvedManifest{ConnectorID: "github", Builtin: true, Client: core.ClientPolicy{Env: "GITHUB"}}
 }
 
 func oauthClientPath(connector string) string {

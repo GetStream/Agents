@@ -34,9 +34,9 @@ func (s *AppHooksSuite) TestAnApprovalInAChannelTypeGoesToTheWriterOfTheMessage(
 
 	s.Equal(anya, step["target_user_id"])
 	s.Equal(http.StatusForbidden, s.approves(s.data.signedInAs(ben), cid, step, request, true), "another member")
-	s.Equal(http.StatusNotFound, s.approves(s.data.createUser(), cid, step, request, true), "someone outside the channel")
+	s.Equal(http.StatusConflict, s.approves(s.data.createUser(), cid, step, request, true), "someone outside the channel")
 	s.Equal(http.StatusForbidden, s.approves(s.data.claiming(anya), cid, step, request, true), "an anonymous caller")
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, "thread_another", true), "another request")
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, "thread_another", true), "another request")
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider before her answer")
 	s.Equal(http.StatusNoContent, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	reply := s.replyIn(cid)
@@ -45,7 +45,7 @@ func (s *AppHooksSuite) TestAnApprovalInAChannelTypeGoesToTheWriterOfTheMessage(
 	s.Equal("completed", s.stepIn(cid)["status"])
 	// The model's words alone, as on 4b4bcbaf5 (probe): no line says an approval expired.
 	s.Equal("Let me ask.\n\nLet me ask.", reply["text"])
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true), "answered already")
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true), "the call was answered before")
 }
 
 // The app's backend may answer the writer's call: declined, it never runs.
@@ -89,7 +89,25 @@ func (s *AppHooksSuite) TestAnApprovalAnsweredOnAnotherNodeReachesTheCall() {
 		"her answer from the other node never reached the call")
 	s.Require().NotNil(s.replyIn(cid), "the reply never finished")
 	s.Greater(s.provider.Hits(fakeprovider.PathMCP), before, "allowed, the call ran")
-	s.Equal(http.StatusNotFound, s.approves(s.serverClient.on(other), cid, step, request, true), "answered already")
+	s.Equal(http.StatusConflict, s.approves(s.serverClient.on(other), cid, step, request, true), "the call was answered before")
+}
+
+// In an app that keeps each team's agents to its own users, the writer answers the call in a
+// channel of a type a team's config answers in, whatever their own teams: the Router opened that
+// session for the channel and answers whoever Chat lets write there, so it takes their answer too.
+func (s *AppHooksSuite) TestAWriterAnswersACallInAChannelTypeWhateverTheirTeams() {
+	s.turnTeams(true)
+	s.holdsType("callouts", memberWrites)
+	s.approvingTagged("callouts", map[string]string{session.TeamTag: "red"})
+	anya := s.person("Anya")
+	channel := s.teamChannel("callouts", anya)
+	cid := "callouts:" + channel
+	s.says("callouts", channel, anya, "can you check the crm for my shift?", "")
+	step, request := s.awaitingIn(cid)
+
+	s.Equal(http.StatusNoContent, s.approves(s.data.signedInAs(anya), cid, step, request, false))
+	s.Require().NotNil(s.replyIn(cid), "the reply never finished")
+	s.Equal("cancelled", s.stepIn(cid)["status"])
 }
 
 // ChannelTypeTurnSuite is AppHooksSuite with the ten minutes a held call waits for its
@@ -101,6 +119,10 @@ func TestChannelTypeTurnSuite(t *testing.T) { runSuite(t, new(ChannelTypeTurnSui
 func (s *ChannelTypeTurnSuite) SetupSuite() {
 	s.approvalWait = 10 * time.Minute
 	s.AppHooksSuite.SetupSuite()
+	// Verify the production constant matches what the docs say, then use a short turn budget so
+	// the two timeout tests prove the exact turn-expiry behaviour without sleeping four minutes.
+	s.Require().Equal(2*time.Minute, askTimeout)
+	s.router.askTimeout = 600 * time.Millisecond
 }
 
 // BeforeTest runs this suite's own test alone: the rest are AppHooksSuite's, run there.
@@ -113,12 +135,11 @@ func (s *ChannelTypeTurnSuite) BeforeTest(suiteName, testName string) {
 
 // The Router answers one message in a channel of a type for at most askTimeout (two minutes)
 // and then closes the session it opened for it, so Anya's call, held for her, is stopped then,
-// within seconds, eight minutes before the call's own wait would end: her answer after it is a
-// 404, and nothing reaches the provider. The operation's description and the connectors skill
-// say two minutes.
+// well before the call's own ten-minute wait would end: her answer after it is a 409, and
+// nothing reaches the provider. The operation's description and the connectors skill say two
+// minutes (checked against askTimeout in SetupSuite).
 func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
-	// What the docs say, not askTimeout, so a change to the turn budget fails here first.
-	const twoMinutes = 2 * time.Minute
+	turnBudget := s.router.askTimeout
 	s.holdsType("callouts", memberWrites)
 	s.approvingIn("callouts")
 	anya := s.person("Anya")
@@ -130,10 +151,10 @@ func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
 	before := s.provider.Hits(fakeprovider.PathMCP)
 
 	s.Require().Eventually(func() bool { return s.stepIn(cid)["status"] == "cancelled" },
-		twoMinutes+30*time.Second, time.Second, "the call outlived the two minutes the docs give")
-	s.T().Logf("the call was stopped %s after Anya wrote", time.Since(start).Round(time.Second))
-	s.GreaterOrEqual(time.Since(start), twoMinutes, "the call was stopped before the two minutes the docs give")
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true))
+		turnBudget+10*time.Second, 20*time.Millisecond, "the call outlived the turn budget")
+	s.T().Logf("the call was stopped %s after Anya wrote", time.Since(start).Round(time.Millisecond))
+	s.GreaterOrEqual(time.Since(start), turnBudget, "the call was stopped before the turn budget elapsed")
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 	// AI-3302: the model gets no round after the turn, so the reply says the approval expired;
 	// on 4b4bcbaf5 it kept the model's words alone, which on staging were none.
@@ -145,12 +166,12 @@ func (s *ChannelTypeTurnSuite) TestAWritersApprovalAfterTheTurnEndsIsTooLate() {
 }
 
 // A session a caller opened on the channel is not the Router's to close with the turn: a
-// message answered in it leaves its call waiting past the two minutes, and when the caller
-// closes it, the reply ends as any closed session's does, without the expired line, which is for
+// message answered in it leaves its call waiting past askTimeout, and when the caller closes
+// it, the reply ends as any closed session's does, without the expired line, which is for
 // the session the Router opened for the message. (The API cannot name a channel of a customer's
 // own type, so the session is opened as the Router opens one for a hook, but not by one.)
 func (s *ChannelTypeTurnSuite) TestASessionNotOpenedForTheMessageIsNotExpiredWithTheTurn() {
-	const twoMinutes = 2 * time.Minute
+	turnBudget := s.router.askTimeout
 	s.holdsType("callouts", memberWrites)
 	configID := s.approvingIn("callouts")
 	anya := s.person("Anya")
@@ -168,7 +189,7 @@ func (s *ChannelTypeTurnSuite) TestASessionNotOpenedForTheMessageIsNotExpiredWit
 	s.awaitingIn(cid)
 
 	s.Never(func() bool { return s.stepIn(cid)["status"] != "awaiting_approval" },
-		twoMinutes+10*time.Second, time.Second, "the call stopped with the turn of a session the Router did not open for it")
+		turnBudget+400*time.Millisecond, 20*time.Millisecond, "the call stopped with the turn of a session the Router did not open for it")
 	_, err = s.manager.Close(opened.ID(), session.OwnerOf(opened.Spec()))
 	s.Require().NoError(err)
 
@@ -257,7 +278,7 @@ func (s *AppHooksSuite) TestAWriterWhoLeftTheChannelCannotAnswer() {
 		&getstream.UpdateChannelRequest{RemoveMembers: []string{anya}})
 	s.Require().NoError(err)
 
-	s.Equal(http.StatusNotFound, s.approves(s.data.signedInAs(anya), cid, step, request, true))
+	s.Equal(http.StatusConflict, s.approves(s.data.signedInAs(anya), cid, step, request, true))
 	s.Equal(http.StatusNoContent, s.approves(s.serverClient, cid, step, request, true))
 	s.Require().NotNil(s.replyIn(cid))
 }
@@ -266,16 +287,25 @@ func (s *AppHooksSuite) TestAWriterWhoLeftTheChannelCannotAnswer() {
 // type named, on the model that reaches for crm's echo, whose crm binding is the app's own
 // connection to the suite's fake and holds echo for a person to allow (require_approval).
 func (s *AppHooksSuite) approvingIn(channelType string) string {
+	return s.approvingTagged(channelType, nil)
+}
+
+// approvingTagged is approvingIn with the config's tags, none for nil.
+func (s *AppHooksSuite) approvingTagged(channelType string, tags map[string]string) string {
 	connector := s.customConnector(s.provider)
 	connection, echo := s.bearerConnection(s.token, nil, connector)
-	var created AgentConfig
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+	request := map[string]any{
 		"name": "rota-" + s.utils.uuid(), "mode": "text", "llm": "connecting/connector-model",
 		"chat_channels": []map[string]any{{"type": channelType}},
 		"connectors": []map[string]any{{"name": "crm", "connector_id": connector,
 			"connection": map[string]any{"type": "fixed", "connection_id": connection},
 			"tools":      []map[string]any{echo}, "require_approval": []string{"echo"}}},
-	}, &created))
+	}
+	if tags != nil {
+		request["tags"] = tags
+	}
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", request, &created))
 	return created.Id
 }
 

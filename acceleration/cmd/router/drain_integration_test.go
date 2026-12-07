@@ -28,7 +28,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	chathooks "github.com/GetStream/Vision-Agents/acceleration/internal/chat"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -36,6 +36,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
@@ -96,39 +98,40 @@ func (s *DrainSuite) TestTheDrainWaitsForAScheduledDeliveryInFlight() {
 	s.T().Cleanup(scheduler.Close)
 
 	s.Require().Eventually(func() bool { return scheduler.Running() > 0 }, 10*time.Second, 10*time.Millisecond)
-	s.Positive(running(nil, scheduler, nil, nil, nil, nil, nil), "the drain counts the delivery in flight")
-	s.Equal(scheduler.Running(), running(nil, scheduler, nil, nil, nil, nil, nil))
+	s.Positive(running(nil, scheduler, nil, nil, nil, nil), "the drain counts the delivery in flight")
+	s.Equal(scheduler.Running(), running(nil, scheduler, nil, nil, nil, nil))
 
 	close(release)
-	s.Require().Eventually(func() bool { return running(nil, scheduler, nil, nil, nil, nil, nil) == 0 }, 10*time.Second, 10*time.Millisecond)
+	s.Require().Eventually(func() bool { return running(nil, scheduler, nil, nil, nil, nil) == 0 }, 10*time.Second, 10*time.Millisecond)
 }
 
 func (s *DrainSuite) TestTheDrainWaitsForAChatAnswerInFlight() {
-	id := "message-" + uuid.NewString()
-	queued, err := s.db.ChatInbounds.Queue(s.ctx, store.ChatInbound{
-		StreamAppPK: 1, MessageID: id, Deployment: true, Body: []byte(`{}`), NextAttemptAt: time.Now(),
-	})
-	s.Require().NoError(err)
-	s.Require().True(queued)
-	s.T().Cleanup(func() { s.deleteChatInbound(id) })
+	reg := tasks.NewRegistry()
 	release := make(chan struct{})
-	deliveries, err := chatinbound.NewWorker(chatinbound.Options{Store: s.db, Answer: func(ctx context.Context, _ store.ChatInbound) error {
+	tasks.RegisterFunc(reg, func(ctx context.Context, _ chatinboundtasks.DispatchMessage) error {
 		select {
 		case <-release:
 		case <-ctx.Done():
 		}
 		return nil
-	}, Logger: slog.New(slog.DiscardHandler)})
+	})
+	cfg := config.Defaults().Async
+	cfg.Backend = config.AsyncBackendInProcess
+	cfg.Worker.Enabled = true
+	cfg.Worker.Queues = []string{"all"}
+	rt, err := asynqbackend.NewRuntime(asynqbackend.RuntimeOptions{Config: cfg, Registry: reg, Logger: slog.New(slog.DiscardHandler)})
 	s.Require().NoError(err)
-	deliveries.Start(s.ctx)
-	s.T().Cleanup(deliveries.Close)
+	s.Require().NoError(rt.Start(s.ctx))
+	s.T().Cleanup(func() { _ = rt.Close() })
 
-	s.Require().Eventually(func() bool { return deliveries.Running() > 0 }, 10*time.Second, 10*time.Millisecond)
-	s.Positive(running(nil, nil, nil, deliveries, nil, nil, nil), "the drain counts the answer in flight")
-	s.Equal(deliveries.Running(), running(nil, nil, nil, deliveries, nil, nil, nil))
+	_, err = tasks.Enqueue(s.ctx, rt.Dispatcher(), chatinboundtasks.DispatchMessage{
+		StreamAppPK: 1, MessageID: "message-" + uuid.NewString(), Deployment: true, Body: []byte(`{}`),
+	})
+	s.Require().NoError(err)
 
+	s.Require().Eventually(func() bool { return rt.Running() > 0 }, 10*time.Second, 10*time.Millisecond)
 	close(release)
-	s.Require().Eventually(func() bool { return running(nil, nil, nil, deliveries, nil, nil, nil) == 0 }, 10*time.Second, 10*time.Millisecond)
+	s.Require().Eventually(func() bool { return rt.Running() == 0 }, 10*time.Second, 10*time.Millisecond)
 }
 
 // A router told to stop while it writes an inbound message takes no other message, of the
@@ -159,19 +162,7 @@ func (s *DrainSuite) TestARouterDrainingAnInboundWriteTakesNoMoreMessages() {
 	customer := "customer-" + uuid.NewString()
 	writing, later := s.thread(customer), s.thread(customer)
 	waiting, release := chat.Hold("/" + writing.ChannelID + "/message")
-	// Due after the router has started and been told to stop: the workers wait for it then.
-	// Well under writeTimeout (30 s), so the write held is still in flight once it is due and
-	// has the rest to finish in.
-	due := time.Now().Add(12 * time.Second)
 	s.queueInbound(writing, time.Now())
-	s.queueInbound(later, due)
-	message := "message-" + uuid.NewString()
-	queued, err := s.db.ChatInbounds.Queue(s.ctx, store.ChatInbound{
-		StreamAppPK: 1, MessageID: message, Deployment: true, Body: []byte(`{}`), NextAttemptAt: due,
-	})
-	s.Require().NoError(err)
-	s.Require().True(queued)
-	s.T().Cleanup(func() { s.deleteChatInbound(message) })
 
 	stopped := make(chan struct{})
 	var runErr error
@@ -202,13 +193,22 @@ func (s *DrainSuite) TestARouterDrainingAnInboundWriteTakesNoMoreMessages() {
 	}
 	// The worker starts before the listeners do; the signal is for a router that serves.
 	s.Require().Eventually(func() bool { return serving(settings.Node.Listen) }, 15*time.Second, 10*time.Millisecond)
-	s.Require().True(time.Now().Before(due.Add(-2*time.Second)), "the router took too long to start")
+	// Due shortly after SIGTERM while the held write keeps the drain open.
+	due := time.Now().Add(1500 * time.Millisecond)
+	s.queueInbound(later, due)
+	message := "message-" + uuid.NewString()
+	queued, err := s.db.ChatInbounds.Queue(s.ctx, store.ChatInbound{
+		StreamAppPK: 1, MessageID: message, Deployment: true, Body: []byte(`{}`), NextAttemptAt: due,
+	})
+	s.Require().NoError(err)
+	s.Require().True(queued)
+	s.T().Cleanup(func() { s.deleteChatInbound(message) })
 
 	s.Require().NoError(syscall.Kill(os.Getpid(), syscall.SIGTERM))
 	s.Never(func() bool {
 		return isClosed(stopped) || !serving(settings.Node.Listen) || s.inbound(later).NextAttemptAt.After(due.Add(time.Second)) ||
 			s.chatInbound(message).NextAttemptAt.After(due.Add(time.Second))
-	}, time.Until(due.Add(2*time.Second)), 50*time.Millisecond,
+	}, time.Until(due.Add(500*time.Millisecond)), 50*time.Millisecond,
 		"the drain ended with the write in flight, or a draining router took a message")
 	release()
 
@@ -580,10 +580,10 @@ func (s *DrainSuite) TestTheDrainWaitsForACampaignCallInFlight() {
 	s.T().Cleanup(dialer.Close)
 
 	s.Require().Eventually(func() bool { return dialer.Running() > 0 }, 10*time.Second, 10*time.Millisecond)
-	s.Equal(1, running(nil, nil, nil, nil, nil, dialer, nil), "the drain counts the call in flight")
+	s.Equal(1, running(nil, nil, nil, nil, dialer, nil), "the drain counts the call in flight")
 
 	close(release)
-	s.Require().Eventually(func() bool { return running(nil, nil, nil, nil, nil, dialer, nil) == 0 }, 10*time.Second, 10*time.Millisecond)
+	s.Require().Eventually(func() bool { return running(nil, nil, nil, nil, dialer, nil) == 0 }, 10*time.Second, 10*time.Millisecond)
 }
 
 // heldDial is a dial that lasts until release closes, as a campaign call lasts until its

@@ -9,7 +9,7 @@ and, in a browser, [react_assistant](../react_assistant).
 ```
 app/          the screens, with expo-router
 agent/        the router: sessions, the conversation over AgentChat, the phone's tools, photos
-contexts/     AppContext: the open conversation and its AIConversationController
+contexts/     AppContext: the open conversation and its AIConversationController (useAgentConversation)
 screens/      the chat and the drawer of conversations
 components/   voice mode, and the generated UI's own components
 tests/        Jest tests of agent/
@@ -59,8 +59,8 @@ that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native npx expo 
 reads `stream-chat-expo` and `stream-chat-react-native-core` from its source, and SDK changes
 reload in the app. Native changes to the SDK still need an install and a rebuild.
 
-The chat asks for `xai/grok-4.7`, a model that streams its reasoning, so the router needs
-`XAI_API_KEY`. The app needs `stream-chat-expo` 10.1.0 or newer, whose `ai-components` entry has
+The chat runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one. The app needs `stream-chat-expo` 10.1.0 or newer, whose `ai-components` entry has
 `AIConversation` and the rest of the AI components.
 
 On iOS, if the app crashes at launch in `dyld` with a missing symbol, reinstall the pods without
@@ -76,8 +76,9 @@ The app talks to the router through
   `agent` channels. `+` starts a new session, and one that is never asked anything is deleted
   when you leave it.
 - The chat is `AIConversation` from `stream-chat-expo/ai-components`, over an
-  `AIConversationController` that `contexts/AppContext.tsx` builds from the SDK's `AgentChat` and
-  `agentChatTransport` (`@stream-io/stream-agents/chat`). `AgentChat` watches the channel, loads
+  `AIConversationController` that `contexts/AppContext.tsx` makes with the SDK's
+  `useAgentConversation` (`@stream-io/stream-agents/react`), over its `AgentChat` and
+  `agentChatTransport`; another session id makes another one. `AgentChat` watches the channel, loads
   older pages, keeps each reply's full reasoning from its live updates, and follows what the agent
   is doing on the session's socket. Any reply can be regenerated and any question edited: the
   router keeps the earlier versions, and a ‹ i/n › switcher under each shows them.

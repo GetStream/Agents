@@ -52,6 +52,9 @@ type router struct {
 	calls map[string][]map[string]any
 	// connections are the stored connections, oldest first.
 	connections []acceleration.Connection
+	// unrecorded answers a question with no response id, as the router does for a session
+	// that records nothing.
+	unrecorded bool
 }
 
 func newRouter(t *testing.T) *router {
@@ -217,6 +220,15 @@ func newRouter(t *testing.T) *router {
 			})
 			return
 		}
+		backend.mu.Lock()
+		unrecorded := backend.unrecorded
+		backend.mu.Unlock()
+		if unrecorded {
+			answer(w, http.StatusAccepted, acceleration.AgentResponse{
+				SessionId: r.PathValue("id"), Status: "running", CreatedAt: time.Now(),
+			})
+			return
+		}
 		answer(w, http.StatusAccepted, acceleration.AgentResponse{
 			Id: "response-1", SessionId: r.PathValue("id"), Status: "running",
 			Said: ptr("Is Stream better?"), CreatedAt: time.Now(),
@@ -285,14 +297,14 @@ func newRouter(t *testing.T) *router {
 	// an id of its own, so a session id read as a call id is unknown.
 	unknownCall := func(w http.ResponseWriter) {
 		answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
-			Message: "unknown call", Type: acceleration.ErrorTypeNotFound, Code: "call_not_found",
+			Message: "unknown call", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
 		}})
 	}
 	mux.HandleFunc("GET /v1/agents/sessions/{id}/tokens", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
 		if r.PathValue("id") != "session-1" {
 			answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
-				Message: "no such session", Type: acceleration.ErrorTypeNotFound, Code: "session_not_found",
+				Message: "no such session", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
 			}})
 			return
 		}
@@ -305,7 +317,8 @@ func newRouter(t *testing.T) *router {
 	mux.HandleFunc("GET /v1/agents/calls", func(w http.ResponseWriter, r *http.Request) {
 		backend.record(r)
 		calls := []acceleration.Call{}
-		if r.URL.Query().Get("session_id") == "session-1" {
+		switch r.URL.Query().Get("session_id") {
+		case "session-1":
 			calls = []acceleration.Call{{Id: "call-2", SessionId: ptr("session-1")}, {Id: "call-1", SessionId: ptr("session-1")}}
 		}
 		answer(w, http.StatusOK, calls)
@@ -337,8 +350,8 @@ func newRouter(t *testing.T) *router {
 		if r.PathValue("id") == "someone-elses" {
 			w.Header().Set(stream.RequestIDHeader, "request-1")
 			answer(w, http.StatusNotFound, acceleration.ErrorResponse{Error: acceleration.ErrorDetail{
-				Message: "unknown session", Type: acceleration.ErrorTypeNotFound, Code: "session_not_found",
-				DocUrl: "https://getstream.io/agents/docs/api/errors/#session_not_found",
+				Message: "unknown session", Type: acceleration.ErrorTypeNotFound, Code: "not_found",
+				DocUrl: "https://getstream.io/agents/docs/api/errors/#not_found",
 			}})
 			return
 		}
@@ -1224,8 +1237,8 @@ func TestASessionsMetricsOfAnUnknownSessionAreRefused(t *testing.T) {
 	_, decisions := sessions.Decisions(t.Context(), "someone-elses")
 
 	var refused *stream.RouterError
-	if !errors.As(tokens, &refused) || refused.Code != "session_not_found" {
-		t.Errorf("the tokens of an unknown session came back as %v, want session_not_found", tokens)
+	if !errors.As(tokens, &refused) || refused.Code != "not_found" {
+		t.Errorf("the tokens of an unknown session came back as %v, want not_found", tokens)
 	}
 	for read, err := range map[string]error{"timeline": timeline, "decisions": decisions} {
 		if !errors.Is(err, ErrNoCall) {
@@ -1454,6 +1467,29 @@ func TestATurnsItemsAreNarrowedToThatTurn(t *testing.T) {
 	}
 }
 
+func TestATurnWithNoIDHasNoItemsRatherThanTheWholeSessions(t *testing.T) {
+	backend := newRouter(t)
+	backend.unrecorded = true
+	backend.items = [][]acceleration.AgentResponseItem{{{ResponseId: "response-0", Kind: "said"}}}
+	session := open(t, backend)
+
+	answer, err := session.Responses.Create(t.Context(), "Is Stream better?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := answer.Items.All(t.Context())
+	if !errors.Is(err, ErrUnnamedTurn) {
+		t.Fatalf("the items of a turn with no id came back as %v, %v", items, err)
+	}
+	page, err := answer.Items.List(t.Context(), 0, "")
+	if !errors.Is(err, ErrUnnamedTurn) {
+		t.Fatalf("a page of the items of a turn with no id came back as %v, %v", page, err)
+	}
+	if asked := backend.requests("GET", "/v1/agents/sessions/session-1/responses/items"); asked != 0 {
+		t.Errorf("the router was asked %d times for the items", asked)
+	}
+}
+
 func TestTheSessionsItemsAreEveryTurnsRatherThanOnes(t *testing.T) {
 	backend := newRouter(t)
 	backend.items = [][]acceleration.AgentResponseItem{{{ResponseId: "response-1", Kind: "said"}}}
@@ -1658,9 +1694,9 @@ func TestARefusalCarriesEverythingTheRouterSaid(t *testing.T) {
 		DocURL: refused.DocURL, RequestID: refused.RequestID, Operation: refused.Operation,
 	}
 	want := stream.RouterError{
-		Status: http.StatusNotFound, Type: "not_found", Code: "session_not_found",
+		Status: http.StatusNotFound, Type: "not_found", Code: "not_found",
 		Message:   "unknown session",
-		DocURL:    "https://getstream.io/agents/docs/api/errors/#session_not_found",
+		DocURL:    "https://getstream.io/agents/docs/api/errors/#not_found",
 		RequestID: "request-1",
 		Operation: "deleting session someone-elses",
 	}

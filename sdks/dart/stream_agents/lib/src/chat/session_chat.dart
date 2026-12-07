@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:stream_chat/stream_chat.dart' as stream;
@@ -5,22 +6,16 @@ import 'package:stream_agents/src/core/core.dart';
 
 const _kind = 'chat';
 
+/// The furthest offset a window of thinking is read at: past any round a model writes.
+const _furthest = 0x7fffffff;
+
 /// The app's own Stream Chat client.
 extension ChatClients on StreamAgents {
-  /// Hands over the app's own Stream Chat client, so every conversation opens on it rather
-  /// than on a second one. Connecting it, as the agents' `userId`, stays the app's job, and
-  /// [disconnect] leaves it alone.
-  void useChat(stream.StreamChatClient client) {
-    final connected = client.state.currentUser?.id;
-    if (connected != null && connected != backend.userId) {
-      throw ArgumentError(
-        'the chat client is connected as $connected but these agents are for '
-        '${backend.userId}: connect it as the same user, or the conversation is somebody '
-        'else\'s',
-      );
-    }
-    backend.give(_kind, client);
-  }
+  /// Hands over the app's own Stream Chat client, so every conversation opens on it.
+  ///
+  /// It is kept whoever [setUser] names next. Connecting it, as the user [setUser] names, stays
+  /// the app's job, and [disconnect] leaves it alone.
+  void useChat(stream.StreamChatClient client) => backend.give(_kind, client);
 }
 
 /// The Stream Chat channel a conversation is kept in.
@@ -29,13 +24,17 @@ extension SessionChat on AgentSession {
   ///
   /// It opens on the client handed over with `useChat`, or else on one built here and
   /// connected with the agents' key, user and token, which every session then shares. A text
-  /// or voice session keeps one unless it is incognito; asking an incognito one is a
-  /// [StateError].
+  /// or voice session keeps one unless it is incognito. Asking an incognito one throws a
+  /// [ConfigurationException]. So does building a client here with no key or no user set, and a
+  /// built client disconnected while it opens, by signing out, another user or
+  /// [StreamAgents.disconnect]. A client handed over needs no key, but one connected as somebody
+  /// other than the user `setUser` named, or still connected once no user is set, throws it too,
+  /// since the conversation is not theirs.
   Future<stream.Channel> chat() async {
     final cid = session.conversationId;
     final colon = cid.indexOf(':');
     if (colon <= 0 || colon == cid.length - 1) {
-      throw StateError(
+      throw const ConfigurationException(
         'this session keeps no transcript, so there is no channel to read: an incognito '
         'session never has one',
       );
@@ -45,7 +44,78 @@ extension SessionChat on AgentSession {
       open: (credentials) => _connect(backend, credentials),
       disconnect: (client) => client.dispose(),
     );
+    if (client.state.currentUser?.id case final connected?) {
+      // ignore: invalid_use_of_internal_member
+      backend.checkConnectedAs('chat', connected, 'conversation');
+    }
     return client.channel(cid.substring(0, colon), id: cid.substring(colon + 1));
+  }
+
+  /// Tool call [toolCallId] as the newest reply the agent wrote among [messages] shows it
+  /// waiting for this person, ready for [AgentSession.decideShown], or null when none does.
+  ///
+  /// Only a message whose author is the session's agent, [Session.agentId], counts, and only an
+  /// `ai_tool_call` step still `awaiting_approval` that asks the user [Backend.user] is, or
+  /// nobody in particular. Anybody in the channel can post a message carrying a tool call step,
+  /// so the name and arguments an allowed call runs with are read from the agent's own reply,
+  /// never from whichever card was tapped. Null too for a step that names no tool, and when
+  /// the session names no agent or the backend no user.
+  ///
+  /// [messages] are the channel's, oldest first, as Stream Chat keeps them.
+  ShownToolCall? shownToolCall(List<stream.Message> messages, String toolCallId) {
+    final agentId = session.agentId;
+    final userId = backend.user?.id;
+    if (agentId.isEmpty || userId == null) {
+      return null;
+    }
+    for (final message in messages.reversed) {
+      if (message.user?.id != agentId) {
+        continue;
+      }
+      for (final attachment in message.attachments) {
+        // Stream Chat lifts a step's `id` out of the attachment's custom data.
+        final step = {'id': attachment.id, ...attachment.extraData};
+        if (attachment.rawType != 'ai_tool_call' ||
+            step['id'] != toolCallId ||
+            step['status'] != 'awaiting_approval') {
+          continue;
+        }
+        if (step['target_user_id'] case final String target
+            when target.isNotEmpty && target != userId) {
+          continue;
+        }
+        // A step that names no tool is no call to answer.
+        final name = step['name'];
+        if (name is! String || name.isEmpty) {
+          continue;
+        }
+        final runtime = message.extraData['support_runtime'];
+        return ShownToolCall(
+          id: toolCallId,
+          name: name,
+          writtenBy: agentId,
+          targetUserId: switch (step['target_user_id']) {
+            final String target => target,
+            _ => '',
+          },
+          // Kept as JSON on the step, and left off one too long to show.
+          arguments: switch (step['arguments']) {
+            final Map<String, Object?> value => jsonEncode(value),
+            final List<Object?> value => jsonEncode(value),
+            _ => null,
+          },
+          requestId: switch (runtime) {
+            {'command_id': final String id} => id,
+            _ => '',
+          },
+          turnId: switch (runtime) {
+            {'turn_id': final String id} => id,
+            _ => '',
+          },
+        );
+      }
+    }
+    return null;
   }
 }
 
@@ -66,12 +136,15 @@ final class LiveReasoning {
   String? operator [](({String message, String step}) key) => _steps[key]?.text;
 
   /// Reads the window a live update carries, if it carries one.
+  ///
+  /// Any member of the channel can write their own message's extra data, so a window at an
+  /// offset no thinking could reach, one that is not a whole number from 0 up, is ignored.
   void read(stream.Message message) {
     if (message.extraData['reasoning'] case {
       'id': final String id,
       'offset': final num offset,
       'text': final String text,
-    }) {
+    } when offset.isFinite && offset == offset.truncate() && offset >= 0 && offset <= _furthest) {
       _add(text, offset.toInt(), (message: message.id, step: id));
     }
   }
@@ -99,29 +172,43 @@ final class LiveReasoning {
   }
 }
 
-/// Overlays 0ms WebSocket `ui_delta` and `ui_completed` updates from [Conversation] onto
-/// Stream Chat assistant messages while they stream, handing off cleanly once Stream Chat's
-/// durable `extraData['ai_ui']` settles (`status == 'complete'`).
+/// A reply's interactive UI, shown as the session's socket streams it rather than as its message
+/// in Stream Chat catches up.
+///
+/// The router sends a turn's UI on the session's socket the moment the model writes it
+/// (`ui_delta`, then `ui_completed`), and writes it on the reply's message, as `ai_ui`, on a
+/// slower tick of its own. Fold the session's conversation in with [observe] as it changes, and
+/// read each reply's custom data through [overlay]: a reply Chat is still writing, whose own
+/// `ai_ui` is not complete yet, shows the socket's, until the message settles and takes over.
 final class LiveUI {
   final _byTurn = <String, TurnUI>{};
   TurnUI? _latest;
-  final _cache = Expando<({TurnUI ui, stream.Message overlaid})>();
+  final _cache = Expando<({TurnUI ui, Map<String, Object?> custom})>();
 
-  /// The live UI recorded for [turnId], or null.
+  /// The UI the socket streamed for agent turn [turnId], or null.
   TurnUI? operator [](String turnId) => _byTurn[turnId];
 
-  /// The UI of the turn the agent is on, for an in-flight reply before its `turn_id` lands in
-  /// Stream Chat: the newest turn's, when that turn is the agent's. Null once the person asks
-  /// again, and while the agent's new turn has no UI yet, so a new reply never shows the card
-  /// of the one before it.
+  /// The UI of the turn the agent is on: the conversation's newest turn's, when it is the
+  /// agent's.
+  ///
+  /// Null once the person asks again, and while the agent's new turn has no UI yet, so a new
+  /// reply never shows the card of the one before it.
   TurnUI? get latest => _latest;
 
   /// Folds [conversation]'s turns in and reports whether what it overlays changed.
+  ///
+  /// The person's question and the agent's new turn clear [latest], so a new reply never shows
+  /// the card of the one before it. A turn whose UI went, as a refused reply's does or a patch's
+  /// with no card to merge onto, shows none any more.
   bool observe(Conversation conversation) {
     var changed = false;
     for (final turn in conversation.turns) {
-      if (!turn.speaker.isAgent || turn.ui == null) continue;
-      final next = turn.ui!;
+      if (!turn.speaker.isAgent) continue;
+      final next = turn.ui;
+      if (next == null) {
+        if (_byTurn.remove(turn.id) != null) changed = true;
+        continue;
+      }
       if (_byTurn[turn.id] != next) {
         _byTurn[turn.id] = next;
         changed = true;
@@ -136,37 +223,41 @@ final class LiveUI {
     return changed;
   }
 
-  /// Returns [messages] with live socket UI overlaid onto any assistant reply Stream Chat is
-  /// still writing whose durable `ai_ui` has not yet reached `status == 'complete'`. A reply
-  /// shows its own turn's UI, or, before its `turn_id` lands in Chat, the UI of the turn the
-  /// agent is on ([latest]). Once Chat says it is written, what Chat stored shows, such as no
-  /// UI for a refused reply.
-  List<stream.Message> overlay(List<stream.Message> messages) {
-    if (_byTurn.isEmpty || messages.isEmpty) return messages;
+  /// The custom data of each agent reply in [messages] that shows the socket's UI, by message id:
+  /// its own `extraData`, with `ai_ui` replaced.
+  ///
+  /// A message missing from it shows its own custom data. A reply Chat is still writing
+  /// (`generating`), whose own `ai_ui` is not complete, shows its turn's UI, matched by the
+  /// `turn_id` the router writes on it. Before its turn id is in Chat, the newest reply being
+  /// written shows [latest]. Once Chat says a reply is written, what Chat stored shows. A UI with
+  /// no statement finished yet, or with no content at all, leaves the reply its text.
+  ///
+  /// While neither a message nor its turn's UI changes, its custom data is the same unmodifiable
+  /// map as the last time, so a caller can keep what it built from it.
+  Map<String, Map<String, Object?>> overlay(List<stream.Message> messages) {
+    if (_byTurn.isEmpty) return {};
     final latestGenerating = _findLatestGenerating(messages);
-    List<stream.Message>? mutated;
-
+    final overlaid = <String, Map<String, Object?>>{};
     for (var i = 0; i < messages.length; i++) {
       final message = messages[i];
       if (!_isAssistant(message) || !_showsLiveUI(message)) continue;
       final turnId = _turnIdOf(message);
       final ui = turnId != null ? _byTurn[turnId] : (i == latestGenerating ? latest : null);
-      if (ui == null) continue;
-      final next = _withUI(message, ui);
-      if (!identical(next, message)) {
-        mutated ??= [...messages];
-        mutated[i] = next;
-      }
+      if (ui == null || ui.content.isEmpty) continue;
+      overlaid[message.id] = _customWith(message, ui);
     }
-    return mutated ?? messages;
+    return overlaid;
   }
 
-  stream.Message _withUI(stream.Message message, TurnUI ui) {
+  Map<String, Object?> _customWith(stream.Message message, TurnUI ui) {
     final cached = _cache[message];
-    if (cached != null && cached.ui == ui) return cached.overlaid;
-    final overlaid = message.copyWith(extraData: {...message.extraData, 'ai_ui': ui.toWireJson()});
-    _cache[message] = (ui: ui, overlaid: overlaid);
-    return overlaid;
+    if (cached != null && cached.ui == ui) return cached.custom;
+    final custom = Map<String, Object?>.unmodifiable({
+      ...message.extraData,
+      'ai_ui': ui.customData,
+    });
+    _cache[message] = (ui: ui, custom: custom);
+    return custom;
   }
 
   static int _findLatestGenerating(List<stream.Message> messages) {
@@ -209,12 +300,17 @@ final class LiveUI {
 Future<stream.StreamChatClient> _connect(Backend backend, StreamCredentials credentials) async {
   final client = stream.StreamChatClient(credentials.apiKey);
   String? unused = credentials.token;
+  final renew = backend.streamTokenRenewer(credentials.token);
   try {
-    await client.connectUserWithProvider(stream.User(id: credentials.userId), (_) async {
-      final token = unused ?? (await backend.streamCredentials(refresh: true)).token;
-      unused = null;
-      return token;
-    });
+    final user = credentials.user;
+    await client.connectUserWithProvider(
+      stream.User(id: user.id, name: user.name, image: user.image),
+      (_) async {
+        final token = unused ?? await renew();
+        unused = null;
+        return token;
+      },
+    );
   } catch (_) {
     await client.dispose();
     rethrow;

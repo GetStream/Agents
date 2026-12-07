@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -184,45 +185,21 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpStillEndsTheGrantAtTheProvid
 }
 
 // A caller that hangs up once the delete committed still leaves the delete's "grant revoked"
-// audit row (AI-2163): nothing could write it later. The test holds one of the connection's
-// MCP event subscriptions locked, so the delete waits in mcpEvents.Stop, after its commit and
-// before its audit row, and hangs up there, as net/http does when the caller goes.
+// audit row (AI-2163): nothing could write it later. The test deletes the connection, then lets
+// go of it as deleteConnection does after the commit, with the caller already gone, as net/http
+// cancels a request's context when the caller goes.
 func (s *AuthorizationsSuite) TestACallerThatHangsUpAfterTheDeleteStillLeavesItsAuditRow() {
 	id := s.revokingConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
 	s.connect(id)
 	ctx := context.Background()
-	_, err := s.store.ConnectionEventSubscriptions.Insert(ctx, &store.ConnectionEventSubscription{
-		CustomerID: s.customerID(), ConnectionID: id, ConfigID: "cfg_" + s.utils.uuid(), Binding: "crm",
-		Event: "issue_created", Key: "issue_created", Token: s.utils.uuid(), SecretSealed: []byte("synthetic"),
-		KEKVersion: 1, Status: store.ConnectionEventActive,
-	})
-
+	connection, err := s.store.ConnectorConnections.Get(ctx, s.customerID(), id)
 	s.Require().NoError(err)
-	hold, err := s.store.GlobalDB().BeginTx(ctx, nil)
-	s.Require().NoError(err)
-	defer func() { _ = hold.Rollback() }()
-	var holder int
-	s.Require().NoError(hold.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&holder))
-	_, err = hold.ExecContext(ctx, "SELECT 1 FROM connection_event_subscriptions WHERE connection_id = ? FOR UPDATE", id)
-	s.Require().NoError(err)
-
-	request, hangUp := context.WithCancel(context.WithValue(context.WithValue(ctx,
-		customerContextKey{}, s.customerID()), serverSideContextKey{}, true))
-	defer hangUp()
-	answered := make(chan error, 1)
-	go func() {
-		_, err := s.router.deleteConnection(request, &deleteConnectionRequest{ID: id})
-		answered <- err
-	}()
-	s.Require().Eventually(func() bool {
-		var waiting int
-		err := s.store.GlobalDB().QueryRowContext(ctx,
-			"SELECT count(*) FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))", holder).Scan(&waiting)
-		return err == nil && waiting > 0
-	}, 5*time.Second, 10*time.Millisecond, "the delete never reached its MCP event subscriptions")
+	s.Require().NoError(s.store.ConnectorConnections.Delete(ctx, s.customerID(), id))
+	gone, hangUp := context.WithCancel(ctx)
 	hangUp()
-	s.Require().NoError(hold.Rollback())
-	s.Require().NoError(<-answered)
+
+	s.router.connectionDeleted(gone, s.customerID(), store.DeletedConnection{ID: id, ConnectorID: connection.ConnectorID,
+		OwnerType: connection.OwnerType, HadGrant: true}, core.CredentialChange{})
 
 	events, err := s.store.ConnectorAuditEvents.Select(ctx, s.customerID(), store.AuditFilter{ConnectionID: id})
 	s.Require().NoError(err)
@@ -245,7 +222,7 @@ func (s *AuthorizationsSuite) TestTheClientOfAConsentWhoseCallerHungUpIsKept() {
 
 	gone, hangUp := context.WithCancel(ctx)
 	hangUp()
-	s.router.recordClient(gone, pending, stored)
+	s.router.recordClient(gone, s.customerID(), pending, stored)
 
 	kept, err := s.store.ConnectorConnections.Get(ctx, s.customerID(), pending)
 	s.Require().NoError(err)
@@ -272,7 +249,7 @@ func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 		s.Require().NoError(err)
 		held = append(held, conn)
 	}
-	gone, hangUp := context.WithCancel(context.WithValue(ctx, customerContextKey{}, s.customerID()))
+	gone, hangUp := context.WithCancel(reqctx.WithCustomer(ctx, s.customerID()))
 	hangUp()
 	connection := store.ConnectorConnection{CustomerID: s.customerID(), ID: "conn_" + s.utils.uuid(), ConnectorID: "x", OwnerType: "app"}
 	writes := map[string]func(){
@@ -284,7 +261,7 @@ func (s *AuthorizationsSuite) TestADetachedWriteGivesUpWhenThePoolIsFull() {
 			s.router.auditGrant(gone, connection.CustomerID, connection.ID, connection.ConnectorID, connection.OwnerType,
 				store.AuditGrantRevoked, store.AuditReasonDeleted, 0, "", core.CredentialChange{})
 		},
-		"client": func() { s.router.recordClient(gone, connection.ID, stored) },
+		"client": func() { s.router.recordClient(gone, connection.CustomerID, connection.ID, stored) },
 		"proxy":  func() { s.router.auditProxyCall(gone, connection, "example.com", nil, 1) },
 	}
 	took := make(map[string]time.Duration, len(writes))
@@ -344,7 +321,7 @@ func (s *AuthorizationsSuite) TestTheOptInIsReadFromTheConnectionsRevision() {
 func (s *AuthorizationsSuite) revokingConnection(revoke, extra string) string {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
-		appOwned(s.revokingConnector("operator", revoke, extra)), &created))
+		appOwned(s.withFakeClient(s.revokingConnector("customer", revoke, extra))), &created))
 	return created.ID
 }
 

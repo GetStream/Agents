@@ -47,7 +47,7 @@ func readODT(ctx context.Context, data []byte) (Document, error) {
 	}
 
 	parts := newMedia(archive)
-	reader := &odtReader{bullets: bullets, media: func(href string) []byte {
+	reader := &odtReader{writer: newWriter(ctx, ODT), bullets: bullets, media: func(href string) []byte {
 		// A picture linked from outside the file is not in it.
 		if strings.Contains(href, ":") {
 			return nil
@@ -58,7 +58,11 @@ func readODT(ctx context.Context, data []byte) (Document, error) {
 	if err := reader.read(ctx, content); err != nil {
 		return Document{}, unreadable(ctx, ODT, err)
 	}
-	return Document{Pages: reader.pages(), Pictures: reader.pictures.kept}, nil
+	pages, err := reader.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages, Pictures: reader.pictures.kept}, nil
 }
 
 // odtListStyles records, for each list style and level, whether its items are bulleted.
@@ -66,7 +70,7 @@ func odtListStyles(data []byte, bullets map[string]map[int]bool) error {
 	if data == nil {
 		return nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	style := ""
 	for {
 		token, err := decoder.Token()
@@ -74,7 +78,7 @@ func odtListStyles(data []byte, bullets map[string]map[int]bool) error {
 			return nil
 		}
 		if err != nil {
-			return fail(Corrupt, ODT, err)
+			return xmlFailure(ODT, err)
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok {
@@ -111,7 +115,7 @@ type odtReader struct {
 }
 
 func (o *odtReader) read(ctx context.Context, content []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(content))
+	decoder := newDocumentDecoder(content)
 	body := false
 	// skip is how deep the reader is in something that is not text a reader sees: a
 	// footnote, a comment, a change kept for review.
@@ -191,6 +195,9 @@ func (o *odtReader) read(ctx context.Context, content []byte) error {
 			if skip > 0 {
 				skip--
 				continue
+			}
+			if element.Name.Local == "body" {
+				body = false
 			}
 			if !body {
 				continue

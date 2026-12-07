@@ -151,6 +151,9 @@ type Options struct {
 	// leaves the model family's own default, which for a conversation is the least
 	// thinking it will do.
 	ReasoningEffort string
+	// SafetyIdentifier is sent as every response's safety_identifier, so OpenAI can block one
+	// end user rather than the whole organization. Empty sends none.
+	SafetyIdentifier string
 	// Timeout bounds one response.
 	Timeout    time.Duration
 	HTTPClient option.HTTPClient
@@ -194,7 +197,7 @@ func New(options Options) (*LLM, error) {
 		options.Logger = slog.Default()
 	}
 
-	capabilities := capabilitiesFor(options.Model)
+	capabilities := CapabilitiesFor(options.Model)
 	if options.ReasoningEffort != "" {
 		if err := capabilities.Validate(
 			llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: options.ReasoningEffort}},
@@ -219,6 +222,10 @@ func New(options Options) (*LLM, error) {
 	}, nil
 }
 
+// Host is the host requests go to, the default endpoint's included, as openaicompat.LLM.Host
+// says it, so a log line names where a call was served.
+func (l *LLM) Host() string { return llm.HostOf(l.options.BaseURL) }
+
 // Client exposes the underlying SDK client, so anything this package does not standardise
 // is still one call away.
 func (l *LLM) Client() *openai.Client { return &l.client }
@@ -237,7 +244,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(errors.New("openai: provider is closed"))
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
@@ -255,7 +262,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 			Provider:   ProviderName,
 			Model:      l.options.Model,
 		},
-		&puller{llm: l, id: id, upstream: upstream, cancel: cancel},
+		&puller{llm: l, id: id, upstream: upstream, cancel: cancel, ctx: requestCtx},
 	), nil
 }
 
@@ -295,9 +302,9 @@ func (l *LLM) forget(id uint64) {
 	delete(l.inFlight, id)
 }
 
-// capabilitiesFor looks a model up by the longest family prefix that matches it, so a
+// CapabilitiesFor looks a model up by the longest family prefix that matches it, so a
 // dated snapshot such as gpt-5.6-sol-2026-02-11 is recognised as its family.
-func capabilitiesFor(model string) llm.Capabilities {
+func CapabilitiesFor(model string) llm.Capabilities {
 	best := ""
 	for family := range modelCapabilities {
 		if strings.HasPrefix(model, family) && len(family) > len(best) {
@@ -324,6 +331,8 @@ type puller struct {
 	id       uint64
 	upstream *ssestream.Stream[responses.ResponseStreamEventUnion]
 	cancel   context.CancelFunc
+	// ctx is the request's, which names the key it went out on (keypool.Sending).
+	ctx context.Context
 
 	// names remembers the call each function_call output item belongs to, because the
 	// argument deltas that follow carry only the item id.
@@ -375,7 +384,7 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		p.settle(w, event.Response)
 
 	case "error":
-		p.err = failure(event.Code, event.Message)
+		p.err = failure(p.ctx, event.Code, event.Message)
 	}
 	return true
 }
@@ -424,7 +433,7 @@ func (p *puller) settle(w *llm.ResponseWriter, response responses.Response) {
 		if response.Error.Message != "" {
 			message = response.Error.Message
 		}
-		p.err = failure(string(response.Error.Code), message)
+		p.err = failure(p.ctx, string(response.Error.Code), message)
 	}
 }
 
@@ -432,14 +441,18 @@ func (p *puller) settle(w *llm.ResponseWriter, response responses.Response) {
 // that name OpenAI's own side are transient: the server failing or overloaded, the request
 // being rate limited, or a lookup it ran on the request's behalf timing out. Every other code
 // it lists (an invalid prompt or image, a policy, a residency mismatch) is the request's own.
-func failure(code, message string) error {
+// A rate limit is counted on the key the request under ctx went out on, as a 429 before the
+// stream began is.
+func failure(ctx context.Context, code, message string) error {
 	if code == "" {
 		return fmt.Errorf("openai: %s", message)
 	}
 	transient := false
 	switch responses.ResponseErrorCode(code) {
-	case responses.ResponseErrorCodeServerError, responses.ResponseErrorCodeRateLimitExceeded,
-		responses.ResponseErrorCodeVectorStoreTimeout, serverOverloaded, slowDown:
+	case responses.ResponseErrorCodeRateLimitExceeded, slowDown:
+		keypool.RateLimitedInStream(ctx)
+		transient = true
+	case responses.ResponseErrorCodeServerError, responses.ResponseErrorCodeVectorStoreTimeout, serverOverloaded:
 		transient = true
 	}
 	return &llm.ProviderFailure{Err: fmt.Errorf("openai: %s: %s", code, message), Transient: transient}
@@ -485,10 +498,15 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	if request.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = param.NewOpt(int64(request.MaxOutputTokens))
 	}
-	if request.Temperature != nil {
+	effort := l.capabilities.Effort(request)
+	// Every model here that reasons answers a temperature with a 400 unless the effort is none
+	// (gpt-5 at minimal, 5.6 and 6 at low, checked 2026-12-03), and the effort is kept: it is
+	// what the answer depends on, such as the thinking given a reply to a tool result, while
+	// OpenAI withdraws temperature on its reasoning models.
+	if request.Temperature != nil && (effort == "" || effort == "none") {
 		params.Temperature = param.NewOpt(*request.Temperature)
 	}
-	if effort := l.capabilities.Effort(request); effort != "" {
+	if effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 	if request.Text.Verbosity != "" {
@@ -526,6 +544,9 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	}
 	if len(request.Metadata) > 0 {
 		params.Metadata = shared.Metadata(request.Metadata)
+	}
+	if l.options.SafetyIdentifier != "" {
+		params.SafetyIdentifier = param.NewOpt(l.options.SafetyIdentifier)
 	}
 	return params
 }

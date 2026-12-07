@@ -132,8 +132,8 @@ agent = api.agent("support", cost_tracking: { env: "production" })
 With no arguments the client reads its credentials from the environment: `url` from
 `STREAM_ACCELERATION_URL`, then Stream's hosted router, and the rest from
 `STREAM_ACCELERATION_CUSTOMER_ID`, `STREAM_API_KEY` and `STREAM_API_SECRET`. Pass them only
-when they come from somewhere else. The hosted router is us-east4's unless
-`region: "europe-west4"` or `STREAM_ACCELERATION_REGION` names another region. The hosted router is reached through Stream's
+when they come from somewhere else. The hosted router routes to the nearest healthy region unless
+`region: "europe-west4"` or `STREAM_ACCELERATION_REGION` pins it to one region. The hosted router is reached through Stream's
 authenticating proxy, which is on by default for it; a self-hosted deployment behind the
 same proxy passes `authenticate: true` or sets `STREAM_ACCELERATION_AUTHENTICATE`. A monitoring link needs
 `STREAM_API_KEY` and `STREAM_API_SECRET` whichever way the router is reached.
@@ -201,6 +201,12 @@ client.run_dispatch
 
 A worker that also answers calls or messages hosts them with `dispatch.host(client)` before
 `dispatch.run`.
+
+The worker logs the tools it runs as it starts, a tool that raises, and every minute that saw
+calls, how many it has handled, their average and p99 time, and how many failed. It writes to
+standard error unless the client is given a `logger:` (any `Logger`, or anything with `info`
+and `warn`, such as `Rails.logger`); `Client.new(logger: nil)`, or `client.logger = nil`, keeps
+it quiet.
 
 A tool can say who runs it and how it is shown: `executor: "client"` for one a person's device
 runs (this process still answers it, once the device has reported), and `display_title:` for

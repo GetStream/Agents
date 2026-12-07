@@ -6,14 +6,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -28,20 +30,21 @@ type SyncAgentRequest struct {
 	UiInstructions    *string                    `json:"ui_instructions,omitempty" doc:"What teaches the agent's model to answer with UI, which the SDK compiles from agent.yaml's ui key. Kept apart from instructions, so a session opened with ui false is not told them. Left out, the agent is taught none."`
 	Skills            *[]SkillRequest            `json:"skills,omitempty"`
 	Knowledge         *[]KnowledgeDocument       `json:"knowledge,omitempty"`
-	KnowledgeUrls     *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty" doc:"The pages the directory's knowledge/urls.yaml declares. They are subscribed to in the same knowledge base as the files, so one lookup covers both."`
+	KnowledgeUrls     *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty" doc:"The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both."`
 	Simulations       *[]SimulationDeclaration   `json:"simulations,omitempty" doc:"The simulations the directory's simulations/*.yaml declare. Sent, they are the whole of the agent's simulations: each is found by name, and one no longer declared is deleted. Left out, the stored ones are left alone."`
 	Role              *AgentRole                 `json:"role,omitempty"`
 	Mode              *AgentMode                 `json:"mode,omitempty"`
 	Region            *string                    `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"agent.yaml's region: where the agent's work is done, us or eu for now. Every model its sessions run is served there and nowhere else, its knowledge base is kept there, and its sandbox is made there. A sync is refused (400), before anything is written, when a model the agent names has no instance there, naming each and the region, when its knowledge base is already kept in another region, since a knowledge base is never moved, or when it names a sandbox and none runs there. Left out, a new agent is in us and a stored one keeps its region."`
 	Stt               *string                    `json:"stt,omitempty"`
 	Tts               *string                    `json:"tts,omitempty"`
-	Sts               *string                    `json:"sts,omitempty" doc:"A speech-to-speech target: one native audio model that hears the caller and speaks back. Naming one makes the agent native, and stt, tts and llm are then not used. Empty means the cascade."`
+	Sts               *string                    `json:"sts,omitempty" doc:"A speech-to-speech target: one native audio model that hears the caller and speaks back. Naming one makes the agent native, and stt, tts and llm are then not used. Omitted when creating a new voice config with no cascade settings, it defaults to sts-fast where available; on an existing config, omitting it keeps what is stored. An empty string explicitly selects the cascade."`
 	Voice             *string                    `json:"voice,omitempty" doc:"The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or one of your voices, with the custom: prefix to mean only yours. A native agent (sts) takes the vendor's own voice name instead."`
 	Llm               *string                    `json:"llm,omitempty"`
 	Video             *SessionVideo              `json:"video,omitempty"`
 	Subagent          *string                    `json:"subagent,omitempty" doc:"Only a voice agent names one: a text agent runs everything on its llm."`
 	Search            *string                    `json:"search,omitempty"`
 	Image             *string                    `json:"image,omitempty" doc:"agent.yaml's image: what the agent draws pictures with. Left out, the stored one stays; an empty string removes it."`
+	PromptCacheTtl    *PromptCacheTtl            `json:"prompt_cache_ttl,omitempty" doc:"agent.yaml's prompt_cache_ttl. Left out, the stored one stays."`
 	Greeting          *Greeting                  `json:"greeting,omitempty"`
 	Plugins           *[]retiredPlugin           `json:"plugins,omitempty" deprecated:"true" doc:"No longer read: plugins were replaced by connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names nothing."`
 	PluginEvents      *[]map[string]any          `json:"plugin_events,omitempty" deprecated:"true" doc:"No longer read: plugins were replaced by connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names nothing."`
@@ -80,7 +83,7 @@ func (*SyncAgentRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 // The caps are the ones the same values have elsewhere: 63 is the longest alias
 // AgentConnectorBinding's name pattern allows, 64 the longest custom connector id
 // (custom_ and 57 more, internal/api/connectors.go) and 120 the longest connection label
-// (CreateConnectionRequest). A built-in connector id is shorter than a custom one.
+// (ConnectionRequest). A built-in connector id is shorter than a custom one.
 type LeftOutConnector struct {
 	Name        string `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
 	ConnectorId string `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
@@ -145,9 +148,55 @@ func (*SimulationDeclaration) TransformSchema(_ huma.Registry, schema *huma.Sche
 
 // SyncAgentResult is the config a sync left stored.
 type SyncAgentResult struct {
-	Unchanged bool        `json:"unchanged" doc:"True when the hash matched and nothing was written."`
-	Config    AgentConfig `json:"config"`
-	Warnings  []string    `json:"warnings,omitempty" doc:"What was stored but will not work yet, such as a channel line the app has not connected."`
+	Unchanged bool         `json:"unchanged" doc:"True when the hash matched and nothing was written."`
+	Config    AgentConfig  `json:"config"`
+	Warnings  []string     `json:"warnings,omitempty" doc:"What was stored but will not work yet, such as a channel line the app has not connected."`
+	Changes   []SyncChange `json:"changes" required:"false" nullable:"false" doc:"What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true."`
+}
+
+// SyncChange is one part of an agent that a sync wrote.
+type SyncChange struct {
+	Kind   SyncChangeKind   `json:"kind"`
+	Name   string           `json:"name" doc:"The setting as the config names it, the name of the skill or simulation, the source of the knowledge file, or the URL of the page."`
+	Action SyncChangeAction `json:"action"`
+}
+
+func (*SyncChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "One part of an agent that a sync added, changed or removed."
+	return schema
+}
+
+// SyncChangeKind is which part of an agent a sync wrote.
+type SyncChangeKind string
+
+const (
+	changedSetting      = "setting"
+	changedSkill        = "skill"
+	changedKnowledge    = "knowledge"
+	changedKnowledgeURL = "knowledge_url"
+	changedSimulation   = "simulation"
+)
+
+func (SyncChangeKind) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "SyncChangeKind",
+		"setting for a field of the config, such as instructions or guardrail. skill, knowledge, "+
+			"knowledge_url and simulation for one item of skills/, knowledge/, knowledge/urls.yaml "+
+			"and simulations/.",
+		changedSetting, changedSkill, changedKnowledge, changedKnowledgeURL, changedSimulation)
+}
+
+// SyncChangeAction is what a sync did to one part of an agent.
+type SyncChangeAction string
+
+const (
+	syncAdded   = "added"
+	syncChanged = "changed"
+	syncRemoved = "removed"
+)
+
+func (SyncChangeAction) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "SyncChangeAction", "What the sync did to the part.",
+		syncAdded, syncChanged, syncRemoved)
 }
 
 type syncAgentRequest struct {
@@ -159,7 +208,7 @@ type syncAgentResponse struct {
 }
 
 func (s *Server) registerSync(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "syncAgent",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/sync",
@@ -197,6 +246,11 @@ func (s *Server) registerSync(api huma.API) {
 // The hash is a fingerprint of that directory. A second call with the same hash does
 // nothing, so a process that syncs on startup is cheap when nothing has changed.
 func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syncAgentResponse, error) {
+	return onTheConfigAsItIs(func() (*syncAgentResponse, error) { return s.trySyncAgent(ctx, request) })
+}
+
+// trySyncAgent is one try of syncAgent, on the config as it reads it.
+func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*syncAgentResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
 		return nil, errMissingCustomer
@@ -205,23 +259,9 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	body := request.Body
 	name := strings.TrimSpace(body.Name)
 	hash := strings.TrimSpace(body.Hash)
-	if name == "" {
-		return nil, invalidRequest("an agent config needs a name")
-	}
-	if hash == "" {
-		return nil, invalidRequest("a hash is required, so a second sync can do nothing")
-	}
 
 	if s.store == nil {
 		return nil, errNoConfigs
-	}
-	if message, ok := syncComplaint(ctx, body); !ok {
-		return nil, invalidRequest(message)
-	}
-	// Before the hash is read, so a directory that still names any is refused rather than
-	// found unchanged.
-	if err := retiredComplaint(body.Plugins, body.PluginEvents, body.McpServers); err != nil {
-		return nil, err
 	}
 
 	existing, err := s.store.AgentConfigs.GetByName(ctx, customerID, name)
@@ -238,7 +278,7 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 			return nil, err
 		}
 		if !drifted {
-			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: agentConfigOf(existing)}}, nil
+			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: agentConfigOf(existing), Changes: []SyncChange{}}}, nil
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
@@ -252,12 +292,18 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	if found {
 		stored = sandboxOfConfig(existing)
 	} else {
-		config = store.AgentConfig{CustomerID: customerID, Name: name}
+		config = store.AgentConfig{CustomerID: customerID, Name: name, Mode: store.AgentModeVoice}
 	}
 	applySettings(&config, body)
 	// Named whatever the directory says, so the knowledge the sync writes is never written
 	// into a base kept in another region than the agent's.
 	config.Region = cmp.Or(config.Region, pricing.DefaultRegion)
+	if !found {
+		// Guardrail is applied later for existing configs so syncConflict can inspect the stored one;
+		// new configs need the incoming guardrail here so defaultVoiceSTS sees it.
+		config.Guardrail = value(body.Guardrail)
+		s.defaultVoiceSTS(ctx, &config, body.Sts != nil)
+	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -265,7 +311,10 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	if message, ok := textSubagentComplaint(&config, body.Subagent); !ok {
 		return nil, invalidRequest(message)
 	}
-	warnings, message, ok := s.channelsWarnings(ctx, config)
+	warnings, message, ok, err := s.channelsWarnings(ctx, config)
+	if err != nil {
+		return nil, err
+	}
 	if !ok {
 		return nil, invalidRequest(message)
 	}
@@ -335,7 +384,14 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	}
 	named := make([]string, 0, len(skills))
 	for _, skill := range skills {
+		// Filled in by upsertSkills, since a new config has no id yet.
+		skill.ConfigId = name
 		named = append(named, strings.TrimSpace(skill.Name))
+	}
+	if message, ok, err := s.newSkillNamesComplaint(ctx, customerID, existing.ID, named); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, invalidRequest(message)
 	}
 
 	// Before anything is written, and before the knowledge is filled: a caller that asked
@@ -360,14 +416,17 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	// The writes are the agent's work, so a base nothing was written to is made in its region
 	// and one kept in another refuses them.
 	namespace := ""
+	changes := []SyncChange{}
 	if len(documents) > 0 {
 		if s.knowledge == nil {
 			return nil, errNoKnowledge
 		}
 		namespace = name
-		if _, _, err := s.fillKnowledge(ctx, customerID, config.Region, namespace, documents, nil); err != nil {
+		_, _, written, err := s.fillKnowledge(ctx, customerID, config.Region, namespace, documents, nil)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, written...)
 	}
 	if body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0 {
 		if s.pages == nil {
@@ -380,22 +439,57 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 				return nil, err
 			}
 		}
+		subscribed, err := s.pages.List(ctx, customerID, namespace)
+		if err != nil {
+			return nil, err
+		}
+		before := make(map[string]store.KnowledgeURL, len(subscribed))
+		for _, page := range subscribed {
+			before[page.ID] = page
+		}
+		declared := make(map[string]struct{}, len(*body.KnowledgeUrls))
 		for _, page := range *body.KnowledgeUrls {
 			wanted := urls.Subscription{Namespace: namespace, URL: page.Url}
 			wanted.Title = value(page.Title)
 			wanted.Description = value(page.Description)
 			wanted.RefreshHours = value(page.RefreshHours)
-			if _, err := s.pages.Add(ctx, customerID, wanted); err != nil {
+			added, err := s.pages.Add(ctx, customerID, wanted)
+			if errors.Is(err, urls.ErrRefused) {
 				return nil, invalidRequest(err.Error())
+			} else if err != nil {
+				return nil, err
 			}
+			declared[added.ID] = struct{}{}
+			if was, had := before[added.ID]; !had {
+				changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: added.URL, Action: syncAdded})
+			} else if was.DeclaredTitle != added.DeclaredTitle || was.Description != added.Description || was.RefreshHours != added.RefreshHours {
+				changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: added.URL, Action: syncChanged})
+			}
+		}
+		// The pages declared are the whole of the base's pages, so one subscribed to some
+		// other way, or taken out of the directory, is unsubscribed.
+		stored, err := s.pages.List(ctx, customerID, namespace)
+		if err != nil {
+			return nil, err
+		}
+		for _, page := range stored {
+			if _, ok := declared[page.ID]; ok {
+				continue
+			}
+			if err := s.removeKnowledgeURL(ctx, page); err != nil && !errors.Is(err, store.ErrNoKnowledgeURL) {
+				return nil, err
+			}
+			changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: page.URL, Action: syncRemoved})
 		}
 	}
 	// The directory is the whole of what its knowledge base holds, so a file taken out of
 	// it is taken out of the base too, including the last one.
 	if s.knowledge != nil && (namespace != "" || existing.KnowledgeNamespace == name) {
-		if err := s.forgetKnowledge(ctx, customerID, name, documents); err != nil {
+		forgotten, err := s.forgetKnowledge(ctx, customerID, name, documents)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, forgotten...)
 	}
 
 	config.Instructions = value(body.Instructions)
@@ -403,10 +497,14 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	config.UIInstructions = value(body.UiInstructions)
 	config.Skills = named
 	config.KnowledgeNamespace = namespace
-	config.SyncHash = hash
+	// The hash is written last, after the skills and simulations: written here, a sync whose
+	// skills then failed was found unchanged when sent again, and never wrote them.
+	config.SyncHash = ""
 
 	if found {
-		if err := s.store.AgentConfigs.Update(ctx, &config); err != nil {
+		// Only over existing, which may have come from the cache: every setting the directory
+		// does not declare is what another save since then wrote.
+		if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 			return nil, storeFailure(err, errAgentNameTaken)
 		}
 	} else {
@@ -419,18 +517,63 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 		was = agentConfigOf(existing)
 	}
 	synced := auditDiff(was, agentConfigOf(config))
+	settings := synced
+	if !found {
+		// Measured from an agent an empty directory makes, so a new agent lists what its
+		// directory set rather than every default.
+		empty := store.AgentConfig{CustomerID: customerID, Name: name, Mode: store.AgentModeVoice, Region: pricing.DefaultRegion}
+		settings = auditDiff(agentConfigOf(empty), agentConfigOf(config))
+	}
+	for _, change := range settings {
+		// Each skill and knowledge file is a change of its own, and the name never moves.
+		if change.Field == "skills" || change.Field == "knowledge_namespace" || change.Field == "name" {
+			continue
+		}
+		action := SyncChangeAction(syncChanged)
+		if !found || change.Before == nil {
+			action = syncAdded
+		} else if change.After == nil {
+			action = syncRemoved
+		}
+		changes = append(changes, SyncChange{Kind: changedSetting, Name: change.Field, Action: action})
+	}
+	for _, skill := range existing.Skills {
+		if !slices.Contains(named, skill) {
+			changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncRemoved})
+		}
+	}
 
 	// The skills and simulations belong to the config, so they are written after it: a new
 	// agent has no id to hang them off until it has been stored.
 	if len(skills) > 0 {
-		if err := s.upsertSkills(ctx, customerID, config.ID, skills); err != nil {
-			return nil, invalidRequest(err.Error())
+		moved, err := s.upsertSkills(ctx, customerID, config.ID, skills)
+		if err != nil {
+			return nil, err
+		}
+		// A skill the agent did not name is added even when a row of it was kept from before.
+		for _, skill := range named {
+			if !slices.Contains(existing.Skills, skill) {
+				changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncAdded})
+			} else if slices.Contains(moved, skill) {
+				changes = append(changes, SyncChange{Kind: changedSkill, Name: skill, Action: syncChanged})
+			}
 		}
 	}
 	if body.Simulations != nil {
-		if err := s.replaceSimulations(ctx, customerID, config.ID, *body.Simulations); err != nil {
+		replaced, err := s.replaceSimulations(ctx, customerID, config.ID, *body.Simulations)
+		if err != nil {
 			return nil, err
 		}
+		changes = append(changes, replaced...)
+	}
+	// Only over the config as this sync left it: one saved since no longer holds what the
+	// directory says, and is written again by the next sync of it.
+	marked := config
+	marked.SyncHash = hash
+	if err := s.store.AgentConfigs.Save(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
+		config = marked
+	} else if !errors.Is(err, store.ErrStaleAgentConfig) {
+		return nil, err
 	}
 	// Recorded last, after the skills the directory brought with it, because what it marks
 	// is the moment the whole directory and the whole stored agent agreed. An entry written
@@ -441,12 +584,31 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 		ResourceType: store.AuditAgentConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditSynced, Changes: synced,
 	})
-	return &syncAgentResponse{Body: SyncAgentResult{Unchanged: false, Config: agentConfigOf(config), Warnings: warnings}}, nil
+	slices.SortFunc(changes, func(a, b SyncChange) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name))
+	})
+	return &syncAgentResponse{Body: SyncAgentResult{
+		Unchanged: false, Config: agentConfigOf(config), Warnings: warnings, Changes: changes,
+	}}, nil
 }
 
 // syncComplaint reports what is wrong with the settings a directory declared, if
 // anything. It is the same reading configComplaint does, since a directory decides the
 // same things a config written by hand does.
+// Resolve refuses missing name/hash, retired fields, and any directory setting that breaks a
+// rule no tag can say, before the hash is read.
+func (r *SyncAgentRequest) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
+	found := problems(
+		blankProblem(prefix, "name", r.Name, "an agent config needs a name"),
+		blankProblem(prefix, "hash", r.Hash, "a hash is required, so a second sync can do nothing"),
+	)
+	found = append(found, problems(retiredProblems(prefix, r.Plugins, r.PluginEvents, r.McpServers)...)...)
+	if message, ok := syncComplaint(ctx.Context(), *r); !ok {
+		found = append(found, invalid(prefix, "", message, nil))
+	}
+	return found
+}
+
 func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	if _, ok := modeOf(body.Mode); !ok {
 		return fmt.Sprintf("an agent is either %s or %s", store.AgentModeVoice, store.AgentModeText), false
@@ -492,10 +654,10 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 
 // replaceSimulations makes the config's simulations exactly the ones declared, finding each
 // by name so its runs stay attached to it.
-func (s *Server) replaceSimulations(ctx context.Context, customerID, configID string, declared []SimulationDeclaration) error {
+func (s *Server) replaceSimulations(ctx context.Context, customerID, configID string, declared []SimulationDeclaration) ([]SyncChange, error) {
 	all, err := s.store.Simulations.Select(ctx, customerID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stored := map[string]store.Simulation{}
 	for _, simulation := range all {
@@ -504,13 +666,14 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 		}
 	}
 
+	var changes []SyncChange
 	for _, declaration := range declared {
-		simulation := storedSimulation(SimulationRequest{
+		simulation := simulationpayload.SimulationRequest{
 			Name:         declaration.Name,
 			ConfigId:     configID,
 			Scenario:     declaration.Scenario,
 			Assertion:    declaration.Assertion,
-			Mode:         (*SimulationRequestMode)(declaration.Mode),
+			Mode:         (*simulationpayload.SimulationRequestMode)(declaration.Mode),
 			Variations:   declaration.Variations,
 			MaxTurns:     declaration.MaxTurns,
 			CallerTarget: declaration.CallerTarget,
@@ -519,27 +682,32 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 			CallerTts:    declaration.CallerTts,
 			CallerVoice:  declaration.CallerVoice,
 			Tags:         declaration.Tags,
-		}, customerID)
+		}.Stored(customerID)
 		existing, ok := stored[simulation.Name]
 		delete(stored, simulation.Name)
 		if ok {
 			simulation.ID = existing.ID
 			if err := s.store.Simulations.Update(ctx, &simulation); err != nil {
-				return err
+				return nil, err
+			}
+			if len(auditDiff(simulationpayload.SimulationOf(existing), simulationpayload.SimulationOf(simulation))) > 0 {
+				changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncChanged})
 			}
 			continue
 		}
 		if err := s.store.Simulations.Insert(ctx, &simulation); err != nil {
-			return err
+			return nil, err
 		}
+		changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncAdded})
 	}
 
 	for _, simulation := range stored {
 		if err := s.store.Simulations.Delete(ctx, customerID, simulation.ID); err != nil {
-			return err
+			return nil, err
 		}
+		changes = append(changes, SyncChange{Kind: changedSimulation, Name: simulation.Name, Action: syncRemoved})
 	}
-	return nil
+	return changes, nil
 }
 
 func simulationsOf(list *[]SimulationDeclaration) []SimulationDeclaration {
@@ -590,6 +758,9 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 	}
 	if body.Image != nil {
 		config.Models.Image = *body.Image
+	}
+	if body.PromptCacheTtl != nil {
+		config.PromptCacheTTL = string(*body.PromptCacheTtl)
 	}
 	if body.Greeting != nil {
 		config.Greeting, config.GreetingMode = greetingOf(body.Greeting)
@@ -646,71 +817,50 @@ func documentsOf(list *[]KnowledgeDocument) []KnowledgeDocument {
 	return *list
 }
 
-func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, skills []SkillRequest) error {
+func (s *Server) upsertSkills(ctx context.Context, customerID, configID string, skills []SkillRequest) ([]string, error) {
 	names := make([]string, 0, len(skills))
 	for _, skill := range skills {
-		// The directory names the skill and the config owns it, so the caller does not
-		// repeat the config id per skill and it is filled in here.
-		skill.ConfigId = configID
-		if message, ok := skillComplaint(skill); !ok {
-			return stack.Wrap(errors.New(message))
-		}
 		names = append(names, strings.TrimSpace(skill.Name))
 	}
 
 	stored, err := s.store.Skills.GetByNames(ctx, customerID, configID, names)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	known := map[string]store.Skill{}
 	for _, skill := range stored {
 		known[skill.Name] = skill
 	}
 
+	var moved []string
 	for _, skill := range skills {
+		// The directory names the skill and the config owns it, so the caller does not
+		// repeat the config id per skill and it is filled in here.
 		skill.ConfigId = configID
 		row := storedSkill(skill, customerID)
 		if existing, ok := known[row.Name]; ok {
 			row.ID = existing.ID
 			row.CreatedAt = existing.CreatedAt
 			if err := s.store.Skills.Update(ctx, &row); err != nil {
-				return err
+				return nil, err
+			}
+			changes := auditDiff(skillOf(existing), skillOf(row))
+			if len(changes) > 0 {
+				moved = append(moved, row.Name)
 			}
 			s.audit(ctx, auditRecord{
 				ResourceType: store.AuditSkill, ResourceID: row.ID, ResourceName: row.Name,
-				AgentID: configID, Action: store.AuditUpdated,
-				Changes: auditDiff(skillOf(existing), skillOf(row)),
+				AgentID: configID, Action: store.AuditUpdated, Changes: changes,
 			})
 			continue
 		}
 		if err := s.store.Skills.Insert(ctx, &row); err != nil {
-			return err
+			return nil, err
 		}
 		s.audit(ctx, auditRecord{
 			ResourceType: store.AuditSkill, ResourceID: row.ID, ResourceName: row.Name,
 			AgentID: configID, Action: store.AuditCreated, Changes: auditDiff(nil, skillOf(row)),
 		})
 	}
-	return nil
-}
-
-// SimulationRequestMode is the SimulationRequestMode schema.
-type SimulationRequestMode string
-
-// Defines values for SimulationRequestMode.
-const (
-	SimulationRequestModeAudio SimulationRequestMode = "audio"
-	SimulationRequestModeText  SimulationRequestMode = "text"
-)
-
-// Valid indicates whether the value is a known member of the SimulationRequestMode enum.
-func (e SimulationRequestMode) Valid() bool {
-	switch e {
-	case SimulationRequestModeAudio:
-		return true
-	case SimulationRequestModeText:
-		return true
-	default:
-		return false
-	}
+	return moved, nil
 }

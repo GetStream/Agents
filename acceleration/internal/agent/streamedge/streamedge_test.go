@@ -671,3 +671,78 @@ func (s *StreamEdgeSuite) TestSpeechForACallThatWasLeftIsTheAgentsCallLeft() {
 
 	s.ErrorIs(talker.Write(speech(opusSampleRate, 100)), agent.ErrCallLeft)
 }
+
+func (s *StreamEdgeSuite) TestPauseResumeDropAndClose() {
+	var _ agent.PausablePlayout = (*Edge)(nil)
+
+	talker, clock := s.timedSpeaker()
+	s.Require().NoError(talker.Write(speech(opusSampleRate, 100)))
+	first, err := talker.NextSample(s.ctx)
+	s.Require().NoError(err)
+	s.NotEmpty(first.Data)
+	s.EqualValues(audioLevelSpeaking, talker.CurrentAudioLevel())
+
+	talker.pause()
+	talker.pause()
+	for i := range 5 {
+		sample, err := talker.NextSample(s.ctx)
+		s.Require().NoError(err)
+		s.Equal(opusFrameDuration, sample.Duration)
+		s.EqualValues(audioLevelSilent, talker.CurrentAudioLevel())
+		s.True(talker.pending())
+		if i < silenceLeadFrames {
+			s.Equal(silenceFrame, sample.Data)
+		} else {
+			s.Nil(sample.Data)
+		}
+	}
+	s.Zero(testing.AllocsPerRun(10, func() { _, _ = talker.NextSample(s.ctx) }))
+	s.Zero(talker.stats().Dropped)
+
+	talker.resume()
+	talker.resume()
+	s.Len(s.drain(talker), 4)
+	s.False(talker.pending())
+
+	// Audible playout marks must wait until playback resumes.
+	record := new(playoutRecord)
+	lead := silence(opusSampleRate, 40)
+	lead.Samples = append(lead.Samples, speech(opusSampleRate, 80).Samples...)
+	s.Require().NoError(talker.WriteMarked(lead, record))
+	clock.Advance(opusFrameDuration)
+	_, _ = talker.NextSample(s.ctx)
+	talker.pause()
+	for range 4 {
+		clock.Advance(opusFrameDuration)
+		_, _ = talker.NextSample(s.ctx)
+		_, pulled := record.times()
+		s.True(pulled.IsZero())
+	}
+	resumedAt := clock.Now()
+	talker.resume()
+	for range 8 {
+		clock.Advance(opusFrameDuration)
+		_, _ = talker.NextSample(s.ctx)
+		if _, pulled := record.times(); !pulled.IsZero() {
+			s.GreaterOrEqual(pulled.Sub(resumedAt), opusFrameDuration)
+			break
+		}
+	}
+	_, pulled := record.times()
+	s.Require().False(pulled.IsZero())
+
+	// DropSpeech clears pause; Close while paused unblocks a blocked writer.
+	talker.pause()
+	talker.drop()
+	s.False(talker.pending())
+	s.Require().NoError(talker.Write(speech(opusSampleRate, 80)))
+	s.Len(s.drain(talker), 4)
+
+	talker.pause()
+	written := make(chan error, 1)
+	go func() { written <- talker.Write(speech(opusSampleRate, 1_000)) }()
+	s.Require().Eventually(talker.pending, 2*time.Second, time.Millisecond)
+	s.Require().NoError(talker.Close())
+	s.NoError(<-written)
+	s.False(talker.pending())
+}

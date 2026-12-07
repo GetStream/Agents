@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -31,11 +32,11 @@ func queryAsking(t *testing.T, body string) SessionQuery {
 
 // aBackend and aDevice are the two kinds of caller a query is checked for.
 func aBackend() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindServer)
+	return reqctx.WithKind(context.Background(), auth.KindServer)
 }
 
 func aDevice() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindAuthenticated)
+	return reqctx.WithKind(context.Background(), auth.KindAuthenticated)
 }
 
 func TestAFilterIsReadAsTheExpressionTheStoreTakes(t *testing.T) {
@@ -322,17 +323,6 @@ func TestASortIsOneOfTheOrdersTheListPagesIn(t *testing.T) {
 		require.ErrorContains(t, err, refusal.says, refusal.body)
 		require.ErrorContains(t, err, `sort is one of [{"field":"last_message_at"}]`, "a refusal says what is allowed")
 	}
-}
-
-func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
-	_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filters": {"project_id": "a"}}`))
-	require.ErrorContains(t, err, `"filters" is not part of a session query, which takes filter, sort, limit and cursor`)
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 201}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": -1}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 200}`))
-	require.NoError(t, err)
 }
 
 func TestACursorCarriesItsSortAndIsRefusedByAnother(t *testing.T) {

@@ -98,6 +98,7 @@ type speaker struct {
 	// quiet counts the frames handed out since the queue last had one.
 	quiet    int
 	speaking bool
+	paused   bool
 	closed   bool
 
 	// echo is told of the agent's voice as the track takes it, the reference the call's echo
@@ -427,22 +428,18 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time) {
 		s.pulled = true
 		s.logger.Debug("the call started taking the agent's audio")
 	}
+	if s.paused {
+		return s.silenceSampleLocked(), nil, time.Time{}
+	}
 	if len(s.frames) == 0 {
 		s.flush()
 	}
 	if len(s.frames) == 0 {
-		s.speaking = false
 		// The encoder and the resampler are flushed, so what voice is left is no more than
 		// the rounding of the frames: it went out with the last of them, and the utterance
 		// is over.
 		s.voice, s.voiceAt, s.keeping = s.voice[:0], 0, false
-		clear(s.sent[:])
-		sample := webrtcmedia.Sample{Duration: opusFrameDuration}
-		if s.quiet < silenceLeadFrames || s.quiet%silenceRefreshFrames == 0 {
-			sample.Data = silenceFrame
-		}
-		s.quiet++
-		return sample, nil, time.Time{}
+		return s.silenceSampleLocked(), nil, time.Time{}
 	}
 	s.quiet = 0
 
@@ -502,6 +499,36 @@ func (s *speaker) flush() {
 	s.enqueue(packets)
 }
 
+// silenceSampleLocked returns the next comfort-silence or DTX sample with no allocations.
+// The caller must hold the lock.
+func (s *speaker) silenceSampleLocked() webrtcmedia.Sample {
+	s.speaking = false
+	clear(s.sent[:])
+	sample := webrtcmedia.Sample{Duration: opusFrameDuration}
+	if s.quiet < silenceLeadFrames || s.quiet%silenceRefreshFrames == 0 {
+		sample.Data = silenceFrame
+	}
+	s.quiet++
+	return sample
+}
+
+// pause mutes outgoing speech without dropping queued frames or resetting the encoder.
+func (s *speaker) pause() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.paused = true
+}
+
+// resume lifts a pause so preserved queued frames resume playing.
+func (s *speaker) resume() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.paused = false
+}
+
 // drop throws away speech that has been published but not heard yet, so barge-in stops the
 // agent within a frame rather than at the end of what is already queued.
 //
@@ -516,6 +543,7 @@ func (s *speaker) drop() {
 		s.encoder.Reset()
 	}
 	s.unflushed = false
+	s.paused = false
 	s.forgetFramesLocked()
 	s.forgetVoice()
 	s.speaking = false
@@ -586,6 +614,8 @@ func (s *speaker) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.paused = false
+	s.speaking = false
 	s.forgetFramesLocked()
 	s.forgetVoice()
 	s.drained.Broadcast()

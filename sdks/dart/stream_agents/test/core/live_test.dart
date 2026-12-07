@@ -35,7 +35,8 @@ void main() {
   }
 
   setUp(() {
-    agents = StreamAgents(url: Uri.parse(_url!), customerId: _customerId).withUser(_user);
+    agents = StreamAgents(url: Uri.parse(_url!), customerId: _customerId)
+      ..setUser(StreamUser(id: _user), token: () async => '');
   });
 
   tearDown(() async {
@@ -55,7 +56,7 @@ void main() {
         expect(session.session.isText, isTrue);
         expect(session.session.callId, isEmpty);
         expect(session.session.state, SessionState.live);
-        expect(session.isConnected, isTrue);
+        expect(session.isConnected.value, isTrue);
       });
 
       test('asking something gets an answer, one delta at a time', () async {
@@ -71,7 +72,7 @@ void main() {
         await _until(() => session.state == ConversationState.idle && session.turns.length >= 2);
         expect(session.turns.last.speaker.isAgent, isTrue);
         expect(session.turns.last.text, isNotEmpty);
-        expect(session.failure, isNull);
+        expect(session.failure.value, isNull);
       });
 
       test('a tool on this side is called and answered', () async {
@@ -115,10 +116,10 @@ void main() {
         expect(kept.said, contains('Ada'));
 
         final fork = await session.fork(ForkOptions(responseId: kept.id));
-        opened.add(fork);
         expect(fork.id, isNot(session.id));
         expect((await agents.sessions.get(fork.id)).forkedFrom, session.id);
         expect((await session.responses.list()).items, hasLength(2));
+        await agents.sessions.close(fork.id);
       });
 
       test('a response created over HTTP is read back item by item', () async {
@@ -130,10 +131,10 @@ void main() {
 
         await _until(() async {
           final items = await session.responses.items(responseId: response.id);
-          return items.items.any((item) => item.kind == ItemKind.answer);
+          return items.items.any((item) => item.kind == ResponseItemKind.answer);
         }, seconds: 45);
         final items = await session.responses.unwind(responseId: response.id).toList();
-        expect(items.first.kind, ItemKind.said);
+        expect(items.first.kind, ResponseItemKind.said);
         expect(items.map((item) => item.text).join(' ').toLowerCase(), contains('pineapple'));
       });
 
@@ -146,7 +147,7 @@ void main() {
         final listed = await agents
             .agent(_agent)
             .sessions
-            .query(filter: {'project_id': 'dart-sdk'});
+            .query(filter: const SessionFilter.projectId('dart-sdk'));
 
         expect(found.items.first.id, session.id);
         expect(listed.items.map((s) => s.id), contains(session.id));
@@ -219,8 +220,8 @@ void main() {
             throwsA(
               isA<RouterException>()
                   .having((e) => e.status, 'status', 400)
-                  .having((e) => e.type, 'type', RouterErrorType.invalidRequest)
-                  .having((e) => e.message, 'message', startsWith('return_url: ')),
+                  .having((e) => e.type, 'type', 'invalid_request')
+                  .having((e) => e.reason, 'reason', startsWith('return_url: ')),
             ),
           );
         },
@@ -243,19 +244,23 @@ void main() {
           [for (final answer in answers) answer['tool_call_id']],
           ['no-such-call', 'no-such-call'],
         );
-        expect(session.isConnected, isTrue);
-        expect(session.failure, isNull);
+        expect(session.isConnected.value, isTrue);
+        expect(session.failure.value, isNull);
         await session.delete();
       });
 
       test('a guest holds a conversation of its own', () async {
         final store = MemoryGuestStore();
-        final guest = await agents.guestUser(name: 'Dart Guest', store: store);
+        final guest = await agents.guestUser(
+          options: const GuestOptions(name: 'Dart Guest'),
+          store: store,
+        );
         expect(guest.id, startsWith('guest-'));
         expect(guest.token, isNotEmpty);
         expect(await agents.guestUser(store: store), guest);
 
-        final asGuest = agents.withGuest(guest);
+        final asGuest = StreamAgents(url: Uri.parse(_url!), customerId: _customerId)
+          ..setGuest(guest);
         final session = await asGuest.agent(_agent).chat();
         opened.add(session);
 
@@ -264,10 +269,7 @@ void main() {
       });
 
       test('looking something up answers with sources', () async {
-        final found = await agents.router().search(
-          'What is the capital of France?',
-          const SearchOptions(results: 2),
-        );
+        final found = await agents.router().search('What is the capital of France?');
 
         expect(found.provider, isNotEmpty);
         expect(found.results, isNotEmpty);

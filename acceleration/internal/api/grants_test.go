@@ -220,7 +220,7 @@ func (s *LimitsSuite) TestAnotherOrganizationCannotUnrevokeAGrant() {
 	status, failure := s.refusal(s.data.backendOfAnotherApp(), http.MethodPost, grantPath(made.Id, "unrevoke"), map[string]any{"reason": "x"})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeGrantNotFound, failure.Code)
+	s.Equal("not_found", failure.Code)
 	s.Equal(GrantRevoked, s.grants("")[0].State)
 }
 
@@ -250,8 +250,19 @@ func (s *LimitsSuite) TestAGrantNeedsALimit() {
 	status, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits/grants",
 		map[string]any{"subject": "team", "team": "nobody", "amount_micros": 5, "reason": "x"})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
 	s.Equal(codeNoLimit, failure.Code)
+}
+
+// A default for every user of the organization covers a user of any app a grant names.
+func (s *LimitsSuite) TestAGrantToAnotherOrganizationsUserIsNotFoundAndNotMade() {
+	stranger := s.data.createApp()
+	s.create(map[string]any{"subject": "user", "level": "organization", "interval": "daily", "limit_micros": 1_000_000})
+
+	s.refusedAsNoSuchApp(s.serverClient.call(http.MethodPost, "/v1/spend/limits/grants",
+		map[string]any{"subject": "user", "app_id": stranger.app.ID, "user_id": "u1", "amount_micros": 5, "reason": "x"}))
+
+	s.Empty(s.grants(""))
 }
 
 func (s *LimitsSuite) TestAGrantMoreThanAYearAwayOrPastIsRefused() {
@@ -301,6 +312,29 @@ func (s *LimitsSuite) TestAGrantsReasonIsMoreThanSpaces() {
 		map[string]any{"reason": "   "})
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeValidationFailed, failure.Code)
+}
+
+func (s *LimitsSuite) TestAGrantsReasonOfOnlyAnyKindOfSpaceIsRefused() {
+	s.create(map[string]any{"subject": "organization", "interval": "monthly", "limit_micros": 5})
+	made := s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "x"})
+	paths := map[string]string{
+		"create":   "/v1/spend/limits/grants",
+		"revoke":   grantPath(made.Id, "revoke"),
+		"unrevoke": grantPath(made.Id, "unrevoke"),
+	}
+
+	for _, blank := range []string{"\u00a0", "\u2003", "\v", "\u0085", "\u2028", "\u3000"} {
+		for operation, path := range paths {
+			body := map[string]any{"reason": blank}
+			if operation == "create" {
+				body = map[string]any{"subject": "organization", "amount_micros": 5, "reason": blank}
+			}
+			status, failure := s.refusal(s.serverClient, http.MethodPost, path, body)
+			s.Equal(http.StatusBadRequest, status, "%s %q", operation, blank)
+			s.Equal(codeValidationFailed, failure.Code, "%s %q", operation, blank)
+		}
+	}
+	s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "\u00a0close\u2003"})
 }
 
 func (s *LimitsSuite) TestACustomerGrantDoesNotLiftTheSpendHardLimit() {

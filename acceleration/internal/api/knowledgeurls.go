@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -16,10 +17,7 @@ var errNoKnowledgeURLs = notConfigured("knowledge urls are not available: no dat
 
 // errUnknownKnowledgeURL is what a caller is told about a page that is not theirs, which is
 // the same thing they are told about one that never existed.
-var errUnknownKnowledgeURL = APIError{
-	Type: ErrorTypeNotFound, Code: codeKnowledgeURLNotFound,
-	Message: "no such knowledge url",
-}
+var errUnknownKnowledgeURL = notFound("no such knowledge url")
 
 // listKnowledgeUrls returns the pages the calling customer's knowledge bases are filled
 // from, newest first.
@@ -62,10 +60,6 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 	if s.pages == nil {
 		return nil, errNoKnowledgeURLs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	wanted := urls.Subscription{Namespace: request.Body.Namespace, URL: request.Body.Url}
 	if request.Body.Title != nil {
 		wanted.Title = *request.Body.Title
@@ -78,8 +72,11 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 	}
 
 	page, err := s.pages.Add(ctx, customerID, wanted)
-	if err != nil {
+	if errors.Is(err, urls.ErrRefused) {
 		return nil, invalidRequest(err.Error())
+	}
+	if err != nil {
+		return nil, err
 	}
 	subscribed := knowledgeURLOf(page)
 	s.audit(ctx, auditRecord{
@@ -102,7 +99,7 @@ func (s *Server) getKnowledgeUrl(ctx context.Context, request *getKnowledgeUrlRe
 
 	page, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
 	return &getKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
 }
@@ -119,7 +116,7 @@ func (s *Server) listKnowledgeUrlPassages(ctx context.Context, request *listKnow
 
 	page, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
 	passages, err := s.knowledgePassages(ctx, customerID, page.Namespace, page.URL, page.Passages)
 	if err != nil {
@@ -142,17 +139,25 @@ func (s *Server) deleteKnowledgeUrl(ctx context.Context, request *deleteKnowledg
 	// Read before it goes, so the entry recording the deletion can say which page it was.
 	existing, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	if err := s.pages.Remove(ctx, customerID, request.Id); err != nil {
-		return nil, errUnknownKnowledgeURL
+	if err := s.removeKnowledgeURL(ctx, existing); err != nil {
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
+	}
+	return nil, nil
+}
+
+// removeKnowledgeURL unsubscribes a page, passages and all, and records that it went.
+func (s *Server) removeKnowledgeURL(ctx context.Context, page store.KnowledgeURL) error {
+	if err := s.pages.Remove(ctx, page.CustomerID, page.ID); err != nil {
+		return err
 	}
 	s.audit(ctx, auditRecord{
-		ResourceType: store.AuditKnowledgeURL, ResourceID: existing.ID, ResourceName: existing.URL,
-		AgentID: s.agentOfKnowledge(ctx, customerID, existing.Namespace),
-		Action:  store.AuditDeleted, Changes: auditDiff(knowledgeURLOf(existing), nil),
+		ResourceType: store.AuditKnowledgeURL, ResourceID: page.ID, ResourceName: page.URL,
+		AgentID: s.agentOfKnowledge(ctx, page.CustomerID, page.Namespace),
+		Action:  store.AuditDeleted, Changes: auditDiff(knowledgeURLOf(page), nil),
 	})
-	return nil, nil
+	return nil
 }
 
 // indexKnowledgeUrl reads a page again.
@@ -167,7 +172,7 @@ func (s *Server) indexKnowledgeUrl(ctx context.Context, request *indexKnowledgeU
 
 	page, err := s.pages.Reindex(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
 	return &indexKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
 }
@@ -207,7 +212,7 @@ func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
 
 // registerKnowledgeurls declares the operations served in knowledgeurls.go.
 func (s *Server) registerKnowledgeurls(api huma.API) {
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listKnowledgeUrls",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/urls",
@@ -217,7 +222,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listKnowledgeUrls)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "addKnowledgeUrl",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/knowledge/urls",
@@ -242,7 +247,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.addKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "getKnowledgeUrl",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/urls/{id}",
@@ -252,7 +257,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "deleteKnowledgeUrl",
 		Method:      http.MethodDelete,
 		Path:        "/v1/agents/knowledge/urls/{id}",
@@ -268,7 +273,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "listKnowledgeUrlPassages",
 		Method:      http.MethodGet,
 		Path:        "/v1/agents/knowledge/urls/{id}/passages",
@@ -281,7 +286,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listKnowledgeUrlPassages)
-	huma.Register(api, huma.Operation{
+	register(api, huma.Operation{
 		OperationID: "indexKnowledgeUrl",
 		Method:      http.MethodPost,
 		Path:        "/v1/agents/knowledge/urls/{id}/index",
@@ -308,7 +313,7 @@ type listKnowledgeUrlsResponse struct {
 }
 
 type addKnowledgeUrlRequest struct {
-	Body *KnowledgeUrlRequest `required:"true"`
+	Body KnowledgeUrlRequest
 }
 
 type addKnowledgeUrlResponse struct {

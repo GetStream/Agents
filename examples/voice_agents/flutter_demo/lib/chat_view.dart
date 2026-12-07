@@ -6,7 +6,6 @@ import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 import 'package:stream_core_flutter/core.dart';
 import 'package:stream_agents/stream_agents.dart';
 
-import 'agent_chat.dart';
 import 'demo.dart';
 import 'notice.dart';
 
@@ -17,15 +16,20 @@ import 'notice.dart';
 /// same knowledge, the same skills and the same tools running on this phone. What is new in
 /// writing is that the reply shows its working, with Stream's AI components: the agent's
 /// reasoning as it thinks, each tool call as it runs, and a question when a tool asks first.
+///
+/// An [incognito] conversation keeps no channel and is never listed.
 class ChatView extends StatefulWidget {
-  const ChatView({super.key});
+  const ChatView({super.key, this.incognito = false});
+
+  final bool incognito;
 
   @override
   State<ChatView> createState() => _ChatViewState();
 }
 
 class _ChatViewState extends State<ChatView> {
-  AgentChat? _chat;
+  AgentSession? _session;
+  AIConversation<AgentMessage>? _conversation;
   String? _failure;
 
   // Whether a session is being opened, so a second tap on Try again opens no second one.
@@ -42,18 +46,31 @@ class _ChatViewState extends State<ChatView> {
     _opening = true;
     if (_failure != null) setState(() => _failure = null);
     try {
-      // A model that streams its reasoning, which is what fills the reply's thinking panel.
-      // The call keeps the agent's own model, which answers sooner.
       final session = await Demo.agents
           .agent(Demo.agentName)
-          .chat(SessionOptions(llm: 'xai/grok-4.7', tools: Demo.tools));
-      final chat = await AgentChat.open(session);
+          .chat(
+            SessionOptions(
+              tools: Demo.tools,
+              incognito: widget.incognito ? true : null,
+            ),
+          );
+      final AIConversation<AgentMessage> conversation;
+      try {
+        conversation = await aiConversation(session);
+      } on Object {
+        // Nobody would show a session whose channel did not open, so it does not run on.
+        unawaited(_close(session));
+        rethrow;
+      }
       if (!mounted) {
-        await chat.close();
-        chat.dispose();
+        conversation.dispose();
+        await _close(session);
         return;
       }
-      setState(() => _chat = chat);
+      setState(() {
+        _session = session;
+        _conversation = conversation;
+      });
     } on Object catch (error) {
       if (mounted) setState(() => _failure = '$error');
     } finally {
@@ -63,24 +80,24 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   void dispose() {
-    final chat = _chat;
-    if (chat != null) unawaited(_leave(chat));
+    _conversation?.dispose();
+    if (_session case final session?) unawaited(_close(session));
     super.dispose();
   }
 
-  static Future<void> _leave(AgentChat chat) async {
+  static Future<void> _close(AgentSession session) async {
     try {
-      await chat.close();
+      await session.close();
     } on Object catch (error) {
       debugPrint('Closing the conversation failed: $error');
     }
-    chat.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final chat = _chat;
-    if (chat != null) return _AgentConversation(chat: chat);
+    if ((_session, _conversation) case (final session?, final conversation?)) {
+      return _AgentConversation(session: session, conversation: conversation);
+    }
     if (_failure case final failure?) {
       return Center(
         child: Column(
@@ -101,9 +118,10 @@ class _ChatViewState extends State<ChatView> {
 }
 
 class _AgentConversation extends StatefulWidget {
-  const _AgentConversation({required this.chat});
+  const _AgentConversation({required this.session, required this.conversation});
 
-  final AgentChat chat;
+  final AgentSession session;
+  final AIConversation<AgentMessage> conversation;
 
   @override
   State<_AgentConversation> createState() => _AgentConversationState();
@@ -116,41 +134,24 @@ class _AgentConversationState extends State<_AgentConversation> {
     "I'd like a refund for order A-1042",
   ];
 
-  final _composer = ChatComposerController();
+  AIConversation<AgentMessage> get _conversation => widget.conversation;
 
-  late final _conversation = AIConversation(
-    transport: widget.chat,
-    composer: _composer,
-    approver: _approver,
-    actions: AIConversationActions.rate,
-  );
+  AgentSession get _session => widget.session;
 
-  late final _shown = Listenable.merge([
-    _conversation,
-    widget.chat.sessionFailure,
-  ]);
+  // Why the session's socket stopped for good, or null: tools and approvals stop until a new
+  // conversation is opened.
+  final _sessionFailure = ValueNotifier<String?>(null);
+  StreamSubscription<AgentsException?>? _connection;
 
-  // Answers the questions of the tools that ask first, as the person signed in here.
-  //
-  // The router addresses a question to the person whose message the call answers, and
-  // Stream's components show it only to them. The answer goes back over the session's
-  // socket, which is also what runs the tool once it is allowed.
-  late final _approver = AIToolApprover(
-    identity: const AIClientIdentity(userId: Demo.userId),
-    decide: (call, decision) async {
-      final session = widget.chat.session;
-      // The session drops an answer to a question it is not waiting on, such as one asked
-      // before its socket dropped, which would leave the step saying it was sent while the
-      // tool never runs.
-      if (!session.approvals.value.any((request) => request.id == call.id)) {
-        throw StateError('This question is no longer waiting for an answer.');
-      }
-      session.decide(
-        call.id,
-        allowed: decision == AIToolApprovalDecision.allowed,
-      );
-    },
-  );
+  late final _shown = Listenable.merge([_conversation, _sessionFailure]);
+
+  @override
+  void initState() {
+    super.initState();
+    _connection = _session.failure.stream.listen(
+      (failure) => _sessionFailure.value = failure?.message,
+    );
+  }
 
   // Stream's components, with the composer without its attachment button: a question goes to
   // the agent as text, and dictating one stays. Copy, share and rate show under each finished
@@ -163,9 +164,8 @@ class _AgentConversationState extends State<_AgentConversation> {
 
   @override
   void dispose() {
-    _conversation.dispose();
-    _composer.dispose();
-    _approver.dispose();
+    unawaited(_connection?.cancel());
+    _sessionFailure.dispose();
     super.dispose();
   }
 
@@ -184,7 +184,7 @@ class _AgentConversationState extends State<_AgentConversation> {
           final activity = _conversation.activity;
           final error = _conversation.error;
           final failure = error == null
-              ? widget.chat.sessionFailure.value
+              ? _sessionFailure.value
               : _describe(context, error);
           final isWelcoming =
               _conversation.messages.isEmpty &&
@@ -198,11 +198,19 @@ class _AgentConversationState extends State<_AgentConversation> {
                       _conversation.status.isAnswering && activity?.text != null
                       ? AITypingIndicatorView(text: activity!.text!)
                       : null,
-                  emptyContent: Notice(
-                    icon: context.streamIcons.archive,
-                    title: 'Ask about an order',
-                    message: 'Orders A-1042 and A-1043 are on this account.',
-                  ),
+                  emptyContent: _session.session.isIncognito
+                      ? Notice(
+                          icon: context.streamIcons.lock,
+                          title: 'Incognito chat',
+                          message:
+                              'This conversation is not kept. Ask about order A-1042 or A-1043.',
+                        )
+                      : Notice(
+                          icon: context.streamIcons.archive,
+                          title: 'Ask about an order',
+                          message:
+                              'Orders A-1042 and A-1043 are on this account.',
+                        ),
                 ),
               ),
               if (isWelcoming)

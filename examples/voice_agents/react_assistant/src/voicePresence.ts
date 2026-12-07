@@ -1,4 +1,4 @@
-import type { AgentState, Turn } from "@stream-io/stream-agents";
+import type { SessionActivity, Turn } from "@stream-io/stream-agents";
 
 /** What the glow shows during a call. */
 export type Phase =
@@ -53,7 +53,7 @@ export class Presence {
     now: number;
     agentAudible: boolean;
     personSpeaking: boolean;
-    state: AgentState;
+    state: SessionActivity["kind"];
     skills: readonly string[];
     turn: Turn | undefined;
   }): Phase {

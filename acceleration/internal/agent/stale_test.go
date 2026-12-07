@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	ttsmock "github.com/GetStream/Vision-Agents/acceleration/internal/tts/mock"
 )
 
 // nash is the caller of session 01a15c2c, whose "two" was answered over their "Hey,".
@@ -475,6 +477,30 @@ func (s *AgentSuite) TestALoneGreetingWhileAVoiceIsLostDropsItAsBefore() {
 		s.eventually(func() bool { return s.model.abandoned(two) }, "the reply held for the next voice was held again")
 		s.oneDropSince(dropped)
 	})
+}
+
+// A reply is cut into sentences by the goroutine that reads the model, while the goroutine that
+// replaces a lost voice swaps what the voice performs. Under -race this fails unless the reply
+// reads it under the agent's lock.
+func (s *AgentSuite) TestAReplyIsCutWhileTheVoiceIsReplaced() {
+	s.join(true)
+	agent := s.agent
+	swapped := make(chan struct{})
+	go func() {
+		defer close(swapped)
+		for i := range 500 {
+			agent.mu.Lock()
+			agent.performs = i%2 == 0
+			agent.mu.Unlock()
+			runtime.Gosched()
+		}
+	}()
+	for range 500 {
+		agent.say("reply-cut", "Hello there. Then <ask x. Bye")
+		agent.finish(llm.Response{ID: "reply-cut"})
+		runtime.Gosched()
+	}
+	<-swapped
 }
 
 // The hold is the voice's that lost it no more than it is the greeting's: losing the voice
@@ -1099,6 +1125,40 @@ func (s *AgentSuite) TestAReplyTheCallerSaidMoreOverAfterItReachedTheVoiceIsDrop
 		logged := s.dropLogged()
 		s.Require().Len(logged, 1)
 		s.Equal(true, logged[0]["sent_to_voice"])
+	})
+}
+
+// The voice load benchmark's caller was still talking when the reply's first words reached the
+// mock voice, which says an utterance only once it has its final piece. The reply was dropped
+// unheard, the voice never completed it, and every later turn waited for the agent to finish
+// a reply that would never play.
+func (s *AgentSuite) TestATurnAfterAReplyDroppedBeforeItsFinalPieceIsAnsweredAndHeard() {
+	s.onFakeClock(func() {
+		s.joinWithVoice(true, func(*stubTTS) tts.TTS {
+			voice, err := ttsmock.New(ttsmock.Options{})
+			s.Require().NoError(err)
+			return voice
+		})
+		s.flow.then = []string{`{"disposition":"respond","floor":"continue"}`}
+		two := s.answering("two")
+		s.model.writes(two, "Which two do you mean? ")
+		s.eventually(func() bool { return s.agent.turns.sentToVoice(two) }, "the reply never reached the voice")
+
+		s.mutters(nash, "wait no")
+		s.eventually(func() bool { return s.model.abandoned(two) }, "the reply kept going")
+		s.says(nash, "wait no the third one")
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "the turn after the dropped reply was never answered")
+		three := s.model.requests()[1].ID
+		s.model.writes(three, "The third one it is.")
+		s.model.finishes(three)
+
+		s.eventually(func() bool {
+			return slices.ContainsFunc(s.reported(), func(event Event) bool {
+				spoke, ok := event.(Spoke)
+				return ok && spoke.TurnID == three
+			})
+		}, "the answer to the turn after the dropped reply was never said")
+		s.NotEmpty(s.edge.heard(), "none of the answer went out")
 	})
 }
 

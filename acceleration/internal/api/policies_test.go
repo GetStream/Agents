@@ -37,6 +37,19 @@ func (s *PoliciesSuite) TestAnAppPolicyIsStoredAndReadBack() {
 	s.Nil(read.Budget, "a policy reads back no budget")
 }
 
+func (s *PoliciesSuite) TestAFailClosedScreenIsStoredAndReadBack() {
+	var unset Policy
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/app", nil, &unset))
+	s.Nil(unset.PromptInjectionFailClosed, "a policy that never set it fails open")
+
+	s.put(map[string]any{"prompt_injection": true, "prompt_injection_fail_closed": true})
+
+	var read Policy
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/app", nil, &read))
+	s.Require().NotNil(read.PromptInjectionFailClosed)
+	s.True(*read.PromptInjectionFailClosed)
+}
+
 func (s *PoliciesSuite) TestAPolicyBudgetIsRefused() {
 	for _, path := range []string{"/v1/policies/app", "/v1/policies/organization"} {
 		status, body := s.serverClient.call(http.MethodPut, path,
@@ -179,6 +192,35 @@ func (s *PoliciesSuite) TestAQuotaSettingNeitherNumberIsStoredAsNoQuota() {
 	var read Policy
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/policies/app", nil, &read))
 	s.Nil(read.Quota, "a quota with no number is no opinion")
+}
+
+// TestAPolicyTheDatabaseCannotSaveIsAnsweredAsInternal (AI-3575): a write the database fails
+// is not the caller's to correct, so it is a 500 that quotes none of the query.
+func (s *PoliciesSuite) TestAPolicyTheDatabaseCannotSaveIsAnsweredAsInternal() {
+	s.failQueries(`INSERT INTO "policies"`)
+
+	for _, path := range []string{"/v1/policies/app", "/v1/policies/organization"} {
+		status, body := s.serverClient.call(http.MethodPut, path, map[string]any{"prompt_injection": true})
+
+		s.Equal(http.StatusInternalServerError, status, path)
+		s.Contains(string(body), `"code":"internal_error"`, path)
+		s.NotContains(string(body), "policies", path)
+		s.NotContains(string(body), "deadline", path)
+	}
+}
+
+// TestAPolicyTheDatabaseCannotReadIsAnsweredAsInternal (AI-3575): the read as much as the write.
+func (s *PoliciesSuite) TestAPolicyTheDatabaseCannotReadIsAnsweredAsInternal() {
+	s.failQueries(`FROM "policies"`)
+
+	for _, path := range []string{"/v1/policies/app", "/v1/policies/organization"} {
+		status, body := s.serverClient.call(http.MethodGet, path, nil)
+
+		s.Equal(http.StatusInternalServerError, status, path)
+		s.Contains(string(body), `"code":"internal_error"`, path)
+		s.NotContains(string(body), "policies", path)
+		s.NotContains(string(body), "deadline", path)
+	}
 }
 
 // put stores the policy the body describes.

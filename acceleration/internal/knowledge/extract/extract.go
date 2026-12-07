@@ -191,15 +191,31 @@ func ReasonOf(err error) (Reason, bool) {
 	return "", false
 }
 
+// PageLimit is the error of a file with more pages than are allowed, among the TooLarge ones.
+type PageLimit struct{ error }
+
+func (p PageLimit) Unwrap() error { return p.error }
+
 func fail(reason Reason, format Format, err error) error {
 	return stack.Wrap(&Error{Reason: reason, Format: format, Err: err})
 }
 
-// unreadable is err from reading a file's content: the deadline when reading was stopped
-// by it, and otherwise a file that is corrupt.
+// unreadable turns an error from reading a file's content into an extract error: the deadline
+// when reading was stopped by it, TooLarge when the file went past a limit such as nesting,
+// and Corrupt otherwise.
 func unreadable(ctx context.Context, format Format, err error) error {
 	if ctx.Err() != nil {
 		return stack.Wrap(fmt.Errorf("extract: read the %s: %w", format, ctx.Err()))
+	}
+	return xmlFailure(format, err)
+}
+
+// xmlFailure turns an error from reading the XML of a file into an extract error: TooLarge when
+// the XML is nested too deep or has a tag too long or of too many attributes, Corrupt otherwise.
+func xmlFailure(format Format, err error) error {
+	var over overLimit
+	if errors.As(err, &over) {
+		return fail(TooLarge, format, err)
 	}
 	return fail(Corrupt, format, err)
 }
@@ -276,7 +292,7 @@ func (e *Extractor) Extract(ctx context.Context, name string, data []byte) (Docu
 	ctx, cancel := context.WithTimeout(ctx, e.options.Timeout)
 	defer cancel()
 
-	format, err := detect(data)
+	format, err := Detect(data)
 	if err != nil {
 		return Document{}, err
 	}
@@ -301,7 +317,7 @@ func (e *Extractor) Extract(ctx context.Context, name string, data []byte) (Docu
 		return Document{}, err
 	}
 	if len(document.Pages) > e.options.MaxPages {
-		return Document{}, fail(TooLarge, format, fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages))
+		return Document{}, fail(TooLarge, format, PageLimit{fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages)})
 	}
 	document.Format = format
 	return document, nil
@@ -315,9 +331,10 @@ var (
 	utf8BOM  = []byte{0xEF, 0xBB, 0xBF}
 )
 
-// detect reads what a file is from its first bytes and, for the formats that are zip or
-// OLE containers, from what the container holds.
-func detect(data []byte) (Format, error) {
+// Detect reads what a file is from its first bytes and, for the formats that are zip or
+// OLE containers, from what the container holds. Extract reads it the same way, so a caller
+// that takes only some formats can refuse the rest before any of them is read.
+func Detect(data []byte) (Format, error) {
 	// A PDF may carry junk before its header, and readers accept one within the first
 	// kilobyte of the file.
 	if bytes.Contains(data[:min(len(data), 1024)], pdfMagic) {
