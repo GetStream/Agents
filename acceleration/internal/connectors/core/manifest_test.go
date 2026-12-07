@@ -74,8 +74,6 @@ func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescriptio
 	s.ErrorContains(err, "setup.steps[0]: a step needs a title and a description")
 }
 
-// A manifest without setup marshals as it did before the field existed, so the seeder finds
-// a stored built-in unchanged (store.sameManifest).
 // An endpoint whose template names an input points where the connection's value says, as
 // Metabase's {host}; a fixed one, or one that names only a vars entry, does not.
 func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() {
@@ -91,6 +89,8 @@ func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() 
 	s.False(parsed.EndpointTakesInput("revoke"), "no such endpoint")
 }
 
+// A manifest without setup marshals as it did before the field existed, so the seeder finds
+// a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {
 	parsed, err := ParseManifest(minimal(""))
 	s.Require().NoError(err)
