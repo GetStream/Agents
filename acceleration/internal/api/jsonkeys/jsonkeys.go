@@ -44,7 +44,7 @@ func Check(data []byte, root string) error {
 }
 
 // walk reads one value from decoder. path holds the location of that value, one entry per step. A token that does
-// not read stops the walk with its error, since the decoder would offer the same token again.
+// not read stops the walk with its error, since More can keep offering an array element that is not there.
 func walk(decoder *json.Decoder, path *[]string) (*RepeatedKeyError, error) {
 	token, err := decoder.Token()
 	if err != nil {
