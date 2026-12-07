@@ -79,7 +79,7 @@ var detectionFailures = map[detection.Code]string{
 	detection.Cancelled:         "the caller stopped waiting for the detection",
 }
 
-// detectionOf renders what was found for the wire, and why nothing was when it failed.
+// toDetectionResult renders what was found for the wire, and why nothing was when it failed.
 func toDetectionResult(found detectionrouter.Found, failure error) DetectionResult {
 	rendered := DetectionResult{
 		Id:         "det_" + uuid.NewString(),

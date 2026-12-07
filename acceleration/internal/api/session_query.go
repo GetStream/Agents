@@ -84,12 +84,12 @@ const sessionFilterFields = "the fields that can be filtered are project_id, rev
 	"user_id, config_id, state, created_at and custom, combined with $and and $or"
 
 // SessionFilter narrows a session query. It is kept as it was sent: a filter nests, so it is
-// read by sessionFilterOf, which says what it refuses in its own words.
+// read by parseSessionFilter, which says what it refuses in its own words.
 type SessionFilter struct {
 	raw json.RawMessage
 }
 
-// UnmarshalJSON keeps the filter as sent. sessionFilterOf reads it.
+// UnmarshalJSON keeps the filter as sent. parseSessionFilter reads it.
 func (f *SessionFilter) UnmarshalJSON(raw []byte) error {
 	f.raw = slices.Clone(raw)
 	return nil
@@ -265,7 +265,7 @@ const (
 	placeOr
 )
 
-// sessionFilterOf reads a filter, refusing a key or an operator it does not take and a
+// parseSessionFilter reads a filter, refusing a key or an operator it does not take and a
 // filter past the limits. Nothing is queried before it has answered.
 func parseSessionFilter(sent *SessionFilter) (parsedFilter, error) {
 	var parsed parsedFilter
@@ -428,7 +428,7 @@ func (p *parsedFilter) words(raw json.RawMessage, place filterPlace) (string, er
 	return words, nil
 }
 
-// operatorsOf reads a condition written as an object of operators, refusing one the field
+// parseOperators reads a condition written as an object of operators, refusing one the field
 // does not take.
 func parseOperators(field string, raw json.RawMessage, allowed ...string) (map[string]json.RawMessage, error) {
 	var operators map[string]json.RawMessage
@@ -535,7 +535,7 @@ func createdAtConditions(raw json.RawMessage) ([]store.SessionExpr, error) {
 	return conditions, nil
 }
 
-// scoreOf reads a review score: a whole number from 1 to 5.
+// parseScore reads a review score: a whole number from 1 to 5.
 func parseScore(raw json.RawMessage) (int, bool) {
 	score, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return score, err == nil && score >= 1 && score <= 5
@@ -579,7 +579,7 @@ const sessionSorts = `sort is one of [{"field":"last_message_at"}], ` +
 	`caller, or [{"field":"relevance"}] for a text search; direction is -1 (descending, the default) ` +
 	`or 1, and pinned and relevance only sort descending`
 
-// sessionOrderOf reads a sort as the order the store takes, refusing any that is not one of
+// parseSessionOrder reads a sort as the order the store takes, refusing any that is not one of
 // the orders the list can be paged in.
 func parseSessionOrder(sort []SessionSort, searched, server bool) (store.SessionOrder, error) {
 	refused := func(why string) (store.SessionOrder, error) {
@@ -757,7 +757,7 @@ type sessionCursor struct {
 	Sort string `json:"s"`
 }
 
-// sessionQueryOf reads a query, refusing a filter, a sort or a limit that is not offered,
+// buildSessionQuery reads a query, refusing a filter, a sort or a limit that is not offered,
 // and review scores and a user id from anybody but a backend.
 //
 // The manager narrows an end user to their own sessions again, around the whole filter; two
@@ -797,7 +797,7 @@ func buildSessionQuery(ctx context.Context, sent SessionQuery) (sessionQuery, er
 	return query, nil
 }
 
-// sessionPageOf renders a query's results as a page, with the cursor to the next one.
+// toSessionPage renders a query's results as a page, with the cursor to the next one.
 func toSessionPage(ctx context.Context, found []session.Found, calls map[string]store.Call, limit int, order store.SessionOrder) SessionPage {
 	kept, more := page(found, store.SessionLimit(limit))
 	rendered := SessionPage{Items: renderSessions(ctx, kept, calls), HasMore: more}

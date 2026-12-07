@@ -75,7 +75,7 @@ func (r *ImageGenerationRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer
 	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", err), tagsProblem(prefix, r.Tags))
 }
 
-// imageRequestOf reads what to draw out of the request.
+// buildImageRequest reads what to draw out of the request.
 func buildImageRequest(body ImageGenerationRequest) (imagegen.Request, error) {
 	sent := value(body.Options)
 	if sent.N != nil && *sent.N < 1 {
@@ -111,7 +111,7 @@ var imageFailures = map[imagegen.Code]string{
 	imagegen.Cancelled:         "the caller stopped waiting for the pictures",
 }
 
-// imageGenerationOf renders a generation for the wire, and why it failed when it did.
+// toImageGeneration renders a generation for the wire, and why it failed when it did.
 func toImageGeneration(generation imagerouter.Generation, failure error) ImageGeneration {
 	rendered := ImageGeneration{
 		Id:         "img_" + uuid.NewString(),

@@ -158,7 +158,7 @@ func sessionSpan(row store.AgentSession) store.Call {
 		StartedAt: row.CreatedAt, EndedAt: row.ClosedAt}
 }
 
-// tokensOf says what the models of a call, or of a session as its sessionSpan, read and wrote,
+// loadCallTokens says what the models of a call, or of a session as its sessionSpan, read and wrote,
 // and what their prompts were made of.
 func (s *Server) loadCallTokens(ctx context.Context, customerID string, call store.Call) (*CallTokens, error) {
 	used, err := s.store.Calls.Tokens(ctx, customerID, call.AgentID, call.SessionID, call.StartedAt, call.EndedAt)
@@ -579,7 +579,7 @@ func (s *Server) CallTranscript(ctx context.Context, customerID, sessionID strin
 	return s.loadCallTranscript(ctx, customerID, call)
 }
 
-// transcriptOf is what was said on a call, read in the app the call was made in. A call
+// loadCallTranscript is what was said on a call, read in the app the call was made in. A call
 // made in an app the customer no longer acts in has nothing readable from here.
 func (s *Server) loadCallTranscript(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
 	bound, err := s.streamForApp(ctx, customerID, call.StreamAppPK, true)
@@ -741,7 +741,7 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 	return &getCallTimelineResponse{Body: buildCallTimeline(turns, said, models, checks)}, nil
 }
 
-// timelineOf pairs each exchange with what the caller said and what the agent answered.
+// buildCallTimeline pairs each exchange with what the caller said and what the agent answered.
 //
 // The lines are told apart by who wrote them, because their times alone put them in the
 // wrong turn. A caller's line is stored when they start talking, so it is older than the
@@ -870,7 +870,7 @@ func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string]
 	return byTurn
 }
 
-// guardrailCheckOf renders a guardrail's check of a turn for the wire, as a timeline entry
+// toGuardrailCheck renders a guardrail's check of a turn for the wire, as a timeline entry
 // and a turn frame say it.
 func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	rendered := &GuardrailCheck{
@@ -891,7 +891,7 @@ func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	return rendered
 }
 
-// floorChecksOf renders floor-control checks for the wire.
+// toFloorChecks renders floor-control checks for the wire.
 func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
 	out := make([]FloorCheck, 0, len(checks))
 	for _, check := range checks {
@@ -900,7 +900,7 @@ func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
 	return out
 }
 
-// floorCheckOf renders one floor-control check for the wire, as a timeline entry and a turn
+// toFloorCheck renders one floor-control check for the wire, as a timeline entry and a turn
 // frame say it.
 func toFloorCheck(check store.FloorCheck) FloorCheck {
 	rendered := FloorCheck{
@@ -964,7 +964,7 @@ func within(said []chatlog.Spoken, from, until time.Time) []chatlog.Spoken {
 	return inside
 }
 
-// callOf renders a call for the wire.
+// toCall renders a call for the wire.
 func toCall(call store.Call) Call {
 	rendered := Call{
 		Id:        call.ID,
@@ -1139,6 +1139,8 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		Description: "A session lives in memory and is gone when the process is, so a call is recorded as it " +
 			"starts and again as it ends. This is what answers what happened yesterday, and what is " +
 			"happening now after a restart.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "running", In: "query", Description: "Only calls that have not ended.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 50}},
@@ -1198,6 +1200,8 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 			"the conversation, which is the only thing that explains a call that surprised somebody. " +
 			"They are kept for an hour. A call still running reports the same decisions live on the " +
 			"session socket.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "limit", In: "query", Description: "How many to return, oldest first. Up to the 10000 a call keeps.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(10_000), Default: 1000}},
 		},

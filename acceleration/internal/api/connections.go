@@ -720,7 +720,7 @@ func mayReach(ctx context.Context, connection store.ConnectorConnection) bool {
 	return connection.OwnerType == store.OwnerUser && user != "" && user == connection.OwnerID
 }
 
-// ownerOf is the owner id a new connection is filed under, or why the owner cannot be it.
+// resolveConnectionOwner is the owner id a new connection is filed under, or why the owner cannot be it.
 func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string, error) {
 	userID := strings.TrimSpace(owner.UserID)
 	switch owner.Type {
@@ -754,7 +754,7 @@ func actingUser(ctx context.Context) string {
 	return CallerFrom(ctx).UserID
 }
 
-// connectionOf is the part of a stored connection a caller is shown. Each field is
+// toConnection is the part of a stored connection a caller is shown. Each field is
 // copied by name, so a column added to the row stays hidden until it is added here. Sealed
 // credentials, cached tools and last_error are left out: the first is never shown, and the
 // other two are for the operations that write them (T18, T12). uses are the bindings that
@@ -796,7 +796,7 @@ func toConnection(connection store.ConnectorConnection, uses []store.ConnectionU
 	}
 }
 
-// lastValidationOf is the recorded last validate of connection, nil when there is none or when
+// toLastValidation is the recorded last validate of connection, nil when there is none or when
 // it no longer describes the connection's grant: new credentials since (a token saved, a
 // consent, a refresh) moved the connection's revision past the validate's, or a grant began
 // after it ran. The second is a token saved again as it was, which leaves the revision
@@ -812,7 +812,7 @@ func toLastValidation(connection store.ConnectorConnection) *ConnectionLastValid
 		Error: validation.Error, CheckedAt: validation.CheckedAt}
 }
 
-// clientOf is the recorded client of a connection, nil when there is none.
+// toConnectionClient is the recorded client of a connection, nil when there is none.
 func toConnectionClient(client store.ConnectorConnectionClient) *ConnectionClient {
 	if client.ClientID == "" {
 		return nil

@@ -344,7 +344,7 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 	return nil
 }
 
-// userPolicyOf is a user's own quota, what they are held to and what they spent today.
+// loadUserPolicy is a user's own quota, what they are held to and what they spent today.
 func (s *Server) loadUserPolicy(ctx context.Context, appID, userID string) (UserPolicy, error) {
 	own, err := s.store.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
 	if err != nil {

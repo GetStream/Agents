@@ -443,7 +443,7 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 		return ctx, ""
 	}
 	cid := streamapp.AgentChannelType + ":" + keyed
-	serverSide := spec.CallerKind.IsServer() || spec.Caller.ServerSide
+	serverSide := spec.CallerKind.IsServer()
 	thread, err := m.options.Store.ChannelThreads.Get(ctx, folded)
 	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
 		// Whether it is a thread channel is not known, so a device is kept out of it.

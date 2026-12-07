@@ -180,6 +180,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"takes the provider app alone: provider_app_id and signing_secret without client_id.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
+		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The client was replaced"},
 			"201": {Description: "The client was stored", Content: map[string]*huma.MediaType{
@@ -556,14 +557,14 @@ func resealSigningSecret(ctx context.Context, records *store.Store, secrets *aut
 		})
 }
 
-// clientSecretOf returns the appkeys.Record of the client secret: its Kind is the label of the
+// newClientSecretRecord returns the appkeys.Record of the client secret: its Kind is the label of the
 // counters, and its Attrs are the ids the log lines carry.
 func newClientSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: clientSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID)}}
 }
 
-// signingSecretOf is clientSecretOf for the signing secret.
+// newSigningSecretRecord is newClientSecretRecord for the signing secret.
 func newSigningSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: signingSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID), slog.String("provider_app", record.ProviderAppID)}}

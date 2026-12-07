@@ -391,7 +391,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	return &usageEventPageResponse{Body: page}, nil
 }
 
-// usageEventOf is the event as the organization's dashboard lists it, its team read off its
+// toUsageEvent is the event as the organization's dashboard lists it, its team read off its
 // categories.
 func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 	listed := UsageEvent{

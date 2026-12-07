@@ -167,6 +167,10 @@ type Principal struct {
 	// Kind == KindAnonymous; optional when Kind == KindServer; required when Kind ==
 	// KindAuthenticated or KindGuest.
 	UserID string
+	// Email is the address the end user signs in with, as the app's backend knows it, from the
+	// email claim of a server token. Empty for any other kind: a token a device holds could
+	// otherwise claim another person's address.
+	Email string
 	// Kind is what sort of caller this is.
 	Kind Kind
 	// ServerSide is true when Kind == KindServer.
@@ -402,6 +406,7 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 	}
 
 	userID := stringClaim(claims, "user_id")
+	email := ""
 	switch kind {
 	case KindAnonymous:
 		// The name is one nobody checked, as the header an anonymous caller went by on the
@@ -413,6 +418,7 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 		}
 	case KindServer:
 		// user_id is optional: empty when acting for itself, set when acting on behalf of a user.
+		email = stringClaim(claims, "email")
 	}
 
 	orgID, appID := fixedOrg, fixedApp
@@ -433,6 +439,7 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 		OrganizationID:  orgID,
 		AppID:           appID,
 		UserID:          userID,
+		Email:           email,
 		Kind:            kind,
 		ServerSide:      kind == KindServer,
 		APIKey:          apiKey,

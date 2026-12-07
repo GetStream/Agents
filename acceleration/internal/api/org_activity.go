@@ -253,7 +253,7 @@ func activitySessions(endings []store.SessionEnding, latest []store.AgentSession
 	return sessions
 }
 
-// endReasonOf is a row's end reason, nil for the empty one a row keeps when none was.
+// toEndReason is a row's end reason, nil for the empty one a row keeps when none was.
 func toEndReason(reason string) *SessionEndReason {
 	if reason == "" {
 		return nil

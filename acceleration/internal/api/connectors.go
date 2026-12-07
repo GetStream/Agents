@@ -569,7 +569,7 @@ func httpTools(sent []CustomHTTPTool) []core.HTTPTool {
 	return tools
 }
 
-// connectorOf is the part of a stored definition a caller is shown. Each field is
+// toConnector is the part of a stored definition a caller is shown. Each field is
 // copied by name, so a field added to the manifest stays hidden until it is added here.
 // publicURL is the router's, which an oauth2_code connector's redirect URI is built from as a
 // consent builds it (connectorCallbackURL).

@@ -685,7 +685,7 @@ func withTwins(before store.PriceListAt, writes []store.PriceEntryWrite) []store
 	return all
 }
 
-// previewOf is what writes, with their SKUs, do to the list a change lands on: every item it
+// buildPricePreview is what writes, with their SKUs, do to the list a change lands on: every item it
 // moves, before and after, and whether it needs confirming. Entries that do not make a list
 // with the rest are invalid_price, naming the item and what is wrong.
 func (s *Server) buildPricePreview(before store.PriceListAt, writes []store.PriceEntryWrite) (PricePreview, error) {

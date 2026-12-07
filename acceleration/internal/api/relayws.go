@@ -43,7 +43,7 @@ const remoteCommands = 16
 // sockets elsewhere.
 //
 // Both halves are here rather than in the relay package because what is being carried is
-// this package's own: the frames are frameOf's and the commands are applyCommand's.
+// this package's own: the frames are toSessionFrame's and the commands are applyCommand's.
 type relayed struct {
 	bus *relay.Bus
 	// filter answers whether an event crossing the bus can be for a socket here. Every

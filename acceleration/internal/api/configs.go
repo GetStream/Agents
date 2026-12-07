@@ -748,7 +748,7 @@ func (s *Server) llmFallbacksComplaint(config store.AgentConfig, was []string) (
 	return "", true
 }
 
-// fallbacksOf is llm_fallbacks as stored: nil when there are none.
+// derefFallbacks is llm_fallbacks as stored: nil when there are none.
 func derefFallbacks(sent *[]string) []string {
 	if sent == nil || len(*sent) == 0 {
 		return nil
@@ -827,7 +827,7 @@ func importedConfigComplaint(ctx context.Context, definitions store.Definitions,
 	return sensitive.ConfigComplaint(ctx, definitions, customerID, config)
 }
 
-// identityOf is an agent identity as stored.
+// toStoreIdentity is an agent identity as stored.
 func toStoreIdentity(identity *AgentIdentity) store.AgentIdentity {
 	if identity == nil {
 		return store.AgentIdentity{}
@@ -1193,7 +1193,7 @@ func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
 	return stored
 }
 
-// bindingPolicyOf reads the policy a caller wrote on a binding, or nil for none, so a binding
+// toStoreBindingPolicy reads the policy a caller wrote on a binding, or nil for none, so a binding
 // without one is stored as it was before policies existed.
 func toStoreBindingPolicy(policy *ConnectorBindingPolicy) *store.BindingPolicy {
 	if policy == nil {
@@ -1216,7 +1216,7 @@ func copyPatterns(patterns *[]string) *[]string {
 	return &copied
 }
 
-// bindingEventsOf reads the events a caller declared on a binding, or nothing for none, so a
+// toStoreBindingEvents reads the events a caller declared on a binding, or nothing for none, so a
 // binding without events is stored as it was before they existed.
 func toStoreBindingEvents(events *[]ConnectorBindingEvent) []store.BindingEvent {
 	var read []store.BindingEvent
@@ -1230,7 +1230,7 @@ func toStoreBindingEvents(events *[]ConnectorBindingEvent) []store.BindingEvent 
 	return read
 }
 
-// bindingsOf renders a config's bindings for the wire.
+// toAgentConnectorBindings renders a config's bindings for the wire.
 func toAgentConnectorBindings(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 	rendered := make([]AgentConnectorBinding, 0, len(bindings))
 	for _, binding := range bindings {
@@ -1333,7 +1333,7 @@ func applyDispatch(config *store.AgentConfig, asked *AgentDispatch) {
 	}
 }
 
-// dispatchOf renders what a config leaves to dispatch workers, spelling out both settings.
+// toAgentDispatch renders what a config leaves to dispatch workers, spelling out both settings.
 func toAgentDispatch(config store.AgentConfig) *AgentDispatch {
 	setting := func(enabled bool) *DispatchSetting {
 		rendered := Disabled
@@ -1397,7 +1397,7 @@ func guardrailComplaint(ctx context.Context, policy *string) (string, bool) {
 	return "", true
 }
 
-// modeOf reads the mode a caller sent, which is optional and defaults to voice. An
+// resolveAgentMode reads the mode a caller sent, which is optional and defaults to voice. An
 // unknown one is refused rather than defaulted, since a text agent asked for as "txt"
 // would otherwise quietly join a call.
 func resolveAgentMode(mode *AgentMode) (string, bool) {
@@ -1411,7 +1411,7 @@ func resolveAgentMode(mode *AgentMode) (string, bool) {
 	return "", false
 }
 
-// sandboxConfigOf reads how a caller asked for the sandbox to be built.
+// toSandboxConfig reads how a caller asked for the sandbox to be built.
 func toSandboxConfig(options *SandboxOptions) sandbox.Config {
 	if options == nil {
 		return sandbox.Config{}
@@ -1429,7 +1429,7 @@ func toSandboxConfig(options *SandboxOptions) sandbox.Config {
 	}
 }
 
-// sandboxOptionsOf renders how a config's sandbox is built, or nothing when it is the
+// toSandboxOptions renders how a config's sandbox is built, or nothing when it is the
 // provider's own.
 func toSandboxOptions(config sandbox.Config) *SandboxOptions {
 	if config.Image == "" && len(config.Setup) == 0 && config.TimeoutMs == 0 &&
@@ -1452,7 +1452,7 @@ func toSandboxOptions(config sandbox.Config) *SandboxOptions {
 	}
 }
 
-// sandboxOf reads the sandbox a caller sent, which is optional. An unknown one is kept for
+// resolveSandbox reads the sandbox a caller sent, which is optional. An unknown one is kept for
 // AgentConfig.Validate to refuse rather than dropped, since a config that quietly runs no code
 // is hard to tell from one whose subagent simply chose not to.
 func resolveSandbox(box *Sandbox) string {
@@ -1462,7 +1462,7 @@ func resolveSandbox(box *Sandbox) string {
 	return string(*box)
 }
 
-// harnessOf reads the harness a caller sent, which is optional and defaults to the default
+// resolveHarness reads the harness a caller sent, which is optional and defaults to the default
 // one. An unknown one is refused rather than defaulted, since an agent asked to run one that
 // does not exist would otherwise quietly run another.
 func resolveHarness(named *Harness) (string, bool) {
@@ -1475,7 +1475,7 @@ func resolveHarness(named *Harness) (string, bool) {
 	return string(*named), true
 }
 
-// keytermsOf reads the terms a caller sent, which are optional and may be blank.
+// derefKeyterms reads the terms a caller sent, which are optional and may be blank.
 func derefKeyterms(list *[]string) []string {
 	if list == nil {
 		return nil
@@ -1685,7 +1685,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 	return config
 }
 
-// greetingOf is the text and mode a greeting is stored as. Left out, there is none.
+// parseGreeting is the text and mode a greeting is stored as. Left out, there is none.
 func parseGreeting(greeting *Greeting) (string, string) {
 	return agentconfig.ParseGreeting(greeting)
 }
@@ -1713,7 +1713,7 @@ func storedSkill(request SkillRequest, customerID string) store.Skill {
 	}
 }
 
-// agentConfigOf renders a config for the wire. Empty strings are left out rather than
+// toAgentConfig renders a config for the wire. Empty strings are left out rather than
 // sent as blanks, so a config that says nothing about a model reads as saying nothing.
 func toAgentConfig(config store.AgentConfig) AgentConfig {
 	rendered := AgentConfig{
@@ -1828,7 +1828,7 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 	return rendered
 }
 
-// skillOf renders a skill for the wire.
+// toSkill renders a skill for the wire.
 func toSkill(skill store.Skill) Skill {
 	rendered := Skill{
 		Id:           skill.ID,
@@ -2181,7 +2181,7 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 	return schema
 }
 
-// toolGroupsOf turns the groups a caller sent into what a config stores.
+// toStoreToolGroups turns the groups a caller sent into what a config stores.
 func toStoreToolGroups(groups []ToolGroup) []store.ToolGroup {
 	stored := make([]store.ToolGroup, 0, len(groups))
 	for _, group := range groups {
@@ -2257,7 +2257,7 @@ func (*AgentReview) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 	return schema
 }
 
-// reviewOf is the review instructions a request leaves stored: the request's, or stored
+// resolveReview is the review instructions a request leaves stored: the request's, or stored
 // when it says nothing about them.
 func resolveReview(stored string, review *AgentReview) string {
 	if review == nil {
@@ -2268,7 +2268,7 @@ func resolveReview(stored string, review *AgentReview) string {
 
 type ResumeHistory = schema.ResumeHistory
 
-// episodeCardsOf is the mode a config's two columns store: episode_cards_on is on, whatever
+// resolveEpisodeCards is the mode a config's two columns store: episode_cards_on is on, whatever
 // episode_cards_record says, as the previous release reads it.
 func resolveEpisodeCards(config store.AgentConfig) EpisodeCardsMode {
 	switch {
@@ -2280,7 +2280,7 @@ func resolveEpisodeCards(config store.AgentConfig) EpisodeCardsMode {
 	return EpisodeCardsOff
 }
 
-// setEpisodeCards stores mode as the config's two columns (episodeCardsOf).
+// setEpisodeCards stores mode as the config's two columns (resolveEpisodeCards).
 func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 	config.EpisodeCards = store.AgentEpisodeCards{On: mode == EpisodeCardsOn, Record: mode == EpisodeCardsRecord}
 }
@@ -2319,7 +2319,7 @@ func (*AgentScheduling) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 	return schema
 }
 
-// schedulingOf turns wire scheduling settings into the stored ones.
+// toStoreScheduling turns wire scheduling settings into the stored ones.
 func toStoreScheduling(scheduling *AgentScheduling) store.AgentScheduling {
 	if scheduling == nil {
 		return store.AgentScheduling{}
@@ -2417,7 +2417,7 @@ type TransferDestination struct {
 	Warm   bool   `json:"warm,omitempty" doc:"Announce the caller to the person answering before connecting them."`
 }
 
-// callsOf turns wire call tools into the stored ones.
+// toStoreCalls turns wire call tools into the stored ones.
 func toStoreCalls(calls *AgentCalls) store.AgentCalls {
 	return callsOr(store.AgentCalls{}, calls)
 }
@@ -2741,7 +2741,7 @@ func chatChannelsComplaint(channels *[]AgentChatChannel) (string, bool) {
 	return "", true
 }
 
-// chatChannelsOf is the chat_channels a request names, as they are stored. None is nil.
+// toStoreChatChannels is the chat_channels a request names, as they are stored. None is nil.
 func toStoreChatChannels(channels *[]AgentChatChannel) []store.ChatChannel {
 	if channels == nil {
 		return nil

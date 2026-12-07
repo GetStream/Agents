@@ -171,6 +171,7 @@ func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
 			"refuses it. No response carries a token or a secret.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
+		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The app exists; its manifest was applied again"},
 			"201": {Description: "The app was created", Content: map[string]*huma.MediaType{
@@ -628,7 +629,7 @@ func (s *Server) resealConfigToken(ctx context.Context, stored store.ConnectorCo
 	}
 }
 
-// configTokenOf returns the appkeys.Record of a configuration token, as the counters and the
+// newConfigTokenRecord returns the appkeys.Record of a configuration token, as the counters and the
 // log lines name it.
 func newConfigTokenRecord(customerID, connectorID string) appkeys.Record {
 	return appkeys.Record{Kind: configTokenRecord, CustomerID: customerID,

@@ -308,7 +308,7 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	return &campaignContactResponse{Body: answer}, nil
 }
 
-// contactsOf renders a campaign's contacts for the wire, counting the attempts of all of them
+// loadCampaignContacts renders a campaign's contacts for the wire, counting the attempts of all of them
 // at once.
 func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
 	hours, err := campaign.ParseCallingHours(current.CallingHours)

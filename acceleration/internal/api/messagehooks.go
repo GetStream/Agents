@@ -697,7 +697,7 @@ func (s *Server) writesElsewhere(ctx context.Context, agentID string, admits fun
 	return len(nodes) > 0
 }
 
-// storedOwnerOf is the customer the store says a channel in the hook's app is: its last call's,
+// resolveStoredOwner is the customer the store says a channel in the hook's app is: its last call's,
 // else the one holding the config it names. known is false when it says neither.
 func (s *Server) resolveStoredOwner(ctx context.Context, origin hookOrigin, event messageEvent) (owner string, known bool, err error) {
 	if s.store == nil {
@@ -726,7 +726,7 @@ func (s *Server) resolveStoredOwner(ctx context.Context, origin hookOrigin, even
 // nobody.
 const ConfigField = "agent_config_id"
 
-// ownerOf works out whose channel an arriving message was written in, and which agent config
+// resolveMessageOwner works out whose channel an arriving message was written in, and which agent config
 // answers there.
 //
 // The row the last conversation left is asked first, because a channel that has held one is
@@ -737,7 +737,7 @@ const ConfigField = "agent_config_id"
 // have been in that app, and a config the channel names has to be the app's own customer's.
 //
 // declared is the config, when it was read: the one the channel names, and for a channel with
-// a row, that config again when the row ran under it (heldConfigOf).
+// a row, that config again when the row ran under it (loadHeldConfig).
 //
 // err is a read that failed, which a later try may get through: the queue's worker tries again.
 func (s *Server) resolveMessageOwner(ctx context.Context, origin hookOrigin, event messageEvent) (customerID, configID string,
@@ -757,7 +757,7 @@ func (s *Server) resolveMessageOwner(ctx context.Context, origin hookOrigin, eve
 	return config.CustomerID, config.ID, &config, true, nil
 }
 
-// heldConfigOf is the config a channel with a row names, when it is the one the row ran under,
+// loadHeldConfig is the config a channel with a row names, when it is the one the row ran under,
 // so a chat the worker's session answered before goes on writing episode cards
 // (chatEpisodeUnopened). It is the one read of the config such a message makes, as a channel
 // with no row makes in ownerOf: base c9a61fc90 made none here, and whether the cards are on is
@@ -778,7 +778,7 @@ func (s *Server) loadHeldConfig(ctx context.Context, origin hookOrigin, event me
 	return &config
 }
 
-// declaredConfigOf is the config a channel names, when the store says a customer of the hook's
+// loadDeclaredConfig is the config a channel names, when the store says a customer of the hook's
 // app holds it.
 func (s *Server) loadDeclaredConfig(ctx context.Context, origin hookOrigin, event messageEvent) (config store.AgentConfig, found bool, err error) {
 	declared, _ := event.ChannelCustom[ConfigField].(string)
@@ -829,7 +829,7 @@ func (s *Server) lastCallOn(ctx context.Context, origin hookOrigin, channelID st
 	return previous, false, nil
 }
 
-// configOwnerOf is the only customer whose configs a channel in the hook's app may name: the
+// resolveConfigOwner is the only customer whose configs a channel in the hook's app may name: the
 // registered app's own customer, or in app mode the deployment's own customer for a hook
 // from the deployment's app, so a channel there never starts a fallback tenant's agent. In
 // deployment mode every customer shares the app, and a channel may name any config.

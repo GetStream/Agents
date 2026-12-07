@@ -2693,6 +2693,8 @@ type testClient struct {
 	actorID string
 	// address is the node the client sends to, empty for the suite's own.
 	address string
+	// claimedUser is a user the client names in ?user_id=, which the router does not read.
+	claimedUser string
 }
 
 // actingFor is the backend naming user as who it acts for, so what it opens is theirs.
@@ -2773,6 +2775,9 @@ func (c *testClient) requestURL(base, path string) string {
 		} else {
 			u.RawQuery += "&" + param
 		}
+	}
+	if c.claimedUser != "" {
+		u.RawQuery += "&user_id=" + url.QueryEscape(c.claimedUser)
 	}
 	return u.String()
 }
@@ -3120,10 +3125,17 @@ func (d testData) createAnonymous() *testClient {
 	return d.suite.signedIn(auth.KindAnonymous, d.suite.utils.uuid(), anonymous)
 }
 
-// claiming is an anonymous client going by the name given, which nothing checked. An empty name is
-// a device that names nobody.
+// claiming is an anonymous client going by the name given, which nothing checked. It also names
+// the user the ways the router no longer reads: X-Stream-User-Id on a request and ?user_id= on a
+// socket. A test that says this caller reaches nothing of the user's proves that neither the name in
+// an anonymous token nor those old ways make it that user. An empty name is a device that names nobody.
 func (d testData) claiming(name string) *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, name, anonymous)
+	client := d.suite.signedIn(auth.KindAnonymous, name, anonymous)
+	if name != "" {
+		client.header.Set("X-Stream-User-Id", name)
+		client.claimedUser = name
+	}
+	return client
 }
 
 // backendOfAnotherApp is the server of an app this test has nothing to do with, for

@@ -273,7 +273,7 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 	return "", true
 }
 
-// channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
+// toChannelAccount renders a line for the wire, with the URL its provider delivers to. That
 // URL is the point of connecting: it is what is pasted into Meta's or Linq's setup.
 func (s *Server) toChannelAccount(account store.ChannelAccount) ChannelAccount {
 	rendered := ChannelAccount{
@@ -340,7 +340,7 @@ func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig)
 	return unconnected, "", true, nil
 }
 
-// channelsOf reads the lines a caller named, defaulting how a sender is identified.
+// toStoreChannels reads the lines a caller named, defaulting how a sender is identified.
 func toStoreChannels(declared *AgentChannels) store.AgentChannels {
 	if declared == nil {
 		return store.AgentChannels{}

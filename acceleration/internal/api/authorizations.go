@@ -23,6 +23,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -41,14 +42,14 @@ import (
 const (
 	// ConnectorCallbackPath is where a provider sends the browser back to: the redirect URI
 	// is ROUTER_PUBLIC_URL followed by it.
-	ConnectorCallbackPath = "/v1/agents/connectors/oauth/callback"
+	ConnectorCallbackPath = routes.ConnectorCallbackPath
 	// ConnectorClientMetadataPath is where the router's OAuth Client ID Metadata Document is
 	// served. CIMD (draft-ietf-oauth-client-id-metadata-document-02 section 3) lets the
 	// client choose any https URL with a path; this one is the prototype's ClientMetadataPath
 	// (internal/mcp/oauth.go:122 at cf62af0d). It is not a registered well-known URI
 	// (RFC 8615 section 3.1), which is unverified as a problem for any server.
-	ConnectorClientMetadataPath = "/.well-known/oauth-client-metadata"
-	connectorLaunchPath         = "/v1/agents/connectors/oauth/launch/"
+	ConnectorClientMetadataPath = routes.ConnectorClientMetadataPath
+	connectorLaunchPath         = routes.ConnectorLaunchPath
 )
 
 // connectorCallbackURL is the redirect URI every consent of a router at publicURL sends, and
@@ -1229,7 +1230,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 	return row, opened, nil
 }
 
-// attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
+// newAuthAttemptRecord returns the appkeys.Record of an attempt, as the counters and the log lines name it.
 func newAuthAttemptRecord(customerID, connectionID, id string) appkeys.Record {
 	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
@@ -1269,7 +1270,7 @@ func authorizeState(authorizeURL string) (string, error) {
 	return state[0], nil
 }
 
-// originOf is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
+// parseOrigin is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
 func parseOrigin(raw string) (string, error) {

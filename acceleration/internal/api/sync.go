@@ -97,7 +97,7 @@ func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// leftOutOf turns the left-out connectors a sync sent into what a config stores.
+// toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
 func toStoreLeftOutConnectors(sent *[]LeftOutConnector) []store.LeftOutConnector {
 	if sent == nil || len(*sent) == 0 {
 		return nil

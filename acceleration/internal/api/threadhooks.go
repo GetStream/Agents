@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -285,7 +286,7 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
-// hostOf is the host of the URL raw, or nothing for one that does not parse.
+// parseHost is the host of the URL raw, or nothing for one that does not parse.
 func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host
@@ -421,7 +422,7 @@ func (s *Server) threadElsewhere(ctx context.Context, handOver func(context.Cont
 // threadTurnPeerPath is where a channel bridge worker hands a message it wrote into a thread
 // channel to a node of the shard the thread is answered in (AnswerQueued). Served by hand and
 // named in no spec, as chatInboundPeerPath.
-const threadTurnPeerPath = "/internal/thread/answer"
+const threadTurnPeerPath = routes.ThreadTurnPeerPath
 
 // threadTurnPeerRequest is a message the bridge wrote into a thread channel, as one node hands
 // it to another.

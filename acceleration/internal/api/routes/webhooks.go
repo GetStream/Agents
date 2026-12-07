@@ -4,6 +4,11 @@ import (
 	"net/http"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 )
 
 // WebhookHandlers wires inbound vendor and platform webhook endpoints.
@@ -32,38 +37,28 @@ type WebhookHandlers struct {
 func Webhooks(route *routing.Router, d *Deps) {
 	h := d.Webhooks
 	route.Middleware(d.RequestLog).Group(func(route *routing.Router) {
-		route.Prefix("/phone").Group(func(route *routing.Router) {
-			route.Match([]string{http.MethodGet, http.MethodPost}, "/answer/{token}", routing.HTTP(h.AnswerPhoneCall)).Name("PhoneAnswer")
-			route.Post("/status/{token}", routing.HTTP(h.ReceiveCallStatus)).Name("ReceiveCallStatus")
-			route.Post("/machine/{token}", routing.HTTP(h.ReceiveCallMachine)).Name("ReceiveCallMachine")
+		route.Match([]string{http.MethodGet, http.MethodPost}, "/phone/answer/{token}", routing.HTTP(h.AnswerPhoneCall)).Name("PhoneAnswer")
+		route.Post("/phone/status/{token}", routing.HTTP(h.ReceiveCallStatus)).Name("ReceiveCallStatus")
+		route.Post("/phone/machine/{token}", routing.HTTP(h.ReceiveCallMachine)).Name("ReceiveCallMachine")
 
-			route.Prefix("/hooks").Group(func(route *routing.Router) {
-				route.Post("/stream", routing.HTTP(h.ReceiveCallEvent)).Name("PhoneHook")
-				route.Post("/stream/{app}", routing.HTTP(h.ReceiveCallEvent)).Name("PhoneHook")
-				route.Post("/telnyx", routing.HTTP(h.ReceiveTelnyxCall)).Name("ReceiveTelnyxCall")
-				route.Post("/telnyx/events", routing.HTTP(h.ReceiveTelnyxEvent)).Name("ReceiveTelnyxEvent")
-				route.Post("/twilio", routing.HTTP(h.ReceiveTwilioCall)).Name("ReceiveTwilioCall")
-				route.Post("/twilio/events", routing.HTTP(h.ReceiveTwilioEvent)).Name("ReceiveTwilioEvent")
-				route.Post("/10dlc", routing.HTTP(h.ReceiveDLCReport)).Name("ReceiveDLCReport")
-			})
-		})
+		route.Post(Unversioned(phone.CallHookPath), routing.HTTP(h.ReceiveCallEvent)).Name("PhoneHook")
+		route.Post(Unversioned(phone.CallHookPath)+"/{app}", routing.HTTP(h.ReceiveCallEvent)).Name("PhoneHook")
+		route.Post(TelnyxCallHookPath, routing.HTTP(h.ReceiveTelnyxCall)).Name("ReceiveTelnyxCall")
+		route.Post(TelnyxEventsHookPath, routing.HTTP(h.ReceiveTelnyxEvent)).Name("ReceiveTelnyxEvent")
+		route.Post(Unversioned(phone.TwilioCallHookPath), routing.HTTP(h.ReceiveTwilioCall)).Name("ReceiveTwilioCall")
+		route.Post(TwilioEventsHookPath, routing.HTTP(h.ReceiveTwilioEvent)).Name("ReceiveTwilioEvent")
+		route.Post(Unversioned(dlc.HookPath), routing.HTTP(h.ReceiveDLCReport)).Name("ReceiveDLCReport")
 
-		route.Prefix("/chat").Group(func(route *routing.Router) {
-			route.Post("/hooks/stream", routing.HTTP(h.ReceiveMessageEvent)).Name("ChatHook")
-			route.Post("/hooks/stream/{app}", routing.HTTP(h.ReceiveMessageEvent)).Name("ChatHook")
-			route.Post("/internal/messages", routing.HTTP(h.ReceiveChatInbound)).Name("ReceiveChatDelivery")
-		})
+		route.Post(Unversioned(chat.MessageHookPath), routing.HTTP(h.ReceiveMessageEvent)).Name("ChatHook")
+		route.Post(Unversioned(chat.MessageHookPath)+"/{app}", routing.HTTP(h.ReceiveMessageEvent)).Name("ChatHook")
+		route.Post(ChatInboundPath, routing.HTTP(h.ReceiveChatInbound)).Name("ReceiveChatDelivery")
 
-		route.Prefix("/agents").Group(func(route *routing.Router) {
-			route.Post("/connectors/events/{connector_id}", routing.HTTP(h.ReceiveConnectorEvent)).Name("ReceiveConnectorEvent")
-			route.Get("/channels/hooks/{token}", routing.HTTP(h.ReceiveChannelMessage)).Name("VerifyChannelHook")
-			route.Post("/channels/hooks/{token}", routing.HTTP(h.ReceiveChannelMessage)).Name("ReceiveChannelMessage")
-		})
+		route.Post(ConnectorEventsPath+"{connector_id}", routing.HTTP(h.ReceiveConnectorEvent)).Name("ReceiveConnectorEvent")
+		route.Get(Unversioned(channels.HookPath)+"{token}", routing.HTTP(h.ReceiveChannelMessage)).Name("VerifyChannelHook")
+		route.Post(Unversioned(channels.HookPath)+"{token}", routing.HTTP(h.ReceiveChannelMessage)).Name("ReceiveChannelMessage")
 
-		route.Prefix("/connectors").Group(func(route *routing.Router) {
-			route.Post("/events/{connector_id}/{provider_app_id}", routing.HTTP(h.ReceiveProviderAppEvent)).Name("ReceiveProviderAppEvent")
-			route.Get("/events/{connector_id}/{provider_app_id}", routing.HTTP(h.AnswerProviderAppHandshake)).Name("AnswerProviderAppHandshake")
-			route.Post("/mcp-events/{token}", routing.HTTP(h.ReceiveConnectionEvent)).Name("ReceiveConnectionEvent")
-		})
+		route.Post(ProviderAppEventsPath+"{connector_id}/{provider_app_id}", routing.HTTP(h.ReceiveProviderAppEvent)).Name("ReceiveProviderAppEvent")
+		route.Get(ProviderAppEventsPath+"{connector_id}/{provider_app_id}", routing.HTTP(h.AnswerProviderAppHandshake)).Name("AnswerProviderAppHandshake")
+		route.Post(Unversioned(mcpevents.Path)+"{token}", routing.HTTP(h.ReceiveConnectionEvent)).Name("ReceiveConnectionEvent")
 	})
 }

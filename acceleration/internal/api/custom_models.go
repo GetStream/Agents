@@ -212,7 +212,7 @@ func (s *Server) endpointComplaint(ctx context.Context, raw string) error {
 	return nil
 }
 
-// customModelOf renders a model for the wire. The api key never goes back out.
+// toCustomModel renders a model for the wire. The api key never goes back out.
 func toCustomModel(model store.CustomModel) CustomModel {
 	return CustomModel{
 		Id:                     model.ID,

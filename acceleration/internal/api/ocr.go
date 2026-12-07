@@ -79,7 +79,7 @@ var ocrFailures = map[ocr.Code]string{
 	ocr.Cancelled:      "the caller stopped waiting for the page",
 }
 
-// ocrResultOf renders a reading for the wire, and why nothing was read when it failed.
+// toOCRResult renders a reading for the wire, and why nothing was read when it failed.
 func toOCRResult(reading ocrrouter.Reading, failure error) OcrResult {
 	rendered := OcrResult{
 		Id:         "ocr_" + uuid.NewString(),

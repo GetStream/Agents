@@ -147,7 +147,7 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	return &transcribeRecordingResponse{Body: toTranscription(job)}, nil
 }
 
-// recordingOf is a recording as held asks for it to be transcribed, from url or audio, and
+// buildRecording is a recording as held asks for it to be transcribed, from url or audio, and
 // held with its target defaulted to the batch model for its languages.
 func buildRecording(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
 	if held.Target == "" {
@@ -466,7 +466,7 @@ type speechResult struct {
 	Voice           string `json:"voice,omitempty"`
 }
 
-// transcriptionOf renders a transcription job for the wire, result and all when it has
+// toTranscription renders a transcription job for the wire, result and all when it has
 // one.
 func toTranscription(job store.Recording) Transcription {
 	rendered := Transcription{
@@ -499,7 +499,7 @@ func toTranscription(job store.Recording) Transcription {
 	return rendered
 }
 
-// speechOf renders a speech job for the wire, audio and all when it has some.
+// toSpeech renders a speech job for the wire, audio and all when it has some.
 func toSpeech(job store.Recording) Speech {
 	rendered := Speech{
 		Id:        job.ID,

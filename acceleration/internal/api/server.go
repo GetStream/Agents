@@ -901,6 +901,10 @@ func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Han
 
 // Handler returns the HTTP handler for the whole API with all route surfaces
 // mounted.
+//
+// The sockets are written by hand because an operation returns a response and an upgrade
+// returns a connection, and the logs, exports and imports because they stream;
+// documentHandWritten declares them in the spec.
 func (s *Server) Handler() http.Handler {
 	router := s.NewRouter()
 	routes.All(router, s.RouteDeps())
@@ -1429,10 +1433,14 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
-			if recordsActingFor(principal) {
+			recorded := recordsActingFor(principal)
+			if recorded {
 				s.recordUser(ctx, principal)
 			}
 			s.recordShard(ctx, principal)
+			if recorded {
+				s.recordEmail(ctx, principal)
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -1494,7 +1502,7 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 	return principal.Levels.Admits(auth.KindGuest), nil
 }
 
-// attributionOf is who a request's usage is recorded as asked for by. The user is recorded as
+// toAttribution is who a request's usage is recorded as asked for by. The user is recorded as
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
@@ -1588,6 +1596,20 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
 		s.logger.Error("could not record the shard serving an end user",
 			"app_id", principal.AppID, "user", principal.UserID, "error", err)
+	}
+}
+
+// recordEmail keeps the address a backend said its user signs in with (the email claim of its
+// server token), which a consent for a connector whose manifest sets owner_email is checked
+// against. Only a server-side caller has one (auth.Principal.Email), and store.Users.Email does
+// nothing without one or without a user, nor for the address it last wrote. A failure is logged,
+// as recordUser's is: the consent it would have served then finds no address and is refused.
+func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
+	if s.store == nil {
+		return
+	}
+	if err := s.store.Users.Email(ctx, principal.AppID, principal.UserID, principal.Email); err != nil {
+		s.logger.Error("could not record an end user's email", "app_id", principal.AppID, "user", principal.UserID, "error", err)
 	}
 }
 
@@ -1802,7 +1824,7 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 	return &listProvidersResponse{Body: providers}, nil
 }
 
-// voicesOf renders a model's built-in voices for the wire, nil when it declares none.
+// toModelVoices renders a model's built-in voices for the wire, nil when it declares none.
 func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
@@ -1823,7 +1845,7 @@ func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	return listed
 }
 
-// supportsOf is the terms a model declared, as the names a request's options use.
+// supportedTerms is the terms a model declared, as the names a request's options use.
 func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
@@ -1884,7 +1906,7 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
-// candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
+// renderCandidates is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
 func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
@@ -2129,7 +2151,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	return &getSpendResponse{Body: spend}, nil
 }
 
-// usageFilterOf is who a spend request narrows the usage to. A team is the category
+// buildUsageFilter is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
 func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
@@ -2345,7 +2367,7 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 	return tags, nil
 }
 
-// granularityOf defaults to hourly, matching the spec.
+// toStoreGranularity defaults to hourly, matching the spec.
 func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
@@ -2390,7 +2412,7 @@ const (
 // no label key holds a ':', so it would answer the whole spend as one group.
 const spendGroupByOldOrigin = "who:api_key"
 
-// activityGranularityOf defaults to daily, matching the spec.
+// toStoreActivityGranularity defaults to daily, matching the spec.
 func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
@@ -2398,7 +2420,7 @@ func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGr
 	return store.ActivityDaily
 }
 
-// tierOf reports the effective tier, which is low-latency for a model that declares none.
+// toTier reports the effective tier, which is low-latency for a model that declares none.
 func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
@@ -2551,6 +2573,8 @@ func (s *Server) registerServer(route *apirouting.Router) {
 			"value, so the rows still add up to the total.\n" +
 			"Reads the request rows rather than the rollups, so today's spend is there without a " +
 			"rollup having run.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "group_by", In: "query", Description: "\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
 			{Name: "limit", In: "query", Description: "How many values keep a series of their own.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},

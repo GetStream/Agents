@@ -160,6 +160,7 @@ func (ks KeySet) Entries() []KeyEntry { return slices.Clone(ks.ordered) }
 type TokenClaims struct {
 	Kind            Kind
 	UserID          string
+	Email           string
 	OrganizationID  string
 	OrganizationKYC string
 	AppID           string
@@ -177,6 +178,9 @@ func (c TokenClaims) toMap() jwt.MapClaims {
 	}
 	if c.UserID != "" {
 		m["user_id"] = c.UserID
+	}
+	if c.Email != "" {
+		m["email"] = c.Email
 	}
 	if c.OrganizationID != "" {
 		m["organization_id"] = c.OrganizationID

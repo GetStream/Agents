@@ -383,7 +383,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 	return &listResponseItemsResponse{Body: listed}, nil
 }
 
-// responseOf renders one turn.
+// toAgentResponse renders one turn.
 func toAgentResponse(row store.AgentResponse) AgentResponse {
 	rendered := AgentResponse{
 		Id: row.ID, SessionId: row.SessionID,
@@ -405,7 +405,7 @@ func toAgentResponse(row store.AgentResponse) AgentResponse {
 	return rendered
 }
 
-// itemOf renders one thing the agent did.
+// toAgentResponseItem renders one thing the agent did.
 func toAgentResponseItem(row store.AgentResponseItem) AgentResponseItem {
 	rendered := AgentResponseItem{
 		ResponseId: row.ResponseID, Ordinal: row.Ordinal,
