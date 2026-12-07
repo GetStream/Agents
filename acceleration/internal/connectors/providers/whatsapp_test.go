@@ -322,7 +322,14 @@ func (s *WhatsAppSuite) TestTheSetupStepsNameTheFieldsTheyMean() {
 	s.Contains(steps[0].Description, "Provider app")
 	s.Contains(steps[1].Description, "Callback URL")
 	s.Contains(steps[1].Description, "Verify token")
-	s.Contains(steps[5].Description, "Owner: App")
+	s.Contains(steps[0].Description, "Add provider app")
+	s.Contains(steps[0].Description, "Keep the dialog open")
+	s.Contains(steps[1].Description, "Add provider app")
+	s.Contains(steps[1].Description, "Verify token fields")
+	s.Contains(steps[5].Description, "Choose Connect on this page")
+	s.Contains(steps[5].Description, "Connect WhatsApp dialog")
+	s.Contains(steps[5].Description, "owner is fixed to App")
+	s.Contains(steps[5].Description, "Token")
 	s.Contains(steps[5].Description, s.manifest.Inputs[0].Label)
 	for _, step := range steps {
 		for _, vague := range []string{" here", "this form", "owned by"} {

@@ -55,16 +55,17 @@ setup:
   steps:
     # [basic]: the page is «the Basic Settings of your App Dashboard», with a section «App ID»
     # and «find the app secret assigned to your app by Meta».
-    # The words «Provider app», «Add provider app», «Callback URL», «Verify token», «Connect
-    # WhatsApp», «Owner: App», «Phone number ID» and «Token» are the dashboard's own labels on the
+    # The words «Provider app», «Add provider app», «Callback URL», «Verify token», «Connect»,
+    # «Connect WhatsApp», «Owner», «App» and «Token» are the dashboard's own labels on the
     # connector page and in its Add provider app and Connect dialogs (volt-dashboard
     # connectors/oauth-client.tsx, provider-app-events.tsx, connections/create.dialog.tsx at
-    # ff726b2f9); a channel connection is always owned by the app there.
+    # ff726b2f9). A channel connection shows its owner there as a fixed row, App. «Phone number
+    # ID» is this manifest's own input label, which the dashboard shows.
     - title: Copy the app's ID and secret
       description: >-
         In the App Dashboard, open your app's Basic settings and copy the App ID and the App
-        Secret. On this page, in the Provider app section, choose Add provider app, enter them
-        as Meta App ID and Meta App Secret.
+        Secret. On this page, in the Provider app section, choose Add provider app. Enter them in
+        the Meta App ID and Meta App Secret fields. Keep the dialog open.
     # [endpoint]: «navigate to the App Dashboard > WhatsApp > Configuration panel», or for an app
     # with the «Connect with customers through WhatsApp» use case «App Dashboard > Use cases >
     # Customize > Configuration»; the endpoint goes in the «Callback URL field» and the string in
@@ -72,10 +73,11 @@ setup:
     # changes». The verify token is the app id (channel.handshake below).
     - title: Point the webhook at the router
       description: >-
-        Copy the Callback URL and the Verify token that the Add provider app dialog shows once you
-        type the App ID, then save the provider app. In the App Dashboard, open WhatsApp >
-        Configuration (or Use cases > Customize > Configuration) and enter them in the Callback
-        URL and Verify token fields. Meta calls the URL to check it before it saves the settings.
+        In the same dialog, copy the Callback URL and the Verify token. They appear once you have
+        entered the App ID. Choose Add provider app to save. Then, in the App Dashboard, open
+        WhatsApp > Configuration (or Use cases > Customize > Configuration) and paste them into
+        the Callback URL and Verify token fields. Meta calls the URL to check it before it saves
+        the settings.
     # [endpoint]: after the check «a list of fields you can subscribe to will appear»; [payload]:
     # a message arrives in a change with «"field": "messages"».
     - title: Subscribe to messages
@@ -98,9 +100,9 @@ setup:
     # only (store.AppConnectionByAccount, owner_type app).
     - title: Connect the number
       description: >-
-        Open the Connect WhatsApp dialog and create the connection for your app (Owner: App), not
-        for one user. Enter the Phone number ID and, as the Token, the token from the last step.
-        WhatsApp messages reach only a connection that belongs to the app.
+        Choose Connect on this page. In the Connect WhatsApp dialog the owner is fixed to App,
+        because WhatsApp messages reach only a connection that belongs to the app. Enter the
+        Phone number ID and, as the Token, the token from the last step.
 # [send]: «Authorization: Bearer EAAJB...», the customer's access token.
 schemes: [bearer]
 inputs:
