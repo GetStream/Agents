@@ -84,12 +84,13 @@ func rule(
 		request.Target = defaultJudgeTarget
 	}
 
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, judgeTimeout)
 	defer cancel()
 
 	session, err := router.Start(ctx, request)
 	if err != nil {
-		return verdict{}, judgeFailed(fmt.Errorf("simulation: open the judge: %w", err))
+		return verdict{}, judgeFailed(parent, fmt.Errorf("simulation: open the judge: %w", err))
 	}
 	defer session.Close()
 
@@ -102,12 +103,12 @@ func rule(
 		Text:            llm.TextParams{Format: llm.FormatJSONObject},
 	})
 	if err != nil {
-		return verdict{}, judgeFailed(err)
+		return verdict{}, judgeFailed(parent, err)
 	}
 
 	response, err := llm.Collect(stream)
 	if err != nil {
-		return verdict{}, judgeFailed(err)
+		return verdict{}, judgeFailed(parent, err)
 	}
 	read, err := parseVerdict(response.OutputText)
 	// An answer the cap cut off reads as broken JSON, which hides what broke it.
@@ -121,10 +122,14 @@ func rule(
 
 // judgeFailed marks a failure of the judge that asking again can get past. A walk whose
 // candidates failed beside one refused for money is a vendor failure too, and asking again
-// is refused the same way, so it keeps its money code without being told to run again.
-func judgeFailed(err error) error {
+// is refused the same way, so it keeps its money code without being told to run again. A
+// deadline of the conversation (parent) that passed is the conversation's: it took the time
+// the judge was to have, and a run asked again takes as long.
+func judgeFailed(parent context.Context, err error) error {
 	switch {
 	case policy.Code(err) != "":
+		return err
+	case errors.Is(err, context.DeadlineExceeded) && parent.Err() != nil:
 		return err
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %w", errJudgeTimedOut, err)

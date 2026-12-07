@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -595,6 +596,18 @@ func (s *SimulationSuite) TestAJudgeThatDidNotRuleInTimeSaysTheAgentWasNotJudged
 	s.Equal(store.SimulationErrored, kase.State)
 	s.Equal("simulation: the judge did not rule in time, which says nothing about the agent: run the simulation again", kase.Error)
 	s.Equal(errcode.Timeout, kase.ErrorCode)
+}
+
+// A conversation that used up the case's time leaves the judge none. That is not the judge's
+// timeout, and a run asked again takes as long.
+func (s *SimulationSuite) TestAConversationThatUsedUpTheCasesTimeIsNotCalledAJudgeTimeout() {
+	ctx, cancel := context.WithDeadline(s.ctx, time.Now())
+	defer cancel()
+	_, err := s.ruledIn(ctx, &failingModel{})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
 }
 
 // Defect: a judge whose vendor was down left only "could not get a ruling".
