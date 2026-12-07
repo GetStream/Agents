@@ -84,7 +84,7 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 ### Router: the router's own checks are named for what they did, not by their model
 
 - **A decision model's guardrail check names the check, not the model.** On the session socket's `turn` frame and in a call's timeline, `guardrail` of `kind` `decision_model` carries `label` ("Guardrail and turn-taking checks") and no longer `model`. The socket reaches end users. An `llm` check keeps its `model`.
-- **Usage statistics by model and the usage log label the decision model's rows.** `GET /v1/decision_model/stats` and `GET /v1/usage/events` add `label` to a `decision_model` row and keep its `provider` and `model`, as a session's tokens do.
+- **Usage statistics by model and the usage log label the decision model's rows.** `GET /v1/decision_model/stats` adds `label` to its rows, and `GET /v1/usage/events` to an agent's `decision_model` events, not a customer's own `POST /v1/classify` request. Both keep `provider` and `model`, as a session's tokens do.
 
 ### JavaScript: a request, a Stream client or a guest goes only to the user it belongs to
 

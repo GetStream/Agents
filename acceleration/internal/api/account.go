@@ -399,9 +399,13 @@ func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 		UsageId: event.UsageID.String(), OccurredAt: event.OccurredAt, AppId: event.AppID, Origin: event.Origin,
 		UserId: event.UserID, UsageCategories: event.UsageCategories, AgentId: event.AgentID, CallId: event.CallID,
 		SessionId: event.SessionID, Meter: event.Meter, Provider: event.Provider, Model: event.Model,
-		Label: checksLabelFor(event.Meter), Purpose: event.Purpose, Quantities: event.Quantities, Attributes: event.Attributes, Sku: event.SKU,
+		Purpose: event.Purpose, Quantities: event.Quantities, Attributes: event.Attributes, Sku: event.SKU,
 		CostMicros: event.CostMicros, Billable: event.Billable, Success: event.Success, ErrorCode: event.ErrorCode,
 		Tags: event.Tags,
+	}
+	// A customer's own /v1/classify request is for no agent, and is no check of the router's.
+	if event.AgentID != "" {
+		listed.Label = checksLabelFor(event.Meter)
 	}
 	if listed.UsageCategories == nil {
 		listed.UsageCategories = []string{}
