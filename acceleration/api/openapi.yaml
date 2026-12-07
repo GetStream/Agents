@@ -4215,6 +4215,41 @@ components:
       required:
         - name
       type: object
+    ConnectorUseBinding:
+      properties:
+        binding:
+          description: The name the agent config binds the connector under.
+          type: string
+        config_name:
+          description: The name of the agent config.
+          type: string
+      required:
+        - config_name
+        - binding
+      type: object
+    ConnectorUseConnection:
+      properties:
+        id:
+          type: string
+      required:
+        - id
+      type: object
+    ConnectorUses:
+      properties:
+        bindings:
+          description: The bindings of live agent configs that name the connector.
+          items:
+            $ref: '#/components/schemas/ConnectorUseBinding'
+          type: array
+        connections:
+          description: The live connections to the connector.
+          items:
+            $ref: '#/components/schemas/ConnectorUseConnection'
+          type: array
+      required:
+        - connections
+        - bindings
+      type: object
     Contact:
       properties:
         attempts:
@@ -5443,6 +5478,14 @@ components:
           description: Where the code is explained.
           format: uri
           type: string
+        exception_fields:
+          additionalProperties:
+            type: string
+          description: 'The fields of the request that the failure is about, present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request: the names joined with dots, and an array index as a name (skills.0.name). A query parameter starts with query. (query.limit). Each value is a sentence for a person, to show at that field.'
+          type: object
+        feature:
+          description: 'The feature that this deployment does not have, present with not_configured only: for example agent_configs, sessions, memory, spend_limits, connectors, connections, knowledge, knowledge_urls, telephony, sip_trunks, dlc, campaigns, billing, price_list, policies, scheduled_tasks, voices, simulations, management or agent_call_type. More may be added.'
+          type: string
         limit:
           description: 'Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config''s sandbox. More may be added.'
           type: string
@@ -5451,6 +5494,9 @@ components:
           type: string
         type:
           $ref: '#/components/schemas/ErrorType'
+        uses:
+          $ref: '#/components/schemas/ConnectorUses'
+          description: What uses the connector, present only with the conflict of a delete of a connector without force=true. It lists all of them.
       required:
         - message
         - type
