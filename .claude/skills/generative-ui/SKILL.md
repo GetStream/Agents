@@ -8,7 +8,7 @@ description: How an agent's interactive UI (OpenUI, A2UI) travels from the model
 An agent can answer with a card instead of text: a restaurant with its tables, a trip with a map.
 The model writes the card as a program in a fenced block, the router splits it off its words as it
 streams, and the apps render it with their own renderer (`stream-chat-react`'s `AIUIHost`,
-`stream_chat_flutter_ai`, StreamChatAI). The router knows no UI format beyond OpenUI patches; it
+`stream_chat_flutter_ai`, `StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it
 carries the program as text.
 
 ```
