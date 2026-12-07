@@ -100,6 +100,82 @@ import Testing
         #expect(VoiceState.trouble("edge") == "Something went wrong on the agent's side.")
     }
 
+    /// Hanging up while the call is still being joined takes the agent off it once the voice
+    /// session is made: the agent may be on the call by then.
+    @Test func hangingUpWhileTheCallIsJoinedTakesTheAgentOffIt() async {
+        let made = Turnstile()
+        let left = Count()
+        let state = VoiceState(
+            createVoiceSession: {
+                await made.pass()
+                return Self.voice()
+            },
+            onLeave: { left.count += 1 })
+        state.start()
+        #expect(await until { made.arrived == 1 })
+
+        state.hangUp()
+        made.open()
+        await state.close()
+
+        #expect(left.count == 1)
+        #expect(state.phase == .idle)
+    }
+
+    /// Joining again right after hanging up waits until the agent is off the call, so it is put
+    /// back on after, not before.
+    @Test func joiningAgainRightAfterHangingUpWaitsForTheHangUp() async {
+        let leaving = Turnstile()
+        let made = Count()
+        let state = VoiceState(
+            createVoiceSession: {
+                made.count += 1
+                return Self.voice()
+            },
+            onLeave: { await leaving.pass() })
+        state.start()
+        #expect(await until { made.count == 1 && state.phase == .failed })
+        state.hangUp()
+        #expect(await until { leaving.arrived == 1 })
+
+        state.start()
+        #expect(await !until(1) { made.count == 2 }, "not joined again while the agent is taken off the call")
+        leaving.open()
+        #expect(await until { made.count == 2 })
+        await state.close()
+    }
+
+    /// Joining again after the call failed leaves the one that failed, rather than following both.
+    @Test func joiningAgainAfterTheCallFailedLeavesTheFailedOne() async {
+        let made = Made()
+        let state = VoiceState(createVoiceSession: {
+            let voice = Self.voice()
+            made.voices.append(voice)
+            return voice
+        })
+        state.start()
+        #expect(await until { state.phase == .failed })
+
+        state.start()
+        #expect(await until { made.voices.count == 2 && made.voices[0].session.conversation.state == .ended })
+        await state.close()
+    }
+
+    /// A voice session on a session nothing opened, whose join fails at once: there is no Stream
+    /// key to build a video client with. Leaving it detaches its session.
+    private static func voice() -> VoiceSession {
+        let backend = Backend(url: URL(string: "http://127.0.0.1:9")!, customerID: "test")
+        backend.setUser(User(id: "john"), token: "unread")
+        let session = AgentSession(
+            backend: backend,
+            session: Session(
+                .init(
+                    agentId: "test", callId: "test", callType: "agent", createdAt: Date(), id: "test",
+                    modality: .text, state: .live, text: true, userId: "john")),
+            tools: [])
+        return VoiceSession(session, holding: .watching)
+    }
+
     @Test func aPreviewStartsMutesAndHangsUp() {
         let state = VoiceState.preview(phase: .idle)
         #expect(!state.isActive)
@@ -115,4 +191,34 @@ import Testing
         #expect(!state.isActive)
         #expect(state.phase == .idle)
     }
+}
+
+/// Holds whoever passes until the test opens it, counting them.
+@MainActor
+private final class Turnstile {
+    private(set) var arrived = 0
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    func pass() async {
+        arrived += 1
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
+@MainActor
+private final class Count {
+    var count = 0
+}
+
+@MainActor
+private final class Made {
+    var voices: [VoiceSession] = []
 }

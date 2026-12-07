@@ -37,7 +37,9 @@ public final class VoiceState: ObservableObject {
 
     private let mode: Mode
     private var voice: VoiceSession?
-    private var starting: Task<Void, Never>?
+    /// Joining the call, which hands over the voice session it made once `leave` cancelled it:
+    /// the agent may be on the call by then.
+    private var starting: Task<VoiceSession?, Never>?
     private var metering: Task<Void, Never>?
     private var ticking: Task<Void, Never>?
     private var leaving: Task<Void, Never>?
@@ -110,28 +112,43 @@ public final class VoiceState: ObservableObject {
             error = nil
             preview.onStart()
         case .live(let create, _):
+            // A call that failed is left before it is joined again, and a hang-up still under way
+            // is waited for, so the agent is put on the call after it was taken off, not before.
+            let failed = voice
+            voice = nil
             starting?.cancel()
+            starting = nil
+            stopMetering()
+            following = []
+            requests.cancelAll()
+            let leaving = leaving
             phase = .connecting
             error = nil
             caption = nil
             starting = Task { [weak self] in
+                await failed?.leave()
+                await leaving?.value
+                guard !Task.isCancelled else { return nil }
                 do {
                     let voice = try await create()
-                    guard let self, !Task.isCancelled else {
+                    guard let self else {
                         await voice.leave()
-                        return
+                        return nil
                     }
+                    // Hung up meanwhile: `leave` leaves it.
+                    guard !Task.isCancelled else { return voice }
                     self.voice = voice
                     self.follow(voice)
                     await voice.join()
                 } catch {
-                    guard let self, let failure = AgentsError(reporting: error) else { return }
+                    guard let self, let failure = AgentsError(reporting: error) else { return nil }
                     self.phase = .failed
                     self.isCallJoined = false
                     self.error =
                         failure.isOffline
                         ? "You're offline. Check your internet connection and tap to retry." : failure.localizedDescription
                 }
+                return nil
             }
         }
     }
@@ -203,8 +220,9 @@ public final class VoiceState: ObservableObject {
             return
         }
         guard case .live(_, let onLeave) = mode else { return }
+        let starting = starting
         starting?.cancel()
-        starting = nil
+        self.starting = nil
         stopMetering()
         following = []
         requests.cancelAll()
@@ -213,9 +231,24 @@ public final class VoiceState: ObservableObject {
         isCallJoined = false
         caption = nil
         pendingApproval = nil
-        guard let voice else { return }
-        self.voice = nil
+        let joined = voice
+        voice = nil
+        guard joined != nil || starting != nil else { return }
+        let before = leaving
         leaving = Task {
+            await before?.value
+            // A call still being joined is left once its voice session is made. One never made can
+            // still have put the agent on the call.
+            var voice = joined
+            if voice == nil {
+                voice = await starting?.value
+            }
+            guard let voice else {
+                if !endingSession {
+                    await onLeave?()
+                }
+                return
+            }
             if endingSession {
                 await voice.end()
             } else {
@@ -288,8 +321,12 @@ public final class VoiceState: ObservableObject {
         let agentMeter = VoiceMeter(audible: 0.04)
         let personMeter = VoiceMeter(audible: 0.02)
         let earlier = Set(voice.session.turns.map(\.id))
-        metering = Task { await Self.listen(to: call, agent: agentMeter, person: personMeter) }
+        let metering = Task { await Self.listen(to: call, agent: agentMeter, person: personMeter) }
+        self.metering = metering
         ticking = Task { [weak self] in
+            // Hearing the call holds it, so it stops with the ticks: once the call changes or
+            // nobody holds this state any more.
+            defer { metering.cancel() }
             let start = ProcessInfo.processInfo.systemUptime
             var phases = VoicePhases(now: start)
             var captions = VoiceCaptions()
