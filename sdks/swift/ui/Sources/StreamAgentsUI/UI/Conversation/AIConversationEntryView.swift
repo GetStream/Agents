@@ -66,6 +66,9 @@ final class AIConversationEntrySnapshot: Equatable, Sendable {
     let text: String
     let attachments: [MessageAttachment]
     let isLatestReply: Bool
+    // Whether the agent is answering, which the latest reply's regenerate button waits for. Other
+    // rows leave it false, so they are not laid out again as the agent starts and stops.
+    let isBusy: Bool
     let host: ObjectIdentifier?
     let state: ObjectIdentifier
     let actions: AIConversationActions
@@ -73,6 +76,7 @@ final class AIConversationEntrySnapshot: Equatable, Sendable {
     @MainActor
     init(entry: AIConversationEntry, state: AgentSessionState, actions: AIConversationActions, host: AnyObject?) {
         isLatestReply = entry.isLatestReply
+        isBusy = entry.isLatestReply && state.status.isBusy
         self.host = host.map(ObjectIdentifier.init)
         self.state = ObjectIdentifier(state)
         self.actions = actions
@@ -94,6 +98,7 @@ final class AIConversationEntrySnapshot: Equatable, Sendable {
             && lhs.text == rhs.text
             && lhs.attachments == rhs.attachments
             && lhs.isLatestReply == rhs.isLatestReply
+            && lhs.isBusy == rhs.isBusy
             && lhs.host == rhs.host
             && lhs.state == rhs.state
             && lhs.actions == rhs.actions
