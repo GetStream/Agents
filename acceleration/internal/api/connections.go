@@ -679,7 +679,7 @@ func (s *Server) recordClient(ctx context.Context, customerID, connectionID stri
 	}
 	ctx, cancel := detachedWrite(ctx)
 	defer cancel()
-	err := s.store.ConnectorConnections.PutClient(ctx, customerID, connectionID, store.ConnectorConnectionClient{
+	err := s.store.ConnectorConnections.SetClient(ctx, customerID, connectionID, store.ConnectorConnectionClient{
 		Registration: client.Registration, ClientID: client.ID,
 	})
 

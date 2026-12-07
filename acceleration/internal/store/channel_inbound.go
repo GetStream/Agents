@@ -413,10 +413,10 @@ func (r *ChannelInbounds) Retry(ctx context.Context, claimed ChannelInbound, nex
 		Set("next_attempt_at = ?", next.UTC()))
 }
 
-// SaveMedia records media as a claimed message's, such as with the photos an
+// SetMedia records media as a claimed message's, such as with the photos an
 // attempt uploaded (core.Media.Uploaded), so the next attempt reads them. changed is false
 // when the claim no longer holds the row: the worker that took it since writes its own.
-func (r *ChannelInbounds) SaveMedia(ctx context.Context, claimed ChannelInbound, media ChannelInboundMedia) (changed bool, err error) {
+func (r *ChannelInbounds) SetMedia(ctx context.Context, claimed ChannelInbound, media ChannelInboundMedia) (changed bool, err error) {
 	return updateClaimedChannelInbound(ctx, claimed, r.store.global.NewUpdate().Model((*ChannelInbound)(nil)).
 		Set("media = ?", media))
 }

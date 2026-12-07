@@ -503,7 +503,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if found {
 		// Only over existing, which may have come from the cache: every setting the directory
 		// does not declare is what another save since then wrote.
-		if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+		if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 			return nil, storeFailure(err, errAgentNameTaken)
 		}
 	} else {
@@ -569,7 +569,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	// directory says, and is written again by the next sync of it.
 	marked := config
 	marked.SyncHash = hash
-	if err := s.store.AgentConfigs.Save(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
 		config = marked
 	} else if !errors.Is(err, store.ErrStaleAgentConfig) {
 		return nil, err

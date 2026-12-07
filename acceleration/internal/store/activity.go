@@ -345,11 +345,11 @@ type ActivityFilter struct {
 	AppID          string
 }
 
-// List is up to limit rows filter keeps, after the position after when it is not nil, by
+// Select is up to limit rows filter keeps, after the position after when it is not nil, by
 // organization, day, app, area and client. Rows that name no organization are left out, as in
 // Day. An organization's rows are read by its (organization_id, day) index, an app's by the
 // primary key.
-func (r *Activities) List(ctx context.Context, filter ActivityFilter, after *ActivityPosition, limit int) ([]ActivityRow, error) {
+func (r *Activities) Select(ctx context.Context, filter ActivityFilter, after *ActivityPosition, limit int) ([]ActivityRow, error) {
 	query := r.store.global.NewSelect().
 		TableExpr("customer_activity").
 		ColumnExpr("organization_id, app_id, day, area, client, first_at, last_at, requests, refused").

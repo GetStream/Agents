@@ -533,7 +533,7 @@ func attachOwnTrunk(s *RouterSuite, vendor, e164, uri, username, password string
 	s.Require().NoError(err)
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: vendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		err := tx.SaveTrunk(store.StreamTrunk{
+		err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: attachment.TrunkID, BridgeURI: uri, BridgeUsername: username,
 			BridgePasswordSealed: sealed, BridgePasswordKEKVersion: sealer.CurrentVersion(), Own: true,
 		})

@@ -340,7 +340,7 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 
 	// Only over original, which may have come from the cache: every field this patch does not
 	// send is what another save since then wrote.
-	if err := s.store.AgentConfigs.Save(ctx, &config, original.UpdatedAt, value(patch.UpdatedAt)); err != nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, original.UpdatedAt, value(patch.UpdatedAt)); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
 	stored := toAgentConfig(config)

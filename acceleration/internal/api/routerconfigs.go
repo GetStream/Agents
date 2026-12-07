@@ -135,7 +135,7 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	// A checked sync is written only over the config it was checked against: a write that
 	// lands in between is one the check never saw, so the sync is refused as it would be after.
 	if request.Body.CheckChanges {
-		err = s.store.RouterConfigs.Save(ctx, &config, existing.UpdatedAt)
+		err = s.store.RouterConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt)
 	} else {
 		err = s.store.RouterConfigs.Update(ctx, &config)
 	}

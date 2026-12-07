@@ -51,7 +51,7 @@ inbound worker (every router)                 off the request
     support_customer_id, support_agent_id) -> Stream Chat
   upload: each downloaded photo to the channel; fails: the attempt fails, but on the last
     attempt or a 4xx but 429 it is left out; none and nothing else: done, nothing written
-  store.ChannelInbounds.SaveMedia: the new uploads on the row (media "uploaded"), under its
+  store.ChannelInbounds.SetMedia: the new uploads on the row (media "uploaded"), under its
     lease; fails: the attempt fails, nothing written; lease gone: returns,
     the lease holder writes
   store.AgentConfig of the row's config id (queuedEpisode): episode_cards off, or the

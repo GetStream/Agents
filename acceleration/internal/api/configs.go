@@ -402,7 +402,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	}
 	// Only over existing, which may have come from the cache: the fields kept from it above are
 	// what another save since then wrote.
-	if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
 	stored := toAgentConfig(config)

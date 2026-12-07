@@ -1035,7 +1035,7 @@ func (s *Server) recordRefusal(ctx context.Context, connection store.ConnectorCo
 	if code == "unauthorized_client" {
 		reason += " " + fmt.Sprintf(unauthorizedClientHint, connectorCallbackURL(s.publicURL))
 	}
-	err := s.store.ConnectorConnections.PutValidation(ctx, connection.CustomerID, connection.ID, store.ConnectorConnectionValidation{
+	err := s.store.ConnectorConnections.SetValidation(ctx, connection.CustomerID, connection.ID, store.ConnectorConnectionValidation{
 		Revision: connection.Revision, Status: validationFailed,
 		Code: codeConsentRefused, Error: reason, CheckedAt: time.Now().UTC(),
 	})
