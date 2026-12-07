@@ -998,8 +998,8 @@ func (s *AgentSuite) TestAReplyThatEndedWithNothingSaidIsNoReplyToDrop() {
 
 func (s *AgentSuite) TestAssentOfMoreThanOneWordLeavesTheReplyToPlay() {
 	for _, assent := range []string{
-		"okay okay", "yeah yeah", "uh huh", "uh-huh", "uh-huh okay", "got it", "thank you", "uh yeah",
-		"ok gotcha", "yes yes", "yep yep", "yup sure", "mhm right", "mm-hmm alright", "thanks thanks",
+		"okay okay", "yeah yeah", "uh huh", "uh-huh", "uh-huh okay", "uh-huh okay cool", "got it", "thank you", "uh yeah",
+		"ok gotcha", "yes yes", "yep yep", "yup sure", "mhm right", "mhmm okay cool", "mm-hmm alright", "thanks thanks",
 	} {
 		s.Run(assent, func() {
 			s.False(takesFloor(assent), "assent is somebody listening")
@@ -1014,7 +1014,7 @@ func (s *AgentSuite) TestAssentOfMoreThanOneWordLeavesTheReplyToPlay() {
 		s.True(overlapNoise(noise), "%q said alone is noise", noise)
 	}
 	s.False(overlapNoise("okay"), "assent said alone is still put to the controller over the agent")
-	for _, more := range []string{"Hey,", "okay wait", "yeah the second one", "got it but"} {
+	for _, more := range []string{"Hey,", "okay wait", "cool wait", "yeah the second one", "got it but"} {
 		s.Run(more, func() {
 			s.True(takesFloor(more), "a word past assent is the caller saying more")
 		})

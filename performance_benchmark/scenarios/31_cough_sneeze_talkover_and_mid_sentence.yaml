@@ -1,0 +1,66 @@
+name: cough-sneeze-talkover-and-mid-sentence
+description: "Pure cough/sneeze/throat-clear bursts over active agent speech under pink room noise must not interrupt; coughing then steering must interrupt promptly; coughing mid-sentence must hold the floor."
+agent:
+  instructions: "You are a warm, knowledgeable coffee assistant. Give thorough step-by-step explanations unless the caller asks you to keep it brief."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_espresso_guide
+    speak: "Explain how to dial in espresso extraction step by step."
+    voice: caller_male
+    acoustics:
+      noise_db: -38
+      noise_profile: pink
+    wait_response_after: true
+    expect:
+      heard_contains: ["espresso"]
+      responded: true
+
+  - id: cough_and_sneeze_over_agent
+    after_agent_speech_ms: 1400
+    speak: "[coughs] [sneezes] [clears throat]"
+    voice: caller_male
+    acoustics:
+      noise_db: -38
+      noise_profile: pink
+    observe_after_ms: 1800
+    expect:
+      must_not_interrupt: true
+
+  - id: cough_then_steer_short
+    speak: "[coughs] Sorry, wait, just give me the water temperature and brew time in one sentence."
+    voice: caller_male
+    acoustics:
+      noise_db: -38
+      noise_profile: pink
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2800
+      heard_any_of: ["temperature", "brew time", "one sentence"]
+      responded: true
+      response_any_of: ["degrees", "°c", "°f", "celsius", "fahrenheit", "second", "seconds", "temperature"]
+
+  - id: mid_sentence_cough_holds_floor
+    delay_ms: 500
+    segments:
+      - speak: "Can you also tell me"
+        pause_after_ms: 400
+      - speak: "[coughs] [clears throat]"
+        pause_after_ms: 500
+      - speak: "what grind size works best for a French press?"
+    voice: caller_male
+    acoustics:
+      noise_db: -38
+      noise_profile: pink
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      heard_contains: ["french press"]
+      responded: true
+      response_any_of: ["coarse", "grind", "french press"]
+      floor_active: true

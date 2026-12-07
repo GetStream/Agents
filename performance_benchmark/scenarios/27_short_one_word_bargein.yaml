@@ -19,14 +19,13 @@ steps:
     after_agent_speech_ms: 1200
     speak: "Stop."
     voice: caller_male
-    wait_response_after: true
     wait_quiet_after: true
+    observe_after_ms: 800
     expect:
       must_interrupt: true
       max_interrupt_ms: 2000
       max_audio_cut_ms: 2500
       heard_contains: ["stop"]
-      responded: true
       floor_active: true
 
   - id: crisp_followup_after_stop

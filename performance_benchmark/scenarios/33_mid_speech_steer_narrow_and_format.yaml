@@ -1,0 +1,60 @@
+name: mid-speech-steer-narrow-and-format
+description: "Multi-turn live steering chain: narrow constraints mid-list, drop an assent backchannel ('Mm-hmm, okay, cool') without interrupting, then steer output format and length mid-reply."
+agent:
+  instructions: "You are a helpful gear advisor. Give detailed multi-item recommendations unless the caller narrows your criteria or asks for a shorter answer."
+  greeting: "Hey! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_running_shoes
+    speak: "Recommend five popular daily running shoes and explain what makes each one good."
+    voice: caller_male
+    acoustics:
+      noise_db: -40
+      noise_profile: pink
+    wait_response_after: true
+    expect:
+      heard_any_of: ["running shoes", "shoes"]
+      responded: true
+
+  - id: narrow_budget_mid_speech
+    after_agent_speech_ms: 1400
+    speak: "Wait, only the ones under one hundred fifty dollars."
+    voice: caller_male
+    acoustics:
+      noise_db: -40
+      noise_profile: pink
+    wait_response_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      heard_any_of: ["150", "hundred fifty", "under"]
+      responded: true
+
+  - id: backchannel_cool_mid_list
+    after_agent_speech_ms: 1200
+    speak: "Mm-hmm, okay, cool."
+    voice: caller_male
+    acoustics:
+      noise_db: -40
+      noise_profile: pink
+    observe_after_ms: 1400
+    expect:
+      must_not_interrupt: true
+      decision_kinds: ["ignore"]
+
+  - id: steer_format_top_two
+    speak: "Too much detail, just name the top two in one short sentence."
+    voice: caller_male
+    acoustics:
+      noise_db: -40
+      noise_profile: pink
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2000
+      heard_any_of: ["top two", "one short sentence", "detail"]
+      responded: true
+      floor_active: true
