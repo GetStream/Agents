@@ -88,8 +88,8 @@ not from a list kept beside it. So what a generated SDK documents and what the s
 refuses cannot drift apart. For a hand-written route, the `auth.ServerOnly` group in
 `internal/api/routes/api.go` refuses a device. The mark of that route only documents it.
 The default is refusal because the two mistakes cost different amounts. If nobody thought about
-an operation, the server refuses it to a browser, and the result is a bug report. With the
-opposite default, the server serves it to a browser, and the result is a breach.
+an operation, the server refuses it to a browser. The result is a bug report. With the
+opposite default, the server serves it to a browser. The result is a breach.
 
 A caller says it is server-side twice. `Stream-Auth-Type: server` is the declaration and a
 token carrying `server: true` with no `user_id` is the proof. Both are required because
