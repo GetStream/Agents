@@ -24,7 +24,7 @@ import (
 // errNoStore is what the response paths say where nothing was written down. A turn's items are
 // read back from Postgres, so a deployment without one can start a response but has nothing
 // to show afterwards.
-var errNoStore = notConfigured("this deployment does not record what sessions said")
+var errNoStore = notConfigured("responses", "this deployment does not record what sessions said")
 
 // maxVideos bounds the clips on one response, so that at video.MaxFrames each a turn stays
 // inside the hundred images the strictest vision provider takes in one request.
@@ -325,7 +325,7 @@ func refusedResponse(err error) error {
 	case errors.Is(err, conversation.ErrCommandConflict):
 		return conflict(err.Error())
 	case errors.Is(err, agent.ErrCannotSeeImages):
-		return notConfigured(agent.ErrCannotSeeImages.Error())
+		return notConfigured("images_in", agent.ErrCannotSeeImages.Error())
 	case errors.Is(err, agent.ErrNoRoomForDocument):
 		return documentTooLarge("the conversation has no room left for the file: another was sent at the same time")
 	case session.CallerMistake(err):

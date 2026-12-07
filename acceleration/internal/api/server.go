@@ -2538,7 +2538,7 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return notConfigured("this deployment does not route " + string(modality))
+	return notConfigured(string(modality), "this deployment does not route "+string(modality))
 }
 
 // registerServer declares the operations served in server.go.

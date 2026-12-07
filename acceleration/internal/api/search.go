@@ -28,7 +28,7 @@ func (s *Server) search(ctx context.Context, request *searchRequest) (*searchRes
 		return nil, errMissingCustomer
 	}
 	if s.streams == nil || s.streams.Search == nil {
-		return nil, notConfigured("this deployment does not route search")
+		return nil, notConfigured("search", "this deployment does not route search")
 	}
 
 	config, err := s.routerOptions(ctx, customerID, value(request.Body.ConfigId))

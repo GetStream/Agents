@@ -106,7 +106,7 @@ func (s *Server) searchPhoneNumbers(ctx context.Context, request *searchPhoneNum
 
 	offers, err := s.searchOffers(ctx, request.Vendor.ptr(), search)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -214,7 +214,7 @@ func (s *Server) buyPhoneNumber(ctx context.Context, request *buyPhoneNumberRequ
 
 	bought, err := s.phone.Buy(ctx, purchase)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -492,7 +492,7 @@ const callStatusLimit = 64 << 10
 var errNoCallStatus = conflict("that call is not waiting for its status")
 
 // errTelephonyNotConfigured is the error for a vendor request to a deployment without telephony.
-var errTelephonyNotConfigured = notConfigured("telephony is not configured")
+var errTelephonyNotConfigured = notConfigured("telephony", "telephony is not configured")
 
 // receiveCallStatus takes how a placed call ended from the vendor that placed it.
 //
@@ -627,7 +627,7 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 		return nil, notFound("No call with this vendor_call_id was placed from here.")
 	}
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -651,9 +651,9 @@ var (
 		Message: "This number needs a verified address, which is not supported. Choose a number in the US or Canada, or contact support."}
 	errTrunkKeyUnavailable = unavailable("The router could not read the password of your number's trunk because " +
 		"the key that protects it is unavailable. Try again in a few minutes.")
-	errNoKeyring = notConfigured("Numbers from this vendor cannot be attached on this deployment: " +
+	errNoKeyring = notConfigured("phone_keyring", "Numbers from this vendor cannot be attached on this deployment: " +
 		"it has no key encryption key to seal their trunk passwords with.")
-	errCallNoKeyring = notConfigured("Calls from numbers of this vendor cannot be placed on this deployment: " +
+	errCallNoKeyring = notConfigured("phone_keyring", "Calls from numbers of this vendor cannot be placed on this deployment: " +
 		"it has no key encryption key to seal the trunk password the vendor fetches on answer.")
 	errPhoneVendorFailed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
 		Message: "The phone vendor could not complete the request. Try again, or contact support if it keeps failing."}
@@ -661,8 +661,8 @@ var (
 		Message: "The phone vendor is still setting up this number, bought moments ago. Release it again in a minute."}
 	errCallNotConfirmed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
 		Message: "The phone vendor did not confirm the call, so it can still ring. Do not place it again at once. Contact support if this keeps happening."}
-	errPhoneNoStream      = notConfigured("phone lines are not available: this deployment has no Stream app to make them in")
-	errPhoneNotConfigured = notConfigured("This deployment is not set up for this phone operation. Try another vendor, or contact support.")
+	errPhoneNoStream      = notConfigured("telephony", "phone lines are not available: this deployment has no Stream app to make them in")
+	errPhoneNotConfigured = notConfigured("telephony", "This deployment is not set up for this phone operation. Try another vendor, or contact support.")
 	errCallHookUnpointed  = unavailable("this app's Stream call hook could not be pointed at this router, so its calls would not reach an agent: try again")
 	// errNumberHeldElsewhere names neither the app nor the trunk that holds the number: which
 	// app holds one is not the caller's to learn.
@@ -734,7 +734,7 @@ func phoneFailure(logger *slog.Logger, err error) error {
 		return errPhoneNoStream
 	}
 	if errors.Is(err, phone.ErrSIPTrunksDisabled) {
-		return notConfigured(phone.ErrSIPTrunksDisabled.Error())
+		return notConfigured("sip_trunks", phone.ErrSIPTrunksDisabled.Error())
 	}
 	if errors.Is(err, store.ErrNumberHeldElsewhere) {
 		return errNumberHeldElsewhere
@@ -786,7 +786,7 @@ func skipReason(logger *slog.Logger, skip phone.Skip) string {
 func sipTrunkFailure(err error) error {
 	switch {
 	case errors.Is(err, phone.ErrSIPTrunksDisabled):
-		return notConfigured(err.Error())
+		return notConfigured("sip_trunks", err.Error())
 	case errors.Is(err, store.ErrNoSIPTrunk):
 		return notFound(err.Error())
 	case errors.Is(err, store.ErrNumberHeldElsewhere):
@@ -1015,7 +1015,7 @@ var errSessionTaken = conflict("session_id is taken")
 
 var errCallUnchecked = apierr.ErrCallUnchecked
 
-var errNoTelephony = notConfigured("phone numbers are not available: no telephony configured")
+var errNoTelephony = notConfigured("telephony", "phone numbers are not available: no telephony configured")
 
 func (s *Server) callApp(ctx context.Context, customerID, callType, callID string) (int64, error) {
 	return callapp.App(ctx, s.sessions, s.store, s.stream, customerID, callType, callID)

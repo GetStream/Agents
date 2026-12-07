@@ -39,7 +39,7 @@ import (
 
 // errNoStreams is what the modality socket says on a deployment that inspects routing without
 // serving it.
-var errNoStreams = notConfigured("this deployment does not stream")
+var errNoStreams = notConfigured("streams", "this deployment does not stream")
 
 // startWait bounds how long a socket waits to be told what it is for. A caller that
 // upgraded and then said nothing is holding a connection and a goroutine for no reason.

@@ -118,6 +118,46 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	s.Empty(found, "a code has only one type in all locations")
 }
 
+// A caller branches on feature to say what the deployment lacks, so no not_configured leaves it empty.
+func (s *APIErrSuite) TestEveryNotConfiguredNamesAFeature() {
+	root, err := filepath.Abs("..")
+	s.Require().NoError(err)
+	files := token.NewFileSet()
+	var empty []string
+	err = filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		file, err := parser.ParseFile(files, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			var called string
+			switch fun := call.Fun.(type) {
+			case *ast.Ident:
+				called = fun.Name
+			case *ast.SelectorExpr:
+				called = fun.Sel.Name
+			}
+			if called != "NotConfigured" && called != "notConfigured" {
+				return true
+			}
+			if feature, ok := call.Args[0].(*ast.BasicLit); ok && feature.Value == `""` {
+				empty = append(empty, files.Position(call.Pos()).String())
+			}
+			return true
+		})
+		return nil
+	})
+	s.Require().NoError(err)
+	s.Empty(empty, "name the feature the deployment lacks")
+}
+
 // The rules check the codes of internal/errcode only. A code with no constant there is not checked.
 func (s *APIErrSuite) TestACodeIsDeclaredInErrcode() {
 	matched := map[codeSource]bool{}

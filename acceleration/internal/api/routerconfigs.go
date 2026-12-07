@@ -17,7 +17,7 @@ import (
 )
 
 // errNoRouterConfigs is what the router config paths say on a deployment without a database.
-var errNoRouterConfigs = notConfigured("router configs are not available: no database configured")
+var errNoRouterConfigs = notConfigured("router_configs", "router configs are not available: no database configured")
 
 // errUnknownRouterConfig is what a caller is told about a config that is not theirs, which is
 // the same thing they are told about one that never existed.

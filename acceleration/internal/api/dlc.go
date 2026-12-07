@@ -19,7 +19,7 @@ import (
 )
 
 // errNoDLC is what the 10DLC paths say on a deployment with nowhere to keep a registration.
-var errNoDLC = notConfigured("10DLC registration is not available: no database configured")
+var errNoDLC = notConfigured("dlc", "10DLC registration is not available: no database configured")
 
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10

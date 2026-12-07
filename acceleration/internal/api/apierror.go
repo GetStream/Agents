@@ -130,7 +130,7 @@ func gone(message string) APIError                    { return apierr.Gone(messa
 func payloadTooLarge(message string) APIError         { return apierr.PayloadTooLarge(message) }
 func rateLimited(message string) APIError             { return apierr.RateLimited(message) }
 func unavailable(message string) APIError             { return apierr.Unavailable(message) }
-func notConfigured(message string) APIError           { return apierr.NotConfigured(message) }
+func notConfigured(feature, message string) APIError  { return apierr.NotConfigured(feature, message) }
 func toolNotConfigured(err error) APIError            { return apierr.ToolNotConfigured(err) }
 func invalidTimezone(message string) APIError         { return apierr.InvalidTimezone(message) }
 func internalError() APIError                         { return apierr.Internal() }

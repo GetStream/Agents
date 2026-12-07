@@ -131,6 +131,6 @@ func (s *Server) stopSessionVoice(ctx context.Context, request *sessionVoiceRequ
 var errVoiceOnAnotherCall = conflict("voice is on another call: stop voice first to move it")
 
 // errVoiceUnavailable refuses voice on a session that cannot hold a call.
-var errVoiceUnavailable = notConfigured("this session cannot start voice")
+var errVoiceUnavailable = notConfigured("voice", "this session cannot start voice")
 
 var errNoAgentCallType = refusal.ErrNoAgentCallType

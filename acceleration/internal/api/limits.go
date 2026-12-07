@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	errNoLimits           = notConfigured("spend limits are not available: no database configured")
+	errNoLimits           = notConfigured("spend_limits", "spend limits are not available: no database configured")
 	errNoSuchLimit        = notFound("there is no such limit in the organization")
 	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not

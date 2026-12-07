@@ -36,7 +36,7 @@ const maxIdempotencyKeyLength = 255
 const confirmationFactor = 2
 
 var (
-	errNoPriceList         = notConfigured("this deployment keeps no price list: it has no database")
+	errNoPriceList         = notConfigured("price_list", "this deployment keeps no price list: it has no database")
 	errPriceChangeNotFound = notFound("there is no price change of that name")
 	errPriceListNotSeeded  = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
 		Message: "the price list is not seeded yet: the router loads its price files into it when it starts, " +
@@ -86,13 +86,13 @@ func refusedSKU(err error, entries []PriceEntryInput) error {
 	item, _ := store.SKUItem(err)
 	index := map[string]int{}
 	for i, entry := range entries {
-		for _, written := range pricing.WithBYOK([]pricing.Entry{pricingEntryOf(entry)}) {
+		for _, written := range pricing.WithBYOK([]pricing.Entry{toPricingEntry(entry)}) {
 			index[prices.Name(written)] = i
 		}
 	}
 	// A twin the change writes itself is its own entry.
 	for i, entry := range entries {
-		index[prices.Name(pricingEntryOf(entry))] = i
+		index[prices.Name(toPricingEntry(entry))] = i
 	}
 	if i, ok := index[item]; ok {
 		failure = failure.WithExceptionFields(map[string]string{fmt.Sprintf("entries.%d.sku", i): failure.Message})

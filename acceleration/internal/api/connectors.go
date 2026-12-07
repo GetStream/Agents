@@ -23,7 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-var errNoConnectors = notConfigured("connector definitions are not available: no database configured")
+var errNoConnectors = notConfigured("connectors", "connector definitions are not available: no database configured")
 
 // errNoCustomConnector answers a delete of an id the app has no custom connector under. A
 // built-in is answered the same, since an app cannot delete one.

@@ -379,7 +379,7 @@ func (s *Server) claimGuestUser(ctx context.Context, request *claimGuestUserRequ
 		return nil, errMissingCustomer
 	}
 	if s.store == nil {
-		return nil, notConfigured("this deployment records no guests, so there is nothing to claim")
+		return nil, notConfigured("guests", "this deployment records no guests, so there is nothing to claim")
 	}
 	guestID := strings.TrimSpace(request.Body.GuestId)
 	userID := strings.TrimSpace(request.Body.UserId)

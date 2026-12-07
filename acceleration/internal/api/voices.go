@@ -23,10 +23,10 @@ import (
 // Huma's 1 MB default would refuse half a minute of WAV.
 const maxVoiceSampleBody = 28 << 20
 
-var errNoVoices = notConfigured("voices of your own are not available: this deployment has no object storage configured")
+var errNoVoices = notConfigured("voices", "voices of your own are not available: this deployment has no object storage configured")
 
 // errNoLibrary is what the library path says where no provider publishes a catalogue here.
-var errNoLibrary = notConfigured("no speech provider configured here publishes a voice library, so a voice is whatever id the provider knows it by")
+var errNoLibrary = notConfigured("voice_library", "no speech provider configured here publishes a voice library, so a voice is whatever id the provider knows it by")
 
 // errUnknownVoice is what a caller is told about a voice that is not theirs, or not there.
 var errUnknownVoice = notFound("there is no such voice")

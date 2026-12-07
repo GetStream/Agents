@@ -232,7 +232,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil {
-		return nil, notConfigured("OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
+		return nil, notConfigured("connectors", "OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {

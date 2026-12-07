@@ -71,7 +71,7 @@ func (s *Server) analyzeReviews(ctx context.Context, request *analyzeReviewsRequ
 		return nil, errNoCalls
 	}
 	if s.streams == nil || s.streams.LLM == nil {
-		return nil, notConfigured("reviews cannot be analysed: this deployment routes no language model")
+		return nil, notConfigured("reviews", "reviews cannot be analysed: this deployment routes no language model")
 	}
 	if !request.Body.To.After(request.Body.From) {
 		return nil, invalidRequest("to must be after from")

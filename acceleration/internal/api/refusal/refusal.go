@@ -170,12 +170,12 @@ func wrapRefusal(err, kind error) error {
 // ErrUnkept is the answer for a session that is not incognito, on a deployment whose Stream app
 // is missing or refuses its keys. The keys are the operator's, so the caller is not told which
 // of the two it is, and the router logs which.
-var ErrUnkept = apierr.NotConfigured("a session that is not incognito cannot be opened on this deployment: " +
+var ErrUnkept = apierr.NotConfigured("incognito", "a session that is not incognito cannot be opened on this deployment: " +
 	"open the session with incognito: true")
 
 // ErrSessionNotConfigured is the answer for session.ErrNotConfigured, whose text names a
 // setting of the deployment, so the router logs it and the caller does not read it.
-var ErrSessionNotConfigured = apierr.NotConfigured("this deployment is not set up for this session")
+var ErrSessionNotConfigured = apierr.NotConfigured("sessions", "this deployment is not set up for this session")
 
 // errNoVideo is the error when Stream does not let the agent join the call. Stream Video is not
 // enabled for the account or for the server of the Stream app of the call. The caller gets this
@@ -223,6 +223,6 @@ func RefusalFor(serverSide bool, err error) error {
 
 // ErrNoAgentCallType refuses a call in a Stream app of the customer's own that has no agent
 // call type, which Stream would refuse the agent's call for.
-var ErrNoAgentCallType = apierr.NotConfigured("this app's Stream app has no " + streamapp.AgentCallType +
+var ErrNoAgentCallType = apierr.NotConfigured("agent_call_type", "this app's Stream app has no " + streamapp.AgentCallType +
 	" call type, so the agent has no call to join: create it with " +
 	`getstream api CreateCallType --request '{"name":"` + streamapp.AgentCallType + `"}'`)
