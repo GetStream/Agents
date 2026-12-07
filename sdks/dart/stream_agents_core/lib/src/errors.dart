@@ -234,16 +234,29 @@ final class FellBehindException extends AgentsException {
 /// The agent reported something going wrong in the conversation, over its socket rather than
 /// in answer to a request: `Conversation.failure`.
 final class ReportedException extends AgentsException {
-  /// Creates an agent-reported exception from optional [code], [context], and [message].
-  ReportedException({this.code = '', this.context = '', String message = ''})
-    : message = message.isNotEmpty
-          ? message
-          : 'the agent reported a failure${context.isEmpty ? '' : ' in $context'}'
-                '${code.isEmpty ? '' : ' ($code)'}';
+  /// Creates an agent-reported exception from optional [code], [type], [docUrl], [context], and
+  /// [message].
+  ReportedException({
+    this.code = '',
+    this.type = '',
+    this.docUrl = '',
+    this.context = '',
+    String message = '',
+  }) : message = message.isNotEmpty
+           ? message
+           : 'the agent reported a failure${context.isEmpty ? '' : ' in $context'}'
+                 '${code.isEmpty ? '' : ' ($code)'}';
 
   /// What a program branches on, such as `prompt_injection` for a question the screen refused,
   /// or empty when the router named none.
   final String code;
+
+  /// The router error envelope type, such as `invalid_request` or `unavailable`, or empty when
+  /// the router named none.
+  final String type;
+
+  /// Where [code] is explained, as the router wrote it, or empty when none was given.
+  final String docUrl;
 
   /// The part of the agent that failed, such as `stt`, `llm`, `tts` or `edge`, or empty when
   /// the router named none.
@@ -256,17 +269,19 @@ final class ReportedException extends AgentsException {
   @override
   final String message;
 
-  /// Equal when [code], [context] and [message] are, so a conversation reporting the same thing
-  /// again is equal to the one before.
+  /// Equal when [code], [type], [docUrl], [context] and [message] are, so a conversation
+  /// reporting the same thing again is equal to the one before.
   @override
   bool operator ==(Object other) =>
       other is ReportedException &&
       other.code == code &&
+      other.type == type &&
+      other.docUrl == docUrl &&
       other.context == context &&
       other.message == message;
 
   @override
-  int get hashCode => Object.hash(code, context, message);
+  int get hashCode => Object.hash(code, type, docUrl, context, message);
 
   @override
   String toString() => 'ReportedException${code.isEmpty ? '' : ' ($code)'}: $message';

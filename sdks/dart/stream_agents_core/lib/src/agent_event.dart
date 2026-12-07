@@ -262,6 +262,8 @@ final class AgentEvent {
   AgentError? get error => kind == AgentEventKind.error
       ? AgentError(
           code: _text(fields['code']),
+          type: _text(fields['error_type']),
+          docUrl: _text(fields['doc_url']),
           context: AgentErrorContext(_text(fields['context'])),
           message: errorText,
         )
@@ -379,12 +381,25 @@ extension type const AgentErrorContext(String _) implements String {
 
 /// A failure the agent reported on the session's socket.
 final class AgentError {
-  /// Creates an agent error from optional [code], [context], and [message].
-  const AgentError({this.code = '', this.context = const AgentErrorContext(''), this.message = ''});
+  /// Creates an agent error from optional [code], [type], [docUrl], [context], and [message].
+  const AgentError({
+    this.code = '',
+    this.type = '',
+    this.docUrl = '',
+    this.context = const AgentErrorContext(''),
+    this.message = '',
+  });
 
   /// What a program branches on, such as `prompt_injection` or `rate_limited`, or empty when
   /// the router named none.
   final String code;
+
+  /// The router error envelope type, such as `invalid_request` or `unavailable`, or empty when
+  /// the router named none.
+  final String type;
+
+  /// Where [code] is explained, as the router wrote it, or empty when none was given.
+  final String docUrl;
 
   /// The part of the agent that failed, such as [AgentErrorContext.llm], or empty when the
   /// router named none.
@@ -394,8 +409,16 @@ final class AgentError {
   final String message;
 
   /// Returns a copy of this error with the given fields replaced.
-  AgentError copyWith({String? code, AgentErrorContext? context, String? message}) => AgentError(
+  AgentError copyWith({
+    String? code,
+    String? type,
+    String? docUrl,
+    AgentErrorContext? context,
+    String? message,
+  }) => AgentError(
     code: code ?? this.code,
+    type: type ?? this.type,
+    docUrl: docUrl ?? this.docUrl,
     context: context ?? this.context,
     message: message ?? this.message,
   );
@@ -405,14 +428,18 @@ final class AgentError {
       identical(other, this) ||
       other is AgentError &&
           other.code == code &&
+          other.type == type &&
+          other.docUrl == docUrl &&
           other.context == context &&
           other.message == message;
 
   @override
-  int get hashCode => Object.hash(code, context, message);
+  int get hashCode => Object.hash(code, type, docUrl, context, message);
 
   @override
-  String toString() => 'AgentError(code: $code, context: $context, message: $message)';
+  String toString() =>
+      'AgentError(code: $code, type: $type, context: $context, message: $message'
+      '${docUrl.isEmpty ? '' : ', docUrl: $docUrl'})';
 }
 
 /// The access a connector tool call needs, and where the person grants it.

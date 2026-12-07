@@ -137,11 +137,21 @@ void main() {
       expect(ttsFail.failure, ReportedException(context: 'tts', message: 'the voice is unknown'));
 
       final codedFail = const Conversation().apply(
-        frame('{"type":"error","context":"llm","code":"invalid_image","error":"unreadable"}'),
+        frame(
+          '{"type":"error","context":"llm","code":"invalid_image",'
+          '"error_type":"invalid_request","doc_url":"https://docs.example.com/errors/invalid_image",'
+          '"error":"unreadable"}',
+        ),
       );
       expect(
         codedFail.failure,
-        isA<ReportedException>().having((failure) => failure.code, 'code', 'invalid_image'),
+        ReportedException(
+          code: 'invalid_image',
+          type: 'invalid_request',
+          docUrl: 'https://docs.example.com/errors/invalid_image',
+          context: 'llm',
+          message: 'unreadable',
+        ),
       );
 
       final wordless = const Conversation().apply(
@@ -1253,6 +1263,20 @@ void main() {
               ),
             );
         expect(droppedPreview.turns[2].ui, isNull);
+
+        // Streamed A2UI version and chunks survive follow-up frames that omit version or content.
+        final a2ui = _after([
+          '{"type":"responding","turn_id":"t1"}',
+          r'{"type":"ui_delta","turn_id":"t1","format":"a2ui","version":"0.9",'
+              r'"delta":"{\"beginRendering\":{}}\n"}',
+          r'{"type":"ui_delta","turn_id":"t1","format":"a2ui",'
+              r'"delta":"{\"surfaceUpdate\":{}}\n"}',
+          '{"type":"ui_completed","turn_id":"t1","format":"a2ui","content":""}',
+        ]);
+        expect(a2ui.turns.single.ui?.format, 'a2ui');
+        expect(a2ui.turns.single.ui?.version, '0.9');
+        expect(a2ui.turns.single.ui?.isStreaming, isFalse);
+        expect(a2ui.turns.single.ui?.content, '{"beginRendering":{}}\n{"surfaceUpdate":{}}\n');
       },
     );
 

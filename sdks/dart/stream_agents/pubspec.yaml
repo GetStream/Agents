@@ -31,6 +31,8 @@ dependencies:
   stream_chat_flutter_ai: ^0.3.0
   # rtc
   stream_video_flutter: ^1.6.0
+  # ui: opens cited http/https source links when no custom onTapLink/onSourceTap is provided.
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   crypto: ^3.0.6

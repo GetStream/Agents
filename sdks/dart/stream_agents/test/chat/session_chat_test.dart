@@ -632,7 +632,12 @@ void main() {
         liveUI.observe(conversation);
         final inFlight = reply('m3', {'generating': true, 'turn_id': 't3'});
         expect(liveUI.overlay([inFlight]), contains('m3'));
-        expect(liveUI.overlay([reply('m-done', {'generating': false})]), isEmpty);
+        expect(
+          liveUI.overlay([
+            reply('m-done', {'generating': false}),
+          ]),
+          isEmpty,
+        );
 
         conversation = conversation.apply(
           event(

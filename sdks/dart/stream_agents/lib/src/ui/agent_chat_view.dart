@@ -2,6 +2,7 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:stream_agents/src/chat/chat.dart';
 import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
@@ -10,11 +11,37 @@ import '_stream_theme_scope.dart';
 import 'agent_builders.dart';
 import 'agent_error_view.dart';
 import 'agent_math_view.dart';
+import 'agent_sources_row.dart';
 import 'agent_starter_grid.dart';
 import 'agent_tool_calls_panel.dart';
 
 Widget _defaultMathBuilder(BuildContext context, AIMathProps props) =>
     AgentMathView(tex: props.tex, isDisplay: !props.inline, style: props.style);
+
+Widget _defaultAssistantMessageBuilder(BuildContext context, AIAssistantMessageProps props) {
+  final view = AIAssistantMessageView(
+    text: props.text,
+    isGenerating: props.isGenerating,
+    parts: props.parts,
+    attachments: props.attachments,
+    approver: props.approver,
+    reasoningText: props.message.reasoningText,
+    onAttachmentTap: props.onAttachmentTap,
+    onTapLink: props.onTapLink,
+  );
+  if (props.message case final AgentMessage agentMessage when agentMessage.sources.isNotEmpty) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 8,
+      children: [
+        view,
+        AgentSourcesRow(sources: agentMessage.sources, onTapLink: props.onTapLink),
+      ],
+    );
+  }
+  return view;
+}
 
 Widget _hiddenToolCallBuilder(BuildContext context, AIToolCallProps props) {
   final status = props.call.status;
@@ -25,8 +52,11 @@ Widget _hiddenToolCallBuilder(BuildContext context, AIToolCallProps props) {
   return AIMessagePartsView.hidden;
 }
 
-final List<StreamComponentBuilderExtension<Object>> _defaultMathBuilders =
-    streamAIComponentBuilders(math: _defaultMathBuilder).toList(growable: false);
+final List<StreamComponentBuilderExtension<Object>> _defaultComponentBuilders =
+    streamAIComponentBuilders(
+      math: _defaultMathBuilder,
+      assistantMessage: _defaultAssistantMessageBuilder,
+    ).toList(growable: false);
 
 final List<StreamComponentBuilderExtension<Object>> _hiddenToolCallBuilders =
     streamAIComponentBuilders(toolCall: _hiddenToolCallBuilder).toList(growable: false);
@@ -46,6 +76,7 @@ class AgentChatView extends StatelessWidget {
     super.key,
     required this.controller,
     this.starters,
+    this.startersBuilder,
     this.starterCards,
     this.backgroundColor,
     this.topBarBuilder,
@@ -75,6 +106,13 @@ class AgentChatView extends StatelessWidget {
   /// Optional quick-reply starter prompts shown above the composer while the conversation is
   /// empty. Tapping a starter sends it through [AISessionController.send].
   final List<String>? starters;
+
+  /// Optional builder replacing the default [AISuggestionsView] strip shown for [starters].
+  ///
+  /// Receives the current [starters] list and a callback that sends the chosen prompt through
+  /// [AISessionController.send].
+  final Widget Function(BuildContext context, List<String> starters, ValueChanged<String> onSelect)?
+  startersBuilder;
 
   /// Optional rich onboarding starter cards rendered inside the empty conversation area via
   /// [AgentStarterGrid] when [emptyBuilder] is `null`.
@@ -336,10 +374,17 @@ class AgentChatView extends StatelessWidget {
                       const _DefaultReconnectingBanner(),
                 Expanded(child: bodyContent),
                 if (showStarters && !showConnectionFailed)
-                  AISuggestionsView(
-                    suggestions: effectiveStarters,
-                    onSuggestionSelected: (text) => unawaited(controller.send(text)),
-                  ),
+                  if (startersBuilder case final buildStarters?)
+                    buildStarters(
+                      context,
+                      effectiveStarters,
+                      (text) => unawaited(controller.send(text)),
+                    )
+                  else
+                    AISuggestionsView(
+                      suggestions: effectiveStarters,
+                      onSuggestionSelected: (text) => unawaited(controller.send(text)),
+                    ),
                 ?errorBanner,
                 if (composerBuilder case final buildComposer?)
                   buildComposer(context, snapshot)
@@ -444,6 +489,8 @@ class AgentComposer extends StatelessWidget {
     required this.controller,
     this.enableSpeechToText = false,
     this.onVoicePressed,
+    this.leading,
+    this.trailing,
     this.hintText,
     this.focusNode,
     this.minLines = 1,
@@ -464,6 +511,12 @@ class AgentComposer extends StatelessWidget {
   ///
   /// When `null`, no voice button is shown.
   final VoidCallback? onVoicePressed;
+
+  /// Optional widget placed before the composer input row.
+  final Widget? leading;
+
+  /// Optional widget placed after the composer input row and before the optional voice button.
+  final Widget? trailing;
 
   /// Optional placeholder hint text forwarded to [ChatComposer.conversation].
   final String? hintText;
@@ -504,8 +557,10 @@ class AgentComposer extends StatelessWidget {
     );
 
     final voiceCallback = onVoicePressed;
+    final leadingWidget = leading;
+    final trailingWidget = trailing;
     final Widget row;
-    if (voiceCallback == null) {
+    if (leadingWidget == null && trailingWidget == null && voiceCallback == null) {
       row = composer;
     } else {
       final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -514,20 +569,23 @@ class AgentComposer extends StatelessWidget {
       row = Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          ?leadingWidget,
           Expanded(child: composer),
-          Padding(
-            padding: EdgeInsets.only(right: context.streamSpacing.md),
-            child: Material(
-              color: voiceBg,
-              shape: const CircleBorder(),
-              clipBehavior: Clip.antiAlias,
-              child: IconButton(
-                tooltip: 'Start voice',
-                icon: Icon(Icons.graphic_eq_rounded, color: voiceFg),
-                onPressed: voiceCallback,
+          ?trailingWidget,
+          if (voiceCallback != null)
+            Padding(
+              padding: EdgeInsets.only(right: context.streamSpacing.md),
+              child: Material(
+                color: voiceBg,
+                shape: const CircleBorder(),
+                clipBehavior: Clip.antiAlias,
+                child: IconButton(
+                  tooltip: 'Start voice',
+                  icon: Icon(Icons.graphic_eq_rounded, color: voiceFg),
+                  onPressed: voiceCallback,
+                ),
               ),
             ),
-          ),
         ],
       );
     }
@@ -573,7 +631,7 @@ class _AgentComponentScope extends StatelessWidget {
       showToolCalls: showToolCalls,
       child: wrapMergedComponentFactory(
         context,
-        defaults: _defaultMathBuilders,
+        defaults: _defaultComponentBuilders,
         overrides: overrides,
         child: child,
       ),

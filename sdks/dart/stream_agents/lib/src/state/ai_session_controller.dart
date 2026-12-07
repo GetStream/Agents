@@ -341,6 +341,11 @@ final class AISessionController extends ChangeNotifier {
     }
   }
 
+  /// Interrupts the reply in flight and cancels any pending send still awaiting [open].
+  ///
+  /// Equivalent to [stop], matching [AgentSession.interrupt].
+  Future<void> interrupt() => stop();
+
   /// Stops the reply in flight and cancels any pending send still awaiting [open].
   Future<void> stop() async {
     if (_disposed) return;

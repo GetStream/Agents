@@ -9,6 +9,7 @@ export 'agent_caption_view.dart';
 export 'agent_chat_view.dart';
 export 'agent_error_view.dart' show AgentErrorView, AgentOfflineBanner;
 export 'agent_math_view.dart';
+export 'agent_sources_row.dart';
 export 'agent_starter_grid.dart';
 export 'agent_tool_calls_panel.dart';
 export 'agent_voice_theme.dart';

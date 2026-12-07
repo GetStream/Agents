@@ -25,7 +25,7 @@ const _owned = {
   'flutter': ['connectivity_plus'],
   'rtc': ['stream_video_flutter', 'image'],
   'state': ['stream_video_flutter'],
-  'ui': ['stream_video_flutter'],
+  'ui': ['stream_video_flutter', 'url_launcher'],
 };
 
 /// One directive, across lines, up to its semicolon: every quoted URI in it counts, so a
