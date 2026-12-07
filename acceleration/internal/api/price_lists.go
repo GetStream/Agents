@@ -74,17 +74,15 @@ func invalidPrice(message string) APIError {
 // entry it is about, or nil for any other error. A BYOK twin that withTwins added is the entry
 // it was made from.
 func refusedSKU(err error, entries []PriceEntryInput) error {
-	var code string
+	var failure APIError
 	switch {
 	case errors.Is(err, store.ErrSKUInUse):
-		code = codeSKUInUse
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codeSKUInUse, Message: strings.TrimPrefix(err.Error(), "store: ")}
 	case errors.Is(err, store.ErrSKUChanged):
-		code = codeSKUChanged
+		failure = APIError{Type: ErrorTypeInvalidRequest, Code: codeSKUChanged, Message: strings.TrimPrefix(err.Error(), "store: ")}
 	default:
 		return nil
 	}
-	message := strings.TrimPrefix(err.Error(), "store: ")
-	failure := APIError{Type: ErrorTypeInvalidRequest, Code: code, Message: message}
 	item, _ := store.SKUItem(err)
 	index := map[string]int{}
 	for i, entry := range entries {
@@ -97,7 +95,7 @@ func refusedSKU(err error, entries []PriceEntryInput) error {
 		index[prices.Name(pricingEntryOf(entry))] = i
 	}
 	if i, ok := index[item]; ok {
-		failure = failure.WithExceptionFields(map[string]string{fmt.Sprintf("entries.%d.sku", i): message})
+		failure = failure.WithExceptionFields(map[string]string{fmt.Sprintf("entries.%d.sku", i): failure.Message})
 	}
 	return failure
 }
