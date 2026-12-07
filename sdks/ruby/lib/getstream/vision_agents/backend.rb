@@ -65,8 +65,7 @@ module GetStream
       # @param usage_categories [Array<String>] the customer's own groupings the work is
       #   counted against, such as project:onboarding: each 1 to 64 of A-Za-z0-9_.:-, none
       #   starting team:, and at most 10 with the team. Kept sorted, each once. The team and
-      #   the categories are signed into every token minted here, and sent in
-      #   X-Stream-Usage-Categories to a router with no proxy in front of it. A token handed in
+      #   the categories are signed into every token minted here. A token handed in
       #   carries the ones it was signed with, so neither can be passed with one.
       def initialize(url: nil, customer_id: nil, api_key: nil, api_secret: nil, token: nil,
                      user_id: nil, authenticate: nil, user: nil, acting_for: nil, region: nil,
@@ -122,7 +121,7 @@ module GetStream
       #
       # Unlike #as_user no token is minted for the user, in any mode: the request is still the
       # server's, so what it writes is answered by the model rather than handed to a dispatch
-      # worker. The user is named in X-Stream-User-Id.
+      # worker. The user is named in the token's user_id claim.
       #
       # @deprecated Pass the user to the call instead, as the user_id: keyword of Client#get,
       #   #post, #put, #patch, #delete and #socket, and of Client#connections: one client
