@@ -835,6 +835,23 @@ func (s *AuthorizationsSuite) finishChatConsent(owner *testClient, connector str
 	return chatConsent{}
 }
 
+// TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst: the consent keeps the
+// email its request named, so an address recorded for the user while the consent is open does not
+// replace it.
+func (s *AuthorizationsSuite) TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst() {
+	alice := s.data.createUser()
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(alice).do(http.MethodPost,
+		"/v1/agents/connections/"+id+"/authorizations", AuthorizationRequest{Email: s.provider.Email()}, &started))
+	s.backendActsFor(alice, "changed-meanwhile@fake.example")
+
+	b := s.browser()
+	finished := b.finish(s.consent(b.handOff(started)))
+
+	s.Equal(s.landing(id, consentConnected), finished.Header.Get("Location"))
+}
+
 // TestAReconnectIsCheckedByItsAccountNotTheEmail: the email is checked on the first consent
 // only. Once the connection has an account, a reconnect must come back with that account
 // (TestAReconnectForAnotherAccountKeepsTheOldGrantAndSaysSo), whatever email is said since.

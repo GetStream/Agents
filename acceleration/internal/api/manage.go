@@ -309,7 +309,7 @@ func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*man
 
 // registerManage declares the management API's own operations, which take a management JWT.
 func (s *Server) registerManage(route *apirouting.Router) {
-	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	route.Get("/status", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getManageStatus",
 		Summary:     "Check a management call gets through",
