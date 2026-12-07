@@ -116,7 +116,7 @@ func (w *schemaWalker) walk(operation, path string, schema *huma.Schema, goType 
 	for _, sub := range slices.Concat(schema.OneOf, schema.AnyOf, schema.AllOf) {
 		w.walk(operation, path, sub, goType, depth+1)
 	}
-	goType = decodedContainer(goType)
+	goType = jsonkeys.Container(goType)
 	if len(schema.Properties) > 0 {
 		if where := operation + " " + path; w.skips[where] != "" {
 			w.seen[where] = true
@@ -143,26 +143,6 @@ func (w *schemaWalker) walk(operation, path string, schema *huma.Schema, goType 
 	if values, ok := schema.AdditionalProperties.(*huma.Schema); ok && goType != nil && goType.Kind() == reflect.Map {
 		w.walk(operation, path+".*", values, goType.Elem(), depth+1)
 	}
-}
-
-// decodedContainer is the struct, map, slice or array type that encoding/json fills for a value of type t, through
-// any pointers, and nil when it fills none of them or the type decodes itself.
-func decodedContainer(t reflect.Type) reflect.Type {
-	unmarshaler := reflect.TypeFor[json.Unmarshaler]()
-	for t != nil {
-		if t.Implements(unmarshaler) || reflect.PointerTo(t).Implements(unmarshaler) {
-			return nil
-		}
-		switch t.Kind() {
-		case reflect.Pointer:
-			t = t.Elem()
-		case reflect.Struct, reflect.Map, reflect.Slice, reflect.Array:
-			return t
-		default:
-			return nil
-		}
-	}
-	return nil
 }
 
 // fieldNamed is the type of the field of t whose json name is name.

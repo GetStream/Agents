@@ -52,7 +52,7 @@ func Check(data []byte, root string, into any) error {
 // stops on that error because decoder.More can keep returning true on text that does not read, and the loop would
 // never end.
 func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*RepeatedKeyError, error) {
-	target = container(target)
+	target = Container(target)
 	if target == nil {
 		var skipped json.RawMessage
 		return nil, decoder.Decode(&skipped)
@@ -116,10 +116,10 @@ func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*Repeated
 
 var unmarshalerType = reflect.TypeFor[json.Unmarshaler]()
 
-// container is the struct, map, slice or array type that encoding/json decodes a value of type t into, through any
+// Container is the struct, map, slice or array type that encoding/json decodes a value of type t into, through any
 // pointers. It is nil when no struct is filled from the keys under the value: a scalar, an any, or a type that
 // decodes itself with UnmarshalJSON (json.RawMessage).
-func container(t reflect.Type) reflect.Type {
+func Container(t reflect.Type) reflect.Type {
 	for t != nil {
 		if t.Implements(unmarshalerType) || reflect.PointerTo(t).Implements(unmarshalerType) {
 			return nil
