@@ -251,3 +251,43 @@ func (s *HarnessSuite) assertUnfinishedReplyIsNotContinued(status llm.ResponseSt
 	s.Empty(sent.PreviousResponseID)
 	s.Equal(history, sent.Input)
 }
+
+func (s *HarnessSuite) TestReadOnlyRespondDoesNotClaimPendingNotesOrOverwriteStoredState() {
+	// An over-agent second opinion runs with Turn.ReadOnly so it never claims pending subagent
+	// notes, never clears h.Pending(), and never clobbers h.stored continuation state.
+	s.build(false)
+	s.fast.capabilities.Store = true
+	history := []llm.Message{{Role: llm.User, Content: "check my flight"}}
+	s.answer(Turn{ID: "turn-1", Instructions: "be brief", History: history})
+	s.harness.Remember(llm.Response{
+		ID: "turn-1", Status: llm.StatusCompleted,
+		Provider: "stub", Model: "stub-model", ProviderResponseID: "resp-1",
+	})
+
+	s.harness.mu.Lock()
+	s.harness.notes = append(s.harness.notes, noted{skill: "flights", text: "Flight 42 is on time.", data: `{"status":"on_time"}`})
+	s.harness.mu.Unlock()
+	s.Require().True(s.harness.Pending())
+
+	// ReadOnly request (simulating overAgent second opinion).
+	roHistory := append(append([]llm.Message(nil), history...),
+		llm.Message{Role: llm.Assistant, Content: "Checking now."},
+		llm.Message{Role: llm.User, Content: "wait what?"})
+	s.answer(Turn{
+		ID: "second-op", Instructions: "be brief", History: roHistory, ReadOnly: true,
+	})
+
+	s.True(s.harness.Pending(), "ReadOnly Respond must not claim pending notes")
+	s.harness.mu.Lock()
+	s.Require().Len(s.harness.notes, 1)
+	s.Empty(s.harness.notes[0].turn, "pending note must remain unclaimed")
+	s.Equal("resp-1", s.harness.stored.responseID, "ReadOnly Respond must preserve stored continuation")
+	s.NotContains(s.harness.carried, "second-op")
+	s.NotContains(s.harness.generations, "second-op")
+	s.harness.mu.Unlock()
+
+	reqs := s.fast.requests()
+	s.Require().Len(reqs, 2)
+	s.False(reqs[1].Store, "ReadOnly turn must set Store=false")
+	s.Empty(reqs[1].PreviousResponseID, "ReadOnly turn must not consume PreviousResponseID")
+}

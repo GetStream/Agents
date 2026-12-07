@@ -171,6 +171,12 @@ func (s *speaker) Write(pcm audio.PcmData) error {
 // Speech dropped before the track reached it is forgotten along with the report owed for it,
 // so abandoned speech is never counted as the start of the reply that follows.
 func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error {
+	return s.WriteGated(pcm, marks, nil)
+}
+
+// WriteGated is WriteMarked that checks abandoned under s.mu before encoding or enqueuing,
+// dropping the chunk without blocking for room when it was abandoned mid-flight.
+func (s *speaker) WriteGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
 	if len(pcm.Samples) == 0 {
 		return nil
 	}
@@ -181,8 +187,8 @@ func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error
 		return fmt.Errorf("streamedge: audio has no sample rate")
 	}
 
-	queuedAt, err := s.queue(pcm, marks)
-	if err != nil {
+	queuedAt, skipped, err := s.queueGated(pcm, marks, abandoned)
+	if err != nil || skipped {
 		return err
 	}
 	// Told with the lock released: the marks belong to the turn, and the track must never
@@ -197,11 +203,21 @@ func (s *speaker) WriteMarked(pcm audio.PcmData, marks agent.PlayoutMarks) error
 // queue encodes a chunk and puts its frames in the queue. It returns when the first of them
 // went in, or the zero time when the encoder held all of it back or marks is nil.
 func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time, error) {
+	queuedAt, _, err := s.queueGated(pcm, marks, nil)
+	return queuedAt, err
+}
+
+// queueGated encodes a chunk and puts its frames in the queue unless abandoned reports true
+// under s.mu. It returns when the first frame went in and whether the chunk was skipped.
+func (s *speaker) queueGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) (time.Time, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if s.closed {
-		return time.Time{}, fmt.Errorf("streamedge: %w", agent.ErrCallLeft)
+		return time.Time{}, false, fmt.Errorf("streamedge: %w", agent.ErrCallLeft)
+	}
+	if abandoned != nil && abandoned() {
+		return time.Time{}, true, nil
 	}
 	if s.encoder == nil {
 		// Low delay keeps the encoder in CELT, which a voice is coded in at these rates
@@ -211,7 +227,7 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 			Application: opus.ApplicationLowDelay, Complexity: opusComplexity, DTX: true,
 		})
 		if err != nil {
-			return time.Time{}, fmt.Errorf("streamedge: build opus encoder: %w", err)
+			return time.Time{}, false, fmt.Errorf("streamedge: build opus encoder: %w", err)
 		}
 		s.encoder = encoder
 	}
@@ -232,7 +248,7 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 	if lead > 0 {
 		packets, err := s.encode(speech[:lead], pcm.SampleRate)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, false, err
 		}
 		s.frames = append(s.frames, packets...)
 		s.unflushed = true
@@ -241,7 +257,7 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 	seq := s.head + uint64(len(s.frames))
 	packets, err := s.encode(speech, pcm.SampleRate)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	s.enqueue(packets)
 	s.unflushed = true
@@ -250,9 +266,9 @@ func (s *speaker) queue(pcm audio.PcmData, marks agent.PlayoutMarks) (time.Time,
 		s.armed = append(s.armed, armedMark{marks: marks, seq: seq})
 	}
 	if marks == nil || len(s.frames) == queued {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
-	return s.now(), nil
+	return s.now(), false, nil
 }
 
 // queueVoice keeps the speech just queued as echo takes it, starting an utterance when nothing

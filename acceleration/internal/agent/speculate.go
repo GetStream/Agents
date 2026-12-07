@@ -215,6 +215,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 			Documents:    a.pinnedLocked(),
 			Note:         note,
 			Generation:   a.speculated,
+			ReadOnly:     asking == overAgent,
 		},
 		startedAt: time.Now(),
 		ctx:       ctx,
@@ -258,7 +259,9 @@ func (a *Agent) runSpeculation(spec *speculation) {
 			for stream.Next() {
 			}
 		}
-		spec.harness.Forget(spec.turn.ID, spec.turn.Generation)
+		if !spec.turn.ReadOnly {
+			spec.harness.Forget(spec.turn.ID, spec.turn.Generation)
+		}
 		return
 	}
 
@@ -339,6 +342,9 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	a.heardLocked(drained)
 	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
 	if spec.turn.ID != ready.ID {
+		// Rekey under a.mu before speakingTurn = ready.ID becomes visible, so an immediate
+		// abandonReply releases notes claimed by the pre-EOT request under ready.ID.
+		spec.harness.Rekey(spec.turn.ID, ready.ID)
 		if told, ok := a.telling[spec.turn.ID]; ok {
 			delete(a.telling, spec.turn.ID)
 			a.telling[ready.ID] = told

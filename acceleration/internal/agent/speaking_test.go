@@ -761,10 +761,12 @@ func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
 	require.Equal(t, reply+" Clear skies", heard)
 
 	// Regression: snapshots taken mid-pause include the in-flight pause duration in both publishing and FirstAudiblePulled.
+	a.mu.Lock()
 	a.abandoned = map[string]struct{}{}
 	pausedFrom := time.Now().Add(-300 * time.Millisecond)
 	a.playoutPaused = true
 	a.playoutPausedFrom = pausedFrom
+	a.mu.Unlock()
 	pub, first, _ := a.publishing("turn-2", "turn-2-1", false)
 	require.True(t, pub && first)
 	a.mu.Lock()
@@ -786,4 +788,19 @@ func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
 	a.mu.Unlock()
 	require.Equal(t, pausedTotal+200*time.Millisecond, s3.pausedAtStart)
 	require.InDelta(t, 100.0, s3Cut.heardMs, 0.01)
+}
+
+func (s *AgentSuite) TestAnnounceSkipsSpeakingWhenTurnWasAbandoned() {
+	// If a turn is abandoned before its FirstAudiblePulled goroutine reaches announce(),
+	// announce() must not emit Speaking after Interrupted.
+	s.join(false)
+	s.agent.mu.Lock()
+	s.agent.sendingLocked("turn-gone", "turn-gone", "Hello there.", MessageSpan{Start: 0, End: 12})
+	u := s.agent.heard["turn-gone"]
+	s.agent.markAbandonedLocked("turn-gone")
+	s.agent.mu.Unlock()
+
+	s.True(u.abandoned.Load(), "markAbandonedLocked must flip atomic abandoned flag on open utterances")
+	s.agent.announce(u, time.Now(), 0)
+	s.Zero(countOf[Speaking](s.reported()), "abandoned utterance must not emit Speaking")
 }

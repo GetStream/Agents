@@ -324,6 +324,13 @@ func (e *Edge) PublishAudioMarked(pcm audio.PcmData, marks agent.PlayoutMarks) e
 	return e.speaker.WriteMarked(pcm, marks)
 }
 
+// PublishAudioGated sends a chunk like PublishAudioMarked, dropping it under the speaker
+// queue lock if abandoned reports true so a chunk mid-flight across DropSpeech cannot leak
+// onto the WebRTC track after an interruption.
+func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
+	return e.speaker.WriteGated(pcm, marks, abandoned)
+}
+
 // SpeechPending reports whether published speech is still waiting to go out, satisfying
 // agent.Playout.
 func (e *Edge) SpeechPending() bool { return e.speaker.pending() }

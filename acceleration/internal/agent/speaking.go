@@ -44,6 +44,9 @@ type utterance struct {
 	closed bool
 	// published is set once any of its audio went to the edge.
 	published atomic.Bool
+	// abandoned is set once its turn is abandoned, checked lock-free under the edge queue lock
+	// so chunks already in flight across DropSpeech cannot enqueue after an interruption.
+	abandoned atomic.Bool
 	// publishedUs is how much of its audio went to the edge, in microseconds.
 	publishedUs atomic.Int64
 	// pulledAt is when the track took its first audible frame, in Unix nanoseconds, zero
@@ -159,8 +162,12 @@ func (a *Agent) announce(heard *utterance, at time.Time, delayMs float64) {
 		at, delayMs = time.Unix(0, pulled), 0
 	}
 	a.mu.Lock()
+	_, abandoned := a.abandoned[heard.turnID]
 	text, message := heard.text, heard.message
 	a.mu.Unlock()
+	if abandoned {
+		return
+	}
 	a.emitter.Send(Speaking{TurnID: heard.turnID, SynthesisID: heard.synthesisID, Text: text, Message: &message, At: at, DelayMs: delayMs})
 }
 
@@ -221,10 +228,25 @@ func (a *Agent) sendingLocked(turnID, synthesisID, text string, message MessageS
 			return
 		}
 		heard = &utterance{agent: a, turnID: turnID, synthesisID: synthesisID, message: message}
+		if _, gone := a.abandoned[turnID]; gone {
+			heard.abandoned.Store(true)
+		}
 		a.heard[synthesisID] = heard
 	}
 	heard.text += text
 	heard.message.End = max(heard.message.End, message.End)
+}
+
+// markAbandonedLocked records turnID as abandoned and flips the lock-free flag on every open
+// utterance belonging to it so the edge drops in-flight chunks without acquiring Agent.mu.
+// Agent.mu must be held.
+func (a *Agent) markAbandonedLocked(turnID string) {
+	a.abandoned[turnID] = struct{}{}
+	for _, heard := range a.heard {
+		if heard.turnID == turnID {
+			heard.abandoned.Store(true)
+		}
+	}
 }
 
 // utteranceLocked is the utterance a synthesis is, nil for one the agent has no record of.
