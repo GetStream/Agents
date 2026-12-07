@@ -311,7 +311,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.mu.Lock()
 			cut := a.cutShortLocked(complete.ResponseID, time.Now())
 			_, abandoned := a.abandoned[complete.ResponseID]
-			a.abandoned[complete.ResponseID] = struct{}{}
+			a.markAbandonedLocked(complete.ResponseID)
 			playing := a.speakingTurn == complete.ResponseID
 			participant := a.lastParticipant
 			a.mu.Unlock()
@@ -523,7 +523,7 @@ func (a *Agent) recoverNative(p *pipeline, retry bool, failure error) {
 	droppedParticipant := a.lastParticipant
 	_, droppedAlready := a.abandoned[droppedTurn]
 	if droppedTurn != "" {
-		a.abandoned[droppedTurn] = struct{}{}
+		a.markAbandonedLocked(droppedTurn)
 	}
 	failedCandidate := ""
 	if a.sts != nil && a.sts.Provider() != "" && a.sts.Model() != "" {
@@ -845,9 +845,16 @@ func (a *Agent) replyAudio(chunk sts.AudioChunk) {
 	}
 	queued := time.Now()
 	var err error
+	var abandoned func() bool
+	if heard != nil {
+		abandoned = heard.abandoned.Load
+	}
+	playoutMarks := a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard))
 	marked, marks := a.options.Edge.(MarkedPlayout)
-	if marks {
-		err = marked.PublishAudioMarked(chunk.Audio, a.carried.marked(withUtterance(a.turns.marksFor(chunk.ResponseID), heard)))
+	if gated, hasGate := a.options.Edge.(GatedPlayout); hasGate {
+		err = gated.PublishAudioGated(chunk.Audio, playoutMarks, abandoned)
+	} else if marks {
+		err = marked.PublishAudioMarked(chunk.Audio, playoutMarks)
 	} else {
 		err = a.options.Edge.PublishAudio(chunk.Audio)
 	}
@@ -888,7 +895,7 @@ func (a *Agent) replyComplete(complete sts.ResponseComplete) {
 	_, alreadyAbandoned := a.abandoned[complete.ResponseID]
 	complete.Interrupted = complete.Interrupted || alreadyAbandoned
 	if complete.Interrupted {
-		a.abandoned[complete.ResponseID] = struct{}{}
+		a.markAbandonedLocked(complete.ResponseID)
 	}
 	if a.speakingTurn == complete.ResponseID {
 		a.speakingTurn = ""

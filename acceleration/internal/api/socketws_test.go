@@ -368,6 +368,18 @@ func (s *SocketSessionSuite) TestASocketSessionWithMemoryWithoutEnabledIsRefused
 	s.Contains(refused["error"], "expected required property enabled to be present (body.memory", "%v", refused)
 }
 
+// A start frame whose session sends a key twice in one object, ignoring case, gets the refusal createSession gives.
+func (s *SocketSessionSuite) TestAStartFrameSendingAKeyAgainInAnotherCaseIsRefused() {
+	connection := s.client.opens("/v1/agents/socket")
+	s.Require().NoError(connection.WriteMessage(websocket.TextMessage,
+		[]byte(`{"type":"start","session":{"memory":{"enabled":true,"ENABLED":false}}}`)))
+
+	refused := s.readFrame(connection)
+	s.Equal(codeValidationFailed, refused["code"], "%v", refused)
+	s.Equal(`validation failed: body.memory.ENABLED repeats the key "enabled": send each key once (body)`,
+		refused["error"])
+}
+
 // The socket refuses memory.user_id from a device before it reads the rest of the start frame, as createSession does.
 func (s *SocketSessionSuite) TestADeviceSendingMemoryUserIdIsRefusedBeforeABadSampleRate() {
 	connection := s.client.opens("/v1/agents/socket")

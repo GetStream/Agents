@@ -69,7 +69,7 @@ to decide how a token is minted and which global `fetch` to use — which is the
 differs between a browser and a server. So: types only, no runtime emitted, output committed
 so installing the package needs no code generation.
 
-`npm run types` regenerates; `npm run types -- --check` is what CI runs. `--default-non-nullable
+`yarn types` regenerates; `yarn types --check` is what CI runs. `--default-non-nullable
 false` is deliberate: a field the spec gives a default is one the caller may leave out, and
 generated non-nullable it would be required on the way in, so every session request would have
 to spell out the defaults it wanted.
@@ -262,7 +262,7 @@ write lands nowhere. Chat is the transcript; `responses.create` is the way in.
 being true. The unit suite proves the SDK sends what it meant to; only a deployment proves that
 was the right thing to send. Two suites, neither in CI, both skipping when there is nothing to
 talk to: `local.test.ts` against a router on this machine, `hosted.test.ts` against the hosted
-deployments. A third, `integration.test.ts` (`npm run test:integration`), holds the client
+deployments. A third, `integration.test.ts` (`yarn test:integration`), holds the client
 promises: a device token gets 403 `server_side_only` from a router in `api_key` mode, and
 sessions share one Stream Chat and one Video socket, counted off Node's diagnostics channels.
 The README says how to run the second router it needs. Add to it when a new server-side
@@ -405,7 +405,7 @@ scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes 
 `.github/workflows/release-sdk-js.yml`, dispatched by hand. See "Releasing" in the README.
 `VERSION` in `src/backend.ts` is the release every request names in its `X-Stream-Client`
 (`stream-agents-js-vX.Y.Z-node` or `-browser`), and from Node in its `User-Agent` too
-(`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `npm test`
+(`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `yarn test`
 fails while the two differ.
 
 ## Production hardening follow-up

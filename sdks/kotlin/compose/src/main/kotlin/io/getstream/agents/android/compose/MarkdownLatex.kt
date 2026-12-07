@@ -51,9 +51,11 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,7 +90,40 @@ public fun MarkdownMessage(
     showToolCalls: Boolean = LocalShowToolCalls.current,
 ) {
     val message = params.message
-    val text = message.text
+    val partitioned = remember(message.parts) {
+        if (message.parts.isEmpty()) {
+            PartitionedParts.Empty
+        } else {
+            val textParts = ArrayList<MessagePart.Text>()
+            val reasoning = ArrayList<MessagePart.Reasoning>()
+            val passiveTools = ArrayList<ToolCall>()
+            val actionTools = ArrayList<ToolCall>()
+            val uiParts = ArrayList<MessagePart.UI>()
+            val sources = ArrayList<MessagePart.Source>()
+            for (part in message.parts) {
+                when (part) {
+                    is MessagePart.Text -> textParts += part
+                    is MessagePart.Reasoning -> reasoning += part
+                    is MessagePart.Tool -> {
+                        if (part.call.status.requiresUserAction) {
+                            actionTools += part.call
+                        } else {
+                            passiveTools += part.call
+                        }
+                    }
+                    is MessagePart.UI -> uiParts += part
+                    is MessagePart.Source -> sources += part
+                }
+            }
+            PartitionedParts(textParts, reasoning, passiveTools, actionTools, uiParts, sources)
+        }
+    }
+
+    val text = remember(message.text, partitioned.textParts) {
+        message.text.ifBlank {
+            partitioned.textParts.joinToString("\n") { it.text }
+        }
+    }
     val hasMathSyntax = remember(text) {
         text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
@@ -105,29 +140,6 @@ public fun MarkdownMessage(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val partitioned = remember(message.parts) {
-        if (message.parts.isEmpty()) {
-            PartitionedParts.Empty
-        } else {
-            val reasoning = ArrayList<MessagePart.Reasoning>()
-            val passiveTools = ArrayList<ToolCall>()
-            val actionTools = ArrayList<ToolCall>()
-            for (part in message.parts) {
-                when (part) {
-                    is MessagePart.Reasoning -> reasoning += part
-                    is MessagePart.Tool -> {
-                        if (part.call.status.requiresUserAction) {
-                            actionTools += part.call
-                        } else {
-                            passiveTools += part.call
-                        }
-                    }
-                }
-            }
-            PartitionedParts(reasoning, passiveTools, actionTools)
-        }
-    }
-
     val renderToolCalls = showToolCalls && partitioned.passiveTools.isNotEmpty()
     val factory = LocalSessionComponentFactory.current
 
@@ -135,9 +147,10 @@ public fun MarkdownMessage(
         val hasExtras = partitioned.reasoning.isNotEmpty() ||
             renderToolCalls ||
             partitioned.actionTools.isNotEmpty() ||
+            partitioned.sources.isNotEmpty() ||
             message.attachments.isNotEmpty()
 
-        // Fast path for plain non-LaTeX text messages with no reasoning/tools/attachments.
+        // Fast path for plain non-LaTeX text messages with no reasoning/tools/sources/attachments.
         if (!hasBlockMath && !hasExtras) {
             val formatted = if (segments == null) {
                 text
@@ -201,6 +214,10 @@ public fun MarkdownMessage(
                 }
             }
 
+            if (partitioned.sources.isNotEmpty()) {
+                SourcesRow(sources = partitioned.sources)
+            }
+
             if (partitioned.actionTools.isNotEmpty()) {
                 ActionRequiredToolCalls(
                     calls = partitioned.actionTools,
@@ -223,12 +240,64 @@ public fun MarkdownMessage(
 
 @Immutable
 private data class PartitionedParts(
+    val textParts: List<MessagePart.Text>,
     val reasoning: List<MessagePart.Reasoning>,
     val passiveTools: List<ToolCall>,
     val actionTools: List<ToolCall>,
+    val uiParts: List<MessagePart.UI>,
+    val sources: List<MessagePart.Source>,
 ) {
     companion object {
-        val Empty: PartitionedParts = PartitionedParts(emptyList(), emptyList(), emptyList())
+        val Empty: PartitionedParts = PartitionedParts(
+            textParts = emptyList(),
+            reasoning = emptyList(),
+            passiveTools = emptyList(),
+            actionTools = emptyList(),
+            uiParts = emptyList(),
+            sources = emptyList(),
+        )
+    }
+}
+
+@Composable
+private fun SourcesRow(
+    sources: List<MessagePart.Source>,
+    modifier: Modifier = Modifier,
+) {
+    val uriHandler = LocalUriHandler.current
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant
+    val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        sources.forEach { source ->
+            key(source.id) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = border,
+                    modifier = Modifier.clickable {
+                        val safe = source.url.startsWith("https://") || source.url.startsWith("http://")
+                        if (safe) {
+                            runCatching { uriHandler.openUri(source.url) }
+                        }
+                    },
+                ) {
+                    Text(
+                        text = source.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

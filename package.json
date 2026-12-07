@@ -1,0 +1,21 @@
+{
+  "name": "@stream-io/stream-agents-root",
+  "private": true,
+  "workspaces": [
+    "sdks/js",
+    "examples/text_agents/travel_support_js",
+    "examples/voice_agents/crew_assistant/app",
+    "examples/voice_agents/react_assistant",
+    "examples/voice_agents/react_native_assistant"
+  ],
+  "scripts": {
+    "sdk:build": "yarn workspace @stream-io/stream-agents run build",
+    "sdk:dev": "yarn workspace @stream-io/stream-agents run dev",
+    "typecheck:examples": "yarn sdk:build && yarn workspaces foreach --all --exclude @stream-io/stream-agents-root --exclude @stream-io/stream-agents run typecheck",
+    "release:sdk-js": "cd sdks/js && npm_config_workspaces_update=false semantic-release"
+  },
+  "devDependencies": {
+    "conventional-changelog-conventionalcommits": "9.3.1",
+    "semantic-release": "25.0.9"
+  }
+}

@@ -209,6 +209,9 @@ type Turn struct {
 	// reply thrown away and the answer asked for after it. A reply that may be forgotten
 	// (Forget) carries one that is not zero and unique to it; every other reply leaves it zero.
 	Generation uint64
+	// ReadOnly asks the model without claiming pending notes, overwriting history, or advancing
+	// stored continuation state. Used for over-agent second opinions that are never adopted.
+	ReadOnly bool
 }
 
 // AnswerNow tells the model to answer now without more tools. The cascade adds it to its last
@@ -534,10 +537,12 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		h.mu.Unlock()
 		return nil, errors.New("harness: no text conversation model")
 	}
-	h.history = WithoutNotes(turn.History)
-	h.charged = context.WithoutCancel(ctx)
+	if !turn.ReadOnly {
+		h.history = WithoutNotes(turn.History)
+		h.charged = context.WithoutCancel(ctx)
+	}
 	model := session.Capabilities()
-	instructions, carried, transient := h.prompt(turn, working)
+	instructions, carried, transient, asking := h.prompt(turn, working)
 	// A colleague asks only for what the caller alone can say, so a reply carrying its
 	// question has nothing to look up. Left able to call a tool the model reaches for one
 	// and narrates the reaching instead, and the question never reaches the caller. The
@@ -545,12 +550,14 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 	// prompt and changing them costs the provider's cache of everything after them.
 	tools := h.options.Tools.Requests()
 	toolChoice := ""
-	offersNone := h.asking || turn.Answers || turn.NoTools
-	if offersNone {
-		h.toolless[turn.ID] = true
-	}
-	if _, taken := h.generations[turn.ID]; taken || turn.Generation != 0 {
-		h.generations[turn.ID] = turn.Generation
+	offersNone := asking || turn.Answers || turn.NoTools
+	if !turn.ReadOnly {
+		if offersNone {
+			h.toolless[turn.ID] = true
+		}
+		if _, taken := h.generations[turn.ID]; taken || turn.Generation != 0 {
+			h.generations[turn.ID] = turn.Generation
+		}
 	}
 	if offersNone && len(tools) > 0 {
 		if len(model.ToolChoices) == 0 || slices.Contains(model.ToolChoices, "none") {
@@ -563,10 +570,13 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 	if transient != "" {
 		input = append(input, llm.Message{Role: llm.System, Content: noteHeader + "\n" + transient})
 	}
-	if len(carried) > 0 {
-		h.carried[turn.ID] = carried
+	previous := ""
+	if !turn.ReadOnly {
+		if len(carried) > 0 {
+			h.carried[turn.ID] = carried
+		}
+		input, previous = h.resume(instructions, input)
 	}
-	input, previous := h.resume(instructions, input)
 	h.mu.Unlock()
 
 	// A reply to a tool result is given a little thinking. The caller was told to wait
@@ -589,7 +599,7 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		MaxOutputTokens:    h.options.MaxTokens,
 		Tools:              tools,
 		ToolChoice:         toolChoice,
-		Store:              model.Store,
+		Store:              !turn.ReadOnly && model.Store,
 		PreviousResponseID: previous,
 		// Every turn of every call this agent takes opens with the same instructions, so
 		// they are written to the provider's cache once under a key the agent owns and
@@ -597,14 +607,16 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 		PromptCacheKey: h.options.CacheKey,
 	}.Overwrite(overwrites).Overwrite(turn.Asked)
 
-	h.mu.Lock()
-	shape := shapeOf(params)
-	h.cold = h.shape != "" && h.shape != shape
-	h.shape = shape
-	h.mu.Unlock()
+	if !turn.ReadOnly {
+		h.mu.Lock()
+		shape := shapeOf(params)
+		h.cold = h.shape != "" && h.shape != shape
+		h.shape = shape
+		h.mu.Unlock()
+	}
 
 	stream, err := session.Create(ctx, params)
-	if err != nil {
+	if err != nil && !turn.ReadOnly {
 		// A reply that never started read nothing: what it took is owed to the next one.
 		// A speculation cancelled in Create can fail after the answer took its ID, and what
 		// is recorded under the ID is then the answer's, as in Forget.
@@ -1256,25 +1268,32 @@ func (h *Harness) consumeTasks() {
 // A note an earlier reply was handed is taken too. Only one reply is ever on its way to
 // the caller, so one that has not finished by the time the next is asked for was dropped
 // or cut off, and what it carried was never heard.
-func (h *Harness) prompt(turn Turn, working []string) (instructions string, carried []llm.Message, transient string) {
+func (h *Harness) prompt(turn Turn, working []string) (instructions string, carried []llm.Message, transient string, asking bool) {
 	// Taking the notes is also what settles which skills this turn is reporting on, so a
 	// reply written to deliver an answer cannot ask for that answer again.
-	h.reporting = nil
-	h.asking = false
-	h.correcting = false
+	if !turn.ReadOnly {
+		h.reporting = nil
+		h.asking = false
+		h.correcting = false
+	}
 	lines := make([]string, 0, len(h.notes)+1)
 	for i, written := range h.notes {
-		h.notes[i].turn = turn.ID
+		if !turn.ReadOnly {
+			h.notes[i].turn = turn.ID
+		}
 		if written.data != "" {
 			carried = append(carried, llm.Message{Role: llm.User, Content: written.data})
 		}
 		lines = append(lines, written.text)
-		if written.skill != "" {
-			h.reporting = append(h.reporting, written.skill)
-		} else {
-			h.correcting = true
+		if !turn.ReadOnly {
+			if written.skill != "" {
+				h.reporting = append(h.reporting, written.skill)
+			} else {
+				h.correcting = true
+			}
+			h.asking = h.asking || written.asking
 		}
-		h.asking = h.asking || written.asking
+		asking = asking || written.asking
 	}
 	if turn.Tell != "" {
 		lines = append(lines, turn.Tell)
@@ -1341,7 +1360,7 @@ func (h *Harness) prompt(turn Turn, working []string) (instructions string, carr
 	if len(lines) > 0 {
 		carried = append(carried, llm.Message{Role: llm.System, Content: noteHeader + "\n" + strings.Join(lines, "\n")})
 	}
-	return instructions, carried, transient
+	return instructions, carried, transient, asking
 }
 
 // stillWorking is the note for work the caller is still waiting on: the skills, then the

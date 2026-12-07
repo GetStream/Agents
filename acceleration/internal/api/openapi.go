@@ -18,6 +18,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -243,6 +244,25 @@ func errorResponse(description string) *huma.Response {
 	return humabind.ErrorResponse(description)
 }
 
+// bodyLocation is the location Huma gives a refusal of the request body as a whole, and the start of every body
+// field's location (body.name).
+const bodyLocation = "body"
+
+// jsonFormat reads and writes JSON as Huma's own format does, and refuses a body with two keys that fill one struct
+// field, such as name and NAME. Huma decodes a body twice: into an any for the schema check, where a failure is
+// answered as a body that does not parse, and then into the request's own type, where a failure is answered as one
+// that does not validate. An any has no struct to fill, so the check refuses only on the second decode, and the
+// caller gets a 400 validation_failed.
+var jsonFormat = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, v any) error {
+		if err := json.Unmarshal(data, v); err != nil {
+			return err
+		}
+		return jsonkeys.Check(data, bodyLocation, v)
+	},
+}
+
 // openAPIConfig builds the Huma/OpenAPI configuration shared by every Router
 // serving this API.
 func (s *Server) openAPIConfig() huma.Config {
@@ -274,7 +294,8 @@ func (s *Server) openAPIConfig() huma.Config {
 			},
 			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
-		Formats:       huma.DefaultFormats,
+		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
+		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},
 		DefaultFormat: "application/json",
 		Transformers:  []huma.Transformer{noteRefusals},
 	}

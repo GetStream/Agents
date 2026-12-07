@@ -313,7 +313,11 @@ private class LiveSessionController(
                 }
                 val session = createSession()
                 sessionFlow.value = session
-                val context = resolveContext(session)
+                val context = if (session.session.conversationId.isNotEmpty()) {
+                    resolveContext(session)
+                } else {
+                    optionalContext(session)
+                }
                 engineScope?.cancel()
                 val childScope = CoroutineScope(
                     scope.coroutineContext.minusKey(Job) + SupervisorJob(scope.coroutineContext[Job]),
@@ -347,11 +351,17 @@ private class LiveSessionController(
                 }
                 connectivityJob?.cancel()
                 connectivityJob = scope.launch {
-                    combine(observeNetworkOffline(context), session.failure) { netOffline, failure ->
-                        netOffline || isOfflineError(failure)
-                    }.collect { isOfflineFlow.value = it }
+                    if (context != null) {
+                        combine(observeNetworkOffline(context), session.failure) { netOffline, failure ->
+                            netOffline || isOfflineError(failure)
+                        }.collect { isOfflineFlow.value = it }
+                    } else {
+                        session.failure.collect { failure ->
+                            isOfflineFlow.value = isOfflineError(failure)
+                        }
+                    }
                 }
-                isOfflineFlow.value = isDeviceCurrentlyOffline(context)
+                isOfflineFlow.value = context?.let(::isDeviceCurrentlyOffline) == true
                 connection.value = SessionConnectionState.Ready
             } catch (e: CancellationException) {
                 throw e
@@ -394,8 +404,11 @@ private class LiveSessionController(
         }
     }
 
-    private fun resolveContext(session: AgentSession): Context =
+    private fun optionalContext(session: AgentSession): Context? =
         explicitContext ?: session.backend.appContext
+
+    private fun resolveContext(session: AgentSession): Context =
+        optionalContext(session)
             ?: throw IllegalStateException(
                 "StreamAgents needs an Android Context: pass context = applicationContext " +
                     "when creating StreamAgents, or pass context to AgentSessionState.connect().",

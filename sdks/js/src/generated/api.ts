@@ -1,7 +1,7 @@
 /**
  * Generated from acceleration/api/openapi.yaml. Do not edit.
  *
- * Regenerate with `npm run types` in sdks/js.
+ * Regenerate with `yarn types` in sdks/js.
  */
 
 /**

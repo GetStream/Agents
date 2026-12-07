@@ -108,15 +108,18 @@ private data class ToolDecisionState(
 @OptIn(ExperimentalCoroutinesApi::class)
 internal suspend fun connectChatEngine(
     session: AgentSession,
-    context: Context,
+    context: Context?,
     scope: CoroutineScope,
     observedToolStarts: MutableMap<String, Long>,
     signIn: (suspend (url: String) -> Boolean)? = null,
 ): ChatEngine {
-    val app = context.applicationContext ?: context
+    val app = context?.applicationContext ?: context
     val isPersistent = session.session.conversationId.isNotEmpty()
     val channel: StateFlow<ChannelState?>? = if (isPersistent) {
-        session.channelState(app, scope, CHANNEL_PAGE_SIZE)
+        val channelContext = checkNotNull(app) {
+            "StreamAgents needs an Android Context to watch a persistent chat channel."
+        }
+        session.channelState(channelContext, scope, CHANNEL_PAGE_SIZE)
     } else {
         null
     }
@@ -201,7 +204,7 @@ internal suspend fun connectChatEngine(
         val liveUi = LiveUI()
         val streamed = MutableStateFlow(0)
 
-        val subscription = session.chat(app).subscribe { event: ChatEvent ->
+        val subscription = session.chat(checkNotNull(app)).subscribe { event: ChatEvent ->
             if (event !is MessageUpdatedEvent) return@subscribe
             val cid = session.session.conversationId
             if (cid.isEmpty() || event.cid != cid) return@subscribe
@@ -244,7 +247,7 @@ internal suspend fun connectChatEngine(
                     ) {
                         existing.built
                     } else {
-                        buildChannelMessage(msg, reasoning, ::lookupToolStart).also {
+                        buildChannelMessage(msg, reasoning, liveData, ::lookupToolStart).also {
                             cache[id] = CachedChannelMessage(msg, version, liveData, it)
                         }
                     }
@@ -388,10 +391,17 @@ internal suspend fun connectChatEngine(
         sendJob?.cancel()
         sendJob = scope.launch {
             try {
-                val (audioUris, imageUris) = attachments.partition { AudioNotes.isAudioUri(app, it) }
-                val images = encodeImageSources(app, imageUris)
-                val audio = audioUris.firstOrNull()?.let { AudioNotes.source(app, it) }
-                session.responses.create(text = trimmed, images = images, audio = audio)
+                if (attachments.isEmpty()) {
+                    session.responses.create(text = trimmed)
+                } else {
+                    val attachmentContext = checkNotNull(app) {
+                        "StreamAgents needs an Android Context to send photo or audio attachments."
+                    }
+                    val (audioUris, imageUris) = attachments.partition { AudioNotes.isAudioUri(attachmentContext, it) }
+                    val images = encodeImageSources(attachmentContext, imageUris)
+                    val audio = audioUris.firstOrNull()?.let { AudioNotes.source(attachmentContext, it) }
+                    session.responses.create(text = trimmed, images = images, audio = audio)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -676,24 +686,34 @@ private class CachedTurnMessage(
     val built: AIMessage,
 )
 
-private fun buildChannelMessage(
+internal fun buildChannelMessage(
     message: Message,
     reasoning: LiveReasoning,
+    liveCustomData: Map<String, Any?>?,
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
-): AIMessage = AIMessage(
-    id = message.id,
-    role = if (message.isAgentReply) MessageRole.Assistant else MessageRole.User,
-    text = message.text,
-    isGenerating = message.extraData["generating"] == true,
-    parts = parseMessageParts(
-        rawSteps = message.attachments.map { attachment ->
-            attachment.type.orEmpty() to (attachment.extraData + ("name" to (attachment.name ?: attachment.extraData["name"])))
-        },
-        liveReasoningLookup = { stepId -> reasoning[message.id, stepId] },
-        startTimeLookup = startTimeLookup,
-    ),
-    attachments = parseMediaAttachments(message.attachments),
-)
+): AIMessage {
+    val customData = if (liveCustomData != null) {
+        message.extraData + liveCustomData
+    } else {
+        message.extraData
+    }
+    return AIMessage(
+        id = message.id,
+        role = if (message.isAgentReply) MessageRole.Assistant else MessageRole.User,
+        text = message.text,
+        isGenerating = message.extraData["generating"] == true,
+        parts = parseMessageParts(
+            rawSteps = message.attachments.map { attachment ->
+                attachment.type.orEmpty() to (attachment.extraData + ("name" to (attachment.name ?: attachment.extraData["name"])))
+            },
+            text = message.text,
+            customData = customData,
+            liveReasoningLookup = { stepId -> reasoning[message.id, stepId] },
+            startTimeLookup = startTimeLookup,
+        ),
+        attachments = parseMediaAttachments(message.attachments),
+    )
+}
 
 private fun buildTurnMessage(
     turn: TurnMessage,
@@ -705,6 +725,8 @@ private fun buildTurnMessage(
     isGenerating = turn.isGenerating,
     parts = parseMessageParts(
         rawSteps = turn.steps.map { it.type to it.fields },
+        text = turn.text,
+        customData = turn.customData,
         liveReasoningLookup = { stepId -> turn.reasoning[stepId] },
         startTimeLookup = startTimeLookup,
     ),
@@ -753,13 +775,18 @@ private fun isReasoningStepType(type: String): Boolean =
 private fun isToolCallStepType(type: String, fields: Map<String, Any?>): Boolean =
     type == "ai_tool_call" || type == "tool_call" || fields["tool_call_id"] != null
 
+private fun isSourceStepType(type: String): Boolean =
+    type == "ai_source" || type == "source"
+
 internal fun parseMessageParts(
     rawSteps: List<Pair<String, Map<String, Any?>>>,
+    text: String = "",
+    customData: Map<String, Any?> = emptyMap(),
     liveReasoningLookup: (stepId: String) -> String? = { null },
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long? = { _, _, _ -> null },
 ): List<MessagePart> {
-    if (rawSteps.isEmpty()) return emptyList()
-    val result = ArrayList<MessagePart>(rawSteps.size)
+    val result = ArrayList<MessagePart>(rawSteps.size + 3)
+    val seenSources = HashSet<String>()
     var reasoningIndex = 0
     rawSteps.forEachIndexed { index, (type, fields) ->
         when {
@@ -809,9 +836,71 @@ internal fun parseMessageParts(
                     ),
                 )
             }
+
+            isSourceStepType(type) -> {
+                parseSourcePart(fields, fallbackId = "source-$index")?.let { source ->
+                    if (seenSources.add(source.id)) {
+                        result += source
+                    }
+                }
+            }
         }
     }
+
+    if (text.isNotEmpty()) {
+        result += MessagePart.Text(text = text)
+    }
+
+    parseUIPart(customData["ai_ui"])?.let { ui ->
+        result += ui
+    }
+
+    parseCustomSources(customData).forEach { source ->
+        if (seenSources.add(source.id)) {
+            result += source
+        }
+    }
+
     return result
+}
+
+private fun parseUIPart(raw: Any?): MessagePart.UI? {
+    val map = raw as? Map<*, *> ?: return null
+    val content = (map["content"] as? String)?.takeIf { it.isNotBlank() } ?: return null
+    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: "openui"
+    val status = (map["status"] as? String)?.lowercase(Locale.US)
+    val version = (map["version"] as? String)?.takeIf { it.isNotBlank() }
+    return MessagePart.UI(
+        format = format,
+        content = content,
+        isStreaming = status == "streaming",
+        version = version,
+    )
+}
+
+private fun parseCustomSources(customData: Map<String, Any?>): List<MessagePart.Source> {
+    val supportMessage = customData["support_message"] as? Map<*, *>
+    val rawList = (supportMessage?.get("sources") as? List<*>)
+        ?: (customData["sources"] as? List<*>)
+        ?: return emptyList()
+    if (rawList.isEmpty()) return emptyList()
+    return rawList.mapIndexedNotNull { index, entry ->
+        val map = entry as? Map<*, *> ?: return@mapIndexedNotNull null
+        parseSourcePart(map, fallbackId = "source-$index")
+    }
+}
+
+private fun parseSourcePart(fields: Map<*, *>, fallbackId: String): MessagePart.Source? {
+    val url = (fields["url"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val title = (fields["title"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: url
+    val id = (fields["id"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackId
+    val citation = (fields["citation"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+    return MessagePart.Source(
+        id = id,
+        title = title,
+        url = url,
+        citation = citation,
+    )
 }
 
 private fun parseToolApproval(
@@ -891,7 +980,7 @@ private fun parseMediaAttachments(attachments: List<Attachment>): List<MessageAt
     if (attachments.isEmpty()) return emptyList()
     return attachments.mapNotNull { attachment ->
         val type = attachment.type.orEmpty()
-        if (isReasoningStepType(type) || isToolCallStepType(type, attachment.extraData)) {
+        if (isReasoningStepType(type) || isToolCallStepType(type, attachment.extraData) || isSourceStepType(type)) {
             return@mapNotNull null
         }
 

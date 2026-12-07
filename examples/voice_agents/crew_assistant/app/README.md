@@ -66,12 +66,17 @@ The agent runs on Stream's hosted Agents.
 
    ```bash
    cd examples/voice_agents/crew_assistant/app
-   npm install
-   npx expo run:android   # or: npx expo run:ios
+   yarn install
+   yarn sdk:build
+   yarn expo run:android  # or: yarn expo run:ios
    ```
 
-   `expo run` generates the native `ios` and `android` folders, which git ignores. `npm test`
-   runs the tests and `npm run typecheck` checks the types. The app needs `stream-chat-expo`
+   `yarn install` links the app to the SDK in `sdks/js` (it is a workspace of the repository's
+   Yarn workspace), which `yarn sdk:build` builds; `yarn sdk:dev` rebuilds it on every change.
+   The app's own packages stay in its own `node_modules` (`installConfig` in `package.json`).
+
+   `expo run` generates the native `ios` and `android` folders, which git ignores. `yarn test`
+   runs the tests and `yarn typecheck` checks the types. The app needs `stream-chat-expo`
    10.1.0 or newer, whose `ai-components` entry has the AI components.
 
    On an Android emulator, `adb reverse tcp:8097 tcp:8097` lets the app reach the backend on
@@ -79,7 +84,7 @@ The agent runs on Stream's hosted Agents.
    `EXPO_PUBLIC_AGENT_ROUTER_URL`, as `.env.example` shows.
 
    To run it against a local checkout of the chat SDK, start Metro with `STREAM_CHAT_RN_DIR` set
-   to that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native npx expo start`.
+   to that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native yarn expo start`.
    Metro then reads `stream-chat-expo` and `stream-chat-react-native-core` from its source, and
    SDK changes reload in the app. Native changes to the SDK still need an install and a rebuild.
 

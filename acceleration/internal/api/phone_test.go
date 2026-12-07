@@ -1628,9 +1628,10 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 		status, _ := s.callInto(id)
 		called <- status
 	}()
+	// Other suites sleep in triggers of their own, so the wait is for a statement that names this customer.
 	s.Require().Eventually(func() bool {
 		var asleep bool
-		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())").Scan(ctx, &asleep))
+		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE ?)", "%'"+s.customerID()+"'%").Scan(ctx, &asleep))
 		return asleep
 	}, settleFor, 5*time.Millisecond)
 
