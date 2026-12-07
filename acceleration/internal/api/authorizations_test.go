@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
@@ -1610,6 +1611,89 @@ func (s *AuthorizationsSuite) TestAConsentItsOwnManifestCannotStartIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
 	s.Equal("the provider's consent could not be started: the authorization server does not support PKCE S256", failure.Message)
+}
+
+// notAnMCPServer is a web server that is no MCP server: a page at its root, and 404 at every
+// well-known URL. httptest servers share one certificate, so the scheme's client trusts it.
+func (s *AuthorizationsSuite) notAnMCPServer() *httptest.Server {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			_, _ = w.Write([]byte("<html>Welcome</html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	return server
+}
+
+// discoveringManifest is a connector in Metabase's shape (providers/metabase.yaml): no pinned
+// OAuth endpoint, a client registered per consent, and the MCP endpoint mcp, from which the
+// rest is discovered.
+func discoveringManifest(id, inputs, mcp string) string {
+	return "id: " + id + "\nrevision: 1\nname: Fake\n" + inputs + "endpoints:\n  mcp: " + mcp +
+		"\nschemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+}
+
+// tenantInput is an input the MCP endpoint of a fake built-in names, as Metabase's names host.
+// An input takes no ':', so the fake's host and port stay fixed and the input is a path segment.
+const tenantInput = "inputs:\n  - name: tenant\n    pattern: \"[a-z]+\"\n"
+
+// TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt: Metabase's host is the
+// app's input, so a host that answers with no MCP metadata is the app's to correct (a wrong
+// host, or an MCP server that is off): a 400 naming the host and none of what failed, where it
+// was a 500 internal_error.
+func (s *AuthorizationsSuite) TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, tenantInput, server.URL+"/{tenant}/mcp"))}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "tenant", "acme"), &created))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", strings.TrimPrefix(server.URL, "https://")), answered.Error.Message)
+	s.NotContains(string(payload), "well-known")
+}
+
+// TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt: a custom connector's
+// endpoint is the app's own, so it is refused as an input's is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer")
+}
+
+// TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError, the control: a
+// built-in whose MCP endpoint names no input is Stream's to fix, not the app's, so the same
+// failure is still a 500 that says nothing of it.
+func (s *AuthorizationsSuite) TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, "", server.URL+"/mcp"))}}))
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
+	s.Equal(somethingWentWrong, failure.Message)
 }
 
 // TestAConsentWhoseOAuthClientReadFailsSaysNothingOfTheDatabase (AI-3575): the app's client

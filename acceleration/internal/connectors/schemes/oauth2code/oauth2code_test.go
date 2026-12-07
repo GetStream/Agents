@@ -748,6 +748,42 @@ func (s *OAuth2CodeSuite) TestARegistrationForACustomConnectorAsksForTheScopesSu
 	s.Equal("issues:read issues:write", s.query(out.AuthorizeURL).Get("scope"))
 }
 
+// A Metabase host that is a web server but no MCP server answers its well-known URLs with a
+// page or a 404, so the consent stops at discovery with a DiscoveryError naming the endpoint
+// it looked up, which the API tells the app apart from an outage by.
+func (s *OAuth2CodeSuite) TestAHostThatIsNoMCPServerFailsDiscoveryNamingTheEndpoint() {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource" {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html>Welcome</html>")
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(srv.Close)
+	resolved := s.resolve("../../providers/metabase.yaml", map[string]string{"host": "metabase.example.com"})
+	resolved.Endpoints = map[string]string{"mcp": srv.URL + "/api/metabase-mcp"}
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{}).Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: resolved, RedirectURI: fakeprovider.RedirectURI})
+
+	discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(srv.URL+"/api/metabase-mcp", discovery.URL)
+}
+
+// An issuer whose metadata cannot be read fails the same way, naming the issuer.
+func (s *OAuth2CodeSuite) TestAnIssuerWithoutMetadataFailsDiscoveryNamingTheIssuer() {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	s.T().Cleanup(srv.Close)
+
+	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.discovering(map[string]string{"issuer": srv.URL}), RedirectURI: fakeprovider.RedirectURI})
+
+	discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(srv.URL, discovery.URL)
+}
+
 // resolve is a manifest file resolved for oauth2_code.
 func (s *OAuth2CodeSuite) resolve(path string, inputs map[string]string) core.ResolvedManifest {
 	raw, err := os.ReadFile(path)

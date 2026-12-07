@@ -247,7 +247,8 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 			return metadata, nil
 		}
 	}
-	return protectedResourceMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", endpoint)}, failures...)...)
+	return protectedResourceMetadata{}, &DiscoveryError{URL: endpoint,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", endpoint)}, failures...)...)}
 }
 
 type authorizationServerMetadata struct {
@@ -301,7 +302,8 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 			return metadata, nil
 		}
 	}
-	return authorizationServerMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", issuer)}, failures...)...)
+	return authorizationServerMetadata{}, &DiscoveryError{URL: issuer,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", issuer)}, failures...)...)}
 }
 
 // getJSON reads one metadata document. found is false for a 404 or 410, which is how a

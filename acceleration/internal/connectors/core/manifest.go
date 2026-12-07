@@ -321,6 +321,16 @@ func (r SourceRule) SendsOutTool(name string) bool {
 		!slices.ContainsFunc(r.HTTPTools, func(tool HTTPTool) bool { return tool.Name == name && tool.ReadOnly })
 }
 
+// EndpointTakesInput reports whether the endpoint of role names an input, so the value a
+// connection was created with, such as a host a person typed, decides where it points.
+func (m Manifest) EndpointTakesInput(role string) bool {
+	names, err := placeholderNames(m.Endpoints[role])
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return slices.Contains(names, in.Name) })
+}
+
 // SendsOutTool reports whether a tool granted by the name name may send data out of the
 // conversation: whether any of m's sources may send it (SourceRule.SendsOutTool), as a grant
 // by name does not say which source the tool comes from. A manifest with no source sends none.
