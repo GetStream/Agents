@@ -1429,10 +1429,14 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
-			if recordsActingFor(principal) {
+			recorded := recordsActingFor(principal)
+			if recorded {
 				s.recordUser(ctx, principal)
 			}
 			s.recordShard(ctx, principal)
+			if recorded {
+				s.recordEmail(ctx, principal)
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -1588,6 +1592,20 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
 		s.logger.Error("could not record the shard serving an end user",
 			"app_id", principal.AppID, "user", principal.UserID, "error", err)
+	}
+}
+
+// recordEmail keeps the address a backend said its user signs in with (the email claim of its
+// server token), which a consent for a connector whose manifest sets owner_email is checked
+// against. Only a server-side caller has one (auth.Principal.Email), and store.Users.Email does
+// nothing without one or without a user, nor for the address it last wrote. A failure is logged,
+// as recordUser's is: the consent it would have served then finds no address and is refused.
+func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
+	if s.store == nil {
+		return
+	}
+	if err := s.store.Users.Email(ctx, principal.AppID, principal.UserID, principal.Email); err != nil {
+		s.logger.Error("could not record an end user's email", "app_id", principal.AppID, "user", principal.UserID, "error", err)
 	}
 }
 
