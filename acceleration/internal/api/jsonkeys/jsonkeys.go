@@ -30,27 +30,28 @@ func (e *RepeatedKeyError) Error() string {
 // Check returns a *RepeatedKeyError for the first key, at any depth, that fills the same struct field as an earlier
 // key of its object, and nil when there is none. encoding/json fills a field from every key equal to its name
 // ignoring case and keeps the last value, while the schema check reads only the key spelled as in the schema, so the
-// two would read different values. A key that fills no field is not checked. Neither are the keys of a map or an
-// any, which encoding/json keeps all of, nor those of a type with its own UnmarshalJSON, which reads its keys itself.
-// into is what data was decoded into, such as a pointer to the request. root is the location of the whole document,
-// such as "body".
+// two would read different values. A key that fills no field is not checked. The keys of a map or an any are not
+// checked either, because encoding/json keeps every one of them. A type with its own UnmarshalJSON reads its keys
+// itself, so its keys are not checked. into is what data was decoded into, such as a pointer to the request. root
+// is the location of the whole document, such as "body".
 //
 // data must be JSON that encoding/json has already decoded into into, because its depth limit then bounds the walk.
 // Check returns nil for anything else.
 func Check(data []byte, root string, into any) error {
 	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber() // a number is skipped, so it is not worth parsing
+	decoder.UseNumber() // keeps numbers as text, since Check never reads their values
 	path := []string{root}
-	// An error is text that is not JSON, which encoding/json refuses before anyone asks Check about it.
+	// The error only says that data is not JSON, and encoding/json refuses such data before Check runs.
 	if repeated, _ := walk(decoder, &path, reflect.TypeOf(into)); repeated != nil {
 		return repeated
 	}
 	return nil
 }
 
-// walk reads one value from decoder, which encoding/json decodes into a value of type target. path holds the location
-// of that value, one entry per step. A token that does not read stops the walk with its error, since More can keep
-// offering an array element that is not there.
+// walk reads one value from decoder, where encoding/json decodes that value into target. path holds the location of
+// that value, one entry per step. walk returns the first repeated key it finds, or the first error from reading. It
+// stops on that error because decoder.More can keep returning true on text that does not read, and the loop would
+// never end.
 func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*RepeatedKeyError, error) {
 	target = container(target)
 	if target == nil {
@@ -110,7 +111,7 @@ func walk(decoder *json.Decoder, path *[]string, target reflect.Type) (*Repeated
 	default:
 		return nil, nil
 	}
-	_, err = decoder.Token() // the closing } or ]
+	_, err = decoder.Token() // read the closing } or ]
 	return nil, err
 }
 
@@ -157,10 +158,11 @@ func (f *structFields) of(key string) (name string, t reflect.Type, fills bool) 
 // fieldsByType holds the structFields of each struct type, so a body pays for reflection once per type.
 var fieldsByType sync.Map
 
-// fieldsOf reads a struct's fields with encoding/json's rules: exported fields under their json tag name or Go name,
-// none tagged "-", and the fields of an untagged embedded struct promoted into it. Of two fields with one name, the
-// shallower one wins, then the tagged one, and with no winner the key fills neither. reflect.VisibleFields cannot do
-// this: it hides fields by their Go name, where encoding/json goes by the json name.
+// fieldsOf reads a struct's fields by encoding/json's rules. A field counts when it is exported and not tagged "-".
+// Its name is the json tag name, or the Go name when the tag has none. The fields of an embedded struct with no json
+// name count as the outer struct's. When two fields have one name, the shallower one wins. At the same depth the
+// tagged one wins. If neither wins, a key fills neither field. reflect.VisibleFields cannot do this, because it hides
+// fields by Go name and encoding/json goes by json name.
 func fieldsOf(t reflect.Type) *structFields {
 	if cached, ok := fieldsByType.Load(t); ok {
 		return cached.(*structFields)
@@ -173,8 +175,9 @@ func fieldsOf(t reflect.Type) *structFields {
 	}
 	var names []string
 	byName := map[string]*candidate{}
-	// A struct embedded again deeper down adds nothing, and an embedded pointer to itself would never end, so each
-	// struct type is read at the shallowest depth it is at. Two at one depth are both read, so their fields tie.
+	// Each struct type is read once, at the shallowest depth where it appears. That stops a struct embedded again deeper
+	// down, or an embedded pointer to itself, from looping. Two structs at one depth are both read, so their fields
+	// with one name tie.
 	read := map[reflect.Type]bool{}
 	for depth, level := 0, []reflect.Type{t}; len(level) > 0; depth++ {
 		var next []reflect.Type
@@ -223,7 +226,8 @@ func fieldsOf(t reflect.Type) *structFields {
 	return cached.(*structFields)
 }
 
-// jsonName is the key encoding/json fills field from, whether its tag gives it, and false for a field it skips.
+// jsonName returns the name encoding/json fills field from, given the field's json tag, and whether that name comes
+// from the tag. ok is false for a field encoding/json skips.
 func jsonName(field reflect.StructField, tag string) (name string, tagged, ok bool) {
 	if tag == "-" || !field.IsExported() {
 		return "", false, false
