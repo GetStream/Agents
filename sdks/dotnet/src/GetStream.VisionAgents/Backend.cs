@@ -71,8 +71,7 @@ public sealed record VisionAgentsOptions
     /// limits, such as <c>finance</c>: 1 to 59 characters of A-Z, a-z, 0-9, <c>_ . -</c>.
     /// </summary>
     /// <remarks>
-    /// It and <see cref="UsageCategories"/> are signed into every token this client mints, and
-    /// sent as <c>X-Stream-Usage-Categories</c> to a router with no proxy in front of it. A
+    /// It and <see cref="UsageCategories"/> are signed into every token this client mints. A
     /// <see cref="Token"/> handed in carries whatever it was signed with, so neither can be set
     /// beside one.
     /// </remarks>
@@ -102,9 +101,8 @@ public sealed record VisionAgentsOptions
 internal static class UsageCategories
 {
     /// <summary>
-    /// Where a caller the proxy is not in front of names its categories, its team among them as
-    /// <c>team:&lt;name&gt;</c>, joined with commas. Behind the proxy they are claims on the token
-    /// instead, and the proxy deletes the header.
+    /// The header older SDKs named usage categories in. No request sends it now, because the
+    /// categories and the team are claims on the token; tests use the name to check that.
     /// </summary>
     public const string Header = "X-Stream-Usage-Categories";
 
