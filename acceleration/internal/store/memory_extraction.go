@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,49 +17,53 @@ import (
 // start extracting an exchange ten minutes after queueing it (lateExtraction in internal/agent).
 const pendingExtractionFor = 15 * time.Minute
 
-// MemoryExtractions are the adds of each session that mem0 has not said it extracted
-// (mem0.Pending), in the Redis every router shares: the router that ran a session made its adds,
-// and the deletion of the session, which waits for them, may reach another. Each note is scored
+// MemoryExtractions are the adds that mem0 has not said it extracted (mem0.Pending), in the Redis
+// every router shares: the router that ran a session made its adds, and the deletion of the
+// session or of its user, which waits for them, may reach another. An add is noted under each
+// of what mem0.Pending names, a session and a user, in one sorted set each. Each note is scored
 // by when it was written and kept pendingExtractionFor: a long session's notes do not pile up,
-// since each write trims the session's older ones and a read skips them. Without Redis none are
-// kept, and a session is forgotten without waiting.
+// since each write trims the older ones and a read skips them. Without Redis none are kept, and
+// a session or a user is forgotten without waiting.
 type MemoryExtractions struct {
 	store *Store
 }
 
-// Adding notes an add of a session about to be sent, under marker.
-func (r *MemoryExtractions) Adding(ctx context.Context, appID, runID, marker string) error {
-	return r.write(ctx, appID, runID, "", marker)
+// Adding notes an add about to be sent, under marker, under each of of.
+func (r *MemoryExtractions) Adding(ctx context.Context, appID string, of []string, marker string) error {
+	return r.write(ctx, appID, of, "", marker)
 }
 
-// Queued swaps the note marker for eventID, or drops it when eventID is empty, in one round trip.
-func (r *MemoryExtractions) Queued(ctx context.Context, appID, runID, marker, eventID string) error {
-	return r.write(ctx, appID, runID, marker, eventID)
+// Queued swaps the note marker for eventID under each of of, or drops it when eventID is empty,
+// in one round trip.
+func (r *MemoryExtractions) Queued(ctx context.Context, appID string, of []string, marker, eventID string) error {
+	return r.write(ctx, appID, of, marker, eventID)
 }
 
-// write drops the note dropped and adds the note added, either of them empty for none, trims
-// the session's notes older than pendingExtractionFor and keeps the key that long, in one round
+// write drops the note dropped and adds the note added under each of of, either of them empty for
+// none, trims the notes older than pendingExtractionFor and keeps each key that long, in one round
 // trip.
-func (r *MemoryExtractions) write(ctx context.Context, appID, runID, dropped, added string) error {
-	if appID == "" || runID == "" || dropped == "" && added == "" {
-		return stack.Wrap(errors.New("store: a memory add's note needs an app, a session and a note"))
+func (r *MemoryExtractions) write(ctx context.Context, appID string, of []string, dropped, added string) error {
+	if appID == "" || len(of) == 0 || slices.Contains(of, "") || dropped == "" && added == "" {
+		return stack.Wrap(errors.New("store: a memory add's note needs an app, what it is of and a note"))
 	}
 	client := r.store.sharedRedis()
 	if client == nil {
 		return nil
 	}
-	key := r.store.redisKey(memoryExtractionsKey(appID, runID))
 	now := time.Now()
-	commands := rueidis.Commands{
-		client.B().Zremrangebyscore().Key(key).Min("-inf").Max("(" + strconv.FormatInt(now.Add(-pendingExtractionFor).UnixMilli(), 10)).Build(),
-	}
-	if dropped != "" {
-		commands = append(commands, client.B().Zrem().Key(key).Member(dropped).Build())
-	}
-	if added != "" {
+	var commands rueidis.Commands
+	for _, under := range of {
+		key := r.store.redisKey(memoryExtractionsKey(appID, under))
 		commands = append(commands,
-			client.B().Zadd().Key(key).ScoreMember().ScoreMember(float64(now.UnixMilli()), added).Build(),
-			client.B().Pexpire().Key(key).Milliseconds(pendingExtractionFor.Milliseconds()).Build())
+			client.B().Zremrangebyscore().Key(key).Min("-inf").Max("("+strconv.FormatInt(now.Add(-pendingExtractionFor).UnixMilli(), 10)).Build())
+		if dropped != "" {
+			commands = append(commands, client.B().Zrem().Key(key).Member(dropped).Build())
+		}
+		if added != "" {
+			commands = append(commands,
+				client.B().Zadd().Key(key).ScoreMember().ScoreMember(float64(now.UnixMilli()), added).Build(),
+				client.B().Pexpire().Key(key).Milliseconds(pendingExtractionFor.Milliseconds()).Build())
+		}
 	}
 	for _, response := range client.DoMulti(ctx, commands...) {
 		if err := response.Error(); err != nil {
@@ -68,17 +73,17 @@ func (r *MemoryExtractions) write(ctx context.Context, appID, runID, dropped, ad
 	return nil
 }
 
-// Of are a session's notes written within pendingExtractionFor, with when each was written.
-func (r *MemoryExtractions) Of(ctx context.Context, appID, runID string) (map[string]time.Time, error) {
+// Of are the notes under of written within pendingExtractionFor, with when each was written.
+func (r *MemoryExtractions) Of(ctx context.Context, appID, of string) (map[string]time.Time, error) {
 	client := r.store.sharedRedis()
 	if client == nil {
 		return nil, nil
 	}
 	since := strconv.FormatInt(time.Now().Add(-pendingExtractionFor).UnixMilli(), 10)
-	scored, err := client.Do(ctx, client.B().Zrange().Key(r.store.redisKey(memoryExtractionsKey(appID, runID))).
+	scored, err := client.Do(ctx, client.B().Zrange().Key(r.store.redisKey(memoryExtractionsKey(appID, of))).
 		Min(since).Max("+inf").Byscore().Withscores().Build()).AsZScores()
 	if err != nil {
-		return nil, stack.Wrap(fmt.Errorf("store: memory adds of a session: %w", err))
+		return nil, stack.Wrap(fmt.Errorf("store: memory adds' notes: %w", err))
 	}
 	notes := make(map[string]time.Time, len(scored))
 	for _, note := range scored {
@@ -87,19 +92,20 @@ func (r *MemoryExtractions) Of(ctx context.Context, appID, runID string) (map[st
 	return notes, nil
 }
 
-// Settled drops notes of a session.
-func (r *MemoryExtractions) Settled(ctx context.Context, appID, runID string, notes []string) error {
+// Settled drops notes under of.
+func (r *MemoryExtractions) Settled(ctx context.Context, appID, of string, notes []string) error {
 	client := r.store.sharedRedis()
 	if client == nil || len(notes) == 0 {
 		return nil
 	}
-	err := client.Do(ctx, client.B().Zrem().Key(r.store.redisKey(memoryExtractionsKey(appID, runID))).Member(notes...).Build()).Error()
+	err := client.Do(ctx, client.B().Zrem().Key(r.store.redisKey(memoryExtractionsKey(appID, of))).Member(notes...).Build()).Error()
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("store: drop memory adds' notes: %w", err))
 	}
 	return nil
 }
 
-func memoryExtractionsKey(appID, runID string) string {
-	return "memory_extractions:{" + appID + "}:" + runID
+// memoryExtractionsKey hashes on the app, so the keys one write touches share a slot.
+func memoryExtractionsKey(appID, of string) string {
+	return "memory_extractions:{" + appID + "}:" + of
 }

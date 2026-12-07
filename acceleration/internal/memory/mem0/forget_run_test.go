@@ -39,12 +39,22 @@ type extracting struct {
 }
 
 type queuedAdd struct {
-	appID, runID string
-	at           time.Time
-	written      bool
+	held    extracted
+	at      time.Time
+	written bool
 }
 
-type extracted struct{ appID, runID string }
+type extracted struct{ appID, userID, runID, turnID string }
+
+// lists is whether a listing by filters finds held.
+func (held extracted) lists(filters map[string]any) bool {
+	for key, want := range map[string]string{"app_id": held.appID, "user_id": held.userID, "run_id": held.runID} {
+		if asked, ok := filters[key]; ok && asked != want {
+			return false
+		}
+	}
+	return true
+}
 
 func newExtracting(extractFor time.Duration) *extracting {
 	e := &extracting{extractFor: extractFor, events: map[string]queuedAdd{}, memories: map[string]extracted{}, lost: map[string]bool{}}
@@ -72,7 +82,11 @@ func (e *extracting) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v3/memories/add/":
 		id := fmt.Sprintf("event-%d", len(e.events)+1)
-		e.events[id] = queuedAdd{appID: body["app_id"].(string), runID: body["run_id"].(string), at: time.Now()}
+		metadata, _ := body["metadata"].(map[string]any)
+		turnID, _ := metadata[turnLabel].(string)
+		e.events[id] = queuedAdd{held: extracted{
+			appID: body["app_id"].(string), userID: body["user_id"].(string), runID: body["run_id"].(string), turnID: turnID,
+		}, at: time.Now()}
 		_, _ = fmt.Fprintf(w, `{"event_id":%q,"status":"PENDING"}`, id)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/event/"):
 		e.polls++
@@ -92,8 +106,8 @@ func (e *extracting) serve(w http.ResponseWriter, r *http.Request) {
 		filters, _ := body["filters"].(map[string]any)
 		var results []string
 		for id, held := range e.memories {
-			if held.appID == filters["app_id"] && held.runID == filters["run_id"] {
-				results = append(results, fmt.Sprintf(`{"id":%q,"memory":"likes tea"}`, id))
+			if held.lists(filters) {
+				results = append(results, fmt.Sprintf(`{"id":%q,"memory":"likes tea","metadata":{%q:%q}}`, id, turnLabel, held.turnID))
 			}
 		}
 		_, _ = fmt.Fprintf(w, `{"results":[%s],"next":null}`, strings.Join(results, ","))
@@ -114,20 +128,25 @@ func (e *extracting) extract() {
 		if !event.written && time.Since(event.at) >= e.extractFor {
 			event.written = true
 			e.events[id] = event
-			e.memories["memory-of-"+id] = extracted{appID: event.appID, runID: event.runID}
+			e.memories["memory-of-"+id] = event.held
 		}
 	}
 }
 
 // kept is how many memories of runID mem0 holds once every add queued so far is extracted.
 func (e *extracting) kept(runID string) int {
+	return e.keptWhere(func(held extracted) bool { return held.runID == runID })
+}
+
+// keptWhere is how many memories matching mem0 holds once every add queued so far is extracted.
+func (e *extracting) keptWhere(matching func(extracted) bool) int {
 	time.Sleep(e.extractFor)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.extract()
 	count := 0
 	for _, held := range e.memories {
-		if held.runID == runID {
+		if matching(held) {
 			count++
 		}
 	}
@@ -157,49 +176,53 @@ func (q *queued) answer(ctx context.Context) error {
 	return q.failing
 }
 
-func (q *queued) Adding(ctx context.Context, appID, runID, marker string) error {
+func (q *queued) Adding(ctx context.Context, appID string, of []string, marker string) error {
 	if err := q.answer(ctx); err != nil {
 		return err
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.notes[appID+"/"+runID] == nil {
-		q.notes[appID+"/"+runID] = map[string]time.Time{}
+	for _, under := range of {
+		if q.notes[appID+"/"+under] == nil {
+			q.notes[appID+"/"+under] = map[string]time.Time{}
+		}
+		q.notes[appID+"/"+under][marker] = time.Now()
 	}
-	q.notes[appID+"/"+runID][marker] = time.Now()
 	return nil
 }
 
-func (q *queued) Queued(ctx context.Context, appID, runID, marker, eventID string) error {
+func (q *queued) Queued(ctx context.Context, appID string, of []string, marker, eventID string) error {
 	if err := q.answer(ctx); err != nil {
 		return err
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	delete(q.notes[appID+"/"+runID], marker)
-	if eventID != "" {
-		q.notes[appID+"/"+runID][eventID] = time.Now()
+	for _, under := range of {
+		delete(q.notes[appID+"/"+under], marker)
+		if eventID != "" {
+			q.notes[appID+"/"+under][eventID] = time.Now()
+		}
 	}
 	return nil
 }
 
-func (q *queued) Of(ctx context.Context, appID, runID string) (map[string]time.Time, error) {
+func (q *queued) Of(ctx context.Context, appID, of string) (map[string]time.Time, error) {
 	if err := q.answer(ctx); err != nil {
 		return nil, err
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return maps.Clone(q.notes[appID+"/"+runID]), nil
+	return maps.Clone(q.notes[appID+"/"+of]), nil
 }
 
-func (q *queued) Settled(ctx context.Context, appID, runID string, notes []string) error {
+func (q *queued) Settled(ctx context.Context, appID, of string, notes []string) error {
 	if err := q.answer(ctx); err != nil {
 		return err
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, note := range notes {
-		delete(q.notes[appID+"/"+runID], note)
+		delete(q.notes[appID+"/"+of], note)
 	}
 	return nil
 }
@@ -395,13 +418,13 @@ func (s *ForgetRunSuite) TestAnAddInFlightIsWaitedFor() {
 
 // An add whose router stopped before it named its event is not waited for past addingFor.
 func (s *ForgetRunSuite) TestAnAddThatNeverNamedItsEventIsNotWaitedFor() {
-	s.Require().NoError(s.pending.Adding(s.ctx, "acme", "session-1", addingPrefix+"lost"))
-	s.pending.notes["acme/session-1"][addingPrefix+"lost"] = time.Now().Add(-addingFor)
+	s.Require().NoError(s.pending.Adding(s.ctx, "acme", []string{notesOfRun("session-1")}, addingPrefix+"lost"))
+	s.pending.notes["acme/run:session-1"][addingPrefix+"lost"] = time.Now().Add(-addingFor)
 
 	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
 
 	s.Require().NoError(err)
-	s.Empty(s.pending.notes["acme/session-1"], "its note is dropped")
+	s.Empty(s.pending.notes["acme/run:session-1"], "its note is dropped")
 }
 
 // Concern 4: a deadline on the deletion leaves forgetReserve for listing and deleting, so the
@@ -456,4 +479,68 @@ func (s *ForgetRunSuite) TestAnAddMem0RefusedHoldsNoDeletion() {
 	_, err = s.store.ForgetRun(s.ctx, "acme", "session-1")
 
 	s.Require().NoError(err)
+}
+
+// AI-4859: forgetting an edited branch's turns right after its exchange missed what mem0 was
+// still extracting from it. ForgetTurns now waits for the session's adds as ForgetRun does.
+func (s *ForgetRunSuite) TestTurnsForgottenWhileTheirExchangeIsExtractedKeepNothing() {
+	s.scope.TurnID = "turn-1"
+	s.remember()
+
+	_, err := s.store.ForgetTurns(s.ctx, "acme", "session-1", []string{"turn-1"})
+
+	s.Require().NoError(err)
+	s.Zero(s.platform.kept("session-1"), "the memory of the turn extracted after the listing is deleted too")
+}
+
+// AI-4859: unlike a session's deletion, nothing asks to forget the turns again soon, so a wait
+// that runs out still forgets what it finds, and reports the extraction it could not wait for.
+func (s *ForgetRunSuite) TestTurnsAreForgottenEvenWhenTheWaitRunsOut() {
+	s.scope.TurnID = "turn-1"
+	s.remember()
+	time.Sleep(s.platform.extractFor)
+	s.scope.TurnID = "turn-2"
+	s.platform.mu.Lock()
+	s.platform.extractFor = 5 * time.Second
+	s.platform.mu.Unlock()
+	s.remember()
+	s.store.settleWithin = 50 * time.Millisecond
+
+	_, err := s.store.ForgetTurns(s.ctx, "acme", "session-1", []string{"turn-1"})
+
+	s.Require().ErrorIs(err, ErrStillExtracting)
+	s.platform.mu.Lock()
+	defer s.platform.mu.Unlock()
+	s.NotContains(s.platform.memories, "memory-of-event-1", "the turn's memory found is forgotten")
+}
+
+// AI-4859: truncating a user right after one of their sessions' exchanges missed what mem0 was
+// still extracting from it. Truncate now waits for the user's adds, in every session.
+func (s *ForgetRunSuite) TestAUserTruncatedWhileTheirExchangesAreExtractedKeepsNothing() {
+	s.remember()
+	other := s.scope
+	other.RunID = "session-2"
+	_, err := s.store.Remember(s.ctx, other, []llm.Message{{Role: llm.User, Content: "I like coffee"}})
+	s.Require().NoError(err)
+	bob := s.scope
+	bob.UserID, bob.RunID = "bob", "session-3"
+	_, err = s.store.Remember(s.ctx, bob, []llm.Message{{Role: llm.User, Content: "I like juice"}})
+	s.Require().NoError(err)
+
+	_, err = s.store.Truncate(s.ctx, "acme", "alice")
+
+	s.Require().NoError(err)
+	s.Zero(s.platform.keptWhere(func(held extracted) bool { return held.userID == "alice" }), "both sessions' memories extracted after the listing are deleted too")
+	s.Equal(1, s.platform.keptWhere(func(held extracted) bool { return held.userID == "bob" }), "another user's are kept")
+}
+
+// AI-4859: a truncate that cannot wait for the extraction fails like a session's deletion, so it
+// is asked again rather than reporting the user forgotten while a memory is still to be written.
+func (s *ForgetRunSuite) TestATruncateThatOutlastsTheWaitFails() {
+	s.store.settleWithin = 50 * time.Millisecond
+	s.remember()
+
+	_, err := s.store.Truncate(s.ctx, "acme", "alice")
+
+	s.Require().ErrorIs(err, ErrStillExtracting)
 }

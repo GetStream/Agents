@@ -525,7 +525,9 @@ func runUsageForgetUser(ctx context.Context, args []string, settings config.Conf
 	}
 	defer pgStore.Close()
 	var remembering memory.Backend
-	if recall, err := mem0.New(mem0.Options{}); err == nil {
+	// The guests' adds a router has sent and mem0 is still extracting are waited for, as when the
+	// router truncates a user.
+	if recall, err := mem0.New(mem0.Options{Pending: pgStore.MemoryExtractions}); err == nil {
 		remembering = recall
 	}
 	run := forgetting{

@@ -229,20 +229,20 @@ func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 // the mem0 client sessions use is built before it.
 type suiteExtractions struct{ suite *RouterSuite }
 
-func (e suiteExtractions) Adding(ctx context.Context, appID, runID, marker string) error {
-	return e.suite.store.MemoryExtractions.Adding(ctx, appID, runID, marker)
+func (e suiteExtractions) Adding(ctx context.Context, appID string, of []string, marker string) error {
+	return e.suite.store.MemoryExtractions.Adding(ctx, appID, of, marker)
 }
 
-func (e suiteExtractions) Queued(ctx context.Context, appID, runID, marker, eventID string) error {
-	return e.suite.store.MemoryExtractions.Queued(ctx, appID, runID, marker, eventID)
+func (e suiteExtractions) Queued(ctx context.Context, appID string, of []string, marker, eventID string) error {
+	return e.suite.store.MemoryExtractions.Queued(ctx, appID, of, marker, eventID)
 }
 
-func (e suiteExtractions) Of(ctx context.Context, appID, runID string) (map[string]time.Time, error) {
-	return e.suite.store.MemoryExtractions.Of(ctx, appID, runID)
+func (e suiteExtractions) Of(ctx context.Context, appID, of string) (map[string]time.Time, error) {
+	return e.suite.store.MemoryExtractions.Of(ctx, appID, of)
 }
 
-func (e suiteExtractions) Settled(ctx context.Context, appID, runID string, notes []string) error {
-	return e.suite.store.MemoryExtractions.Settled(ctx, appID, runID, notes)
+func (e suiteExtractions) Settled(ctx context.Context, appID, of string, notes []string) error {
+	return e.suite.store.MemoryExtractions.Settled(ctx, appID, of, notes)
 }
 
 // listed is how many memories mem0 lists under a user of the suite's app, by listing rather than

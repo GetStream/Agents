@@ -10,13 +10,13 @@ import (
 )
 
 func (s *StoreSuite) TestAnAddsNoteIsSwappedForItsEventAndDroppedWhenSettled() {
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", "session-1", "adding:a"))
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", "session-1", "adding:b"))
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", "session-2", "adding:c"))
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "globex", "session-1", "adding:d"))
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", []string{"session-1"}, "adding:a"))
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", []string{"session-1"}, "adding:b"))
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", []string{"session-2"}, "adding:c"))
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "globex", []string{"session-1"}, "adding:d"))
 
-	s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", "session-1", "adding:a", "event-1"))
-	s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", "session-1", "adding:b", ""))
+	s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", []string{"session-1"}, "adding:a", "event-1"))
+	s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", []string{"session-1"}, "adding:b", ""))
 
 	notes, err := s.store.MemoryExtractions.Of(s.ctx, "acme", "session-1")
 	s.Require().NoError(err)
@@ -42,22 +42,30 @@ func (s *StoreSuite) TestANoteOlderThanAnExtractionTakesIsNeitherReadNorKept() {
 	s.Require().NoError(err)
 	s.Empty(notes, "a note older than pendingExtractionFor is not read")
 
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", "session-1", "adding:new"))
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", []string{"session-1"}, "adding:new"))
 	kept, err := redis.Do(s.ctx, redis.B().Zrange().Key(key).Min("-inf").Max("+inf").Byscore().Build()).AsStrSlice()
 	s.Require().NoError(err)
 	s.Equal([]string{"adding:new"}, kept, "a write trims the old notes "+strconv.FormatInt(old, 10))
 }
 
-func (s *StoreSuite) TestAnAddsNoteIsWrittenInOneRoundTripAndExpires() {
-	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", "session-1", "adding:a"))
+// AI-4859: an add is noted under its session and its user, so truncating the user waits for it
+// too, in the same round trip, and each note expires.
+func (s *StoreSuite) TestAnAddsNoteIsWrittenUnderEachOfWhatItIsOfInOneRoundTripAndExpires() {
+	of := []string{"run:session-1", "user:alice"}
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", of, "adding:a"))
 	s.Equal(1, s.countRedis(func() {
-		s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", "session-1", "adding:a", "event-1"))
+		s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", of, "adding:a", "event-1"))
 	}), "trimming, swapping and expiring are one pipeline")
 
 	redis := s.store.sharedRedis()
-	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(memoryExtractionsKey("acme", "session-1"))).Build()).AsInt64()
-	s.Require().NoError(err)
-	s.InDelta(pendingExtractionFor.Milliseconds(), ttl, float64(time.Minute.Milliseconds()))
+	for _, under := range of {
+		notes, err := s.store.MemoryExtractions.Of(s.ctx, "acme", under)
+		s.Require().NoError(err)
+		s.Equal([]string{"event-1"}, slices.Collect(maps.Keys(notes)), under)
+		ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(memoryExtractionsKey("acme", under))).Build()).AsInt64()
+		s.Require().NoError(err)
+		s.InDelta(pendingExtractionFor.Milliseconds(), ttl, float64(time.Minute.Milliseconds()), under)
+	}
 }
 
 func (s *StoreSuite) TestASessionWithNoNotedAddsHasNone() {
