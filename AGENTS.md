@@ -132,7 +132,7 @@ is never edited by hand.
     Huma checks them before the handler runs; a handler never re-checks what a tag says.
   - A rule on one value that Huma has no tag for is a `validate:"..."` tag
     (`internal/api/valuerule`). Today there is one rule, `notblank`: the text has a character that
-    is not a space. Huma checks it with its own tags, in the same 400 `validation_failed`, and it
+    is not a space of any kind (what `strings.TrimSpace` removes). Huma checks it with its own tags, in the same 400 `validation_failed`, and it
     shows in `openapi.yaml`. A new rule is one entry in the table in `valuerule.go`. It works on a
     field of a request body, not on a path or query parameter.
   - A field only a backend may send carries `serverside:"true"`
