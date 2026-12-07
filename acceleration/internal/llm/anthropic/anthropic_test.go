@@ -153,6 +153,48 @@ func (s *AnthropicSuite) TestNoEffortSendsNoOutputConfig() {
 	s.NotContains(s.sent()[0].body, "output_config")
 }
 
+// ruling is a schema of the kind the simulation judge holds Claude to.
+var ruling = &llm.JSONSchema{Name: "ruling", Schema: map[string]any{
+	"type":                 "object",
+	"properties":           map[string]any{"passed": map[string]any{"type": "boolean"}},
+	"required":             []any{"passed"},
+	"additionalProperties": false,
+}}
+
+func (s *AnthropicSuite) TestASchemaGoesOutAsOutputConfigFormatBesideTheEffort() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-5"}), llm.ResponseParams{
+		Input:     []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Reasoning: llm.ReasoningParams{Effort: "low"},
+		Text:      llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+	})
+	s.Require().NoError(err)
+
+	s.Equal(map[string]any{
+		"effort": "low",
+		"format": map[string]any{"type": "json_schema", "schema": ruling.Schema},
+	}, s.sent()[0].body["output_config"])
+}
+
+func (s *AnthropicSuite) TestAJSONObjectWithoutASchemaSendsNoFormat() {
+	_, err := s.collect(s.provider(Options{Model: "claude-sonnet-5-5"}), llm.ResponseParams{
+		Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Text:  llm.TextParams{Format: llm.FormatJSONObject},
+	})
+	s.Require().NoError(err)
+
+	s.NotContains(s.sent()[0].body, "output_config")
+}
+
+func (s *AnthropicSuite) TestAModelWithoutStructuredOutputsIsSentNoSchema() {
+	_, err := s.collect(s.provider(Options{Model: "claude-opus-4-6"}), llm.ResponseParams{
+		Input: []llm.Message{{Role: llm.User, Content: "did it pass"}},
+		Text:  llm.TextParams{Format: llm.FormatJSONSchema, Schema: ruling},
+	})
+	s.Require().NoError(err)
+
+	s.NotContains(s.sent()[0].body, "output_config")
+}
+
 func (s *AnthropicSuite) TestHaikuTakesAnEffortToo() {
 	_, err := s.collect(s.provider(Options{Model: "claude-haiku-5-5"}), llm.ResponseParams{
 		Input:     []llm.Message{{Role: llm.User, Content: "think less"}},

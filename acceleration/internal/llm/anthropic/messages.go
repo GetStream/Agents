@@ -43,9 +43,11 @@ const defaultMaxTokens = 64000
 //
 // A reasoning effort goes out as output_config.effort on the models that take one
 // (efforts), and a replayed turn's thinking as the signed blocks it came as (withThinking).
-// Not carried over from the compatibility endpoint: temperature (Claude 4.7 and later
-// refuse any but the default) and JSON modes (the endpoint ignored them; callers already
-// check what comes back).
+// A JSON Schema answer goes out as output_config.format on the models that hold to one
+// (schemaModels). Not carried over from the compatibility endpoint: temperature (Claude 4.7
+// and later refuse any but the default) and a bare JSON object, which the Messages API has no
+// mode for: without a schema, Claude is only told in the prompt, and Sonnet 5.5 answered
+// in prose first when it did not think.
 type LLM struct {
 	model        string
 	baseURL      string
@@ -95,7 +97,7 @@ func newMessages(options Options) (*LLM, error) {
 		client:  anthropic.NewClient(clientOptions...),
 		// Every current Claude model reads images. High is the API's own default effort,
 		// so naming it changes nothing for a request that names none.
-		capabilities: llm.Capabilities{InputModalities: []string{llm.ModalityImage}, CacheTTLs: []time.Duration{5 * time.Minute, time.Hour}, ReasoningEfforts: efforts(options.Model), DefaultEffort: defaultEffort(options.Model), ToolChoices: toolChoices(options.Model)},
+		capabilities: llm.Capabilities{InputModalities: []string{llm.ModalityImage}, CacheTTLs: []time.Duration{5 * time.Minute, time.Hour}, ReasoningEfforts: efforts(options.Model), DefaultEffort: defaultEffort(options.Model), ToolChoices: toolChoices(options.Model), JSONSchema: holdsToSchema(options.Model)},
 		systemTurns:  takesSystemTurns(options.Model),
 		inFlight:     map[uint64]context.CancelFunc{},
 	}, nil
@@ -112,6 +114,18 @@ func toolChoices(model string) []string {
 		return []string{"auto", "none"}
 	}
 	return nil
+}
+
+// schemaModels hold an answer to a JSON Schema sent as output_config.format, by the API's
+// structured outputs page (platform.claude.com/docs/en/build-with-claude/structured-outputs).
+var schemaModels = []string{
+	"claude-fable-5", "claude-mythos-5", "claude-opus-5", "claude-sonnet-5", "claude-haiku-5-5",
+	"claude-opus-4-8", "claude-haiku-4-5",
+}
+
+func holdsToSchema(model string) bool {
+	family := datedModel.ReplaceAllString(model, "")
+	return slices.ContainsFunc(schemaModels, func(prefix string) bool { return strings.HasPrefix(family, prefix) })
 }
 
 // systemTurnModels take a system message after a user turn mid-conversation and follow it,
@@ -517,7 +531,10 @@ func (l *LLM) params(request llm.ResponseParams) anthropic.MessageNewParams {
 	}
 	// Only a named effort goes out: unnamed, the API applies its own (DefaultEffort).
 	if effort := request.Reasoning.Effort; effort != "" {
-		params.OutputConfig = anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(effort)}
+		params.OutputConfig.Effort = anthropic.OutputConfigEffort(effort)
+	}
+	if schema := l.capabilities.Schema(request.Text); schema != nil {
+		params.OutputConfig.Format = anthropic.JSONOutputFormatParam{Schema: schema.Schema}
 	}
 
 	input := openaicompat.StrictToolOrder(request.Input)

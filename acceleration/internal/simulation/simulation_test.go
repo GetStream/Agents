@@ -300,6 +300,22 @@ func (s *SimulationSuite) TestTheJudgeIsAskedOnlyTheQuestionItWasGiven() {
 	s.NotContains(content, "tools", "an agent with no tools can only act in words")
 }
 
+func (s *SimulationSuite) TestTheJudgeIsHeldToTheShapeOfARuling() {
+	s.script.judge = `{"passed": true, "reason": "The agent declined.", "score": 5}`
+
+	_, err := rule(s.ctx, s.router, llmrouter.Request{
+		CustomerID: "customer-1", Target: "scripted/scripted-model",
+	}, "judge-1", "did the agent decline?", nil, said{{Caller: true, Text: "A pancake recipe?"}})
+
+	s.Require().NoError(err)
+	asked := s.script.requests()
+	text := asked[len(asked)-1].Text
+	s.Equal(llm.FormatJSONSchema, text.Format)
+	s.Require().NotNil(text.Schema)
+	s.Equal([]string{"passed", "reason", "score"}, text.Schema.Schema["required"])
+	s.Equal(false, text.Schema.Schema["additionalProperties"])
+}
+
 func (s *SimulationSuite) TestTheJudgeReadsWhatTheAgentsToolsDidAndNotOnlyWhatItSaid() {
 	s.script.judge = `{"passed": true, "reason": "place_order was called for a pizza hawaii.", "score": 5}`
 
