@@ -13,20 +13,15 @@ public final class AIUserMessageViewOptions {
     public let text: String
     /// What they sent with it, such as images and files.
     public let attachments: [MessageAttachment]
-    /// Puts the message back in the composer to edit. The router keeps a conversation as it was
-    /// written, so the conversation's views leave it nil.
-    public let onEdit: (@MainActor () -> Void)?
 
     public init(
         message: AIMessage?,
         text: String,
-        attachments: [MessageAttachment],
-        onEdit: (@MainActor () -> Void)? = nil
+        attachments: [MessageAttachment]
     ) {
         self.message = message
         self.text = text
         self.attachments = attachments
-        self.onEdit = onEdit
     }
 }
 
@@ -43,9 +38,8 @@ public final class AIAssistantMessageViewOptions {
     public let parts: [MessagePart]
     /// What the agent sent with it, such as images and files.
     public let attachments: [MessageAttachment]
-    /// The conversation, which answers tool calls' questions and sign-ins. Nil when the list
-    /// shows messages it was given.
-    public let state: AgentSessionState?
+    /// The conversation, which answers tool calls' questions and sign-ins.
+    public let state: AgentSessionState
 
     public init(
         message: AIMessage,
@@ -53,7 +47,7 @@ public final class AIAssistantMessageViewOptions {
         isGenerating: Bool,
         parts: [MessagePart],
         attachments: [MessageAttachment],
-        state: AgentSessionState?
+        state: AgentSessionState
     ) {
         self.message = message
         self.text = text

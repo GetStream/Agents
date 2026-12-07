@@ -14,7 +14,6 @@ public struct ChatOption: Identifiable, Equatable {
     /// How hard the model thinks on a question asked with it, such as `high`, which
     /// `AIComposerView(state:)` asks with.
     public var reasoningEffort: String?
-    public var customData: [String: Any]?
     public var action: () -> Void
 
     public static func == (lhs: ChatOption, rhs: ChatOption) -> Bool {
@@ -28,7 +27,6 @@ public struct ChatOption: Identifiable, Equatable {
         icon: String,
         shortTitle: String,
         reasoningEffort: String? = nil,
-        customData: [String: Any]? = nil,
         action: @escaping () -> Void = {}
     ) {
         self.id = id
@@ -36,7 +34,6 @@ public struct ChatOption: Identifiable, Equatable {
         self.description = description
         self.icon = icon
         self.reasoningEffort = reasoningEffort
-        self.customData = customData
         self.action = action
         self.shortTitle = shortTitle
     }

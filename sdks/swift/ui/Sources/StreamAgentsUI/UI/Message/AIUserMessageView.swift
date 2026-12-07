@@ -7,13 +7,12 @@ import SwiftUI
 import UIKit
 
 /// A message the person sent: its attachments, then its text in a bubble, at the trailing edge.
-/// Pressing the bubble offers to copy the text, and to edit it given `onEdit`.
+/// Pressing the bubble offers to copy the text.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
     var viewFactory: Factory
     var text: String
     var attachments: [MessageAttachment]
-    var onEdit: (@MainActor () -> Void)?
 
     @Injected(\.aiAppearance.colors) private var colors
     @Injected(\.aiAppearance.fonts) private var fonts
@@ -24,17 +23,14 @@ public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
     ///   - viewFactory: The views of the attachments.
     ///   - text: What the person wrote.
     ///   - attachments: What they sent with it, such as images and files.
-    ///   - onEdit: Edits the message, such as by putting its text back in the composer.
     public init(
         viewFactory: Factory = DefaultAIConversationViewFactory.shared,
         text: String,
-        attachments: [MessageAttachment] = [],
-        onEdit: (@MainActor () -> Void)? = nil
+        attachments: [MessageAttachment] = []
     ) {
         self.viewFactory = viewFactory
         self.text = text
         self.attachments = attachments
-        self.onEdit = onEdit
     }
 
     public var body: some View {
@@ -62,15 +58,6 @@ public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
                                 Text(L10n.MessageActions.copy)
                             } icon: {
                                 icons.messageCopy
-                            }
-                        }
-                        if let onEdit {
-                            Button(action: onEdit) {
-                                Label {
-                                    Text(L10n.MessageActions.edit)
-                                } icon: {
-                                    icons.messageEdit
-                                }
                             }
                         }
                     }

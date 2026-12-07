@@ -85,7 +85,7 @@ final class AIPendingMessageTracker {
         // takes over its row. Only then: a message sent later is not the copy of one that failed.
         if let awaited = pending ?? lastPending {
             // First seen, the copy may already be here: only the messages that were there in
-            // the last update are known. A message being edited is left out while it waits.
+            // the last update are known.
             let known = seen[awaited.id] ?? firstKnown(for: awaited, ids: ids)
             let earlier = copies.first { $0.value.id == awaited.id && ids.contains($0.key) }?.key
             // The message with its id is its copy, even after another message took its row.
@@ -95,8 +95,8 @@ final class AIPendingMessageTracker {
                 // Only its copy keeps its row, also when another message that took it is gone
                 // from this update and comes back later.
                 copies = copies.filter { $0.key == copy || $0.value.id != awaited.id }
-                // A message edited again is the copy of its latest edit once it says what that
-                // edit does: an edit that failed brings it back as the edit before left it.
+                // A copy that already took another message's row keeps it, unless it says what
+                // this one does.
                 let says = sent.contains { AnyHashable($0.id) == copy && $0.text == awaited.text }
                 if copies[copy] == nil || says {
                     copies[copy] = awaited

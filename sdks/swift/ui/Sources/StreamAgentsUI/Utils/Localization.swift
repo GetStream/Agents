@@ -23,14 +23,6 @@ enum L10n {
             localized("composer.photos_failed.message", comment: "Message of the alert shown when photos picked from the library couldn't be loaded.")
         }
 
-        static var editing: String {
-            localized("composer.editing", comment: "Shown above the composer's text field while the person edits a message they sent.")
-        }
-
-        static var cancelEditing: String {
-            localized("composer.button.cancel_editing", comment: "Accessibility label of the button that stops editing a message.")
-        }
-
         static var addAttachments: String {
             localized("composer.button.add_attachments", comment: "Accessibility label of the button that opens the attachment picker.")
         }
@@ -118,10 +110,6 @@ enum L10n {
 
         static var rateNegative: String {
             localized("message_actions.rate_negative", comment: "Rates a reply as bad.")
-        }
-
-        static var edit: String {
-            localized("message_actions.edit", comment: "Edits a message the person sent.")
         }
     }
 

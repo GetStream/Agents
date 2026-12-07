@@ -2,8 +2,6 @@
 "composer.button.all_photos" = "All Photos";
 "composer.photos_failed.title" = "Photos Not Added";
 "composer.photos_failed.message" = "Some photos couldn't be loaded. If they're in iCloud, check your internet connection and try again.";
-"composer.editing" = "Editing message";
-"composer.button.cancel_editing" = "Cancel editing";
 "composer.button.add_attachments" = "Add attachments";
 "composer.button.send" = "Send";
 "composer.button.stop_generating" = "Stop generating";
@@ -22,7 +20,6 @@
 "message_actions.regenerate" = "Regenerate";
 "message_actions.rate_positive" = "Good response";
 "message_actions.rate_negative" = "Bad response";
-"message_actions.edit" = "Edit";
 "transcription.error.recognizer_unavailable" = "Speech recognizer is unavailable.";
 "transcription.error.speech_recognition_denied" = "Speech recognition isn't allowed for this app.";
 "transcription.error.microphone_denied" = "The microphone isn't allowed for this app.";

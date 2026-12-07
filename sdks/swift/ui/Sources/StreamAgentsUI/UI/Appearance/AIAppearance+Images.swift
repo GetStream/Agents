@@ -42,7 +42,6 @@ extension AIAppearance {
         public var messageRatedPositive = Image(systemName: "hand.thumbsup.fill")
         public var messageRateNegative = Image(systemName: "hand.thumbsdown")
         public var messageRatedNegative = Image(systemName: "hand.thumbsdown.fill")
-        public var messageEdit = Image(systemName: "pencil")
 
         // MARK: - Message Attachments
 

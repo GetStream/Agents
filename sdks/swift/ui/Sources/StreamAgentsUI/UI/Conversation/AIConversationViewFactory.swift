@@ -63,7 +63,7 @@ public protocol AIConversationViewFactory {
 @available(iOS 15.0, macOS 12.0, *)
 public extension AIConversationViewFactory {
     func makeUserMessageView(options: AIUserMessageViewOptions) -> some View {
-        AIUserMessageView(viewFactory: self, text: options.text, attachments: options.attachments, onEdit: options.onEdit)
+        AIUserMessageView(viewFactory: self, text: options.text, attachments: options.attachments)
     }
 
     func makeAssistantMessageView(options: AIAssistantMessageViewOptions) -> some View {
