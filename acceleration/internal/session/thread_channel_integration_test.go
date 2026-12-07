@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
@@ -114,6 +115,19 @@ func (s *ThreadChannelIntegrationSuite) TestADeviceIsBarredFromTheThreadChannelI
 		s.Equal("agent:"+id, barred, id)
 		s.Equal(asked, spec, id)
 	}
+}
+
+// What decides who may open a thread channel is the kind of the credential the session was made
+// with. A scheduled delivery of a device's task says its caller is server-side, and that does not
+// make the session a backend's.
+func (s *ThreadChannelIntegrationSuite) TestADevicesSessionWhoseCallerSaysServerSideIsStillBarred() {
+	spec := s.asked(s.customerID, auth.KindAuthenticated)
+	spec.Caller = routing.Caller{UserID: "u1", ServerSide: true}
+
+	_, barred := s.manager.resolveThreadChannel(s.T().Context(), &spec)
+
+	s.Equal("agent:"+s.channel, barred)
+	s.Empty(spec.ConversationID)
 }
 
 // A call or an incognito session would otherwise write in the thread, and a channel of another spelling would be
