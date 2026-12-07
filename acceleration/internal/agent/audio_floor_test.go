@@ -329,4 +329,37 @@ func TestFindRuledMatchesWholeWordsNewestFirstAndUtterance(t *testing.T) {
 	v.mu.Unlock()
 	require.True(t, ok)
 	require.Equal(t, answered, got, "stale earlier 'Stop.' ruling must not match a later utterance ending in 'stop'")
+
+	// When a floor rules beside another transcriber (v.floors["p"] != nil), their utterance
+	// numbers are independent; findRuled still matches by whole words, newest first.
+	v.mu.Lock()
+	v.floors["p"] = &audiofloor.Transcriber{}
+	v.mu.Unlock()
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Stop now", Utterance: 9})
+	v.findRuled("Stop now", "p", 2, false, "turn-other-stt")
+	v.mu.Lock()
+	got, ok = v.settled["turn-other-stt"]
+	delete(v.floors, "p")
+	v.mu.Unlock()
+	require.True(t, ok, "ruling from floor beside another transcriber must match across differing utterance numbers")
+	require.Equal(t, ignored, got)
+
+	// Incoming utterance 0 falls back to whole-word matching, newest first.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Check flight", Utterance: 10})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "Check flight", Utterance: 11})
+	v.findRuled("Check flight", "p", 0, false, "turn-zero-in")
+	v.mu.Lock()
+	got, ok = v.settled["turn-zero-in"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "incoming utterance 0 must still match newest whole-word ruling")
+
+	// Stored ruling with utterance 0 also falls back to whole-word matching.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Book hotel", Utterance: 0})
+	v.findRuled("Book hotel", "p", 12, false, "turn-zero-stored")
+	v.mu.Lock()
+	got, ok = v.settled["turn-zero-stored"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, ignored, got, "stored utterance 0 must still match by whole words")
 }

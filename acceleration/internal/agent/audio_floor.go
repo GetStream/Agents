@@ -326,12 +326,16 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 // ruled on, which have joined the turn.
 func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, speaking bool, turnID string) []store.FloorCheck {
 	normUtterance := max(utterance, -utterance)
+	// A floor ruling beside another transcriber (v.floors[participant] != nil) numbers its
+	// utterances apart from that transcriber's words (claimWords), so compare utterance IDs
+	// only when chorus-asr itself numbered both.
+	sameNumbering := v.floors[participant] == nil
 	for i := len(v.checked) - 1; i >= 0; i-- {
 		r := v.checked[i]
 		if r.participant != participant || (speaking && !r.ruled.Speaking) || time.Since(r.at) > ruledFor {
 			continue
 		}
-		if normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
+		if sameNumbering && normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
 			continue
 		}
 		if words(r.ruled.Words) == "" || !endsWith(said, r.ruled.Words) {

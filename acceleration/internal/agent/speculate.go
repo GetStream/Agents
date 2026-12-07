@@ -530,7 +530,7 @@ func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
 				// Chorus-asr already ruled Ignore; do not fail open into a false barge-in or
 				// reply to background noise on a transient LLM error.
 				a.logger.Warn("second opinion failed, keeping chorus-asr ignore",
-					"candidate", spec.ready.ID, "error", err)
+					"candidate", spec.ready.ID, "took_ms", took)
 				spec.harness.Rule(harness.Decided{
 					CandidateID:   spec.ready.ID,
 					Disposition:   harness.Ignore,
