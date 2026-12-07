@@ -808,6 +808,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	result := llm.TextOf(parts)
 	a.mu.Lock()
+	closing := a.closed
 	if hold == nil {
 		hold = a.toolHolds[requested.Call.ID]
 	}
@@ -832,16 +833,20 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	a.logToolBack(requested.Call, fields, took, outcome, approval...)
 
-	a.emitter.Send(ToolRan{
-		ID:        requested.Call.ID,
-		TurnID:    requested.TurnID,
-		Tool:      requested.Call.Name,
-		Arguments: requested.Call.Arguments,
-		Result:    result,
-		Files:     files,
-		Err:       reported,
-		Asked:     asked,
-	})
+	// A tool aborted by Agent.Close() must not race with emitter.Close() to emit a failed
+	// ToolRan before the session's conversation releases and cancels or expires open steps.
+	if !(closing && err != nil && ctx.Err() != nil) {
+		a.emitter.Send(ToolRan{
+			ID:        requested.Call.ID,
+			TurnID:    requested.TurnID,
+			Tool:      requested.Call.Name,
+			Arguments: requested.Call.Arguments,
+			Result:    result,
+			Files:     files,
+			Err:       reported,
+			Asked:     asked,
+		})
+	}
 	// A native model is answered on its own session and carries on by itself; there is no
 	// follow-up turn to queue because the model speaks the moment it has the result.
 	if model := a.speech(); model != nil {
