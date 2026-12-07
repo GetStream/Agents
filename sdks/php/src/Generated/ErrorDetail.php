@@ -20,6 +20,13 @@ final readonly class ErrorDetail
         public ErrorType|string $type,
         // Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or...
         public ?string $limit = null,
+        // The fields of the request that the failure is about, present with any code when the failure is about one or...
+        /** @var array<string, string>|null */
+        public ?array $exceptionFields = null,
+        // The feature that this deployment does not have, present with not_configured only: for example agent_configs...
+        public ?string $feature = null,
+        // What uses the connector, present only with the conflict of a delete of a connector without force=true. It l...
+        public ?ConnectorUses $uses = null,
     ) {
     }
 
@@ -34,6 +41,9 @@ final readonly class ErrorDetail
             message: Json::string($data, 'message'),
             type: Json::enum($data, 'type', ErrorType::class),
             limit: array_key_exists('limit', $data) && $data['limit'] !== null ? Json::string($data, 'limit') : null,
+            exceptionFields: array_key_exists('exception_fields', $data) && $data['exception_fields'] !== null ? Json::stringMap($data, 'exception_fields') : null,
+            feature: array_key_exists('feature', $data) && $data['feature'] !== null ? Json::string($data, 'feature') : null,
+            uses: array_key_exists('uses', $data) && $data['uses'] !== null ? ConnectorUses::fromArray(Json::object($data, 'uses')) : null,
         );
     }
 
@@ -51,6 +61,15 @@ final readonly class ErrorDetail
         $out['type'] = Json::enumValue($this->type);
         if ($this->limit !== null) {
             $out['limit'] = $this->limit;
+        }
+        if ($this->exceptionFields !== null) {
+            $out['exception_fields'] = $this->exceptionFields;
+        }
+        if ($this->feature !== null) {
+            $out['feature'] = $this->feature;
+        }
+        if ($this->uses !== null) {
+            $out['uses'] = $this->uses->toArray();
         }
         return $out;
     }
