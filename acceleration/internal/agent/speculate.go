@@ -251,6 +251,9 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 		opinion:   asking,
 	}
 	spec.turn.Attributes = spec.attributes
+	if existing := a.speculations[ready.ID]; existing != nil {
+		stale = append(stale, existing)
+	}
 	a.speculations[ready.ID] = spec
 	a.pumps.Add(1)
 	a.mu.Unlock()
@@ -527,6 +530,9 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 		preEOT:    true,
 	}
 	spec.turn.Attributes = spec.attributes
+	if existing := a.speculations[ready.ID]; existing != nil {
+		stale = append(stale, existing)
+	}
 	a.speculations[ready.ID] = spec
 	a.pumps.Add(1)
 	a.mu.Unlock()

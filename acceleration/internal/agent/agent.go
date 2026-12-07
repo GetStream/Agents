@@ -2312,7 +2312,7 @@ func (a *Agent) transcribed(typed stt.Transcript, count func(stt.Transcript)) {
 		if typed.Final() {
 			// Clear any phantom glimpsedAt set while echo audio arrived so queued replies do
 			// not wait callerHold for an echo-only utterance that produced no words.
-			a.converse.cadence.Quiet(typed.Participant.ID)
+			a.converse.cadence.Quiet(typed.Participant.ID, typed.Utterance)
 		}
 		return
 	}

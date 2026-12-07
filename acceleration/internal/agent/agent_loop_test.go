@@ -956,3 +956,58 @@ func (s *AgentSuite) TestNativeReplyStartedClearsPreviousTailHeard() {
 		s.Equal(1, tailLen, "tailHeard must only keep the latest completed turn, never grow unbounded")
 	}
 }
+
+func (s *AgentSuite) TestApprovalOwnershipTracksTurnParticipantAcrossMultiPartySpeechAndDeparture() {
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+
+		// Alice starts a turn, then Bob speaks last before Alice's tool asks for approval.
+		s.agent.turns.started("turn-alice", kindCaller)
+		s.agent.turns.begin("turn-alice", alice, time.Now(), time.Now(), 0)
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = bob
+		s.agent.mu.Unlock()
+
+		_, asked := s.agent.askApproval(llm.ToolCall{
+			ID: "call-alice", TurnID: "turn-alice", Name: "lookup_order", Arguments: `{"order":"1"}`,
+		}, "Look up order 1?")
+		s.Require().True(asked)
+
+		// Bob leaving must not lapse Alice's approval even though Bob was lastParticipant.
+		s.agent.attend(Attendance{Participant: bob, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateQueued, s.agent.approvals["call-alice"].state,
+			"another speaker leaving must not lapse Alice's pending approval")
+		s.agent.mu.Unlock()
+
+		// Alice leaving lapses her pending approval.
+		s.agent.attend(Attendance{Participant: alice, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateLapsed, s.agent.approvals["call-alice"].state,
+			"turn owner leaving must lapse their pending approval")
+		s.agent.mu.Unlock()
+
+		// A tool approval queued for a turn whose owner already departed lapses immediately.
+		parts, askedLate := s.agent.askApproval(llm.ToolCall{
+			ID: "call-alice-late", TurnID: "turn-alice", Name: "lookup_order", Arguments: `{"order":"2"}`,
+		}, "Look up order 2?")
+		s.False(askedLate, "approval for an already-departed turn owner must not be queued")
+		s.Contains(llm.TextOf(parts), "left before confirming")
+
+		// An unstamped approval (empty participant) lapses on departure rather than staying stuck.
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = stt.Participant{}
+		s.agent.mu.Unlock()
+		_, askedUnstamped := s.agent.askApproval(llm.ToolCall{
+			ID: "call-unstamped", TurnID: "turn-unknown", Name: "lookup_order", Arguments: `{"order":"3"}`,
+		}, "Look up order 3?")
+		s.Require().True(askedUnstamped)
+		s.agent.attend(Attendance{Participant: stt.Participant{ID: "carol"}, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateLapsed, s.agent.approvals["call-unstamped"].state,
+			"unstamped pending approval must lapse on departure rather than hanging forever")
+		s.agent.mu.Unlock()
+	})
+}

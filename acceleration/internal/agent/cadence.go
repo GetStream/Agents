@@ -109,9 +109,11 @@ type cadenceSpeaker struct {
 	timer       *time.Timer
 	revisedAt   time.Time
 	// glimpsedAt is when an interim transcript (Glimpsed) last reported active speech
-	// from this participant under a turn-ending transcriber like audiofloor. Cleared
-	// once Observe takes over the utterance.
-	glimpsedAt time.Time
+	// from this participant under a turn-ending transcriber like audiofloor, and
+	// glimpsedUtterance is which numbered utterance set it. Cleared once Observe takes
+	// over the utterance or Quiet clears that same utterance.
+	glimpsedAt        time.Time
+	glimpsedUtterance int64
 	// utterance is the run of speech the words being gathered came from.
 	utterance int64
 	// held is a queued candidate removed from the active transcript until it is answered
@@ -306,6 +308,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	if sameWords(current.text, text) {
 		current.participant = transcript.Participant
 		current.glimpsedAt = time.Time{}
+		current.glimpsedUtterance = 0
 		if transcript.Speaker != "" {
 			current.speaker = transcript.Speaker
 		}
@@ -334,6 +337,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 
 	current.participant = transcript.Participant
 	current.glimpsedAt = time.Time{}
+	current.glimpsedUtterance = 0
 	// A transcriber names the voice part way through a turn, so the last word on it is
 	// the one to keep: an early revision that had nothing to say about who was talking
 	// should not erase what a later one worked out.
@@ -412,6 +416,7 @@ func (c *cadence) Speaking(participant stt.Participant, utterance int64) {
 		current.participant = participant
 	}
 	current.glimpsedAt = time.Now()
+	current.glimpsedUtterance = utterance
 	if current.timer != nil && current.candidateID == "" && utterance != 0 && utterance != current.utterance {
 		c.scheduleLocked(current, c.retry)
 	}
@@ -617,6 +622,7 @@ func (c *cadence) Renumbered(participantID string) {
 	if current, ok := c.speakers[participantID]; ok {
 		current.committedUtterance = replacedNumber(current.committedUtterance)
 		current.utterance = replacedNumber(current.utterance)
+		current.glimpsedUtterance = replacedNumber(current.glimpsedUtterance)
 		if current.held != nil {
 			current.held.candidate.Utterance = replacedNumber(current.held.candidate.Utterance)
 		}
@@ -637,13 +643,20 @@ func numberedTogether(a, b int64) bool {
 
 // Quiet clears an audio-only glimpse (glimpsedAt) for participantID, used when an utterance
 // ended with only the agent's own echo dropped before Observe, so Waiting does not stall for
-// callerHold on phantom speech.
-func (c *cadence) Quiet(participantID string) {
+// callerHold on phantom speech. When a newer numbered utterance has already glimpsed speech,
+// its glimpse is preserved.
+func (c *cadence) Quiet(participantID string, utterance int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if current, ok := c.speakers[participantID]; ok {
-		current.glimpsedAt = time.Time{}
+	current, ok := c.speakers[participantID]
+	if !ok {
+		return
 	}
+	if utterance != 0 && current.glimpsedUtterance != 0 && current.glimpsedUtterance != utterance {
+		return
+	}
+	current.glimpsedAt = time.Time{}
+	current.glimpsedUtterance = 0
 }
 
 func (c *cadence) Forget(participant stt.Participant) {

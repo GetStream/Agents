@@ -784,7 +784,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		said, err = a.generateImage(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if question := a.approvalQuestion(tool); question != "" {
-		parts, asked = a.askApproval(requested.Call, question), true
+		parts, asked = a.askApproval(requested.Call, question)
 	} else {
 		ran = true
 		parts, left, err = a.callTool(ctx, requested.Call)
