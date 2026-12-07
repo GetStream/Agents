@@ -169,8 +169,12 @@ func (s *Server) loadCallTokens(ctx context.Context, customerID string, call sto
 	spent := CallTokens{Models: make([]ModelTokens, 0, len(used))}
 	for _, model := range used {
 		parts := toInputParts(model.InputParts)
+		var label string
+		if model.Modality == string(routing.DecisionModel) {
+			label = checksLabel
+		}
 		spent.Models = append(spent.Models, ModelTokens{
-			Modality: model.Modality, Provider: model.Provider, Model: model.Model,
+			Modality: model.Modality, Provider: model.Provider, Model: model.Model, Label: label,
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
 			OutputTokens: model.OutputTokens, CostMicros: model.CostMicros, Requests: model.Requests,
 			InputParts: parts,
@@ -1399,12 +1403,18 @@ type ModelTokens struct {
 	CostMicros        int64      `json:"cost_micros"`
 	InputParts        InputParts `json:"input_parts"`
 	InputTokens       int64      `json:"input_tokens"`
+	Label             string     `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	Modality          string     `json:"modality" doc:"What the model does: llm for a language model, sts for speech-to-speech, and so on."`
 	Model             string     `json:"model"`
 	OutputTokens      int64      `json:"output_tokens"`
 	Provider          string     `json:"provider"`
 	Requests          int64      `json:"requests"`
 }
+
+// checksLabel names the decision model's work in a session's costs. It runs the guardrails,
+// the prompt injection screen and the flow controller's rulings, which the customer did not
+// pick a model for, and its rows do not say which of them each one was.
+const checksLabel = "Guardrail and turn-taking checks"
 
 func (*ModelTokens) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "What one model read and wrote over a call."

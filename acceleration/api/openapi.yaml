@@ -7146,6 +7146,9 @@ components:
         input_tokens:
           format: int64
           type: integer
+        label:
+          description: 'The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.'
+          type: string
         modality:
           description: 'What the model does: llm for a language model, sts for speech-to-speech, and so on.'
           type: string

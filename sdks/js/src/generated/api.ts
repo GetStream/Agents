@@ -8708,6 +8708,8 @@ export type components = {
             readonly input_parts: components["schemas"]["InputParts"];
             /** Format: int64 */
             readonly input_tokens: number;
+            /** @description The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses. */
+            readonly label?: string;
             /** @description What the model does: llm for a language model, sts for speech-to-speech, and so on. */
             readonly modality: string;
             readonly model: string;

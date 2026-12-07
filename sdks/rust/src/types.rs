@@ -8866,6 +8866,9 @@ pub struct ModelTokens {
     pub cost_micros: i64,
     pub input_parts: InputParts,
     pub input_tokens: i64,
+    ///The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
     ///What the model does: llm for a language model, sts for speech-to-speech, and so on.
     pub modality: ::std::string::String,
     pub model: ::std::string::String,
