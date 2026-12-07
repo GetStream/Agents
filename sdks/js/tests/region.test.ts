@@ -108,8 +108,7 @@ describe("Regional clients", () => {
 
 function authenticated(request: Received): boolean {
   return (
-    request.headers["api_key"] === "test-key" &&
-    request.headers["stream-auth-type"] === "jwt" &&
+    request.query.get("api_key") === "test-key" &&
     Boolean(request.headers["authorization"])
   );
 }

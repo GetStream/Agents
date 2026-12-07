@@ -117,6 +117,12 @@ void main() {
       isEmpty,
       reason: 'server-side only',
     );
-    expect(router.arrived.every((request) => request.header('Stream-Auth-Type') == 'jwt'), isTrue);
+    expect(router.arrived.every((request) => request.header('Stream-Auth-Type') == null), isTrue);
+    expect(
+      router.arrived.every(
+        (request) => request.header('Authorization')?.startsWith('Bearer ') ?? false,
+      ),
+      isTrue,
+    );
   });
 }

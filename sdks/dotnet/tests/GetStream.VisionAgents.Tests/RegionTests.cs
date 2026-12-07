@@ -110,8 +110,8 @@ public sealed class RegionTests : IDisposable
         Assert.Equal(HttpMethod.Get, seen.Method);
         Assert.Equal(host, seen.RequestUri!.Host);
         Assert.Equal("/v1/agents/configs", seen.RequestUri.AbsolutePath);
-        Assert.Equal("test-key", seen.Headers.GetValues("api_key").Single());
-        Assert.Equal("jwt", seen.Headers.GetValues("stream-auth-type").Single());
+        Assert.Equal("?api_key=test-key", seen.RequestUri.Query);
+        Assert.False(seen.Headers.Contains("stream-auth-type"));
         Assert.NotEmpty(seen.Headers.GetValues("Authorization").Single());
     }
 

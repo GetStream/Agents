@@ -63,6 +63,7 @@ const healthcheckEvery = 10 * time.Second
 // for the access line.
 func newUpgrader(mode auth.Mode) websocket.Upgrader {
 	return websocket.Upgrader{
+		Subprotocols: []string{auth.WSProtocol},
 		CheckOrigin: func(r *http.Request) bool {
 			origin := r.Header.Get("Origin")
 			return origin == "" || originAllowed(mode, origin)
@@ -148,8 +149,8 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Watching starts before the upgrade so nothing said between the two is missed.
-	seat := seatOf(r, OwnerFrom(r.Context()))
-	resuming := resumingOf(r)
+	seat := buildSeat(r, OwnerFrom(r.Context()))
+	resuming := parseResuming(r)
 	var events <-chan session.Event
 	var detach func()
 	if resuming.resumable {
@@ -180,7 +181,7 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		gone <- s.readCommands(r.Context(), connection, found, seat, CallerFrom(r.Context()), &closing)
 	}()
-	ended := s.writeEvents(connection, events, watching(r), gone, endingOf(resuming, found.Halted))
+	ended := s.writeEvents(connection, events, watching(r), gone, resolveEnding(resuming, found.Halted))
 	// A close command ends the session before the reader stops, so the writer sees the end first.
 	// One that came once the session had ended set no closing, and the end stays the session's.
 	if closing.Load() && ended.cause == sessionEnded {
@@ -201,7 +202,7 @@ type resuming struct {
 	requestID string
 }
 
-func resumingOf(r *http.Request) resuming {
+func parseResuming(r *http.Request) resuming {
 	asked := r.URL.Query()
 	cursor := asked.Get("cursor")
 	return resuming{
@@ -214,10 +215,10 @@ func resumingOf(r *http.Request) resuming {
 // ending is the close code and reason a socket is sent once its session's events stop.
 type ending func() (int, string)
 
-// endingOf says a session ended, except to a resumable watcher whose session this router
+// resolveEnding says a session ended, except to a resumable watcher whose session this router
 // stopped on its way down: that one is told the router is restarting, which is its cue to
 // reconnect, where every other watcher is told what it always was.
-func endingOf(asked resuming, halted func() bool) ending {
+func resolveEnding(asked resuming, halted func() bool) ending {
 	return func() (int, string) {
 		if asked.resumable && halted() {
 			return websocket.CloseServiceRestart, "router restarting"
@@ -226,10 +227,10 @@ func endingOf(asked resuming, halted func() bool) ending {
 	}
 }
 
-// seatOf is the watcher a request attaches as: its caller, and the tools it says it runs
+// buildSeat is the watcher a request attaches as: its caller, and the tools it says it runs
 // in tools, a comma-separated list that may be empty. Without tools it runs what its side
 // of the session declared.
-func seatOf(r *http.Request, owner session.Owner) session.Seat {
+func buildSeat(r *http.Request, owner session.Owner) session.Seat {
 	asked := r.URL.Query()
 	seat := session.Seat{Owner: owner, ReplayPendingVoiceTools: asked.Get("replay_pending_tools") == "true"}
 	if asked.Has("tools") {
@@ -350,7 +351,7 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 			if !asked.takes(event) {
 				continue
 			}
-			encoded, ok := frameOf(event)
+			encoded, ok := toSessionFrame(event)
 			if !ok {
 				continue
 			}
@@ -585,7 +586,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 			return true
 		}
 		// From a device, verbatim is ignored, as its say is refused: exact words are a backend's to send.
-		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind == auth.KindServer, command.Custom)
+		found.ToolUpdate(command.ToolCallID, command.Text, command.Verbatim && owner.Kind.IsServer(), command.Custom)
 
 	case "tool_approval":
 		if command.Allowed == nil {
@@ -622,7 +623,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 
 	case "say":
 		// say is server-side only: a device cannot have the agent say words the model did not choose.
-		if owner.Kind != auth.KindServer {
+		if !owner.Kind.IsServer() {
 			found.Report(errDeviceSay, "command")
 			return true
 		}
@@ -707,15 +708,15 @@ func resolveTool(found *session.Session, callID, commandID, turnID string, parts
 	return found.ResolveToolParts(callID, parts, failure)
 }
 
-// frameOf renders one event for the wire, reporting false for anything with no
+// toSessionFrame renders one event for the wire, reporting false for anything with no
 // representation.
 //
 // The mapping is written out rather than reflected because the wire format is a contract
 // with the SDKs: a field renamed in Go should break this function, not a client.
-func frameOf(event session.Event) (frame, bool) {
+func toSessionFrame(event session.Event) (frame, bool) {
 	switch typed := event.(type) {
 	case session.Sequenced:
-		rendered, ok := frameOf(typed.Event)
+		rendered, ok := toSessionFrame(typed.Event)
 		if ok {
 			rendered["cursor"] = typed.Cursor
 		}
@@ -724,7 +725,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case session.Resumed:
 		resumed := frame{"type": "resumed", "cursor": typed.Cursor, "complete": typed.Complete}
 		if typed.Command != nil {
-			resumed["command"] = receiptOf(*typed.Command)
+			resumed["command"] = toCommandReceipt(*typed.Command)
 		}
 		return resumed, true
 
@@ -797,35 +798,35 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.ParticipantJoined:
 		return frame{
 			"type":        "participant_joined",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, true
 
 	case agent.ParticipantLeft:
 		return frame{
 			"type":        "participant_left",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, true
 
 	case agent.SpeechStarted:
 		return withLine(frame{
 			"type":        "speech_started",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, typed.LineID), true
 
 	case agent.SpeechStopped:
 		return withLine(frame{
 			"type":        "speech_stopped",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"at":          typed.At,
 		}, typed.LineID), true
 
 	case agent.Hearing:
 		return withTranscriptMeta(withLine(frame{
 			"type":        "hearing",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
 		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
@@ -833,7 +834,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.Heard:
 		return withTranscriptMeta(withLine(frame{
 			"type":        "heard",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 			"language":    typed.Language,
 		}, typed.LineID), typed.Revision, typed.ProviderFinality, typed.CaptureStatus), true
@@ -854,7 +855,7 @@ func frameOf(event session.Event) (frame, bool) {
 			"kind":        typed.Kind,
 			"reason":      typed.Reason,
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"said":        typed.Text,
 			"latency_ms":  typed.LatencyMs,
 		}, typed.LineID), true
@@ -863,7 +864,7 @@ func frameOf(event session.Event) (frame, bool) {
 		out := frame{
 			"type":        "responding",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"prompt":      typed.Prompt,
 		}
 		if typed.InReplyTo != "" {
@@ -958,7 +959,7 @@ func frameOf(event session.Event) (frame, bool) {
 		measured := frame{
 			"type":                     "turn",
 			"turn_id":                  typed.TurnID,
-			"participant":              participantOf(typed.Participant),
+			"participant":              toParticipantFrame(typed.Participant),
 			"started_at":               typed.StartedAt,
 			"stt_latency_ms":           typed.STTLatencyMs,
 			"cadence_ms":               typed.CadenceMs,
@@ -978,11 +979,11 @@ func frameOf(event session.Event) (frame, bool) {
 		}
 		// Only an agent with chorus-asr floor control adds them, as a timeline entry does.
 		if len(typed.FloorChecks) > 0 {
-			measured["floor_checks"] = floorChecksOf(typed.FloorChecks)
+			measured["floor_checks"] = toFloorChecks(typed.FloorChecks)
 		}
 		// Only a turn a guardrail checked adds it, as a timeline entry does.
 		if typed.Guardrail != nil {
-			measured["guardrail"] = guardrailCheckOf(*typed.Guardrail)
+			measured["guardrail"] = toGuardrailCheck(*typed.Guardrail)
 		}
 		return measured, true
 
@@ -1023,7 +1024,7 @@ func frameOf(event session.Event) (frame, bool) {
 			"question":   typed.Question,
 			"elapsed_ms": typed.ElapsedMs,
 			"error":      errorText(typed.Err),
-			"files":      filesOf(typed.Files),
+			"files":      cloneAttachments(typed.Files),
 		}, true
 
 	case agent.TaskCancelled:
@@ -1096,7 +1097,7 @@ func frameOf(event session.Event) (frame, bool) {
 	case agent.Backchannel:
 		return frame{
 			"type":        "backchannel",
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"text":        typed.Text,
 		}, true
 
@@ -1104,7 +1105,7 @@ func frameOf(event session.Event) (frame, bool) {
 		cut := frame{
 			"type":        "interrupted",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 		}
 		// Only when some of the turn had been heard, so a client falls back on its own
 		// count rather than freezing at nothing.
@@ -1118,7 +1119,7 @@ func frameOf(event session.Event) (frame, bool) {
 		return frame{
 			"type":        "overlap_decided",
 			"turn_id":     typed.TurnID,
-			"participant": participantOf(typed.Participant),
+			"participant": toParticipantFrame(typed.Participant),
 			"action":      typed.Action,
 		}, true
 
@@ -1275,7 +1276,7 @@ func (ToolCallStatus) Schema(registry huma.Registry) *huma.Schema {
 		string(session.ToolCallFailed), string(session.ToolCallCancelled))
 }
 
-func participantOf(participant stt.Participant) frame {
+func toParticipantFrame(participant stt.Participant) frame {
 	return frame{
 		"id":      participant.ID,
 		"user_id": participant.UserID,
@@ -1341,9 +1342,9 @@ func errorFrame(failure APIError, fields frame) frame {
 	return failed
 }
 
-// filesOf is what a settled task handed back, as a frame lists it: always a list, so a
+// cloneAttachments is what a settled task handed back, as a frame lists it: always a list, so a
 // client reading it need not tell an absent one from an empty one.
-func filesOf(files []sandbox.Attachment) []sandbox.Attachment {
+func cloneAttachments(files []sandbox.Attachment) []sandbox.Attachment {
 	if files == nil {
 		return []sandbox.Attachment{}
 	}

@@ -230,12 +230,9 @@ func userIDs(entries []UserPolicyEntry) []string {
 	return ids
 }
 
-// staff is Stream staff calling the management API with the manage key.
+// staff is Stream staff calling the management API with a Manage JWT.
 func (s *PoliciesSuite) staff() *testClient {
-	return &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	return s.staffClient()
 }
 
 // customerPolicyPath is where staff reach one of the suite's organization's policies.
@@ -260,7 +257,7 @@ func (s *PoliciesSuite) TestStaffSetAQuotaThroughManage() {
 	entries := s.auditOf("user:" + store.UserScopeID(s.customerID(), "ann lee"))
 	s.Require().Len(entries, 1)
 	s.Equal(AuditSource(store.AuditSourceManage), entries[0].Source)
-	s.Equal(http.StatusUnauthorized, staff.with(manageKeyHeader, "").do(http.MethodGet, path, nil, nil))
+	s.Equal(http.StatusUnauthorized, staff.without("Authorization").do(http.MethodGet, path, nil, nil))
 	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, path, nil, nil), "an app's own credential is no manage key")
 }
 

@@ -488,7 +488,7 @@ func (s *Service) Buy(ctx context.Context, purchase Purchase) (store.PhoneNumber
 		return store.PhoneNumber{}, err
 	}
 	// A KYC value other than "verified" is refused, so a later state or another spelling does
-	// not buy. An empty one is a router with no gateway in front (auth.KYCHeader).
+	// not buy. An empty one is a router with no gateway in front (non-proxy mode).
 	if kyc := purchase.Owner.OrganizationKYC; kyc != "" && kyc != auth.KYCVerified {
 		return store.PhoneNumber{}, stack.Wrap(ErrVerificationRequired)
 	}
@@ -934,7 +934,7 @@ func (s *Service) offTrunk(ctx context.Context, tx *store.TrunkGroupTx, stream *
 			s.logger.Error("could not take a number off a trunk", "why", why, "trunk", trunk.ID, "error", err)
 		}
 	}
-	if err := tx.SaveTrunk(trunk); err != nil {
+	if err := tx.UpsertTrunk(trunk); err != nil {
 		return err
 	}
 	return tx.ClearLine(number.E164)
@@ -1181,7 +1181,7 @@ func (s *Service) finishAttach(ctx context.Context, provider Provider, attachmen
 	}
 	group := store.TrunkGroup{CustomerID: attachment.CustomerID, StreamAppPK: pin, Vendor: held.Vendor}
 	return s.inTrunkGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(*own); err != nil {
+		if err := tx.UpsertTrunk(*own); err != nil {
 			return err
 		}
 		return tx.Attach(attachment.E164, record)

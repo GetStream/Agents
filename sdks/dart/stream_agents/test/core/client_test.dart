@@ -172,12 +172,15 @@ void main() {
       await agents.sessions.get('s1');
 
       final request = router.last('GET /v1/agents/sessions/s1');
-      expect(request.header('X-Customer-Id'), 'acme');
-      expect(request.header('Stream-Auth-Type'), 'jwt');
-      expect(request.header('X-Stream-User-Id'), 'ada');
+      expect(request.header('X-Customer-Id'), isNull);
+      expect(request.header('Stream-Auth-Type'), isNull);
+      expect(request.header('X-Stream-User-Id'), isNull);
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
       expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
-      expect(request.header('Authorization'), isNull);
+      expect(
+        request.header('Authorization'),
+        'Bearer ${Backend.unsignedToken(appId: 'acme', userId: 'ada')}',
+      );
     });
 
     test("after setUser a request carries the new user's token, never the last one's", () async {
@@ -203,10 +206,16 @@ void main() {
 
       agents.setUser(const StreamUser(id: 'bob'), token: () async => 'token');
       await agents.sessions.get('s1');
-      final socket = await agents.backend.socketUri('/v1/agents/sessions/s1/events');
+      final protocols = await agents.backend.socketProtocols();
 
-      expect(router.last('GET /v1/agents/sessions/s1').header('X-Stream-User-Id'), 'bob');
-      expect(socket.queryParameters['user_id'], 'bob');
+      expect(
+        router.last('GET /v1/agents/sessions/s1').header('Authorization'),
+        'Bearer ${Backend.unsignedToken(appId: 'acme', userId: 'bob')}',
+      );
+      expect(protocols, [
+        Backend.wsProtocol,
+        '${Backend.wsAuthPrefix}${Backend.unsignedToken(appId: 'acme', userId: 'bob')}',
+      ]);
     });
 
     test('closing ends the HTTP client it made', () async {
@@ -261,11 +270,12 @@ void main() {
       expect(request.query['api_key'], 'key');
       expect(request.header('X-Api-Key'), isNull);
       expect(request.header('Authorization'), 'Bearer token-1');
-      expect(request.header('Stream-Auth-Type'), 'jwt');
+      expect(request.header('Stream-Auth-Type'), isNull);
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
       expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('X-Customer-Id'), isNull);
-      expect(router.upgrades.single.query['token'], 'token-1');
+      expect(router.upgrades.single.wsToken, 'token-1');
+      expect(router.upgrades.single.query.containsKey('token'), isFalse);
     });
 
     test('asks for a fresh token once after a 401, and stops on a second 401', () async {
@@ -427,10 +437,13 @@ void main() {
 
         expect(asked, 0);
         final request = router.last('GET /v1/agents/sessions/s1');
-        expect(request.header('X-Customer-Id'), 'acme');
-        expect(request.header('X-Stream-User-Id'), 'jlahey');
+        expect(request.header('X-Customer-Id'), isNull);
+        expect(request.header('X-Stream-User-Id'), isNull);
         expect(request.query['api_key'], isNull);
-        expect(request.header('Authorization'), isNull);
+        expect(
+          request.header('Authorization'),
+          'Bearer ${Backend.unsignedToken(appId: 'acme', userId: 'jlahey')}',
+        );
         expect((await local.backend.streamCredentials()).apiKey, 'stream-key');
         expect(asked, 1);
       },
@@ -479,24 +492,28 @@ void main() {
       expect(() => Backend(url: Uri.parse('http://x')), throwsArgumentError);
     });
 
-    test('puts credentials and a device\'s auth type in a socket url by customer id', () async {
+    test('a socket by customer id carries an unsigned token naming the app and user', () async {
       final backend = Backend(url: Uri.parse('https://router.example/base'), customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
 
       final url = await backend.socketUri('/v1/agents/sessions/s1/events', {'decisions': 'false'});
+      final protocols = await backend.socketProtocols();
 
       expect(url.scheme, 'wss');
       expect(url.path, '/base/v1/agents/sessions/s1/events');
-      expect(url.queryParameters, {
-        'decisions': 'false',
-        'customer_id': 'acme',
-        'user_id': 'ada',
-        'stream-auth-type': 'jwt',
-        'X-Stream-Client': streamClient,
-      });
+      expect(url.queryParameters, {'decisions': 'false', 'X-Stream-Client': streamClient});
+      expect(protocols.first, 'stream-agents.v1');
+      final [header, payload, signature] = protocols.last
+          .substring('stream-auth.'.length)
+          .split('.');
+      Object? decoded(String part) =>
+          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(part))));
+      expect(decoded(header), {'typ': 'JWT'});
+      expect(decoded(payload), {'kind': 'authenticated', 'app_id': 'acme', 'user_id': 'ada'});
+      expect(signature, isEmpty);
     });
 
-    test('puts the key, the token and a device\'s auth type in a socket url by key', () async {
+    test('a socket by key carries the key in its url and the token in its protocols', () async {
       for (final url in [
         Uri.parse('http://localhost:8080'),
         Backend.defaultUrl,
@@ -507,13 +524,8 @@ void main() {
 
         final socket = await backend.socketUri('/v1/agents/sessions/s1/events');
 
-        expect(socket.queryParameters, {
-          'api_key': 'key',
-          'token': 'token',
-          'authorization': 'token',
-          'stream-auth-type': 'jwt',
-          'X-Stream-Client': streamClient,
-        });
+        expect(await backend.socketProtocols(), ['stream-agents.v1', 'stream-auth.token']);
+        expect(socket.queryParameters, {'api_key': 'key', 'X-Stream-Client': streamClient});
       }
     });
   });
@@ -1678,6 +1690,20 @@ void main() {
           .toIso8601String(),
     };
 
+    test('asks for a guest by customer id with an unsigned token naming no user', () async {
+      router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
+
+      await agents.guestUser();
+
+      final authorization = router.last('POST /v1/agents/guests').header('Authorization')!;
+      final [header, payload, signature] = authorization.substring('Bearer '.length).split('.');
+      Object? decoded(String part) =>
+          jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(part))));
+      expect(decoded(header), {'typ': 'JWT'});
+      expect(decoded(payload), {'kind': 'anonymous', 'app_id': 'acme'});
+      expect(signature, isEmpty);
+    });
+
     test('mints a guest and remembers it, so coming back is the same person', () async {
       router.answer('POST /v1/agents/guests', Answer(201, guest('guest-1')));
       final store = MemoryGuestStore();
@@ -1789,7 +1815,7 @@ void main() {
       await keyed.sessions.get('s1');
 
       final renewal = router.last('POST /v1/agents/guests');
-      expect(renewal.header('Stream-Auth-Type'), 'anonymous');
+      expect(renewal.header('Stream-Auth-Type'), isNull);
       expect(renewal.header('Authorization'), isNull);
     });
 
@@ -1923,7 +1949,7 @@ void main() {
       await keyed.guestUser(options: const GuestOptions(fresh: true));
 
       final request = router.arrived.single;
-      expect(request.header('Stream-Auth-Type'), 'jwt');
+      expect(request.header('Stream-Auth-Type'), isNull);
       expect(request.header('Authorization'), 'Bearer t1');
     });
 
@@ -1936,7 +1962,7 @@ void main() {
       await keyed.guestUser();
 
       final request = router.arrived.single;
-      expect(request.header('Stream-Auth-Type'), 'jwt');
+      expect(request.header('Stream-Auth-Type'), isNull);
       expect(request.header('Authorization'), 'Bearer token-for-ada');
     });
 
@@ -2005,7 +2031,7 @@ void main() {
 
       expect(minted.id, 'guest-1');
       final request = router.last('POST /v1/agents/guests');
-      expect(request.header('Stream-Auth-Type'), 'anonymous');
+      expect(request.header('Stream-Auth-Type'), isNull);
       expect(request.header('X-Stream-Client'), 'stream-agents-dart-v$sdkVersion');
       expect(request.header('User-Agent'), 'stream-agents-dart/$sdkVersion');
       expect(request.header('Authorization'), isNull);
@@ -2112,7 +2138,10 @@ void main() {
       agents.setGuest(minted);
       await agents.sessions.query();
 
-      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
+      expect(
+        router.last('POST /v1/agents/sessions/query').header('Authorization'),
+        'Bearer ${Backend.unsignedToken(appId: 'acme', userId: 'guest-1')}',
+      );
     });
 
     test('a signed-out guest is forgotten by their store', () async {
@@ -2135,7 +2164,10 @@ void main() {
       await agents.forgetGuest(store);
       await agents.sessions.query();
 
-      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), isNull);
+      expect(
+        router.last('POST /v1/agents/sessions/query').header('Authorization'),
+        'Bearer ${Backend.unsignedToken(appId: 'acme')}',
+      );
     });
 
     test('a guest store that fails to clear leaves the guest signed in', () async {
@@ -2145,7 +2177,10 @@ void main() {
       await expectLater(agents.forgetGuest(_UnclearableStore()), throwsStateError);
       await agents.sessions.query();
 
-      expect(router.last('POST /v1/agents/sessions/query').header('X-Stream-User-Id'), 'guest-1');
+      expect(
+        router.last('POST /v1/agents/sessions/query').header('Authorization'),
+        'Bearer ${Backend.unsignedToken(appId: 'acme', userId: 'guest-1')}',
+      );
     });
 
     group('signing out while a guest is renewed', () {
@@ -2545,7 +2580,7 @@ void main() {
       keyed.close();
 
       final request = router.last('POST /v1/agents/guests');
-      expect(request.header('Stream-Auth-Type'), 'anonymous');
+      expect(request.header('Stream-Auth-Type'), isNull);
       expect(request.header('Authorization'), isNull);
     });
   });

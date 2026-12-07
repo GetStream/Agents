@@ -145,6 +145,7 @@ func (s *DrainSuite) TestARouterDrainingAnInboundWriteTakesNoMoreMessages() {
 	settings := config.Defaults()
 	settings.Postgres.DSN = s.dsn
 	settings.Addr = "127.0.0.1:0"
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	// Connectors, for the channel bridge, seal under a keyring.
 	setDevKEK(s.T(), "drain-key")
@@ -233,6 +234,7 @@ func (s *DrainSuite) TestARouterDrainsAChatCardInFlight() {
 	chat := chattest.NewServer(s.T())
 	settings := config.Defaults()
 	settings.Postgres.DSN = s.dsn
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Stream.APIKey, settings.Stream.APISecret, settings.Stream.BaseURL = "deploy-key", "deploy-secret", chat.URL
 	settings.Stream.AppID = 1
@@ -317,6 +319,7 @@ func (s *DrainSuite) TestADrainingRouterStopsSayingItTakesTrunkCallsOver() {
 	chat := chattest.NewServer(s.T())
 	settings := config.Defaults()
 	settings.Postgres.DSN = s.dsn
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	setDevKEK(s.T(), "drain-key")
 	settings.Redis.Addr = address
@@ -408,6 +411,7 @@ func (s *DrainSuite) TestADrainingRouterStillHearsTheRepliesToWorkItCarriedElsew
 	setDevKEK(s.T(), "drain-key")
 	settings := config.Defaults()
 	settings.Postgres.DSN = s.dsn
+	settings.Development = true
 	settings.Auth.Mode = string(auth.NoAuth)
 	settings.Redis.Addr = address
 	settings.Stream.APIKey, settings.Stream.APISecret, settings.Stream.BaseURL = "deploy-key", "deploy-secret", chat.URL

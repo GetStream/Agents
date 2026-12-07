@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,10 @@ const reconnectDelay = time.Second
 
 // keepAlivePeriod is how often a ping is sent so an idle call does not lose its voice.
 const keepAlivePeriod = 30 * time.Second
+
+// maxCancelledIDs bounds recently interrupted context IDs remembered so late server
+// status errors replying to close_context frames on already-closed contexts are ignored.
+const maxCancelledIDs = 64
 
 // codePermissionDenied is gRPC's PERMISSION_DENIED, the code of a frame that refuses the key.
 const codePermissionDenied = 7
@@ -206,8 +211,10 @@ type TTS struct {
 	// every utterance still being spoken: a draining utterance stays here after it has been
 	// reported complete so the tail the server is still sending is forwarded rather than
 	// dropped. lookup wants active and draining, utteranceFor and complete only active.
-	active map[string]*utterance
-	state  connState
+	active         map[string]*utterance
+	cancelled      map[string]struct{}
+	cancelledOrder []string
+	state          connState
 }
 
 // New validates the options and returns an unstarted provider.
@@ -247,12 +254,13 @@ func New(options Options) (*TTS, error) {
 	}
 
 	return &TTS{
-		options: options,
-		keys:    keys,
-		logger:  logger.With("provider", ProviderName, "model", options.Model),
-		emitter: tts.NewEmitter(64),
-		active:  map[string]*utterance{},
-		done:    make(chan struct{}),
+		options:   options,
+		keys:      keys,
+		logger:    logger.With("provider", ProviderName, "model", options.Model),
+		emitter:   tts.NewEmitter(64),
+		active:    map[string]*utterance{},
+		cancelled: map[string]struct{}{},
+		done:      make(chan struct{}),
 	}, nil
 }
 
@@ -439,10 +447,12 @@ func (t *TTS) Interrupt() error {
 		switch current.state {
 		case utteranceActive:
 			current.state = utteranceInterrupted
+			t.markCancelledLocked(id)
 			interrupting = append(interrupting, current)
 		case utteranceDraining:
 			// Already settled for accounting; drop any remaining tail and remove from active.
 			current.state = utteranceInterrupted
+			t.markCancelledLocked(id)
 			delete(t.active, id)
 		}
 	}
@@ -548,6 +558,7 @@ func (t *TTS) utteranceFor(request tts.Request) (*utterance, bool, error) {
 		speaker = t.options.VoiceID
 	}
 	current := &utterance{tracker: tts.NewSynthesis(request.ID), voice: speaker, state: utteranceActive}
+	t.clearCancelledLocked(current.tracker.ID)
 	t.active[current.tracker.ID] = current
 	return current, true, nil
 }
@@ -775,18 +786,23 @@ func (t *TTS) handleMessage(message serverFrame) {
 }
 
 func (t *TTS) handleStatus(result *serverResult) {
-	err := errors.New(result.Status.Message)
-	if result.Status.Message == "" {
-		err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
+	if result.ContextID != "" && t.isCancelled(result.ContextID) {
+		t.logger.Debug("ignoring server status for cancelled context",
+			"context_id", result.ContextID, "code", result.Status.Code, "message", result.Status.Message)
+	} else {
+		err := errors.New(result.Status.Message)
+		if result.Status.Message == "" {
+			err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
+		}
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: result.ContextID,
+			Err:         providerfailure.Wrap(err),
+			Context:     "server",
+			Fatal:       false,
+		})
 	}
-	t.emitter.Send(tts.Error{
-		Provider:    ProviderName,
-		Model:       t.options.Model,
-		SynthesisID: result.ContextID,
-		Err:         providerfailure.Wrap(err),
-		Context:     "server",
-		Fatal:       false,
-	})
 	if result.ContextID != "" {
 		t.complete(result.ContextID)
 		t.forget(result.ContextID, nil)
@@ -863,6 +879,41 @@ func (t *TTS) lookup(id string) (*utterance, bool) {
 		return nil, false
 	}
 	return current, true
+}
+
+func (t *TTS) markCancelledLocked(id string) {
+	if id == "" {
+		return
+	}
+	if _, exists := t.cancelled[id]; exists {
+		return
+	}
+	if len(t.cancelledOrder) >= maxCancelledIDs {
+		delete(t.cancelled, t.cancelledOrder[0])
+		copy(t.cancelledOrder, t.cancelledOrder[1:])
+		t.cancelledOrder[len(t.cancelledOrder)-1] = id
+	} else {
+		t.cancelledOrder = append(t.cancelledOrder, id)
+	}
+	t.cancelled[id] = struct{}{}
+}
+
+func (t *TTS) clearCancelledLocked(id string) {
+	if _, exists := t.cancelled[id]; !exists {
+		return
+	}
+	delete(t.cancelled, id)
+	t.cancelledOrder = slices.DeleteFunc(t.cancelledOrder, func(existing string) bool { return existing == id })
+}
+
+func (t *TTS) isCancelled(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if current, ok := t.active[id]; ok && current.state != utteranceInterrupted {
+		return false
+	}
+	_, ok := t.cancelled[id]
+	return ok
 }
 
 // forget takes an utterance out of the session for good, once the server has acknowledged

@@ -1,6 +1,6 @@
 # internal/api/actingfor
 
-This package refuses a backend that acts for a user id Stream keeps for itself, named in `X-Stream-User-Id` or `?user_id=`. `Refuse` refuses such a request, `Applies` says whether the refusal is on for the caller, and `Switch` turns on the refusals that CHA-7277 added. It is a package of its own until the acting-for user id moves into the token; then the auth middleware checks it once and this package goes.
+This package refuses a backend that acts for a user id Stream keeps for itself, named in the `user_id` claim of its token. `Refuse` refuses such a request, `Applies` says whether the refusal is on for the caller, and `Switch` turns on the refusals that CHA-7277 added. It is a package of its own until the auth middleware checks the claim once; then this package goes.
 
 Every command below runs from `acceleration/`.
 

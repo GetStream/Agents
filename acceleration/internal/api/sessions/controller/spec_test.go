@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"context"
 	"testing"
 	"time"
 
@@ -26,6 +25,18 @@ func TestSpecSuite(t *testing.T) {
 	suite.Run(t, new(SpecSuite))
 }
 
+func backendIdentity(appID string) reqctx.Identity {
+	return reqctx.Identity{AppID: appID, Kind: auth.KindServer, ServerSide: true}
+}
+
+func deviceIdentity(kind auth.Kind, userID string) reqctx.Identity {
+	return reqctx.Identity{
+		AppID:  "app",
+		Caller: routing.Caller{UserID: userID},
+		Kind:   kind,
+	}
+}
+
 // A field read into the wrong place, or not at all, would open the session as something its caller did not ask for.
 func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 	said := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -47,8 +58,9 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		Phone:       &session.PhoneSpec{Number: "+1", Vendor: "telnyx", VendorCallID: "leg"},
 		Voicemail:   &session.VoicemailPlan{Message: "call back"},
 		VideoSource: "camera", VideoMaxFrames: 2,
-		Tools: []harness.Tool{{Name: "lookup"}},
-	}, SpecOf(payload.CreateSessionRequest{
+		Tools:      []harness.Tool{{Name: "lookup"}},
+		CallerKind: auth.KindServer,
+	}, NewSessionSpec(payload.CreateSessionRequest{
 		Id: new("id"), Call: &payload.SessionCall{Type: "default", Id: "call"}, StartVoice: new(true), Team: new("sales"),
 		LegacyConversationId: new("agent:held"), Incognito: new(true), Instructions: new("be brief"), Ui: new(false),
 		Title: new("title"), Description: new("about"),
@@ -71,7 +83,7 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		}},
 		Video: &schema.SessionVideo{Source: new("camera"), MaxFrames: new(2)},
 		Tools: &[]payload.SessionTool{{Name: "lookup"}},
-	}, "app", nil))
+	}, backendIdentity("app"), nil))
 }
 
 // A field the request leaves out is the config's, so writing an empty one over it would lose what the config says.
@@ -83,9 +95,9 @@ func (s *SpecSuite) TestARequestThatSaysNothingLeavesTheConfigAsItIs() {
 	}
 
 	want := session.FromConfig(config)
-	want.CustomerID, want.Text, want.PersistConversation = "app", true, true
+	want.CustomerID, want.Text, want.PersistConversation, want.CallerKind = "app", true, true, auth.KindServer
 	want.AgentID, want.AgentIDName, want.UserID, want.UserName = "support", "Support", "support-bot", "Support"
-	s.Equal(want, SpecOf(payload.CreateSessionRequest{Instructions: new(""), Ui: new(true)}, "app", &config))
+	s.Equal(want, NewSessionSpec(payload.CreateSessionRequest{Instructions: new(""), Ui: new(true)}, backendIdentity("app"), &config))
 }
 
 // A cost label dropped from either side would leave that spend out of the bill it belongs to.
@@ -93,21 +105,21 @@ func (s *SpecSuite) TestTheTagsOfARequestAreAddedToTheConfigs() {
 	config := store.AgentConfig{Tags: map[string]string{"agent": "docs", "cost": "x"}}
 
 	s.Equal(routing.Tags{"agent": "docs", "cost": "y", "call": "c"},
-		SpecOf(payload.CreateSessionRequest{Tags: &map[string]string{"cost": "y", "call": "c"}}, "app", &config).Tags)
+		NewSessionSpec(payload.CreateSessionRequest{Tags: &map[string]string{"cost": "y", "call": "c"}}, backendIdentity("app"), &config).Tags)
 }
 
 // A phone call held in writing would be a call on which nobody speaks.
 func (s *SpecSuite) TestAPhoneSessionSpeaksFromTheStart() {
-	s.False(SpecOf(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Number: "+1"}}, "app", nil).Text)
-	s.False(SpecOf(payload.CreateSessionRequest{StartVoice: new(true)}, "app", nil).Text)
-	s.True(SpecOf(payload.CreateSessionRequest{StartVoice: new(false)}, "app", nil).Text)
+	s.False(NewSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Number: "+1"}}, backendIdentity("app"), nil).Text)
+	s.False(NewSessionSpec(payload.CreateSessionRequest{StartVoice: new(true)}, backendIdentity("app"), nil).Text)
+	s.True(NewSessionSpec(payload.CreateSessionRequest{StartVoice: new(false)}, backendIdentity("app"), nil).Text)
 }
 
 // A plan to hang up that kept its message would have it spoken to an answering machine.
 func (s *SpecSuite) TestAVoicemailPlanToHangUpHasNoMessage() {
-	spec := SpecOf(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Voicemail: &payload.SessionVoicemail{
+	spec := NewSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Voicemail: &payload.SessionVoicemail{
 		Action: payload.VoicemailActionHangUp, Message: new("call back"),
-	}}}, "app", nil)
+	}}}, backendIdentity("app"), nil)
 
 	s.Equal(&session.VoicemailPlan{}, spec.Voicemail)
 }
@@ -166,21 +178,30 @@ func (s *SpecSuite) TestAConfigsIdentityFieldLeftEmptyNamesNothing() {
 
 // An agent id overwritten here would replace the one the config's identity gave a device's voice session.
 func (s *SpecSuite) TestADevicesVoiceSessionKeepsAnAgentIDItAlreadyHas() {
-	spec := session.Spec{ID: "bob", AgentID: "support"}
-	KeyDeviceAgent(false, &spec)
+	cfg := &store.AgentConfig{Identity: store.AgentIdentity{AgentID: "support"}}
+	spec := NewSessionSpec(payload.CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, deviceIdentity(auth.KindAuthenticated, "alice"), cfg)
 
 	s.Equal("support", spec.AgentID)
 }
 
 // A missing check here would key a device's voice session under its call id, which the device chose.
 func (s *SpecSuite) TestOnlyADevicesVoiceSessionIsGivenAnAgentID() {
-	device, backend := session.Spec{ID: "bob"}, session.Spec{ID: "bob"}
-	KeyDeviceAgent(false, &device)
-	KeyDeviceAgent(true, &backend)
+	req := payload.CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}
+	device := NewSessionSpec(req, deviceIdentity(auth.KindAuthenticated, "alice"), nil)
+	backend := NewSessionSpec(req, backendIdentity("app"), nil)
 
 	s.NotEmpty(device.AgentID)
 	s.NotEqual("bob", device.AgentID)
 	s.Empty(backend.AgentID)
+}
+
+// A direct audio-socket session always carries voice and gets a fresh device agent id even without start_voice.
+func (s *SpecSuite) TestWithAudioEdgeEnforcesVoiceAndDeviceAgentID() {
+	device := NewSessionSpec(payload.CreateSessionRequest{Id: new("bob")}, deviceIdentity(auth.KindAuthenticated, "alice"), nil, WithAudioEdge(nil))
+
+	s.False(device.Text)
+	s.NotEmpty(device.AgentID)
+	s.NotEqual("bob", device.AgentID)
 }
 
 // A field written to the wrong place would change what the model is offered, or what the user is asked to approve.
@@ -191,7 +212,7 @@ func (s *SpecSuite) TestEveryFieldOfADeclaredToolReachesTheSession() {
 		Approval: &harness.ToolApproval{
 			Title: "Share it?", Message: "Only the city.", ReasonArgument: "purpose", AllowTitle: "Yes", DeclineTitle: "No",
 		},
-	}, ToolOf(payload.SessionTool{
+	}, ToHarnessTool(payload.SessionTool{
 		Name: "share", Description: "Share a place", DisplayTitle: new("Sharing"), Interruptible: new(true),
 		Executor: new(payload.SessionToolExecutorClient), TimeoutMs: new(1500),
 		Parameters: &map[string]any{"type": "object"},
@@ -204,8 +225,8 @@ func (s *SpecSuite) TestEveryFieldOfADeclaredToolReachesTheSession() {
 
 // A missing check would fail on a nil pointer, run a backend's tool on the device, or ask an approval with no question.
 func (s *SpecSuite) TestAToolSaysNothingItsCallerLeftOut() {
-	s.Equal(harness.Tool{Name: "lookup"}, ToolOf(payload.SessionTool{Name: "lookup"}))
-	s.Equal(harness.Tool{Name: "lookup"}, ToolOf(payload.SessionTool{
+	s.Equal(harness.Tool{Name: "lookup"}, ToHarnessTool(payload.SessionTool{Name: "lookup"}))
+	s.Equal(harness.Tool{Name: "lookup"}, ToHarnessTool(payload.SessionTool{
 		Name: "lookup", Executor: new(payload.SessionToolExecutorServer),
 		Approval: &payload.SessionToolApproval{Message: new("No title")},
 	}))
@@ -216,7 +237,7 @@ func (s *SpecSuite) TestEveryModelOverwriteIsReadIntoItsOwnField() {
 	s.Equal(store.ModelOverwrites{
 		LLM: "l/l", STT: "s/s", TTS: "t/t", STS: "ss/ss", Search: "se/se", Thinking: "high", Verbosity: "low",
 		Temperature: new(0.2), MaxOutputTokens: new(64),
-	}, ModelOverwritesOf(schema.ModelOverwrites{
+	}, ToStoreModelOverwrites(schema.ModelOverwrites{
 		Llm: new("l/l"), Stt: new("s/s"), Tts: new("t/t"), Sts: new("ss/ss"), Search: new("se/se"),
 		Thinking: new(schema.ModelOverwritesThinkingHigh), Verbosity: new(schema.ModelOverwritesVerbosityLow),
 		Temperature: new(0.2), MaxOutputTokens: new(64),
@@ -225,20 +246,12 @@ func (s *SpecSuite) TestEveryModelOverwriteIsReadIntoItsOwnField() {
 
 // An overwrite left out would fail on a nil pointer.
 func (s *SpecSuite) TestAModelOverwriteLeftOutIsEmpty() {
-	s.Equal(store.ModelOverwrites{}, ModelOverwritesOf(schema.ModelOverwrites{}))
+	s.Equal(store.ModelOverwrites{}, ToStoreModelOverwrites(schema.ModelOverwrites{}))
 }
 
-// device is an end user's device of kind, going by userID.
-func device(kind auth.Kind, userID string) context.Context {
-	return routing.WithCaller(reqctx.WithKind(context.Background(), kind), routing.Caller{UserID: userID})
-}
-
-// memoryOf is the memory a session asked for with memory gets for the caller in ctx.
-func (s *SpecSuite) memoryOf(ctx context.Context, memory *payload.SessionMemory) session.MemorySpec {
-	request := payload.CreateSessionRequest{Memory: memory}
-	spec := SpecOf(request, "app", nil)
-	KeyDeviceMemory(ctx, request, &spec)
-	return spec.Memory
+// resolvedMemory builds a spec for identity with memory and returns its MemorySpec.
+func (s *SpecSuite) resolvedMemory(identity reqctx.Identity, memory *payload.SessionMemory) session.MemorySpec {
+	return NewSessionSpec(payload.CreateSessionRequest{Memory: memory}, identity, nil).Memory
 }
 
 // A device's memory is the user's in its token, and what else it sends about memory is kept.
@@ -247,7 +260,7 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 		for _, sent := range []*payload.SessionMemory{
 			{Enabled: true}, {Enabled: true, AppId: new("web"), Filter: &map[string]string{"team": "a"}},
 		} {
-			memory := s.memoryOf(device(kind, "alice"), sent)
+			memory := s.resolvedMemory(deviceIdentity(kind, "alice"), sent)
 
 			s.Equal(session.MemorySpec{UserID: "alice", AppID: schema.Value(sent.AppId), Filter: schema.Value(sent.Filter)},
 				memory, kind)
@@ -257,35 +270,40 @@ func (s *SpecSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
 
 // A device that turns memory off gets none, whatever else it sends about memory.
 func (s *SpecSuite) TestADeviceWithMemoryOffRemembersNothing() {
-	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"),
+	s.Zero(s.resolvedMemory(deviceIdentity(auth.KindAuthenticated, "alice"),
 		&payload.SessionMemory{AppId: new("web"), Filter: &map[string]string{"team": "a"}}))
 }
 
 // A user id Stream keeps for itself is refused as memory.user_id, so the same id taken from a token owns no memories.
 func (s *SpecSuite) TestADeviceGoingByAReservedUserIdRemembersNothing() {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
-		s.Empty(s.memoryOf(device(kind, "!anon"), &payload.SessionMemory{Enabled: true}).UserID, kind)
+		s.Empty(s.resolvedMemory(deviceIdentity(kind, "!anon"), &payload.SessionMemory{Enabled: true}).UserID, kind)
 	}
 }
 
 // A device that asks for no memory gets none, since a session that remembers bills the memory store.
 func (s *SpecSuite) TestADeviceThatSendsNoMemoryRemembersNothing() {
-	s.Zero(s.memoryOf(device(auth.KindAuthenticated, "alice"), nil))
+	s.Zero(s.resolvedMemory(deviceIdentity(auth.KindAuthenticated, "alice"), nil))
 }
 
 // An anonymous caller's name is a claim nobody checked, so memories kept under it could be anybody's.
 func (s *SpecSuite) TestAnAnonymousCallerRemembersNothing() {
-	s.Empty(s.memoryOf(device(auth.KindAnonymous, "bob"), &payload.SessionMemory{Enabled: true}).UserID)
+	s.Empty(s.resolvedMemory(deviceIdentity(auth.KindAnonymous, "bob"), &payload.SessionMemory{Enabled: true}).UserID)
 }
 
 // A backend names whose memories a session reads, and acting for a user does not change that. With enabled false
 // there is no memory, whoever the backend names.
 func (s *SpecSuite) TestABackendRemembersUnderTheUserItNames() {
-	backend := reqctx.WithServerSide(context.Background(), true)
-	actingForAlice := routing.WithCaller(backend, routing.Caller{UserID: "alice", ServerSide: true})
+	backend := backendIdentity("app")
+	actingForAlice := reqctx.Identity{
+		AppID:      "app",
+		Caller:     routing.Caller{UserID: "alice", ServerSide: true},
+		Kind:       auth.KindServer,
+		ServerSide: true,
+	}
 
-	for name, ctx := range map[string]context.Context{"for itself": backend, "for alice": actingForAlice} {
-		s.Equal("bob", s.memoryOf(ctx, &payload.SessionMemory{Enabled: true, UserId: new("bob")}).UserID, name)
-		s.Zero(s.memoryOf(ctx, &payload.SessionMemory{UserId: new("bob")}), name)
+	for name, id := range map[string]reqctx.Identity{"for itself": backend, "for alice": actingForAlice} {
+		s.Equal("bob", s.resolvedMemory(id, &payload.SessionMemory{Enabled: true, UserId: new("bob")}).UserID, name)
+		s.Zero(s.resolvedMemory(id, &payload.SessionMemory{UserId: new("bob")}), name)
 	}
 }

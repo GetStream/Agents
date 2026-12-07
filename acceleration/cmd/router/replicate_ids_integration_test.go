@@ -15,7 +15,6 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 )
@@ -89,7 +88,7 @@ func (s *ReplicateIDsSuite) replicateWith(reservation *store.IDReservation, expo
 		}
 	}))
 	defer server.Close()
-	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, authType: auth.AuthTypeServer, client: server.Client()}
+	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, client: server.Client()}
 	logger := slog.New(slog.DiscardHandler)
 
 	customerID, cursor, err := copyEverything(s.ctx, source, s.target, reservation, "", false, time.Hour, logger)

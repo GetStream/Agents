@@ -33,6 +33,7 @@ import (
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -68,6 +69,8 @@ type Config struct {
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
 	LogLevel  string `koanf:"log_level"`
+	// Development enables development-only features such as auth.mode=noauth (DEVELOPMENT=true).
+	Development bool `koanf:"development"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string `koanf:"dashboard_url"`
@@ -416,28 +419,11 @@ type Auth struct {
 	// together with the database read or insert that goes with it. That covers reading and
 	// unwrapping a key, and wrapping and storing a new one.
 	AppKeysKMSTimeout time.Duration `koanf:"app_keys_kms_timeout"`
-	// ProxyDeclaresKind says the proxy in front authenticates every caller and declares
-	// whether it is a backend or an end user. In proxy mode the router then reads only the
-	// app header and takes a caller that declares nothing for an end user. Off, a caller
-	// that declares nothing is a backend, as a proxy that never declares means.
-	// A proxy that declares kinds must also send X-Stream-Organization-KYC: without it the
-	// organization is taken as not verified and every phone number purchase is refused.
-	ProxyDeclaresKind bool `koanf:"proxy_declares_kind"`
-	// OpsKey is what Stream's own staff tools send as X-Ops-Key to review use cases. Empty
-	// turns those endpoints off. It is never handed to a browser.
-	OpsKey string `koanf:"ops_key"`
-	// ManageKey is what Stream's proxy adds as X-Manage-Key to a staff member's call, and
-	// what a self-hosted operator sends, to read and change price lists and set customers'
-	// limits. Empty turns those endpoints off. It decides what customers pay, so it is never
-	// the ops key.
-	ManageKey string `koanf:"manage_key"`
-	// ActivityKey is what a job reading every organization's activity sends as
-	// X-Activity-Key. It reads the two activity paths and nothing else, so it is never the ops
-	// or the manage key. Empty turns it off; the ops key still reads them.
-	ActivityKey string `koanf:"activity_key"`
-	// ActivityKeyPrevious is the activity key being rotated out, still taken until the job
-	// sends the new one. Empty takes only ActivityKey.
-	ActivityKeyPrevious string `koanf:"activity_key_previous"`
+	// SigningKeys are the HS256 keys accepted in proxy mode ("kid1:secret1,kid2:secret2").
+	SigningKeys string `koanf:"signing_keys"`
+	// ManageKeys are the HS256 keys accepted by the /v1/manage/* API ("kid1:secret1,kid2:secret2").
+	// Empty disables the management API (400 not_configured).
+	ManageKeys string `koanf:"manage_keys"`
 }
 
 // RateLimit caps what one of a customer's end users may spend in a day, for a customer
@@ -748,32 +734,31 @@ var variables = map[string]string{
 	"postgres.migrate_dsn":       "ROUTER_POSTGRES_MIGRATE_DSN",
 	"postgres.shard_migrate_dsn": "ROUTER_POSTGRES_SHARD_MIGRATE_DSN",
 
-	"redis.shard.addr":           "ROUTER_REDIS_SHARD_ADDR",
-	"redis.shard.username":       "ROUTER_REDIS_SHARD_USERNAME",
-	"redis.shard.password":       "ROUTER_REDIS_SHARD_PASSWORD",
-	"node.advertise":             "ROUTER_NODE_ADVERTISE",
-	"node.listen":                "ROUTER_NODE_LISTEN",
-	"listen_fd":                  "ROUTER_LISTEN_FD",
-	"shutdown.drain":             "ROUTER_SHUTDOWN_DRAIN",
-	"auth.mode":                  "ROUTER_AUTH_MODE",
-	"auth.kms_key":               "ROUTER_AUTH_KMS_KEY",
-	"auth.app_keys_kms_key":      "ROUTER_AUTH_APP_KEYS_KMS_KEY",
-	"auth.app_keys_seal":         "ROUTER_AUTH_APP_KEYS_SEAL",
-	"auth.app_keys_ttl":          "ROUTER_AUTH_APP_KEYS_TTL",
-	"auth.app_keys_stale_limit":  "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
-	"auth.app_keys_kms_timeout":  "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
-	"auth.ops_key":               "ROUTER_AUTH_OPS_KEY",
-	"auth.manage_key":            "ROUTER_AUTH_MANAGE_KEY",
-	"auth.activity_key":          "ROUTER_AUTH_ACTIVITY_KEY",
-	"auth.activity_key_previous": "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS",
-	"data_move.retention":        "ROUTER_DATA_MOVE_RETENTION",
-	"stream.api_key":             "STREAM_API_KEY",
-	"stream.api_secret":          "STREAM_API_SECRET",
-	"stream.base_url":            "STREAM_BASE_URL",
-	"stream.user_token":          "STREAM_USER_TOKEN",
-	"stream.tenancy":             "ROUTER_STREAM_TENANCY",
-	"stream.fallback":            "ROUTER_STREAM_FALLBACK",
-	"stream.app_id":              "ROUTER_STREAM_APP_ID",
+	"redis.shard.addr":          "ROUTER_REDIS_SHARD_ADDR",
+	"redis.shard.username":      "ROUTER_REDIS_SHARD_USERNAME",
+	"redis.shard.password":      "ROUTER_REDIS_SHARD_PASSWORD",
+	"node.advertise":            "ROUTER_NODE_ADVERTISE",
+	"node.listen":               "ROUTER_NODE_LISTEN",
+	"listen_fd":                 "ROUTER_LISTEN_FD",
+	"shutdown.drain":            "ROUTER_SHUTDOWN_DRAIN",
+	"auth.mode":                 "ROUTER_AUTH_MODE",
+	"auth.kms_key":              "ROUTER_AUTH_KMS_KEY",
+	"auth.app_keys_kms_key":     "ROUTER_AUTH_APP_KEYS_KMS_KEY",
+	"auth.app_keys_seal":        "ROUTER_AUTH_APP_KEYS_SEAL",
+	"auth.app_keys_ttl":         "ROUTER_AUTH_APP_KEYS_TTL",
+	"auth.app_keys_stale_limit": "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
+	"auth.app_keys_kms_timeout": "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
+	"auth.signing_keys":         "ROUTER_AUTH_SIGNING_KEYS",
+	"auth.manage_keys":          "ROUTER_AUTH_MANAGE_KEYS",
+	"development":               "DEVELOPMENT",
+	"data_move.retention":       "ROUTER_DATA_MOVE_RETENTION",
+	"stream.api_key":            "STREAM_API_KEY",
+	"stream.api_secret":         "STREAM_API_SECRET",
+	"stream.base_url":           "STREAM_BASE_URL",
+	"stream.user_token":         "STREAM_USER_TOKEN",
+	"stream.tenancy":            "ROUTER_STREAM_TENANCY",
+	"stream.fallback":           "ROUTER_STREAM_FALLBACK",
+	"stream.app_id":             "ROUTER_STREAM_APP_ID",
 
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
@@ -793,7 +778,6 @@ var variables = map[string]string{
 	"agent.chorus_asr_api_key":  "ROUTER_CHORUS_ASR_API_KEY",
 	"agent.chorus_asr_audio":    "ROUTER_CHORUS_ASR_AUDIO",
 	"agent.chorus_asr_interims": "ROUTER_CHORUS_ASR_INTERIMS",
-	"auth.proxy_declares_kind":  "ROUTER_AUTH_PROXY_DECLARES_KIND",
 	"connectors.enabled":        "ROUTER_CONNECTORS_ENABLED",
 	"episodes.idle_after":       "ROUTER_EPISODES_IDLE_AFTER",
 	"phone.agent_join_timeout":  "ROUTER_PHONE_AGENT_JOIN_TIMEOUT",
@@ -1029,6 +1013,13 @@ func Load(path string) (Config, string, error) {
 	if k.Exists("auth.kek") {
 		return Config{}, "", fmt.Errorf("config: %s: auth.kek is no longer read: set ROUTER_DEV_KEK on a laptop "+
 			"or in CI, or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key on a hosted router", name)
+	}
+	// A deployment that still sets one of these would otherwise start with the management API or
+	// the proxy login it relied on turned off, and nothing would say so.
+	for _, retired := range retiredAuthSettings {
+		if os.Getenv(retired.env) != "" || k.Exists(retired.key) {
+			return Config{}, "", fmt.Errorf("config: %s: %s (%s) is no longer read: %s", name, retired.key, retired.env, retired.instead)
+		}
 	}
 	// A router that still reads it would open every other shard's database.
 	if os.Getenv("ROUTER_POSTGRES_SHARDS") != "" || k.Exists("postgres.shards") {
@@ -1294,11 +1285,7 @@ func (c Config) validate() error {
 	if c.Agent.FlowHedge < 0 {
 		return fmt.Errorf("config: agent.flow_hedge cannot be negative, got %s", c.Agent.FlowHedge)
 	}
-	if c.Auth.ManageKey != "" && c.Auth.ManageKey == c.Auth.OpsKey {
-		return errors.New("config: auth.manage_key (ROUTER_AUTH_MANAGE_KEY) is the same as auth.ops_key " +
-			"(ROUTER_AUTH_OPS_KEY): give the management API a key of its own")
-	}
-	if err := c.Auth.validateActivityKeys(); err != nil {
+	if err := c.validateAuth(); err != nil {
 		return err
 	}
 	if err := c.validateUsage(); err != nil {
@@ -1420,33 +1407,43 @@ func (a Async) validate() error {
 	return nil
 }
 
-// minActivityKey is the shortest activity key taken, in bytes: the job holding it is another
-// team's, so the key is at least 128 random bits in hex, as `openssl rand -hex 16` prints.
-const minActivityKey = 32
+// retiredAuthSettings are the auth settings the router no longer reads, each with what to set
+// instead. Load refuses one the deployment still sets, as it refuses auth.kek.
+var retiredAuthSettings = []struct{ key, env, instead string }{
+	{"auth.manage_key", "ROUTER_AUTH_MANAGE_KEY", managementKeysInstead},
+	{"auth.ops_key", "ROUTER_AUTH_OPS_KEY", managementKeysInstead},
+	{"auth.activity_key", "ROUTER_AUTH_ACTIVITY_KEY", managementKeysInstead},
+	{"auth.activity_key_previous", "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", managementKeysInstead},
+	{"auth.proxy_declares_kind", "ROUTER_AUTH_PROXY_DECLARES_KIND", "remove it. A proxy now signs a token that says each caller's " +
+		"kind, with a key from auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS), as kid:secret"},
+}
 
-// validateActivityKeys refuses an activity key shorter than minActivityKey, one with a space at
-// either end, and one that is also the ops or the manage key: a job holding it would then reach
-// every path that key does. net/http trims a header's value, so a key that is the ops key and a
-// space is the ops key. The error names the settings, never a key.
-func (a Auth) validateActivityKeys() error {
-	for _, activity := range []struct{ setting, key string }{
-		{"auth.activity_key (ROUTER_AUTH_ACTIVITY_KEY)", a.ActivityKey},
-		{"auth.activity_key_previous (ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS)", a.ActivityKeyPrevious},
-	} {
-		if activity.key == "" {
-			continue
-		}
-		if len(activity.key) < minActivityKey || strings.TrimSpace(activity.key) != activity.key {
-			return fmt.Errorf("config: %s is at least %d bytes with no space at either end, such as "+
-				"`openssl rand -hex 32` prints", activity.setting, minActivityKey)
-		}
-		for _, staff := range []struct{ setting, key string }{
-			{"auth.ops_key (ROUTER_AUTH_OPS_KEY)", a.OpsKey},
-			{"auth.manage_key (ROUTER_AUTH_MANAGE_KEY)", a.ManageKey},
-		} {
-			if activity.key == staff.key {
-				return fmt.Errorf("config: %s is the same as %s: the activity key reads activity only, so it "+
-					"is a key of its own", activity.setting, staff.setting)
+// managementKeysInstead is what to set in place of a key header of the management API.
+const managementKeysInstead = "the management API takes a signed token, not a key header. Set auth.manage_keys " +
+	"(ROUTER_AUTH_MANAGE_KEYS) to kid:secret, with a secret of at least 32 bytes, and sign each token with that key, " +
+	"with the scope manage or activity:read"
+
+// validateAuth checks auth mode, DEVELOPMENT requirement for noauth, and signing/manage key sets.
+func (c Config) validateAuth() error {
+	mode, err := auth.ParseMode(c.Auth.Mode)
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if mode == auth.NoAuth && !c.Development {
+		return errors.New("config: auth.mode=noauth requires DEVELOPMENT=true")
+	}
+	signingKeys, err := auth.ParseKeySet(c.Auth.SigningKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS): %w", err)
+	}
+	manageKeys, err := auth.ParseKeySet(c.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS): %w", err)
+	}
+	for _, s := range signingKeys.Entries() {
+		for _, m := range manageKeys.Entries() {
+			if slices.Equal(s.Secret, m.Secret) {
+				return errors.New("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS) and auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS) must not share a secret")
 			}
 		}
 	}
@@ -1631,9 +1628,8 @@ func (c Config) validateAppTenancy() error {
 	if c.Postgres.DSN == "" {
 		return fmt.Errorf("config: stream.tenancy=%s keeps every app's server token in Postgres: set postgres.dsn", TenancyApp)
 	}
-	if strings.TrimSpace(c.Auth.Mode) != "proxy" || !c.Auth.ProxyDeclaresKind {
-		return fmt.Errorf("config: stream.tenancy=%s acts with the server tokens the gateway in front "+
-			"forwards: set auth.mode=proxy and auth.proxy_declares_kind=true", TenancyApp)
+	if strings.TrimSpace(c.Auth.Mode) != "proxy" {
+		return fmt.Errorf("config: stream.tenancy=%s requires auth.mode=proxy", TenancyApp)
 	}
 	if c.Stream.MintURL == "" || c.Stream.MintToken == "" {
 		return fmt.Errorf("config: stream.tenancy=%s signs agents' and guests' tokens at the gateway: "+
@@ -1690,11 +1686,9 @@ func (c Config) export() error {
 		"auth.app_keys_ttl":             c.Auth.AppKeysTTL.String(),
 		"auth.app_keys_stale_limit":     c.Auth.AppKeysStaleLimit.String(),
 		"auth.app_keys_kms_timeout":     c.Auth.AppKeysKMSTimeout.String(),
-		"auth.ops_key":                  c.Auth.OpsKey,
-		"auth.manage_key":               c.Auth.ManageKey,
-		"auth.activity_key":             c.Auth.ActivityKey,
-		"auth.activity_key_previous":    c.Auth.ActivityKeyPrevious,
-		"auth.proxy_declares_kind":      fmt.Sprint(c.Auth.ProxyDeclaresKind),
+		"auth.signing_keys":             c.Auth.SigningKeys,
+		"auth.manage_keys":              c.Auth.ManageKeys,
+		"development":                   fmt.Sprint(c.Development),
 		"stream.api_key":                c.Stream.APIKey,
 		"stream.api_secret":             c.Stream.APISecret,
 		"stream.base_url":               c.Stream.BaseURL,

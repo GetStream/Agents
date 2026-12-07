@@ -109,8 +109,8 @@ final class SpendLimitsTest extends TestCase
 
         self::assertSame([1, 2], array_map(static fn ($limit) => $limit->id, $limits));
         [$first, $second] = $this->router->to('GET', '/v1/spend/limits');
-        self::assertSame(['subject' => 'user', 'interval' => 'daily', 'app_id' => '1234', 'limit' => '200'], $first->params());
-        self::assertSame(['subject' => 'user', 'interval' => 'daily', 'app_id' => '1234', 'limit' => '200', 'cursor' => 'c1'], $second->params());
+        self::assertSame(['subject' => 'user', 'interval' => 'daily', 'app_id' => '1234', 'limit' => '200', 'api_key' => 'key'], $first->params());
+        self::assertSame(['subject' => 'user', 'interval' => 'daily', 'app_id' => '1234', 'limit' => '200', 'cursor' => 'c1', 'api_key' => 'key'], $second->params());
     }
 
     public function testAnApiKeyFilterIsSentAsApiKeyId(): void
@@ -119,7 +119,7 @@ final class SpendLimitsTest extends TestCase
 
         $this->client->spendLimits->list(apiKey: 'mz7kq2xa9b');
 
-        self::assertSame(['api_key_id' => 'mz7kq2xa9b', 'limit' => '200'], $this->router->received()[0]->params());
+        self::assertSame(['api_key_id' => 'mz7kq2xa9b', 'limit' => '200', 'api_key' => 'key'], $this->router->received()[0]->params());
     }
 
     public function testGetsSetsAndDeletesOneLimit(): void
@@ -160,7 +160,7 @@ final class SpendLimitsTest extends TestCase
         $usage = $this->client->teams->usage('finance');
 
         self::assertSame('finance', $usage->team);
-        self::assertSame(['subject' => 'team', 'team' => 'finance'], $this->router->received()[0]->params());
+        self::assertSame(['subject' => 'team', 'team' => 'finance', 'api_key' => 'key'], $this->router->received()[0]->params());
     }
 
     public function testListsTeams(): void
@@ -171,7 +171,7 @@ final class SpendLimitsTest extends TestCase
 
         self::assertSame('finance', $teams[0]->name);
         self::assertSame(8_000_000_000, $teams[0]->limits[0]->limitMicros);
-        self::assertSame(['app_id' => '1234'], $this->router->received()[0]->params());
+        self::assertSame(['app_id' => '1234', 'api_key' => 'key'], $this->router->received()[0]->params());
     }
 
     public function testATeamsLimitIsCreatedWhenItHasNone(): void
@@ -182,7 +182,7 @@ final class SpendLimitsTest extends TestCase
         $limit = $this->client->teams->setLimit('finance', LimitInterval::Monthly, Usd::dollars(8_000), note: 'Q4');
 
         self::assertSame(3, $limit->id);
-        self::assertSame(['subject' => 'team', 'interval' => 'monthly', 'team' => 'finance', 'limit' => '200'], $this->router->received()[0]->params());
+        self::assertSame(['subject' => 'team', 'interval' => 'monthly', 'team' => 'finance', 'limit' => '200', 'api_key' => 'key'], $this->router->received()[0]->params());
         self::assertSame(
             ['interval' => 'monthly', 'limit_micros' => 8_000_000_000, 'subject' => 'team', 'note' => 'Q4', 'team' => 'finance'],
             $this->router->to('POST', '/v1/spend/limits')[0]->json(),
@@ -197,7 +197,7 @@ final class SpendLimitsTest extends TestCase
 
         $this->client->teams->setLimit('finance', LimitInterval::Monthly, Usd::dollars(8_000), appId: '1234');
 
-        self::assertSame(['subject' => 'app_team', 'interval' => 'monthly', 'app_id' => '1234', 'team' => 'finance', 'limit' => '200'], $this->router->received()[0]->params());
+        self::assertSame(['subject' => 'app_team', 'interval' => 'monthly', 'app_id' => '1234', 'team' => 'finance', 'limit' => '200', 'api_key' => 'key'], $this->router->received()[0]->params());
         self::assertSame(['limit_micros' => 8_000_000_000], $this->router->to('PATCH', '/v1/spend/limits/9')[0]->json());
         self::assertSame([], $this->router->to('POST', '/v1/spend/limits'));
     }

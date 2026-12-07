@@ -13,7 +13,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -71,24 +70,13 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 		return nil, err
 	}
 
-	spec := SpecOf(in.Body, identity.AppID, config)
-	KeyDeviceMemory(ctx, in.Body, &spec)
-	KeyDeviceAgent(identity.ServerSide, &spec)
-	ctx = ThreadConversation(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, &spec)
-	// Who asked comes from the credential rather than from SpecOf, which merges the request
-	// with the config and so only ever sees what the caller was willing to say about
-	// themselves. Both halves are recorded, because the name is only worth what the kind
-	// says it is: this pair is what the session is owned by and what every later request
-	// for it is matched against.
-	spec.Caller = identity.Caller
-	spec.CallerKind = identity.Kind
-	spec.NameProject(in.Body.ProjectId, spec.CallerKind)
+	spec := NewSessionSpec(in.Body, identity, config)
 	created, err := c.Deps.Sessions().Create(ctx, spec)
 	if err != nil {
-		return nil, c.createFailure(ctx, identity.AppID, err)
+		return nil, c.createFailure(ctx, identity, err)
 	}
-	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity.AppID, spec)
-	return &payload.CreateSessionOutput{Body: SessionOf(identity.ServerSide, created)}, nil
+	RememberTimezone(ctx, c.Deps.Store(), c.Deps.Logger(), identity, spec)
+	return &payload.CreateSessionOutput{Body: RenderSession(identity.ServerSide, created)}, nil
 }
 
 // refuseCall is the failure a new session naming a call is refused with, or nil. The session
@@ -118,7 +106,7 @@ func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.C
 }
 
 // createFailure turns an error from creating a session into the answer createSession gives.
-func (c CreateSession) createFailure(ctx context.Context, appID string, err error) error {
+func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, err error) error {
 	if errors.Is(err, session.ErrSessionExists) {
 		return apierr.Conflict(err.Error())
 	}
@@ -131,11 +119,11 @@ func (c CreateSession) createFailure(ctx context.Context, appID string, err erro
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
 		return err
 	}
-	LogNotConfigured(ctx, c.Deps.Logger(), appID, err)
+	LogNotConfigured(ctx, c.Deps.Logger(), identity.AppID, err)
 	// Everything that can go wrong here is the caller's spec, a provider that would not
 	// start, or a refusal about money, and each is worth reading rather than a 500 with
 	// the detail in a log the caller cannot see.
-	answer := refusal.RefusedRequest(refusal.RefusalFor(reqctx.ServerSideFrom(ctx), err))
+	answer := refusal.RefusedRequest(refusal.RefusalFor(identity.ServerSide, err))
 	logCallerMistake(ctx, c.Deps.Logger(), err, answer)
 	return answer
 }
@@ -150,20 +138,16 @@ func callUnanswered(ended outcome.Outcome) apierr.APIError {
 // RememberTimezone stores the zone a session was opened in as its user's zone, so what a
 // task scheduled later runs at is the hour this user means. The latest explicit zone wins,
 // a session that names none says nothing, and an incognito session speaks for nobody. Nor
-// does an anonymous caller: the user id it goes by is a claim nobody checked (api.recordUser).
-func RememberTimezone(ctx context.Context, st *store.Store, logger *slog.Logger, appID string, spec session.Spec) {
-	if st == nil || spec.Timezone == "" || spec.Incognito || reqctx.KindFrom(ctx) == auth.KindAnonymous {
+// does an unverified/anonymous caller: identity.VerifiedUser enforces that in the auth layer.
+func RememberTimezone(ctx context.Context, st *store.Store, logger *slog.Logger, identity reqctx.Identity, spec session.Spec) {
+	if st == nil || spec.Timezone == "" || spec.Incognito {
 		return
 	}
-	caller := reqctx.CallerFrom(ctx)
-	if caller.UserID == "" {
+	userID, userKind, ok := identity.VerifiedUser()
+	if !ok {
 		return
 	}
-	kind := store.UserKindAuthenticated
-	if reqctx.KindFrom(ctx) == auth.KindGuest {
-		kind = store.UserKindGuest
-	}
-	if err := st.Users.SetTimezone(ctx, appID, caller.UserID, kind, spec.Timezone); err != nil {
-		logger.Error("could not store the user's timezone", "user", caller.UserID, "error", err)
+	if err := st.Users.SetTimezone(ctx, identity.AppID, userID, userKind, spec.Timezone); err != nil {
+		logger.Error("could not store the user's timezone", "user", userID, "error", err)
 	}
 }

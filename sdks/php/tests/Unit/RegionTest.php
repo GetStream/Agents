@@ -59,9 +59,9 @@ final class RegionTest extends TestCase
                 if ($request->getMethod() !== 'GET' || $request->getUri()->getPath() !== '/v1/agents/simulations') {
                     return new Response(404, [], '{"error":"not found"}');
                 }
+                parse_str($request->getUri()->getQuery(), $query);
                 if ($request->getUri()->getHost() !== ($this->expectedHost)()
-                    || $request->getHeaderLine('api_key') !== 'test-key'
-                    || $request->getHeaderLine('stream-auth-type') !== 'jwt'
+                    || ($query['api_key'] ?? '') !== 'test-key'
                     || $request->getHeaderLine('Authorization') === '') {
                     return new Response(401, [], '{"error":"expected an authenticated regional request"}');
                 }
@@ -142,8 +142,9 @@ final class RegionTest extends TestCase
         $request = $this->sent[0];
         self::assertSame('https', $request->getUri()->getScheme());
         self::assertSame($host, $request->getUri()->getHost());
-        self::assertSame('test-key', $request->getHeaderLine('api_key'));
-        self::assertSame('jwt', $request->getHeaderLine('stream-auth-type'));
+        parse_str($request->getUri()->getQuery(), $query);
+        self::assertSame('test-key', $query['api_key'] ?? '');
+        self::assertSame('', $request->getHeaderLine('stream-auth-type'));
         self::assertNotSame('', $request->getHeaderLine('Authorization'));
     }
 

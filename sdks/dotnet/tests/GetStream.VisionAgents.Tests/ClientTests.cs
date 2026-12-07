@@ -17,8 +17,10 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("examples", seen.Headers["X-Customer-Id"]);
-        Assert.False(seen.Headers.ContainsKey("Authorization"));
+        Assert.False(seen.Headers.ContainsKey("X-Customer-Id"));
+        var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+        Assert.Equal("server", claims.Text("kind"));
+        Assert.Equal("examples", claims.Text("app_id"));
         Assert.True(client.ServerSide);
     }
 
@@ -32,10 +34,11 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("key", seen.Headers["X-Api-Key"]);
-        Assert.Equal("server", seen.Headers["Stream-Auth-Type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("X-Api-Key"));
+        Assert.False(seen.Headers.ContainsKey("Stream-Auth-Type"));
         var claims = Fixtures.Claims(seen.Headers["Authorization"]);
-        Assert.True(claims["server"]!.GetValue<bool>());
+        Assert.Equal("server", claims.Text("kind"));
         Assert.True(claims["exp"]!.GetValue<long>() > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         Assert.True(client.ServerSide);
     }
@@ -52,7 +55,8 @@ public sealed class ClientTests
 
         var seen = router.Only("POST", "/v1/agents/sessions/query");
         Assert.Equal("Bearer user-token", seen.Headers["Authorization"]);
-        Assert.Equal("jwt", seen.Headers["Stream-Auth-Type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("Stream-Auth-Type"));
         Assert.False(user.ServerSide);
     }
 
@@ -73,8 +77,9 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("key", seen.Headers["api_key"]);
-        Assert.Equal("jwt", seen.Headers["stream-auth-type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("stream-auth-type"));
+        Assert.Equal("authenticated", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
         Assert.Equal("ada", Fixtures.Claims(seen.Headers["Authorization"]).Text("user_id"));
     }
 

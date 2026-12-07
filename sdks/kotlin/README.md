@@ -452,8 +452,10 @@ not open.
 | Interrupting over HTTP | Nothing: `interrupt()` goes over the socket |
 | Making a scheduled task, changing its instructions, or running one by hand | Your backend, acting for the user |
 
-Every request and socket handshake sends `Stream-Auth-Type: jwt`, which is what declares this
-caller a device. Credentials go in handshake headers, never in the socket's query string.
+Every request and socket handshake sends `Authorization: Bearer <jwt>`: the user's own token, or,
+against a local router with no proxy in front, an unsigned token naming the app and the user
+(kind `authenticated`, or `anonymous` with no user). A socket also offers the token as a
+subprotocol. Credentials never go in the socket's query string.
 
 ## Regenerating the models
 

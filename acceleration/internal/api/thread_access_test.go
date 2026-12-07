@@ -529,8 +529,8 @@ draining:
 func (s *SlackChannelSuite) TestAHookStartedReplyIsMarkedHookChat() {
 	// No key opened the thread channel's session: the message hook did, for its sender.
 	organization := s.RouterSuite.app.organization.ID
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: s.customerID(), OrganizationID: organization}))
-	s.Require().NoError(s.store.OrganizationTiers.Upsert(context.Background(), &store.OrganizationTier{OrganizationID: organization, Tier: "tier-a", SeenAt: time.Now()}))
+	s.Require().NoError(s.store.Organizations.Upsert(context.Background(), &store.Organization{ID: organization, Name: s.RouterSuite.app.organization.Name, Tier: "tier-a"}))
+	s.Require().NoError(s.store.Apps.Upsert(context.Background(), &store.App{ID: s.customerID(), OrganizationID: organization, Name: s.RouterSuite.app.app.Name}))
 	s.holdHandOffs()
 	channel := s.messaged("U0000ALICE", "is the build green?", "1759740000.000100", "")
 	data, foundChannel := s.chat.Channel(channel)

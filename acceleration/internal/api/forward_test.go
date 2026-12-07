@@ -835,7 +835,7 @@ func (s *ForwardedSessionSuite) TestABodyCutShortIsNotCarried() {
 	connection, err := net.Dial("tcp", s.server.Listener.Addr().String())
 	s.Require().NoError(err)
 	defer connection.Close()
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+"/v1/agents/sessions/"+id+"/say", nil)
+	request, err := http.NewRequest(http.MethodPost, s.serverClient.requestURL(s.server.URL, "/v1/agents/sessions/"+id+"/say"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -843,7 +843,7 @@ func (s *ForwardedSessionSuite) TestABodyCutShortIsNotCarried() {
 	s.Require().NoError(request.Header.Write(head))
 
 	_, err = fmt.Fprintf(connection, "POST %s HTTP/1.1\r\nHost: router\r\nContent-Length: 100\r\n%s\r\n%s",
-		request.URL.Path, head, `{"text":"hello"}`)
+		request.URL.RequestURI(), head, `{"text":"hello"}`)
 	s.Require().NoError(err)
 	s.Require().NoError(connection.(*net.TCPConn).CloseWrite())
 	s.Require().NoError(connection.SetReadDeadline(time.Now().Add(settleFor)))
@@ -882,7 +882,7 @@ func (s *ForwardedSessionSuite) TestACallerThatHangsUpEndsWhatItAsked() {
 		s.nodeDirectory(owner, s.shard, slog.New(slog.DiscardHandler)).Hold(s.T().Context(), s.customerID(), 0, id, "", "")
 		ctx, cancel := context.WithCancel(s.T().Context())
 		s.T().Cleanup(cancel)
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/agents/sessions/"+id+"/say", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/sessions/"+id+"/say"), strings.NewReader(body))
 		s.Require().NoError(err)
 		request.Header = s.serverClient.header.Clone()
 		go func() {
@@ -988,7 +988,7 @@ func (s *ForwardedSessionSuite) sentOfSizeTo(client *testClient, path string, si
 func (s *ForwardedSessionSuite) sent(client *testClient, method, path string, body io.Reader) (int, string) {
 	ctx, cancel := context.WithTimeout(s.T().Context(), 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, method, client.base()+path, body)
+	request, err := http.NewRequestWithContext(ctx, method, client.requestURL(client.base(), path), body)
 	s.Require().NoError(err)
 	request.Header = client.header.Clone()
 	request.Header.Set("Content-Type", "application/json")

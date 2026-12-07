@@ -29,8 +29,9 @@ the repo-root `.env` with `STREAM_ACCELERATION_URL`, `STREAM_API_KEY`, `STREAM_A
 `ROUTER_CONNECTORS_ENABLED=true`, or it refuses the connector.
 
 ```bash
-npm install
-npm start
+yarn install
+yarn sdk:build
+yarn start
 ```
 
 Try:

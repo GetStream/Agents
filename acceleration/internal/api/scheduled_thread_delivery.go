@@ -232,7 +232,7 @@ func (s *Server) threadTemplateOnly(ctx context.Context, delivery scheduledDeliv
 // opened says the delivery opened it, and so closes it.
 func (s *Server) taskThreadSession(ctx context.Context, delivery scheduledDelivery, thread store.ChannelThread) (*session.Session, bool, error) {
 	cid := chatlog.ChannelType + ":" + thread.ChannelID
-	// Only the thread's customer opens a session on its channel today (threadConversation);
+	// Only the thread's customer opens a session on its channel today (session.Manager.resolveThreadChannel);
 	// the filter keeps another customer's session off the task should that ever change.
 	found, running := s.sessions.ByConversationWhere(cid, func(customer string, _ int64) bool {
 		return customer == delivery.CustomerID

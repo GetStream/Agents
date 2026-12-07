@@ -377,6 +377,8 @@ from .manage_limit_grant_input import ManageLimitGrantInput
 from .manage_limit_input import ManageLimitInput
 from .manage_limit_reset_input import ManageLimitResetInput
 from .manage_status import ManageStatus
+from .managed_app import ManagedApp
+from .managed_organization import ManagedOrganization
 from .modality import Modality
 from .model_call_timing import ModelCallTiming
 from .model_overwrites import ModelOverwrites
@@ -659,6 +661,8 @@ from .update_session_request_thinking import UpdateSessionRequestThinking
 from .update_session_request_verbosity import UpdateSessionRequestVerbosity
 from .update_sip_trunk_request import UpdateSipTrunkRequest
 from .upload_knowledge_file_body import UploadKnowledgeFileBody
+from .upsert_app_request import UpsertAppRequest
+from .upsert_organization_request import UpsertOrganizationRequest
 from .usage_event import UsageEvent
 from .usage_event_attributes import UsageEventAttributes
 from .usage_event_page import UsageEventPage
@@ -1064,6 +1068,8 @@ __all__ = (
     "ManageLimitInput",
     "ManageLimitResetInput",
     "ManageStatus",
+    "ManagedApp",
+    "ManagedOrganization",
     "Modality",
     "ModelCallTiming",
     "ModelOverwrites",
@@ -1346,6 +1352,8 @@ __all__ = (
     "UpdateSessionRequestVerbosity",
     "UpdateSipTrunkRequest",
     "UploadKnowledgeFileBody",
+    "UpsertAppRequest",
+    "UpsertOrganizationRequest",
     "UsageEvent",
     "UsageEventAttributes",
     "UsageEventPage",

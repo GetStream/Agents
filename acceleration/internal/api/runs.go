@@ -15,6 +15,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/actingfor"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/moderator"
@@ -330,11 +331,9 @@ func runInput(input any) string {
 }
 
 // registerRuns declares the operations served in runs.go.
-func (s *Server) registerRuns(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerRuns(route *apirouting.Router) {
+	route.Post("/agents/runs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createRun",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/runs",
 		Summary:     "Run an agent on one input and wait for its answer",
 		Description: "Runs an agent config as a headless text session on one input, waits until the agent " +
 			"has nothing left to do, and answers with the last thing it said. The session is incognito " +
@@ -371,7 +370,7 @@ func (s *Server) registerRuns(api huma.API) {
 			"504": errorResponse("The run did not finish within its timeout"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.createRun)
+	}, s.createRun))
 }
 
 type createRunRequest struct {

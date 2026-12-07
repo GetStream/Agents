@@ -61,7 +61,7 @@ func (s *RepeatedKeysSuite) TestASessionSendingAMemoryKeyAgainInAnotherCaseIsRef
 // Huma reads every JSON media type, and a body with no media type, with the same format.
 func (s *RepeatedKeysSuite) TestABodyOfAnyJSONMediaTypeIsChecked() {
 	for _, contentType := range []string{"application/json; charset=utf-8", "application/merge-patch+json", ""} {
-		request, err := http.NewRequest(http.MethodPost, s.serverClient.base()+"/v1/agents/simulations",
+		request, err := http.NewRequest(http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/agents/simulations"),
 			strings.NewReader(s.simulationBody(`"name":"orders-a","NAME":"orders-b"`)))
 		s.Require().NoError(err)
 		request.Header = s.serverClient.header.Clone()

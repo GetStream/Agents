@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -28,6 +29,12 @@ const (
 	refreshBefore = time.Hour
 	// tokenRecordKind is the record label of forwarded tokens in the appkeys counters.
 	tokenRecordKind = "stream_app_token"
+	// refusalWindow is how long a refused mint is remembered. In that time the app is not asked
+	// for again: a gateway that is down or refuses an app would otherwise be called, and waited on
+	// up to mintTimeout, by every session of that app. Half a minute is long enough to spare the
+	// gateway an outage's worth of calls and short enough that an app is acted in soon after the
+	// gateway answers again.
+	refusalWindow = 30 * time.Second
 )
 
 // The counters start here so a dashboard or alert on the stream_app_token series reads 0 from the
@@ -78,6 +85,23 @@ type Forwarded struct {
 
 	mu   sync.Mutex
 	held map[int64]heldToken
+	// refused holds, per app and key asked with, until when a refused mint is not asked again, and
+	// what the gateway said. An entry is dropped when its window has passed, the next time any
+	// refusal is stored.
+	refused map[mintAsk]refusal
+	// minting merges the callers that ask the gateway for the same app and key at the same time.
+	minting singleflight.Group
+}
+
+// mintAsk is one request to the gateway's mint endpoint: the app and the key it is asked with.
+type mintAsk struct {
+	app    int64
+	apiKey string
+}
+
+type refusal struct {
+	until time.Time
+	err   error
 }
 
 // heldToken is a token opened from the store, or kept from a request.
@@ -100,7 +124,7 @@ func NewForwarded(options ForwardedOptions) (*Forwarded, error) {
 	return &Forwarded{
 		store: options.Store, sealer: options.Sealer, keys: options.Keys, mint: options.Mint, baseURL: options.BaseURL,
 		logger: cmp.Or(options.Logger, slog.Default()), now: now,
-		held: map[int64]heldToken{},
+		held: map[int64]heldToken{}, refused: map[mintAsk]refusal{},
 	}, nil
 }
 
@@ -159,6 +183,24 @@ func (f *Forwarded) keep(ctx context.Context, app int64, token heldToken) (bool,
 	return true, nil
 }
 
+// requestKeyContextKey holds the vouched api_key of the request being served, if any.
+type requestKeyContextKey struct{}
+
+// WithRequestKey attaches the proxy-vouched api_key of the current request to ctx so that
+// on-demand server token minting can pass it to the gateway when no token is stored yet.
+func WithRequestKey(ctx context.Context, apiKey string) context.Context {
+	if apiKey == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, requestKeyContextKey{}, apiKey)
+}
+
+// RequestKeyFrom returns the proxy-vouched api_key attached to ctx, or "" for background work.
+func RequestKeyFrom(ctx context.Context) string {
+	key, _ := ctx.Value(requestKeyContextKey{}).(string)
+	return key
+}
+
 // identity is the customer's own app acted in with the token held for it, refreshed
 // through the gateway when it is about to run out. ErrNoIdentity is an app with no token
 // held and none to be had. Without refresh the gateway is not asked, so a token that has run
@@ -168,20 +210,27 @@ func (f *Forwarded) identity(ctx context.Context, customer string, app int64, re
 		return Identity{}, ErrNoIdentity
 	}
 	token, err := f.read(ctx, app)
+	if errors.Is(err, ErrNoIdentity) && refresh && f.mint != nil {
+		// No stored token yet (for example, a new customer app in proxy mode): pull a fresh
+		// server token on demand from POST /internal/v1/apps/{app}/server-token and seal it.
+		// Pass the caller's vouched api_key when available; background work sends "".
+		var mintErr error
+		token, mintErr = f.mintToken(ctx, customer, app, RequestKeyFrom(ctx))
+		if mintErr != nil {
+			return Identity{}, fmt.Errorf("%w: %w", ErrNoIdentity, mintErr)
+		}
+		err = nil
+	}
 	if err != nil {
 		return Identity{}, err
 	}
 	if refresh && token.expires.Sub(f.now()) < refreshBefore && f.mint != nil {
-		minted, err := f.mint.ServerToken(ctx, app, token.apiKey)
+		minted, err := f.mintToken(ctx, customer, app, token.apiKey)
 		switch {
 		case err == nil:
-			token = heldToken{customer: customer, apiKey: token.apiKey, token: minted.Token, expires: minted.ExpiresAt}
-			if _, err := f.keep(ctx, app, token); err != nil {
-				f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", err)
-			}
+			token = minted
 		case token.expires.After(f.now()):
-			f.logger.Warn("stream: could not refresh an app's token, acting with the one held",
-				"stream_app", app, "expires_at", token.expires, "error", err)
+			// mintToken logged the refusal when it asked the gateway, once per refusalWindow.
 		default:
 			return Identity{}, fmt.Errorf("%w: %w", ErrNoIdentity, err)
 		}
@@ -193,6 +242,58 @@ func (f *Forwarded) identity(ctx context.Context, customer string, app int64, re
 		CustomerID: customer, StreamApp: app, APIKey: token.apiKey, Token: token.token, TokenExpires: token.expires,
 		BaseURL: f.baseURL, Registered: true,
 	}, nil
+}
+
+// mintToken asks the gateway for a server token for an app by apiKey, keeps it and returns it.
+// Callers that ask for the same app and key at the same time share one request, which is made
+// without the first caller's cancellation so that caller leaving does not fail the others. A
+// refusal is remembered for refusalWindow and returned to later callers without asking, and it
+// is logged once, by the request that got it.
+func (f *Forwarded) mintToken(ctx context.Context, customer string, app int64, apiKey string) (heldToken, error) {
+	ask := mintAsk{app: app, apiKey: apiKey}
+	f.mu.Lock()
+	refused, ok := f.refused[ask]
+	f.mu.Unlock()
+	if ok && f.now().Before(refused.until) {
+		return heldToken{}, refused.err
+	}
+	call := f.minting.DoChan(fmt.Sprintf("%d/%s", app, apiKey), func() (any, error) {
+		ctx := context.WithoutCancel(ctx)
+		minted, err := f.mint.ServerToken(ctx, app, apiKey)
+		if err != nil {
+			f.refuse(ask, err)
+			f.logger.Warn("stream: the gateway minted no server token for an app, not asking again for a while",
+				"stream_app", app, "retry_after", refusalWindow, "error", err)
+			return heldToken{}, err
+		}
+		token := heldToken{customer: customer, apiKey: cmp.Or(minted.APIKey, apiKey), token: minted.Token, expires: minted.ExpiresAt}
+		if _, err := f.keep(ctx, app, token); err != nil {
+			f.logger.Warn("stream: could not keep a token the gateway minted", "stream_app", app, "error", err)
+		}
+		return token, nil
+	})
+	select {
+	case result := <-call:
+		if result.Err != nil {
+			return heldToken{}, result.Err
+		}
+		return result.Val.(heldToken), nil
+	case <-ctx.Done():
+		return heldToken{}, ctx.Err()
+	}
+}
+
+// refuse remembers that the gateway refused ask, and drops the refusals whose window has passed.
+func (f *Forwarded) refuse(ask mintAsk, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := f.now()
+	for key, refused := range f.refused {
+		if !now.Before(refused.until) {
+			delete(f.refused, key)
+		}
+	}
+	f.refused[ask] = refusal{until: now.Add(refusalWindow), err: err}
 }
 
 // read is the token held for an app, from memory or else from the store.

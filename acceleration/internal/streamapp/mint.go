@@ -38,13 +38,19 @@ func NewMint(url, bearer string) (*Mint, error) {
 
 // Minted is a token the gateway minted, and when it stops being accepted.
 type Minted struct {
+	APIKey    string
 	Token     Secret
 	ExpiresAt time.Time
 }
 
-// ServerToken is a server token for an app, by one of the app's keys.
+// ServerToken is a server token for an app, by one of the app's keys (or whichever key the
+// gateway chooses for the app when apiKey is empty).
 func (m *Mint) ServerToken(ctx context.Context, app int64, apiKey string) (Minted, error) {
-	return m.mint(ctx, app, "server-token", map[string]any{"api_key": apiKey})
+	body := map[string]any{}
+	if apiKey != "" {
+		body["api_key"] = apiKey
+	}
+	return m.mint(ctx, app, "server-token", body)
 }
 
 // UserToken is a token for a user of an app, lasting ttl.
@@ -67,14 +73,20 @@ var ErrCannotMint = errors.New("streamapp: nothing can mint a user token in this
 // while the identity holds whichever key's server token was forwarded last. Empty, for
 // work no request asked for, is the identity's own key.
 func (c *Clients) MintUserToken(ctx context.Context, bound Bound, apiKey, userID string, ttl time.Duration) (token, key string, err error) {
-	return c.MintUserTokenAs(ctx, bound, apiKey, userID, "", ttl)
+	return c.MintUserTokenAs(ctx, bound, apiKey, userID, "", "", ttl)
 }
 
-// MintUserTokenAs is MintUserToken of a token that says the user's role, none for "". The
-// gateway signs no role, so only an identity with a secret mints one.
-func (c *Clients) MintUserTokenAs(ctx context.Context, bound Bound, apiKey, userID, role string, ttl time.Duration) (token, key string, err error) {
+// MintUserTokenAs is MintUserToken of a token that says the user's role and the router's kind
+// of caller (the kind claim a self-hosted router reads), each none for "". The gateway signs
+// neither, so only an identity with a secret mints a role. It leaves the kind out: behind the
+// gateway a proxy tells the router who a caller is, and reads no kind from this token.
+func (c *Clients) MintUserTokenAs(ctx context.Context, bound Bound, apiKey, userID, role, kind string, ttl time.Duration) (token, key string, err error) {
 	if !bound.Identity.Secret.Empty() {
-		token, err := bound.Client.CreateToken(userID, getstream.WithExpiration(ttl), getstream.WithClaims(getstream.Claims{Role: role}))
+		claims := getstream.Claims{Role: role}
+		if kind != "" {
+			claims.CustomClaims = map[string]any{"kind": kind}
+		}
+		token, err := bound.Client.CreateToken(userID, getstream.WithExpiration(ttl), getstream.WithClaims(claims))
 		return token, bound.Identity.APIKey, err
 	}
 	forwarded, ok := c.Forwarded()
@@ -112,6 +124,7 @@ func (m *Mint) mint(ctx context.Context, app int64, kind string, body map[string
 			kind, app, response.Status, strings.TrimSpace(string(detail)))
 	}
 	var minted struct {
+		APIKey    string    `json:"api_key"`
 		Token     string    `json:"token"`
 		ExpiresAt time.Time `json:"expires_at"`
 	}
@@ -121,5 +134,5 @@ func (m *Mint) mint(ctx context.Context, app int64, kind string, body map[string
 	if minted.Token == "" {
 		return Minted{}, fmt.Errorf("streamapp: the gateway minted an empty %s for app %d", kind, app)
 	}
-	return Minted{Token: NewSecret(minted.Token), ExpiresAt: minted.ExpiresAt}, nil
+	return Minted{APIKey: minted.APIKey, Token: NewSecret(minted.Token), ExpiresAt: minted.ExpiresAt}, nil
 }

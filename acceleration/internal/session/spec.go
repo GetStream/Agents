@@ -64,7 +64,7 @@ type Spec struct {
 	ConversationID      string
 	// Thread holds ConversationID on a thread channel (internal/channelbridge), which only
 	// the Router sets once it found the channel's channel_threads row (api.threadSession,
-	// controller.ThreadConversation). No request sets it.
+	// Manager.resolveThreadChannel). No request sets it.
 	Thread bool
 	// MembersShared holds ConversationID on a conversation that is open to every member of its
 	// channel (persistent.Shared). Manager.Create finds this out while it reads the

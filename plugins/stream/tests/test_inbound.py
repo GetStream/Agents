@@ -75,9 +75,12 @@ class TestInboundCalling:
         Attaching is idempotent at the router, so a number already in service is left where
         it is and this only makes the test independent of whether anybody attached it.
         """
+        headers = stream.Client(
+            url=os.environ[URL_ENV], customer_id=os.environ[CUSTOMER_ENV]
+        ).backend.headers
         async with httpx.AsyncClient(
             base_url=os.environ[URL_ENV],
-            headers={"X-Customer-Id": os.environ[CUSTOMER_ENV]},
+            headers=headers,
             timeout=60.0,
         ) as client:
             response = await client.post(f"/v1/phone/numbers/{called}/attach", json={})

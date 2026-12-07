@@ -110,9 +110,13 @@ func (s *ProxyQuotaSuite) TestAnAddressTheProxyVouchesForIsStillCounted() {
 }
 
 func (s *ProxyQuotaSuite) router(trusted []netip.Prefix) *httptest.Server {
+	keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
+	s.Require().NoError(err)
+	proxyAuth, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
+	s.Require().NoError(err)
 	server, err := NewServer(Options{
 		Routers:        map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Auth:           auth.NewProxy(auth.ProxyOptions{DeclaresKind: true}),
+		Auth:           proxyAuth,
 		AuthMode:       auth.Proxy,
 		Quota:          s.limiter,
 		TrustedProxies: trusted,
@@ -136,14 +140,20 @@ func (s *ProxyQuotaSuite) openSession(router *httptest.Server, user, forwardedFo
 	request, err := http.NewRequest(http.MethodPost, router.URL+"/v1/agents/sessions", strings.NewReader("{}"))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(auth.AppHeader, s.app)
-	request.Header.Set(auth.OrganizationHeader, "7")
-	if user != "" {
-		request.Header.Set(auth.UserHeader, user)
-		request.Header.Set(auth.AuthTypeHeader, auth.AuthTypeJWT)
-	} else {
-		request.Header.Set(auth.AuthTypeHeader, auth.AuthTypeAnonymous)
+	claims := auth.TokenClaims{
+		AppID:          s.app,
+		OrganizationID: "7",
+		Kind:           auth.KindAnonymous,
+		IssuedAt:       time.Now(),
+		ExpiresAt:      time.Now().Add(time.Hour),
 	}
+	if user != "" {
+		claims.Kind = auth.KindAuthenticated
+		claims.UserID = user
+	}
+	token, err := auth.SignTokenHS256(suiteProxyKeyID, suiteProxySigningKey, claims)
+	s.Require().NoError(err)
+	request.Header.Set("Authorization", "Bearer "+token)
 	if forwardedFor != "" {
 		request.Header.Set(ForwardedHeader, forwardedFor)
 	}

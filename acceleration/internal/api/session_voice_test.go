@@ -527,7 +527,9 @@ func (s *AppModeNamedCallSuite) TestACustomerInItsOwnAppNamesACall() {
 
 func (s *AppModeNamedCallSuite) TestACustomerFallingBackToTheDeploymentAppMayNotNameACall() {
 	s.chat.SetAppFor(suiteStreamKey, chattest.App{ID: suiteStreamApp})
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 	call := SessionCall{Type: "default", Id: "practice-" + s.utils.uuid()}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",

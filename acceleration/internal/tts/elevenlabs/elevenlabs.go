@@ -962,6 +962,12 @@ func (t *TTS) handleMessage(sock *socket, message serverMessage) {
 	}
 
 	if failure := failureOf(message); failure != "" {
+		if message.ContextID != "" && t.isTerminal(message.ContextID) {
+			t.logger.Debug("ignoring server error for closed context",
+				"context_id", message.ContextID, "error", failure)
+			t.complete(sock, message.ContextID)
+			return
+		}
 		t.emitter.Send(tts.Error{
 			Provider:    ProviderName,
 			Model:       t.options.Model,
@@ -1139,6 +1145,16 @@ func (t *TTS) markTerminalLocked(id string) {
 		t.terminalOrder = append(t.terminalOrder, id)
 	}
 	t.terminalIDs[id] = struct{}{}
+}
+
+func (t *TTS) isTerminal(id string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if current, ok := t.active[id]; ok && current.state != utteranceInterrupted {
+		return false
+	}
+	_, ok := t.terminalIDs[id]
+	return ok
 }
 
 // failureOf returns the error text of a frame, or empty when it is not a failure.

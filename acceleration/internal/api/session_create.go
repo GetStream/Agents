@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
@@ -25,13 +26,8 @@ func (s *Server) logNotConfigured(ctx context.Context, customerID string, err er
 	controller.LogNotConfigured(ctx, s.logger, customerID, err)
 }
 
-func (s *Server) rememberTimezone(ctx context.Context, customerID string, spec session.Spec) {
-	controller.RememberTimezone(ctx, s.store, s.logger, customerID, spec)
-}
-
-// keyDeviceAgent gives an end user's device's voice session an agent id nobody chose.
-func keyDeviceAgent(ctx context.Context, spec *session.Spec) {
-	controller.KeyDeviceAgent(ServerSideFrom(ctx), spec)
+func (s *Server) rememberTimezone(ctx context.Context, identity reqctx.Identity, spec session.Spec) {
+	controller.RememberTimezone(ctx, s.store, s.logger, identity, spec)
 }
 
 var (

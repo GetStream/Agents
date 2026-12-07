@@ -18,7 +18,7 @@ import {
   type WebSocketInit,
 } from "../src/index.js";
 import * as root from "../src/index.js";
-import { TestRouter, claimsOf } from "./router.js";
+import { TestRouter, bearerClaimsOf, claimsOf, wsTokenOf } from "./router.js";
 import { regionUrl, signToken } from "../src/backend.js";
 
 /** The client a request from Node and one from a page name themselves as. */
@@ -79,15 +79,12 @@ describe("Backend", () => {
 
     assert.deepEqual(await inABrowser(() => page.headers()), {
       "X-Stream-Client": PAGE_CLIENT,
-      "X-Api-Key": "vak_live_x",
       Authorization: "Bearer token-for-jim",
-      "Stream-Auth-Type": "jwt",
     });
     assert.deepEqual(await inABrowser(() => page.headers(true)), {
       "X-Stream-Client": PAGE_CLIENT,
-      "X-Api-Key": "vak_live_x",
-      "Stream-Auth-Type": "anonymous",
     });
+    assert.deepEqual(page.query(), { api_key: "vak_live_x" });
   });
 
   it("keeps User-Agent off a page even where a polyfilled process object exists", async () => {
@@ -179,6 +176,27 @@ describe("Backend", () => {
     }).openSocket("ws://x/y");
 
     assert.deepEqual(seen, [["ws://x/y"]]);
+  });
+
+  it("passes protocols as the second argument and headers as the third to custom ws-style constructors", () => {
+    const seen: unknown[][] = [];
+    class RecordingWS {
+      constructor(url: string, protocols: string[], init: { headers: Record<string, string> }) {
+        seen.push([url, protocols, init]);
+      }
+    }
+
+    new Backend({
+      url: router.url,
+      apiKey: "vak_live_x",
+      apiSecret: "shh",
+      webSocket: RecordingWS as never,
+    }).openSocket("ws://x/y", { Authorization: "Bearer tok" }, ["stream-agents.v1", "stream-auth.tok"]);
+
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]![0], "ws://x/y");
+    assert.deepEqual(seen[0]![1], ["stream-agents.v1", "stream-auth.tok"]);
+    assert.equal((seen[0]![2] as { headers: Record<string, string> }).headers.Authorization, "Bearer tok");
   });
 
   it("refuses a request from a backend nobody is billed for", async () => {
@@ -310,10 +328,9 @@ describe("Backend", () => {
     assert.equal(backend.identity?.name, "Jim Lahey");
     assert.deepEqual(await backend.headers(), {
       ...FROM_NODE,
-      "X-Api-Key": "vak_live_x",
       Authorization: "Bearer token-for-jim",
-      "Stream-Auth-Type": "jwt",
     });
+    assert.deepEqual(backend.query(), { api_key: "vak_live_x" });
     assert.equal(backend.serverSide, false, "a token is not a secret");
   });
 
@@ -390,11 +407,14 @@ describe("Backend", () => {
       return `token-${minted}`;
     });
 
-    assert.deepEqual(await backend.headers(), { ...FROM_NODE, "X-Customer-Id": "local" });
-    assert.deepEqual(backend.query(), { user_id: "jlahey", "stream-auth-type": "jwt" });
+    const localHeaders = await backend.headers();
+    assert.equal(bearerClaimsOf(localHeaders)["app_id"], "local");
+    assert.equal(bearerClaimsOf(localHeaders)["kind"], "authenticated");
+    assert.equal(bearerClaimsOf(localHeaders)["user_id"], "jlahey");
+    assert.deepEqual(backend.query(), {});
     const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
-    assert.equal(url.searchParams.get("customer_id"), "local");
-    assert.equal(url.searchParams.get("user_id"), "jlahey");
+    assert.equal(url.searchParams.get("customer_id"), null);
+    assert.equal(url.searchParams.get("user_id"), null);
     assert.equal(url.searchParams.get("token"), null);
     assert.equal(minted, 0, "the router never asked for the token");
 
@@ -408,17 +428,17 @@ describe("Backend", () => {
   });
 
   it("says a page that set its user is that user, so it reaches only their conversations", async () => {
-    // A router reached by customer id takes a caller that says nothing for the app's backend,
-    // which reaches every user's sessions. A page that named its user says `jwt`, which such a
-    // router reads as that end user.
     const backend = new Backend({ url: router.url, customerId: "local" });
     await backend.setUser({ id: "jlahey", name: "Jim Lahey" }, "token-for-jim");
 
     assert.equal(backend.serverSide, false);
-    assert.deepEqual(backend.query(), { user_id: "jlahey", "stream-auth-type": "jwt" });
-    const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
-    assert.equal(url.searchParams.get("stream-auth-type"), "jwt");
-    assert.equal(url.searchParams.get("user_id"), "jlahey");
+    const claims = bearerClaimsOf(await backend.headers());
+    assert.equal(claims["kind"], "authenticated");
+    assert.equal(claims["user_id"], "jlahey");
+    assert.equal(claims["app_id"], "local");
+    const protocols = await backend.socketProtocols();
+    assert.equal(protocols[0], "stream-agents.v1");
+    assert.equal(claimsOf(protocols[1]!.slice("stream-auth.".length))["kind"], "authenticated");
   });
 
   it("calls a page that also holds a secret what its requests say, since that router never sees the secret", async () => {
@@ -426,7 +446,7 @@ describe("Backend", () => {
     await backend.setUser("jlahey", "token-for-jim");
 
     assert.equal(backend.serverSide, false);
-    assert.equal(backend.query()["stream-auth-type"], "jwt");
+    assert.equal(bearerClaimsOf(await backend.headers())["kind"], "authenticated");
   });
 
   it("speaks for the app's backend again once the page's user is cleared", async () => {
@@ -436,20 +456,52 @@ describe("Backend", () => {
 
     assert.equal(backend.serverSide, true);
     assert.deepEqual(backend.query(), {});
+    assert.equal(bearerClaimsOf(await backend.headers())["kind"], "server");
   });
 
-  it("keeps a backend that names a user server-side, so it can configure agents for them", () => {
+  it("keeps a backend that names a user server-side, so it can configure agents for them", async () => {
     const backend = new Backend({ url: router.url, customerId: "local", userId: "ana" });
 
     assert.equal(backend.serverSide, true);
-    assert.deepEqual(backend.query(), { user_id: "ana" });
+    const claims = bearerClaimsOf(await backend.headers());
+    assert.equal(claims["kind"], "authenticated");
+    assert.equal(claims["user_id"], "ana");
   });
 
-  it("names the customer when that is all there is to go on", async () => {
+  it("names the app in an unsigned noauth JWT when that is all there is to go on", async () => {
     const backend = new Backend({ url: router.url, customerId: "local" });
 
-    assert.deepEqual(await backend.headers(), { ...FROM_NODE, "X-Customer-Id": "local" });
+    const headers = await backend.headers();
+    assert.equal(headers["X-Customer-Id"], undefined);
+    assert.equal(bearerClaimsOf(headers)["app_id"], "local");
+    assert.equal(bearerClaimsOf(headers)["kind"], "server");
     assert.equal(backend.serverSide, true);
+  });
+
+  it("signs nothing in a noauth JWT: its header has no alg and its signature is empty", async () => {
+    const backend = new Backend({ url: router.url, customerId: "local", organizationId: "org-1" });
+
+    const token = ((await backend.headers())["Authorization"] ?? "").replace("Bearer ", "");
+
+    const [header, , signature] = token.split(".");
+    assert.deepEqual(JSON.parse(Buffer.from(header ?? "", "base64url").toString()), { typ: "JWT" });
+    assert.equal(signature, "");
+    assert.equal(claimsOf(token)["organization_id"], "org-1");
+  });
+
+  it("reads the app and the organization of a noauth JWT from the environment", async () => {
+    process.env["STREAM_ACCELERATION_APP_ID"] = "acme";
+    process.env["STREAM_ACCELERATION_ORGANIZATION_ID"] = "org-9";
+    try {
+      const backend = new Backend({ url: router.url });
+
+      const claims = bearerClaimsOf(await backend.headers());
+      assert.equal(claims["app_id"], "acme");
+      assert.equal(claims["organization_id"], "org-9");
+    } finally {
+      delete process.env["STREAM_ACCELERATION_APP_ID"];
+      delete process.env["STREAM_ACCELERATION_ORGANIZATION_ID"];
+    }
   });
 
   it("presents a server token for a process the customer runs", async () => {
@@ -460,16 +512,17 @@ describe("Backend", () => {
     });
 
     const headers = await backend.headers();
-    assert.equal(headers["X-Api-Key"], "vak_live_x");
-    assert.equal(headers["Stream-Auth-Type"], "server");
+    assert.equal(headers["X-Api-Key"], undefined);
+    assert.equal(headers["Stream-Auth-Type"], undefined);
+    assert.deepEqual(backend.query(), { api_key: "vak_live_x" });
     assert.equal(backend.serverSide, true);
 
     const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
-    assert.equal(claims["server"], true);
+    assert.equal(claims["kind"], "server");
     assert.equal(claims["user_id"], undefined, "a server token names no user");
   });
 
-  it("says which of its users a backend is acting for in a header, not the token", async () => {
+  it("says which of its users a backend is acting for in the JWT claims", async () => {
     const backend = new Backend({
       url: router.url,
       apiKey: "vak_live_x",
@@ -478,24 +531,27 @@ describe("Backend", () => {
     });
 
     const headers = await backend.headers();
-    assert.equal(headers["X-Stream-User-Id"], "ana");
-    assert.equal(claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""))["server"], true);
+    assert.equal(headers["X-Stream-User-Id"], undefined);
+    const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
+    assert.equal(claims["kind"], "authenticated");
+    assert.equal(claims["user_id"], "ana");
   });
 
-  it("presents a browser's token as a jwt rather than as a backend", async () => {
+  it("presents a browser's token as a Bearer JWT rather than as a backend", async () => {
     const backend = new Backend({
       url: router.url,
       apiKey: "vak_live_x",
-      token: await signToken({ user_id: "ana" }, "shh"),
+      token: await signToken({ kind: "authenticated", user_id: "ana" }, "shh"),
     });
 
     const headers = await backend.headers();
-    assert.equal(headers["Stream-Auth-Type"], "jwt");
+    assert.equal(headers["Stream-Auth-Type"], undefined);
+    assert.deepEqual(backend.query(), { api_key: "vak_live_x" });
     assert.equal(backend.serverSide, false, "a device may not reach a server-side operation");
     assert.equal(claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""))["user_id"], "ana");
   });
 
-  it("spells the credential Stream's way for a router behind the proxy", async () => {
+  it("uses ?api_key= and Authorization: Bearer JWT for an authenticated router", async () => {
     const backend = new Backend({
       url: router.url,
       apiKey: "vak_live_x",
@@ -504,16 +560,16 @@ describe("Backend", () => {
     });
 
     const headers = await backend.headers();
-    assert.equal(headers["api_key"], "vak_live_x", "the proxy reads no X-Api-Key");
-    // Never `server`: the proxy classifies the caller itself and refuses being told.
-    assert.equal(headers["stream-auth-type"], "jwt");
+    assert.equal(headers["api_key"], undefined);
+    assert.equal(headers["stream-auth-type"], undefined);
     assert.equal(headers["X-Api-Key"], undefined);
+    assert.deepEqual(backend.query(), { api_key: "vak_live_x" });
 
     const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
-    assert.equal(claims["server"], true, "a backend still presents itself as one");
+    assert.equal(claims["kind"], "server", "a backend still presents itself as one");
   });
 
-  it("presents a proxied backend's user in the token, the only place the proxy looks", async () => {
+  it("presents a proxied backend's user in the token", async () => {
     const backend = new Backend({
       url: router.url,
       apiKey: "vak_live_x",
@@ -524,8 +580,8 @@ describe("Backend", () => {
 
     const headers = await backend.headers();
     const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "u_42");
-    assert.equal(claims["server"], undefined, "a token for a user is not a server's");
   });
 
   it("refuses to authenticate with nothing to authenticate as", () => {
@@ -540,46 +596,38 @@ describe("Backend", () => {
     try {
       const backend = new Backend({ url: router.url, customerId: "local" });
 
-      assert.deepEqual(await backend.headers(), { ...FROM_NODE, "X-Customer-Id": "local" });
+      assert.deepEqual(backend.query(), {});
+      assert.equal(bearerClaimsOf(await backend.headers())["app_id"], "local");
     } finally {
       delete process.env["STREAM_API_KEY"];
     }
   });
 
   it("does not turn a browser's client into a backend because a secret is in the environment", async () => {
-    // A token handed in is the caller's answer to who they are. Without this, a client
-    // built the way a page builds one becomes server-side in any process holding the
-    // secret, which is every test and most servers.
     process.env["STREAM_API_SECRET"] = "shh";
     try {
       const backend = new Backend({
         url: router.url,
         apiKey: "vak_live_x",
-        token: await signToken({ user_id: "u_1" }, "shh"),
+        token: await signToken({ kind: "authenticated", user_id: "u_1" }, "shh"),
       });
 
       assert.equal(backend.serverSide, false);
-      assert.equal((await backend.headers())["Stream-Auth-Type"], "jwt");
+      assert.equal(bearerClaimsOf(await backend.headers())["user_id"], "u_1");
     } finally {
       delete process.env["STREAM_API_SECRET"];
     }
   });
 
   it("does not turn one into a backend when the token arrives from setUser either", async () => {
-    // The same rule for the shape a page is actually written in, where the token cannot be
-    // passed to the constructor because the page loads before it knows who is looking at it.
-    // This is the one that matters: the claim that moves a guest's conversations is refused
-    // by asking serverSide, so a page reading as a backend gets to attempt it.
     process.env["STREAM_API_SECRET"] = "shh";
     try {
       const page = new Backend({ url: router.url, apiKey: "vak_live_x" });
-      await page.setUser({ id: "jlahey" }, await signToken({ user_id: "jlahey" }, "shh"));
+      await page.setUser({ id: "jlahey" }, await signToken({ kind: "authenticated", user_id: "jlahey" }, "shh"));
 
       assert.equal(page.serverSide, false);
-      assert.equal((await page.headers())["Stream-Auth-Type"], "jwt");
+      assert.equal(bearerClaimsOf(await page.headers())["user_id"], "jlahey");
 
-      // A secret that was passed is a different matter: the caller said it is the backend,
-      // and acting for one of its users does not stop it being one.
       const server = new Backend({ url: router.url, apiKey: "vak_live_x", apiSecret: "shh" });
       await server.setUser({ id: "jlahey" }, "token-for-jim");
 
@@ -590,8 +638,6 @@ describe("Backend", () => {
   });
 
   it("keeps what a token callback answered until it is refused, rather than asking per request", async () => {
-    // An idle client is kept from holding a stale one by the expiry the token carries and by
-    // the retry after a 401 (tests/token.test.ts), not by asking the app's backend every time.
     let minted = 0;
     const backend = new Backend({
       url: router.url,
@@ -608,80 +654,83 @@ describe("Backend", () => {
     assert.equal((await backend.headers())["Authorization"], "Bearer token-2");
   });
 
-  it("carries the credentials on a socket in the query, where a browser can put them", async () => {
+  it("carries noauth credentials on a socket in Sec-WebSocket-Protocol", async () => {
     const backend = new Backend({ url: router.url, customerId: "local" });
 
     const url = new URL(await backend.socketURL("/v1/dispatch", { capacity: "2" }));
     assert.equal(url.protocol, "ws:");
     assert.equal(url.pathname, "/v1/dispatch");
-    assert.equal(url.searchParams.get("customer_id"), "local");
+    assert.equal(url.searchParams.get("customer_id"), null);
     assert.equal(url.searchParams.get("capacity"), "2");
-    assert.equal(
-      url.searchParams.get("stream-auth-type"),
-      null,
-      "a socket by customer id names no auth type, so it stays a backend",
-    );
+    const protocols = await backend.socketProtocols();
+    assert.equal(protocols[0], "stream-agents.v1");
+    assert.equal(claimsOf(protocols[1]!.slice("stream-auth.".length))["app_id"], "local");
   });
 
-  it("hands the proxy a socket's credential the way it reads a request's", async () => {
-    // The proxy refuses a socket carrying only `token`; `token` stays for a router reached
-    // directly, which is what reads it.
+  it("puts ?api_key= on socketURL and JWT in socketProtocols for authenticated sockets", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", token: "t", authenticate: true });
 
     const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
     assert.equal(url.searchParams.get("api_key"), "key");
-    assert.equal(url.searchParams.get("token"), "t");
-    assert.equal(url.searchParams.get("authorization"), "t");
-    assert.equal(url.searchParams.get("stream-auth-type"), "jwt", "a user, never a backend");
+    assert.equal(url.searchParams.get("token"), null);
+    assert.equal(url.searchParams.get("authorization"), null);
+    assert.equal(url.searchParams.get("stream-auth-type"), null);
+    assert.deepEqual(await backend.socketProtocols(), ["stream-agents.v1", "stream-auth.t"]);
   });
 
-  it("leaves a socket to a router reached directly as it was", async () => {
+  it("uses the same ?api_key= and subprotocol auth for direct api_key sockets", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", token: "t" });
 
     const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
-    assert.equal(url.searchParams.get("token"), "t");
+    assert.equal(url.searchParams.get("api_key"), "key");
+    assert.equal(url.searchParams.get("token"), null);
     assert.equal(url.searchParams.get("authorization"), null);
     assert.equal(url.searchParams.get("stream-auth-type"), null);
+    assert.deepEqual(await backend.socketProtocols(), ["stream-agents.v1", "stream-auth.t"]);
   });
 
-  it("keeps a backend's own token out of a socket's URL, where access logs would keep it", async () => {
+  it("keeps a backend's own token out of a socket's URL, carrying it in headers and subprotocol", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", apiSecret: "shh", userId: "ana" });
 
     const url = new URL(await backend.socketURL("/v1/dispatch", { capacity: "2" }));
-    for (const name of ["token", "authorization", "api_key", "stream-auth-type"]) {
+    for (const name of ["token", "authorization", "stream-auth-type", "user_id"]) {
       assert.equal(url.searchParams.get(name), null, `${name} is not in the URL`);
     }
-    assert.equal(url.searchParams.get("user_id"), "ana");
+    assert.equal(url.searchParams.get("api_key"), "key");
     assert.equal(url.searchParams.get("capacity"), "2");
 
     const headers = await backend.socketHeaders();
-    assert.equal(headers?.["X-Api-Key"], "key");
-    assert.equal(claimsOf((headers?.["Authorization"] ?? "").replace("Bearer ", ""))["server"], true);
-    assert.equal(headers?.["Stream-Auth-Type"], "server", "the router serves /v1/dispatch only to a backend");
+    assert.equal(headers?.["X-Api-Key"], undefined);
+    const claims = claimsOf((headers?.["Authorization"] ?? "").replace("Bearer ", ""));
+    assert.equal(claims["kind"], "authenticated");
+    assert.equal(claims["user_id"], "ana");
   });
 
-  it("sends a proxied backend's socket credential as the headers the proxy reads", async () => {
+  it("sends a proxied backend's socket credential via Authorization header and subprotocol", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", apiSecret: "shh", authenticate: true });
 
     const url = new URL(await backend.socketURL("/v1/dispatch"));
+    assert.equal(url.searchParams.get("api_key"), "key");
     assert.equal(url.searchParams.get("token"), null);
     assert.equal(url.searchParams.get("authorization"), null);
 
     const headers = await backend.socketHeaders();
-    assert.equal(headers?.["api_key"], "key");
-    assert.equal(headers?.["stream-auth-type"], "jwt");
+    assert.equal(headers?.["api_key"], undefined);
+    assert.equal(headers?.["stream-auth-type"], undefined);
     assert.ok(headers?.["Authorization"]?.startsWith("Bearer "));
   });
 
-  it("opens a backend's socket with its credential in the upgrade's headers", async () => {
+  it("opens a backend's socket with ?api_key=, Sec-WebSocket-Protocol, and Authorization header", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", apiSecret: "shh" });
     const arriving = router.socket();
 
     const socket = await Socket.dial(backend, "/v1/dispatch");
     const connection = await arriving;
+    assert.equal(connection.query.get("api_key"), "key");
     assert.equal(connection.query.get("token"), null);
-    assert.equal(connection.headers["x-api-key"], "key");
-    assert.equal(claimsOf((connection.headers["authorization"] ?? "").replace("Bearer ", ""))["server"], true);
+    assert.equal(connection.headers["x-api-key"], undefined);
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["kind"], "server");
+    assert.equal(claimsOf((connection.headers["authorization"] ?? "").replace("Bearer ", ""))["kind"], "server");
     socket.close();
   });
 
@@ -691,26 +740,23 @@ describe("Backend", () => {
 
     const socket = await Socket.open(backend, await backend.socketURL("/v1/stt/stream"));
     const connection = await arriving;
+    assert.equal(connection.query.get("api_key"), "key");
     assert.equal(connection.query.get("token"), null);
-    assert.equal(claimsOf((connection.headers["authorization"] ?? "").replace("Bearer ", ""))["server"], true);
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["kind"], "server");
     socket.close();
   });
 
   it("still takes the browser's own WebSocket class as the webSocket option", () => {
-    // A compile-time check as much as a runtime one: the DOM constructor takes subprotocols as
-    // its second argument, and a page passes it as it is.
     const options: BackendOptions = { url: router.url, apiKey: "key", token: "t", webSocket: WebSocket };
     assert.equal(new Backend(options).url, router.url);
   });
 
   it("takes a WebSocket class whose headers argument is required, and hands it the credential", async () => {
-    // Compile-time too: a class that requires `{ headers }` is accepted as the option.
     const given: WebSocketInit[] = [];
     const options: BackendOptions = {
       url: router.url,
       apiKey: "key",
       apiSecret: "shh",
-      // Node's own WebSocket takes `{ headers }` at runtime, though its type says subprotocols.
       webSocket: class extends WebSocket {
         constructor(url: string, init: WebSocketInit) {
           given.push(init);
@@ -749,25 +795,26 @@ describe("Backend", () => {
     }
   });
 
-  it("leaves a page's socket credential in the URL, the only place a browser can put it", async () => {
+  it("carries a page's socket credential in Sec-WebSocket-Protocol instead of URL", async () => {
     const backend = new Backend({ url: router.url, apiKey: "key", token: "t" });
 
     assert.equal(await backend.socketHeaders(), undefined);
-    assert.equal(new URL(await backend.socketURL("/v1/agents/sessions/x/events")).searchParams.get("token"), "t");
+    assert.equal(new URL(await backend.socketURL("/v1/agents/sessions/x/events")).searchParams.get("token"), null);
+    assert.deepEqual(await backend.socketProtocols(), ["stream-agents.v1", "stream-auth.t"]);
   });
 
-  it("names the end user to a router reached by customer id", async () => {
+  it("names the end user in the noauth JWT for a local router", async () => {
     const backend = new Backend({ url: router.url, customerId: "local", userId: "ana" });
 
     const url = new URL(await backend.socketURL("/v1/agents/sessions/x/events"));
-    assert.equal(url.searchParams.get("customer_id"), "local");
-    assert.equal(url.searchParams.get("user_id"), "ana");
-    assert.deepEqual(backend.query(), { user_id: "ana" });
-    assert.deepEqual(
-      await inABrowser(() => backend.headers()),
-      { "X-Customer-Id": "local", "X-Stream-Client": PAGE_CLIENT },
-      "no header a page's CORS would refuse",
-    );
+    assert.equal(url.searchParams.get("customer_id"), null);
+    assert.equal(url.searchParams.get("user_id"), null);
+    assert.deepEqual(backend.query(), {});
+    const pageHeaders = await inABrowser(() => backend.headers());
+    assert.equal(pageHeaders["X-Stream-Client"], PAGE_CLIENT);
+    assert.equal(pageHeaders["X-Customer-Id"], undefined);
+    assert.equal(bearerClaimsOf(pageHeaders)["app_id"], "local");
+    assert.equal(bearerClaimsOf(pageHeaders)["user_id"], "ana");
     assert.deepEqual(new Backend({ url: router.url, customerId: "local" }).query(), {});
   });
 

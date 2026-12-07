@@ -14,7 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -45,7 +45,7 @@ func (*SessionQuery) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma
 // filter; two checks is the right number for something that decides whose conversations a
 // stranger can read.
 func (q *SessionQuery) Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error {
-	query, err := sessionQueryOf(ctx.Context(), *q)
+	query, err := buildSessionQuery(ctx.Context(), *q)
 	if err != nil {
 		field := ""
 		if refused, ok := errors.AsType[queryFieldError](err); ok {
@@ -84,12 +84,12 @@ const sessionFilterFields = "the fields that can be filtered are project_id, rev
 	"user_id, config_id, state, created_at and custom, combined with $and and $or"
 
 // SessionFilter narrows a session query. It is kept as it was sent: a filter nests, so it is
-// read by sessionFilterOf, which says what it refuses in its own words.
+// read by parseSessionFilter, which says what it refuses in its own words.
 type SessionFilter struct {
 	raw json.RawMessage
 }
 
-// UnmarshalJSON keeps the filter as sent. sessionFilterOf reads it.
+// UnmarshalJSON keeps the filter as sent. parseSessionFilter reads it.
 func (f *SessionFilter) UnmarshalJSON(raw []byte) error {
 	f.raw = slices.Clone(raw)
 	return nil
@@ -265,9 +265,9 @@ const (
 	placeOr
 )
 
-// sessionFilterOf reads a filter, refusing a key or an operator it does not take and a
+// parseSessionFilter reads a filter, refusing a key or an operator it does not take and a
 // filter past the limits. Nothing is queried before it has answered.
-func sessionFilterOf(sent *SessionFilter) (parsedFilter, error) {
+func parseSessionFilter(sent *SessionFilter) (parsedFilter, error) {
 	var parsed parsedFilter
 	if sent == nil || len(sent.raw) == 0 || string(sent.raw) == "null" {
 		return parsed, nil
@@ -417,7 +417,7 @@ func (p *parsedFilter) words(raw json.RawMessage, place filterPlace) (string, er
 	if !strings.HasPrefix(strings.TrimSpace(string(raw)), "{") {
 		return "", shape
 	}
-	operators, err := operatorsOf("text", raw, "$q")
+	operators, err := parseOperators("text", raw, "$q")
 	if err != nil {
 		return "", err
 	}
@@ -428,9 +428,9 @@ func (p *parsedFilter) words(raw json.RawMessage, place filterPlace) (string, er
 	return words, nil
 }
 
-// operatorsOf reads a condition written as an object of operators, refusing one the field
+// parseOperators reads a condition written as an object of operators, refusing one the field
 // does not take.
-func operatorsOf(field string, raw json.RawMessage, allowed ...string) (map[string]json.RawMessage, error) {
+func parseOperators(field string, raw json.RawMessage, allowed ...string) (map[string]json.RawMessage, error) {
 	var operators map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &operators); err != nil || len(operators) == 0 {
 		return nil, stack.Wrap(fmt.Errorf("%s takes a value or an object of %s", field, strings.Join(allowed, ", ")))
@@ -459,7 +459,7 @@ func textCondition(key string, raw json.RawMessage) (store.SessionExpr, error) {
 	if field == store.SessionFieldProject {
 		allowed = append(allowed, "$in")
 	}
-	operators, err := operatorsOf(key, raw, allowed...)
+	operators, err := parseOperators(key, raw, allowed...)
 	if err != nil {
 		return store.SessionExpr{}, err
 	}
@@ -484,19 +484,19 @@ func textCondition(key string, raw json.RawMessage) (store.SessionExpr, error) {
 // scoreConditions reads a condition on review_score: a bare number, or an object of $eq,
 // $gt, $gte, $lt and $lte, every one of which has to hold.
 func scoreConditions(raw json.RawMessage) ([]store.SessionExpr, error) {
-	if score, ok := scoreOf(raw); ok {
+	if score, ok := parseScore(raw); ok {
 		return []store.SessionExpr{store.ReviewScoreIs(store.SessionEq, score)}, nil
 	}
 	if trimmed := strings.TrimSpace(string(raw)); !strings.HasPrefix(trimmed, "{") {
 		return nil, stack.Wrap(errors.New("review_score is a whole number from 1 to 5, or an object of $eq, $gt, $gte, $lt, $lte"))
 	}
-	operators, err := operatorsOf("review_score", raw, "$eq", "$gt", "$gte", "$lt", "$lte")
+	operators, err := parseOperators("review_score", raw, "$eq", "$gt", "$gte", "$lt", "$lte")
 	if err != nil {
 		return nil, err
 	}
 	conditions := make([]store.SessionExpr, 0, len(operators))
 	for _, operator := range slices.Sorted(maps.Keys(operators)) {
-		score, ok := scoreOf(operators[operator])
+		score, ok := parseScore(operators[operator])
 		if !ok {
 			return nil, stack.Wrap(fmt.Errorf("review_score %s takes a whole number from 1 to 5", operator))
 		}
@@ -512,7 +512,7 @@ func createdAtConditions(raw json.RawMessage) ([]store.SessionExpr, error) {
 	if json.Unmarshal(raw, &sent) != nil || len(sent) == 0 {
 		return nil, stack.Wrap(errors.New("created_at takes an object of $gte, $lt"))
 	}
-	operators, err := operatorsOf("created_at", raw, "$gte", "$lt")
+	operators, err := parseOperators("created_at", raw, "$gte", "$lt")
 	if err != nil {
 		return nil, err
 	}
@@ -535,8 +535,8 @@ func createdAtConditions(raw json.RawMessage) ([]store.SessionExpr, error) {
 	return conditions, nil
 }
 
-// scoreOf reads a review score: a whole number from 1 to 5.
-func scoreOf(raw json.RawMessage) (int, bool) {
+// parseScore reads a review score: a whole number from 1 to 5.
+func parseScore(raw json.RawMessage) (int, bool) {
 	score, err := strconv.Atoi(strings.TrimSpace(string(raw)))
 	return score, err == nil && score >= 1 && score <= 5
 }
@@ -579,9 +579,9 @@ const sessionSorts = `sort is one of [{"field":"last_message_at"}], ` +
 	`caller, or [{"field":"relevance"}] for a text search; direction is -1 (descending, the default) ` +
 	`or 1, and pinned and relevance only sort descending`
 
-// sessionOrderOf reads a sort as the order the store takes, refusing any that is not one of
+// parseSessionOrder reads a sort as the order the store takes, refusing any that is not one of
 // the orders the list can be paged in.
-func sessionOrderOf(sort []SessionSort, searched, server bool) (store.SessionOrder, error) {
+func parseSessionOrder(sort []SessionSort, searched, server bool) (store.SessionOrder, error) {
 	refused := func(why string) (store.SessionOrder, error) {
 		return store.SessionOrder{}, stack.Wrap(errors.New(why + ": " + sessionSorts))
 	}
@@ -658,11 +658,9 @@ type querySessionsResponse struct {
 	Body SessionPage
 }
 
-func (s *Server) registerSessionQuery(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionQuery(route *apirouting.Router) {
+	route.Post("/agents/sessions/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "querySessions",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/query",
 		Summary:     "List or search the caller's sessions",
 		Description: "Lists the caller's sessions, the ones still running and the ones that ended, " +
 			"narrowed by a filter and in the order of a sort.\n\n" +
@@ -705,7 +703,7 @@ func (s *Server) registerSessionQuery(api huma.API) {
 		},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.querySessions)
+	}, s.querySessions))
 }
 
 // querySessions lists or searches the caller's sessions.
@@ -721,7 +719,7 @@ func (s *Server) querySessions(ctx context.Context, request *querySessionsReques
 		query = request.Body.query
 	} else {
 		var err error
-		if query, err = sessionQueryOf(ctx, SessionQuery{}); err != nil {
+		if query, err = buildSessionQuery(ctx, SessionQuery{}); err != nil {
 			return nil, err
 		}
 	}
@@ -742,7 +740,7 @@ func (s *Server) querySessions(ctx context.Context, request *querySessionsReques
 	if err != nil {
 		return nil, err
 	}
-	return &querySessionsResponse{Body: sessionPageOf(ctx, found, calls, query.filter.Limit, query.filter.Order)}, nil
+	return &querySessionsResponse{Body: toSessionPage(ctx, found, calls, query.filter.Limit, query.filter.Order)}, nil
 }
 
 // sessionQuery is a SessionQuery checked and turned into what the manager takes.
@@ -759,25 +757,25 @@ type sessionCursor struct {
 	Sort string `json:"s"`
 }
 
-// sessionQueryOf reads a query, refusing a filter, a sort or a limit that is not offered,
+// buildSessionQuery reads a query, refusing a filter, a sort or a limit that is not offered,
 // and review scores and a user id from anybody but a backend.
 //
 // The manager narrows an end user to their own sessions again, around the whole filter; two
 // checks is the right number for something that decides whose conversations a stranger can
 // read.
-func sessionQueryOf(ctx context.Context, sent SessionQuery) (sessionQuery, error) {
-	parsed, err := sessionFilterOf(sent.Filter)
+func buildSessionQuery(ctx context.Context, sent SessionQuery) (sessionQuery, error) {
+	parsed, err := parseSessionFilter(sent.Filter)
 	if err != nil {
 		return sessionQuery{}, queryFieldError{"filter", err}
 	}
-	server := KindFrom(ctx) == auth.KindServer
+	server := KindFrom(ctx).IsServer()
 	switch {
 	case parsed.named && !server:
 		return sessionQuery{}, queryFieldError{"filter", stack.Wrap(errors.New("only a server-side caller may list another user's sessions"))}
 	case parsed.reviewed && !server:
 		return sessionQuery{}, queryFieldError{"filter", stack.Wrap(errors.New("only a server-side caller may filter on review_score"))}
 	}
-	order, err := sessionOrderOf(sent.Sort, parsed.searched, server)
+	order, err := parseSessionOrder(sent.Sort, parsed.searched, server)
 	if err != nil {
 		return sessionQuery{}, queryFieldError{"sort", err}
 	}
@@ -799,10 +797,10 @@ func sessionQueryOf(ctx context.Context, sent SessionQuery) (sessionQuery, error
 	return query, nil
 }
 
-// sessionPageOf renders a query's results as a page, with the cursor to the next one.
-func sessionPageOf(ctx context.Context, found []session.Found, calls map[string]store.Call, limit int, order store.SessionOrder) SessionPage {
+// toSessionPage renders a query's results as a page, with the cursor to the next one.
+func toSessionPage(ctx context.Context, found []session.Found, calls map[string]store.Call, limit int, order store.SessionOrder) SessionPage {
 	kept, more := page(found, store.SessionLimit(limit))
-	rendered := SessionPage{Items: sessionsOf(ctx, kept, calls), HasMore: more}
+	rendered := SessionPage{Items: renderSessions(ctx, kept, calls), HasMore: more}
 	if more {
 		rendered.NextCursor = encodeCursor(sessionCursor{kept[len(kept)-1].Position(), sortName(order)})
 	}

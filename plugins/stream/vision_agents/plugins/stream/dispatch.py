@@ -390,7 +390,7 @@ class Dispatch:
         A token signed when the worker started would have expired by the time a
         long-running one reconnects.
         """
-        address = f"{self.backend.socket(DISPATCH_PATH)}?{urlencode(self._waiting())}"
+        address = self.backend.socket(f"{DISPATCH_PATH}?{urlencode(self._waiting())}")
         socket = Socket(address, self.backend.headers)
         try:
             await socket.connect()

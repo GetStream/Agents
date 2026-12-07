@@ -57,10 +57,13 @@ func TestABackendNamingOrdinaryIdsForASessionIsLetThrough(t *testing.T) {
 	require.False(t, refused)
 }
 
-// actingFor is a backend's request made for userID, named in X-Stream-User-Id.
+// actingFor is a backend's request made for userID, named in its token's user_id claim.
 func actingFor(userID string) context.Context {
 	return routing.WithCaller(backendAsking(), routing.Caller{UserID: userID, ServerSide: true})
 }
+
+// actingForRefusal is what a backend reads when its token names a reserved user id.
+const actingForRefusal = `The user_id in your token starts with "!", which Stream keeps for its own users. Use a user ID that does not start with "!".`
 
 func TestABackendActingForAReservedUserIdOpensNoSession(t *testing.T) {
 	t.Setenv(actingfor.Switch.Env, "true")
@@ -68,7 +71,7 @@ func TestABackendActingForAReservedUserIdOpensNoSession(t *testing.T) {
 	failure, refused := refuseSessionRequest(actingFor("!anon"), CreateSessionRequest{})
 
 	require.True(t, refused)
-	require.Equal(t, "the user acted for (X-Stream-User-Id or ?user_id=) may not start with !: Stream keeps those user ids for itself", failure.Message)
+	require.Equal(t, actingForRefusal, failure.Message)
 }
 
 func TestABackendActingForAnOrdinaryUserIdOpensASession(t *testing.T) {
