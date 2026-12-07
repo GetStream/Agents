@@ -412,6 +412,42 @@ func (s *FlowSuite) TestSlowOverlapStreamAlsoYieldsTheFloor() {
 	s.NoError(s.decisions()[0].Error())
 }
 
+func (s *FlowSuite) TestQueuedOverlapDoesNotExpireBeforeItStarts() {
+	// An overlap queued behind a slow active decision must get its full overlapDeadline once
+	// run() starts rather than expiring while waiting in the queue and falsely yielding Stop.
+	hold := make(chan struct{})
+	s.model.mu.Lock()
+	s.model.holdCreate = hold
+	s.model.answers["over-queued"] = `{"disposition":"wait","floor":"continue"}`
+	s.model.mu.Unlock()
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{ID: "first", Participant: "Alex", Text: "earlier"}))
+	s.Require().Eventually(func() bool {
+		s.flow.mu.Lock()
+		defer s.flow.mu.Unlock()
+		return s.flow.active != nil && s.flow.active.turn.ID == "first"
+	}, settleFor, 5*time.Millisecond)
+
+	s.Require().NoError(s.flow.Decide(s.T().Context(), FlowTurn{
+		ID: "over-queued", Participant: "Alex", Text: "mm-hmm", Unfinished: true, Speaking: true,
+	}))
+
+	// Hold the first request longer than overlapDeadline before cancelling it so over-queued
+	// starts after > overlapDeadline of queue time.
+	time.Sleep(overlapDeadline + 100*time.Millisecond)
+	s.model.mu.Lock()
+	s.model.holdCreate = nil
+	s.model.mu.Unlock()
+	s.Require().NoError(s.flow.Cancel("first"))
+	close(hold)
+
+	s.Require().Eventually(func() bool { return len(s.decisions()) == 1 }, settleFor, 5*time.Millisecond)
+	decided := s.decisions()[0]
+	s.Equal("over-queued", decided.CandidateID)
+	s.Equal(Continue, decided.Floor, "queued overlap must be evaluated by the model rather than timing out in queue")
+	s.Equal(Primary, decided.Ruler)
+}
+
 func (s *FlowSuite) TestADecisionThatOutlivesTheDeadlineStillRulesOnTheTurn() {
 	// Staging, 2026-10-19 22:01Z: the decision stream opened, no token came within 3 s, the
 	// deadline closed it, and the caller's question was never ruled on, so never answered.

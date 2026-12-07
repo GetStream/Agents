@@ -301,3 +301,32 @@ func TestAPauseChecksRulingIsKeptWithoutTheAgentsEcho(t *testing.T) {
 		})
 	}
 }
+
+func TestFindRuledMatchesWholeWordsNewestFirstAndUtterance(t *testing.T) {
+	v := newAudioFloor(audiofloor.New("http://127.0.0.1:0", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+
+	// Sub-word suffix ("hey" inside "they") must not match an unconsumed earlier ruling.
+	ignored := harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}
+	answered := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Hey", Utterance: 1})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "What did they", Utterance: 2})
+
+	v.findRuled("What did they", "p", 2, false, "turn-2")
+	v.mu.Lock()
+	got, ok := v.settled["turn-2"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "sub-word suffix 'hey' must not shadow utterance 2's ruling")
+
+	// Unconsumed whole-word ruling from utterance 3 ("Stop.") must not shadow utterance 4
+	// ("Drop me at the bus stop") when scanned newest-first with utterance matching.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Stop.", Utterance: 3})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "Drop me at the bus stop", Utterance: 4})
+
+	v.findRuled("Drop me at the bus stop", "p", 4, false, "turn-4")
+	v.mu.Lock()
+	got, ok = v.settled["turn-4"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "stale earlier 'Stop.' ruling must not match a later utterance ending in 'stop'")
+}

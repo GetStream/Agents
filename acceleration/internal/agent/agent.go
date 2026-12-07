@@ -2192,8 +2192,9 @@ func (a *Agent) transcribed(typed stt.Transcript, count func(stt.Transcript)) {
 	a.mu.Unlock()
 	if typed.Interim {
 		// Words of a turn still going on, from a transcriber that will say when it
-		// has ended: shown, and acted on when the final comes.
-		a.converse.Glimpsed(typed)
+		// has ended: shown, and acted on when the final comes (while still cancelling or
+		// holding an unheard reply if the caller keeps talking).
+		a.act(a.converse.Glimpsed(typed, a.floor()))
 		return
 	}
 	a.act(a.converse.Observe(typed, a.floor()))
@@ -2351,10 +2352,13 @@ func (a *Agent) turnPhaseLocked() turnPhase {
 func (a *Agent) floor() floor {
 	a.mu.Lock()
 	phase := a.turnPhaseLocked()
+	playoutPaused := a.playoutPaused
+	murmur := a.murmurLocked(a.speakingTurn)
 	state := floor{
 		Quiet:           phase.floorQuiet(),
 		Talking:         phase.talking(),
 		Recovering:      a.recoveringVoice != nil,
+		Interrupting:    a.interrupting,
 		Owed:            a.toolReply,
 		Composing:       a.composing,
 		Speaking:        a.speakingTurn,
@@ -2371,6 +2375,15 @@ func (a *Agent) floor() floor {
 	tools := slices.Sorted(maps.Values(a.toolsRunning))
 	current := a.harness
 	a.mu.Unlock()
+
+	if state.Quiet && state.Speaking != "" && !murmur {
+		if playoutPaused {
+			state.Quiet = false
+			state.Talking = true
+		} else if a.waitingForPlayout() {
+			state.PlayoutPending = true
+		}
+	}
 
 	var skills []string
 	if current != nil {
@@ -2462,6 +2475,7 @@ func (a *Agent) perform(action Action) {
 		a.unheard = unheardReply{
 			turnID: action.Candidate.ID, participant: action.Candidate.Participant.ID,
 			decidedAt: time.Now(), said: newestWords(strings.TrimSpace(missed+" "+action.Candidate.Said()), missedWords),
+			aside: action.Aside,
 		}
 		a.mu.Unlock()
 		note := joinNotes(action.Clarify, missedNote(missed), asideNote(action.Aside))
@@ -2533,9 +2547,28 @@ func (a *Agent) ask(ready candidate) {
 	}
 	if ready.Stopped {
 		// The agent has stopped for these words, so the floor is not asked about them again.
-		if !a.speculate(current, ready, speaking, anotherVoice, afterStop) {
-			a.act([]Action{a.converse.spent(ready)})
+		// An abandoned reply still winding down its TTS has replyID == ""; only an active
+		// reply counts as speaking here.
+		if a.speculate(current, ready, replyID != "" && speaking, anotherVoice, afterStop) {
+			return
 		}
+		if a.options.Text || strings.TrimSpace(ready.Text) == "" {
+			a.act([]Action{a.converse.spent(ready)})
+			return
+		}
+		if a.options.Guardrail != nil {
+			// Guardrailed agents must screen input before the reply model sees it; ask the
+			// text flow controller (without audioFloor.listen) so a request inside a stop
+			// still runs through respondCandidate and its guardrail rather than being dropped.
+			if err := current.Decide(ctx, turn); err != nil {
+				a.converse.Unasked(ready.ID)
+				a.fail(err, "flow")
+			}
+			return
+		}
+		// Transient busy state (generating, switching, open tool calls, or a new reply):
+		// retry on cadence rather than permanently dropping the caller's request.
+		a.converse.Unasked(ready.ID)
 		return
 	}
 	a.audioFloor.listen(&turn, ready.Participant.ID, ready.Text, ready.Utterance, tools)
@@ -3159,7 +3192,7 @@ func (a *Agent) sayComposed(participant stt.Participant, line, purpose string, a
 	}
 	state := a.floor()
 	passed := state.Talking || state.Owed || state.LastHeardAt.After(asked) ||
-		state.LastSpokeAt.After(asked) || a.converse.Listening()
+		state.LastSpokeAt.After(asked) || a.converse.Listening() || a.converse.Undecided()
 	switch purpose {
 	case updatePurpose:
 		passed = passed || state.Working == ""
@@ -4062,6 +4095,9 @@ func (a *Agent) finish(response llm.Response) {
 	}
 	a.mu.Lock()
 	a.generating = false
+	if a.held != nil && a.held.turnID == response.ID {
+		a.held.written = true
+	}
 	a.reporting = true
 	currentHarness := a.harness
 	if currentHarness != nil {
@@ -4865,6 +4901,8 @@ type unheardReply struct {
 	decidedAt   time.Time
 	// said is what the reply was to answer, with whatever an earlier dropped reply was for.
 	said string
+	// aside is any kept aside taken for this reply, restored if the reply is dropped unheard.
+	aside string
 }
 
 // missedLocked is what the participant said that a dropped reply was for, empty when none was.
@@ -4933,6 +4971,9 @@ func (a *Agent) talkingLocked() bool {
 	if a.unheard.turnID != "" && a.unheard.turnID == a.speakingTurn {
 		return false
 	}
+	if a.murmurLocked(a.speakingTurn) && !a.generating && a.pendingTools == 0 {
+		return false
+	}
 	return a.generating || a.utterances > 0 || a.pendingTools > 0
 }
 
@@ -4957,6 +4998,9 @@ func (a *Agent) dropUnheard(participant stt.Participant, turnID string, why inte
 	}
 	// The caller took the floor as surely as by talking over the reply, so its tools stop the same way.
 	a.stopTools()
+	if stale.aside != "" {
+		a.converse.restoreAside(stale.participant, stale.aside)
+	}
 	staleReplies.Inc()
 	a.logger.Info("dropped a reply the caller said more over before hearing any of it",
 		"turn", turnID, "participant", participant.ID,
