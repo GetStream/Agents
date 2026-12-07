@@ -90,7 +90,6 @@ void main() {
       'attached session serializes leave before subsequent start and end() closes chat',
       () async {
         final chat = await agents.chat();
-        // ignore: invalid_use_of_internal_member
         final controller = AIVoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
@@ -135,7 +134,6 @@ void main() {
         final chat = await keyed.chat();
         addTearDown(chat.close);
 
-        // ignore: invalid_use_of_internal_member
         final controller = AIVoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
@@ -201,7 +199,6 @@ void main() {
           });
         await waitUntil(() => chat.turns.any((t) => t.id == 'pre-voice-turn' && t.ui != null));
 
-        // ignore: invalid_use_of_internal_member
         final controller = AIVoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
@@ -471,8 +468,29 @@ void main() {
         await starting;
         await waitUntil(() => router.voiceStoppedIds.contains('s3'));
         await waitUntil(() => router.commands.where((c) => c['type'] == 'close').length == 3);
+        // Cancelling during in-flight startVoice must issue exactly one DELETE /voice.
+        expect(router.voiceStoppedIds.where((id) => id == 's3'), hasLength(1));
 
-        // 6. Preview session returns a cached preview voice controller and handles close + direct
+        // 6. Manual voice.dispose() while active still delays a subsequent session.close() until
+        //    voice stop finishes.
+        final manualVoiceDispose = AISessionController(agents: agents, lazy: true);
+        await manualVoiceDispose.voice.start();
+        expect(router.voiceStartedIds, contains('s4'));
+
+        final manualGate = router.stopVoiceGate = Completer<void>();
+        manualVoiceDispose.voice.dispose();
+        await waitUntil(() => router.arrived.contains('DELETE /v1/agents/sessions/s4/voice'));
+        final closingAfterVoiceDispose = manualVoiceDispose.close();
+        await pumpEventQueue();
+        expect(router.commands.where((c) => c['type'] == 'close').length, 3);
+
+        manualGate.complete();
+        router.stopVoiceGate = null;
+        await closingAfterVoiceDispose;
+        manualVoiceDispose.dispose();
+        await waitUntil(() => router.commands.where((c) => c['type'] == 'close').length == 4);
+
+        // 7. Preview session returns a cached preview voice controller and handles close + direct
         //    dispose cleanly without crashing.
         final previewSession = AISessionController.preview();
         final previewVoice = previewSession.voice;

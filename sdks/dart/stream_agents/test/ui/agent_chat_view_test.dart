@@ -8,7 +8,7 @@ import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents/src/ui/ui.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-import 'support/fake_router.dart';
+import '../support/fake_router.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -18,12 +18,12 @@ void main() {
     testWidgets(
       'renders in plain MaterialApp with empty state, starters, header/footer slots, and voice button',
       (tester) async {
-        late UiTestRouter router;
+        late FakeTestRouter router;
         late StreamAgents agents;
         late AISessionController controller;
 
         await tester.runAsync(() async {
-          router = await UiTestRouter.start();
+          router = await FakeTestRouter.start();
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
           controller = AISessionController(agents: agents, lazy: false);
@@ -91,12 +91,12 @@ void main() {
     testWidgets(
       'shows errorBuilder with retry and reconnectingBuilder across socket drop and restore',
       (tester) async {
-        late UiTestRouter router;
+        late FakeTestRouter router;
         late StreamAgents agents;
         late AISessionController controller;
 
         await tester.runAsync(() async {
-          router = await UiTestRouter.start()
+          router = await FakeTestRouter.start()
             ..failGet = true;
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');

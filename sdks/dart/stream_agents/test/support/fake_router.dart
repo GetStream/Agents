@@ -3,15 +3,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter_test/flutter_test.dart';
 
-/// Configurable loopback HTTP + WebSocket router for state-holder tests.
-final class StateTestRouter {
-  StateTestRouter._(this._server) {
+/// Configurable loopback HTTP + WebSocket router shared by state and UI tests.
+final class FakeTestRouter {
+  FakeTestRouter._(this._server) {
     _server.listen(_handle);
   }
 
-  static Future<StateTestRouter> start() async =>
-      StateTestRouter._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
+  static Future<FakeTestRouter> start() async =>
+      FakeTestRouter._(await HttpServer.bind(InternetAddress.loopbackIPv4, 0));
 
   final HttpServer _server;
 
@@ -19,28 +20,16 @@ final class StateTestRouter {
   final createdBodies = <Map<String, Object?>>[];
   final asked = <Map<String, Object?>>[];
   final deletedIds = <String>[];
-  final stoppedIds = <String>[];
-  final voiceStartedIds = <String>[];
-  final voiceStoppedIds = <String>[];
-  final sockets = <StateTestSocket>[];
+  final sockets = <FakeTestSocket>[];
   final commands = <Map<String, Object?>>[];
 
   int _nextSessionNumber = 1;
-  bool failCreate = false;
   bool failGet = false;
-  bool failResponses = false;
-  bool failStartVoice = false;
-  bool failSocket = false;
-  Completer<void>? createGate;
   Completer<void>? socketGate;
-  Completer<void>? stopVoiceGate;
-  String? fixedSessionId;
-  String defaultCallId = '';
-  String defaultCallType = 'default';
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
-  StateTestSocket get latestSocket => sockets.last;
+  FakeTestSocket get latestSocket => sockets.last;
 
   Future<void> close() async {
     for (final socket in sockets) {
@@ -58,11 +47,6 @@ final class StateTestRouter {
       if (socketGate case final gate?) {
         await gate.future;
       }
-      if (failSocket) {
-        request.response.statusCode = 503;
-        await request.response.close();
-        return;
-      }
       final testSocket = await _upgradeSocket(request, onCommand: commands.add);
       sockets.add(testSocket);
       return;
@@ -72,30 +56,13 @@ final class StateTestRouter {
     final body = rawBody.isEmpty ? null : jsonDecode(rawBody) as Map<String, Object?>;
 
     if (method == 'POST' && path == '/v1/agents/sessions') {
-      if (createGate case final gate?) {
-        await gate.future;
-      }
-      if (failCreate) {
-        await _writeError(request, 503, 'create unavailable');
-        return;
-      }
       if (body != null) createdBodies.add(body);
-      final id = fixedSessionId ?? 's${_nextSessionNumber++}';
-      final isVoice = body?['start_voice'] == true;
-      await _writeJson(
-        request,
-        _sessionJson(
-          id: id,
-          callId: isVoice ? 'call-$id' : defaultCallId,
-          callType: defaultCallType,
-          modality: isVoice ? 'voice' : 'text',
-        ),
-      );
+      final id = 's${_nextSessionNumber++}';
+      await _writeJson(request, _sessionJson(id: id));
       return;
     }
 
     final segments = request.uri.pathSegments;
-    // Expected prefix: ['v1', 'agents', 'sessions', '<id>', ...]
     if (segments.length >= 4 &&
         segments[0] == 'v1' &&
         segments[1] == 'agents' &&
@@ -107,10 +74,7 @@ final class StateTestRouter {
           await _writeError(request, 503, 'get unavailable');
           return;
         }
-        await _writeJson(
-          request,
-          _sessionJson(id: id, callId: defaultCallId, callType: defaultCallType),
-        );
+        await _writeJson(request, _sessionJson(id: id));
         return;
       }
 
@@ -121,40 +85,7 @@ final class StateTestRouter {
         return;
       }
 
-      if (segments.length == 5 && segments[4] == 'stop' && method == 'POST') {
-        stoppedIds.add(id);
-        request.response.statusCode = 204;
-        await request.response.close();
-        return;
-      }
-
-      if (segments.length == 5 && segments[4] == 'voice' && method == 'POST') {
-        if (failStartVoice) {
-          await _writeError(request, 503, 'voice unavailable');
-          return;
-        }
-        voiceStartedIds.add(id);
-        await _writeJson(
-          request,
-          _sessionJson(id: id, callId: 'call-$id', callType: defaultCallType, modality: 'voice'),
-        );
-        return;
-      }
-
-      if (segments.length == 5 && segments[4] == 'voice' && method == 'DELETE') {
-        if (stopVoiceGate case final gate?) {
-          await gate.future;
-        }
-        voiceStoppedIds.add(id);
-        await _writeJson(request, _sessionJson(id: id, callId: ''));
-        return;
-      }
-
       if (segments.length == 5 && segments[4] == 'responses' && method == 'POST') {
-        if (failResponses) {
-          await _writeError(request, 503, 'responses unavailable');
-          return;
-        }
         if (body != null) asked.add(body);
         await _writeJson(request, {
           'id': 'r-${asked.length}',
@@ -170,24 +101,19 @@ final class StateTestRouter {
     await _writeError(request, 404, 'unhandled $method $path');
   }
 
-  Map<String, Object?> _sessionJson({
-    required String id,
-    String callId = '',
-    String callType = 'default',
-    String modality = 'text',
-  }) => {
+  Map<String, Object?> _sessionJson({required String id}) => {
     'id': id,
     'agent': 'support',
     'agent_id': 'a1',
-    'call_id': callId,
-    'call_type': callType,
+    'call_id': '',
+    'call_type': 'default',
     'config_id': 'c1',
     'conversation_id': '',
     'created_at': '2026-09-24T09:54:56.038055-06:00',
-    'modality': modality,
-    'mode': modality == 'voice' ? 'cascade' : 'text',
+    'modality': 'text',
+    'mode': 'text',
     'state': 'live',
-    'text': modality != 'voice',
+    'text': true,
     'user_id': 'ada',
   };
 
@@ -212,7 +138,7 @@ final class StateTestRouter {
   }
 }
 
-Future<StateTestSocket> _upgradeSocket(
+Future<FakeTestSocket> _upgradeSocket(
   HttpRequest request, {
   required void Function(Map<String, Object?>) onCommand,
 }) async {
@@ -226,7 +152,7 @@ Future<StateTestSocket> _upgradeSocket(
     ..headers.set('upgrade', 'websocket')
     ..headers.set('sec-websocket-accept', accept);
   final connection = await request.response.detachSocket();
-  return StateTestSocket(
+  return FakeTestSocket(
     WebSocket.fromUpgradedSocket(connection, serverSide: true),
     connection,
     onCommand: onCommand,
@@ -234,8 +160,8 @@ Future<StateTestSocket> _upgradeSocket(
 }
 
 /// Server-side WebSocket wrapper for driving agent events in tests.
-final class StateTestSocket {
-  StateTestSocket(
+final class FakeTestSocket {
+  FakeTestSocket(
     this._socket,
     this._connection, {
     required void Function(Map<String, Object?>) onCommand,
@@ -243,7 +169,6 @@ final class StateTestSocket {
     _socket.listen((frame) {
       final decoded = jsonDecode('$frame') as Map<String, Object?>;
       onCommand(decoded);
-      _commands.add(decoded);
       if (decoded['type'] == 'close') {
         unawaited(_socket.close(1000, 'the session ended'));
       }
@@ -252,9 +177,6 @@ final class StateTestSocket {
 
   final WebSocket _socket;
   final Socket _connection;
-  final _commands = <Map<String, Object?>>[];
-
-  List<Map<String, Object?>> get receivedCommands => _commands;
 
   void send(Map<String, Object?> event) => _socket.add(jsonEncode(event));
 
@@ -274,5 +196,22 @@ Future<void> waitUntil(
       throw TimeoutException('waitUntil timed out after $timeout');
     }
     await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+/// Pumps both the real async event loop (for loopback HTTP/WS I/O) and the widget test
+/// FakeAsync queue until [predicate] holds or [timeout] elapses.
+Future<void> pumpUntil(
+  WidgetTester tester,
+  bool Function() predicate, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!predicate()) {
+    if (DateTime.now().isAfter(deadline)) {
+      throw TimeoutException('pumpUntil timed out after $timeout');
+    }
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
   }
 }

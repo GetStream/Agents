@@ -22,7 +22,7 @@ class AgentVoiceApprovalBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: voice,
+    listenable: Listenable.merge([voice.pendingApproval, voice.approvalState]),
     builder: (context, _) => AgentApprovalBanner(
       request: voice.pendingApproval.value,
       state: voice.approvalState.value,

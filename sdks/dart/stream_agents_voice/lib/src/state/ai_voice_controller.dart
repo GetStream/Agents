@@ -70,7 +70,7 @@ final class AIVoiceController extends ChangeNotifier {
   factory AIVoiceController._forSession(AISessionController session) {
     final controller = session.isPreview
         ? AIVoiceController.preview()
-        : AIVoiceController.attached(openSession: session.openAndMarkUsed, ownsSession: false);
+        : AIVoiceController.attached(openSession: session.openAndMarkUsed);
     controller._detachFromSession = session.attachLifecycleHooks(
       onBeforeClose: controller._beforeSessionClose,
       onDispose: controller.dispose,
@@ -88,18 +88,17 @@ final class AIVoiceController extends ChangeNotifier {
        _isPreview = false;
 
   /// Creates a voice controller attached to an existing session provider (such as
-  /// `AISessionController`).
+  /// [AISessionController]).
   ///
-  /// When [ownsSession] is false (the default for chat-to-voice handoff), [leave] leaves the call
-  /// and calls [AgentSession.stopVoice] while keeping the underlying chat session open.
-  @internal
-  AIVoiceController.attached({
-    required Future<AgentSession> Function() this._openSession,
-    this._ownsSession = false,
-  }) : _agents = null,
-       _agent = null,
-       _options = const SessionOptions(),
-       _isPreview = false;
+  /// [leave] leaves the call and calls [AgentSession.stopVoice] while keeping the underlying chat
+  /// session open.
+  @visibleForTesting
+  AIVoiceController.attached({required Future<AgentSession> Function() this._openSession})
+    : _agents = null,
+      _agent = null,
+      _options = const SessionOptions(),
+      _ownsSession = false,
+      _isPreview = false;
 
   /// Creates a zero-network voice controller pre-populated with preview state for widget
   /// previews, demos, and tests.
@@ -305,7 +304,9 @@ final class AIVoiceController extends ChangeNotifier {
             _creating = null;
           }
         }
-        if (voice == null || _disposed || generation != _generation) {
+        if (voice == null) return;
+        if (_disposed || generation != _generation) {
+          voice.dispose();
           return;
         }
         _bindVoice(voice);
@@ -371,8 +372,14 @@ final class AIVoiceController extends ChangeNotifier {
       }
       return null;
     }
-    _session = session;
-    await session.startVoice();
+    try {
+      await session.startVoice();
+    } on Object {
+      if ((_disposed || generation != _generation) && _endRequested) {
+        await session.close().then<void>((_) {}, onError: (Object _) {});
+      }
+      rethrow;
+    }
     if (_disposed || generation != _generation) {
       if (_endRequested) {
         await session.close().then<void>((_) {}, onError: (Object _) {});
@@ -381,6 +388,7 @@ final class AIVoiceController extends ChangeNotifier {
       }
       return null;
     }
+    _session = session;
     _turnsBeforeVoice = {for (final turn in session.turns) turn.id};
     return VoiceSession.of(session);
   }
@@ -407,7 +415,7 @@ final class AIVoiceController extends ChangeNotifier {
       return Future<void>.value();
     }
 
-    final generation = ++_generation;
+    ++_generation;
     if (endSession) _endRequested = true;
     final previousStop = _stopping;
     final creating = _voice == null ? _creating : null;
@@ -423,6 +431,22 @@ final class AIVoiceController extends ChangeNotifier {
     _agentError = null;
     _resetState();
 
+    return _scheduleStop(
+      endSession: endSession,
+      previousStop: previousStop,
+      creating: creating,
+      voice: voice,
+      session: session,
+    );
+  }
+
+  Future<void> _scheduleStop({
+    required bool endSession,
+    required Future<void>? previousStop,
+    required Future<void>? creating,
+    required VoiceSession? voice,
+    required AgentSession? session,
+  }) {
     late final Future<void> tracked;
     tracked =
         _performStop(
@@ -431,10 +455,13 @@ final class AIVoiceController extends ChangeNotifier {
           creating: creating,
           voice: voice,
           session: session,
-          generation: generation,
         ).whenComplete(() {
           if (identical(_stopping, tracked)) {
             _stopping = null;
+          }
+          if (_disposed) {
+            _detachFromSession?.call();
+            _detachFromSession = null;
           }
         });
     _stopping = tracked;
@@ -447,7 +474,6 @@ final class AIVoiceController extends ChangeNotifier {
     required Future<void>? creating,
     required VoiceSession? voice,
     required AgentSession? session,
-    required int generation,
   }) async {
     if (previousStop != null) {
       await previousStop.then<void>((_) {}, onError: (Object _) {});
@@ -811,9 +837,7 @@ final class AIVoiceController extends ChangeNotifier {
   @override
   void dispose() {
     if (_disposed) return;
-    _detachFromSession?.call();
-    _detachFromSession = null;
-    final generation = ++_generation;
+    ++_generation;
     if (_ownsSession) _endRequested = true;
     final previousStop = _stopping;
     final creating = _voice == null ? _creating : null;
@@ -840,22 +864,18 @@ final class AIVoiceController extends ChangeNotifier {
     _approvalState.dispose();
 
     if (voice != null || creating != null || session != null) {
-      late final Future<void> tracked;
-      tracked =
-          _performStop(
-            endSession: _ownsSession,
-            previousStop: previousStop,
-            creating: creating,
-            voice: voice,
-            session: session,
-            generation: generation,
-          ).whenComplete(() {
-            if (identical(_stopping, tracked)) {
-              _stopping = null;
-            }
-          });
-      _stopping = tracked;
-      unawaited(tracked);
+      unawaited(
+        _scheduleStop(
+          endSession: _ownsSession,
+          previousStop: previousStop,
+          creating: creating,
+          voice: voice,
+          session: session,
+        ),
+      );
+    } else if (_stopping == null) {
+      _detachFromSession?.call();
+      _detachFromSession = null;
     }
 
     super.dispose();

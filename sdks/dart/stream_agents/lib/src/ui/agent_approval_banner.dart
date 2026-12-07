@@ -70,36 +70,10 @@ class AgentApprovalBanner extends StatelessWidget {
   /// Optional theme overrides forwarded to [AIToolApprovalCard].
   final ToolApprovalThemeData? theme;
 
-  Widget _buildFromRequest({
-    required ToolApprovalRequest? activeRequest,
-    required AIToolApprovalState activeState,
-    required ValueChanged<ToolApprovalRequest>? approve,
-    required ValueChanged<ToolApprovalRequest>? decline,
-  }) {
-    if (activeRequest == null) return const SizedBox.shrink();
-
-    final formattedToolName = activeRequest.call.name.replaceAll('_', ' ').trim();
-    return _buildCard(
-      cardKey: ValueKey(activeRequest.id),
-      approvalData: AIToolApproval(
-        title: activeRequest.approval.title,
-        message: activeRequest.approval.message,
-        reason: activeRequest.reason.isEmpty ? null : activeRequest.reason,
-        allowTitle: activeRequest.approval.allowTitle,
-        declineTitle: activeRequest.approval.declineTitle,
-      ),
-      resolvedToolName: formattedToolName.isEmpty ? null : formattedToolName,
-      activeState: activeState,
-      onApproveTap: () => approve?.call(activeRequest),
-      onDeclineTap: () => decline?.call(activeRequest),
-    );
-  }
-
   Widget _buildCard({
     Key? cardKey,
     required AIToolApproval approvalData,
     required String? resolvedToolName,
-    required AIToolApprovalState activeState,
     required VoidCallback onApproveTap,
     required VoidCallback onDeclineTap,
   }) {
@@ -108,7 +82,7 @@ class AgentApprovalBanner extends StatelessWidget {
         key: cardKey,
         approval: approvalData,
         toolName: resolvedToolName,
-        state: activeState,
+        state: state,
         theme: theme,
         onAnswer: (decision) {
           if (decision == AIToolApprovalDecision.allowed) {
@@ -127,17 +101,27 @@ class AgentApprovalBanner extends StatelessWidget {
       return _buildCard(
         approvalData: directApproval,
         resolvedToolName: toolName,
-        activeState: state,
         onApproveTap: () => _onApproveApproval?.call(),
         onDeclineTap: () => _onDeclineApproval?.call(),
       );
     }
 
-    return _buildFromRequest(
-      activeRequest: request,
-      activeState: state,
-      approve: onApprove,
-      decline: onDecline,
+    final activeRequest = request;
+    if (activeRequest == null) return const SizedBox.shrink();
+
+    final formattedToolName = activeRequest.call.name.replaceAll('_', ' ').trim();
+    return _buildCard(
+      cardKey: ValueKey(activeRequest.id),
+      approvalData: AIToolApproval(
+        title: activeRequest.approval.title,
+        message: activeRequest.approval.message,
+        reason: activeRequest.reason.isEmpty ? null : activeRequest.reason,
+        allowTitle: activeRequest.approval.allowTitle,
+        declineTitle: activeRequest.approval.declineTitle,
+      ),
+      resolvedToolName: formattedToolName.isEmpty ? null : formattedToolName,
+      onApproveTap: () => onApprove?.call(activeRequest),
+      onDeclineTap: () => onDecline?.call(activeRequest),
     );
   }
 }

@@ -18,7 +18,6 @@ dependencies:
   stream_agents_core: ^0.8.0
   # Encodes camera frames captured for agent vision into JPEGs in pure Dart.
   image: ^4.12.0
-  meta: ^1.16.0
   # Agent voice state indicators (AIVoiceGlowView, AIVoiceWaveView) and tool approval state.
   stream_chat_flutter_ai: ^0.3.0
   # WebRTC calls and camera video rendering.

@@ -8,18 +8,18 @@ import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import 'support/fake_router.dart';
+import '../support/fake_router.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
   group('AISessionController', () {
-    late StateTestRouter router;
+    late FakeTestRouter router;
     late StreamAgents agents;
 
     setUp(() async {
-      router = await StateTestRouter.start();
+      router = await FakeTestRouter.start();
       agents = StreamAgents(url: router.url, customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
     });

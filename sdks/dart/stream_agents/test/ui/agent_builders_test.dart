@@ -7,7 +7,7 @@ import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents/src/ui/ui.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-import 'support/fake_router.dart';
+import '../support/fake_router.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -17,13 +17,13 @@ void main() {
     testWidgets(
       'AISessionSnapshot and AgentSessionBuilder rebuild on updates, swap controllers, and clean up',
       (tester) async {
-        late UiTestRouter router;
+        late FakeTestRouter router;
         late StreamAgents agents;
         late AISessionController controllerA;
         late AISessionController controllerB;
 
         await tester.runAsync(() async {
-          router = await UiTestRouter.start();
+          router = await FakeTestRouter.start();
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
           controllerA = AISessionController(agents: agents, lazy: true);

@@ -78,10 +78,7 @@ void main() {
 
       expect(tester.takeException(), isNull);
       expect(find.byType(AgentVoiceView), findsOneWidget);
-      expect(
-        find.byWidgetPredicate((widget) => widget.runtimeType.toString() == 'AIVoiceGlowView'),
-        findsOneWidget,
-      );
+      expect(find.byType(AgentVoiceIndicator), findsOneWidget);
       expect(find.byTooltip('Mute'), findsOneWidget);
       expect(find.byTooltip('Turn camera on'), findsOneWidget);
       expect(find.byTooltip('End call'), findsOneWidget);

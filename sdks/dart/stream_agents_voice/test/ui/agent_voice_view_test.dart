@@ -18,8 +18,7 @@ void main() {
     testWidgets(
       'renders orb and wave styles, handles default controls, and falls back to camera placeholder',
       (tester) async {
-        final agents = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
-        final voice = AIVoiceController.standalone(agents: agents);
+        final voice = AIVoiceController.preview();
         var closed = false;
 
         // Orb style renders AIVoiceGlowView.
@@ -89,7 +88,6 @@ void main() {
 
         await tester.pumpWidget(const SizedBox.shrink());
         voice.dispose();
-        agents.close();
       },
     );
 
@@ -269,7 +267,6 @@ void main() {
             run: (_) async => 'booked',
           );
           session = await agents.chat(SessionOptions(tools: [tool]));
-          // ignore: invalid_use_of_internal_member
           voice = AIVoiceController.attached(openSession: () async => session);
           await voice.start();
         });

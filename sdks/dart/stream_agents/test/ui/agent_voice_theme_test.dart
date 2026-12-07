@@ -25,19 +25,8 @@ void main() {
         );
 
         expect(maybe, isNull);
-        expect(resolved.agentColors, isNotNull);
-        expect(resolved.agentColors, isNotEmpty);
+        expect(resolved.agentColors, AgentVoiceTheme.defaultAgentColors);
         expect(resolved.userColors, AgentVoiceTheme.defaultUserColors);
-        expect(resolved.captionBackgroundColor, isNotNull);
-        expect(resolved.captionTextStyle, isNotNull);
-        expect(resolved.captionSpeakerStyle, isNotNull);
-        expect(resolved.controlBackgroundColor, isNotNull);
-        expect(resolved.controlForegroundColor, isNotNull);
-        expect(resolved.activeControlBackgroundColor, isNotNull);
-        expect(resolved.activeControlForegroundColor, isNotNull);
-        expect(resolved.endCallBackgroundColor, isNotNull);
-        expect(resolved.endCallForegroundColor, isNotNull);
-        expect(resolved.contentPadding, isNotNull);
         expect(resolved.controlSpacing, 24);
 
         // Registered extension merges overrides over defaults.

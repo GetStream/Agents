@@ -7,7 +7,7 @@ import 'package:stream_agents/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
 
-import 'support/fake_router.dart';
+import '../support/fake_router.dart';
 
 AgentMessage _makePreviewMessage({
   required String id,
@@ -226,7 +226,7 @@ void main() {
 
       // Live AISessionController tracks activeToolCalls & preserves toolCallStartTimes across
       // tool_call.started -> tool_call.progress -> tool_call.finished.
-      final router = await StateTestRouter.start();
+      final router = await FakeTestRouter.start();
       final agents = StreamAgents(url: router.url, customerId: 'acme')
         ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
       addTearDown(() async {

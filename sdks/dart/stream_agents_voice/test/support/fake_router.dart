@@ -18,9 +18,7 @@ final class VoiceTestRouter {
 
   final arrived = <String>[];
   final createdBodies = <Map<String, Object?>>[];
-  final asked = <Map<String, Object?>>[];
   final deletedIds = <String>[];
-  final stoppedIds = <String>[];
   final voiceStartedIds = <String>[];
   final voiceStoppedIds = <String>[];
   final sockets = <VoiceTestSocket>[];
@@ -28,17 +26,9 @@ final class VoiceTestRouter {
 
   int _nextSessionNumber = 1;
   bool failCreate = false;
-  bool failGet = false;
-  bool failResponses = false;
-  bool failStartVoice = false;
-  bool failSocket = false;
-  Completer<void>? createGate;
   Completer<void>? socketGate;
   Completer<void>? startVoiceGate;
   Completer<void>? stopVoiceGate;
-  String? fixedSessionId;
-  String defaultCallId = '';
-  String defaultCallType = 'default';
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
@@ -60,11 +50,6 @@ final class VoiceTestRouter {
       if (socketGate case final gate?) {
         await gate.future;
       }
-      if (failSocket) {
-        request.response.statusCode = 503;
-        await request.response.close();
-        return;
-      }
       final testSocket = await _upgradeSocket(request, onCommand: commands.add);
       sockets.add(testSocket);
       return;
@@ -74,22 +59,18 @@ final class VoiceTestRouter {
     final body = rawBody.isEmpty ? null : jsonDecode(rawBody) as Map<String, Object?>;
 
     if (method == 'POST' && path == '/v1/agents/sessions') {
-      if (createGate case final gate?) {
-        await gate.future;
-      }
       if (failCreate) {
         await _writeError(request, 503, 'create unavailable');
         return;
       }
       if (body != null) createdBodies.add(body);
-      final id = fixedSessionId ?? 's${_nextSessionNumber++}';
+      final id = 's${_nextSessionNumber++}';
       final isVoice = body?['start_voice'] == true;
       await _writeJson(
         request,
         _sessionJson(
           id: id,
-          callId: isVoice ? 'call-$id' : defaultCallId,
-          callType: defaultCallType,
+          callId: isVoice ? 'call-$id' : '',
           modality: isVoice ? 'voice' : 'text',
         ),
       );
@@ -97,34 +78,14 @@ final class VoiceTestRouter {
     }
 
     final segments = request.uri.pathSegments;
-    // Expected prefix: ['v1', 'agents', 'sessions', '<id>', ...]
     if (segments.length >= 4 &&
         segments[0] == 'v1' &&
         segments[1] == 'agents' &&
         segments[2] == 'sessions') {
       final id = segments[3];
 
-      if (segments.length == 4 && method == 'GET') {
-        if (failGet) {
-          await _writeError(request, 503, 'get unavailable');
-          return;
-        }
-        await _writeJson(
-          request,
-          _sessionJson(id: id, callId: defaultCallId, callType: defaultCallType),
-        );
-        return;
-      }
-
       if (segments.length == 4 && method == 'DELETE') {
         deletedIds.add(id);
-        request.response.statusCode = 204;
-        await request.response.close();
-        return;
-      }
-
-      if (segments.length == 5 && segments[4] == 'stop' && method == 'POST') {
-        stoppedIds.add(id);
         request.response.statusCode = 204;
         await request.response.close();
         return;
@@ -134,15 +95,8 @@ final class VoiceTestRouter {
         if (startVoiceGate case final gate?) {
           await gate.future;
         }
-        if (failStartVoice) {
-          await _writeError(request, 503, 'voice unavailable');
-          return;
-        }
         voiceStartedIds.add(id);
-        await _writeJson(
-          request,
-          _sessionJson(id: id, callId: 'call-$id', callType: defaultCallType, modality: 'voice'),
-        );
+        await _writeJson(request, _sessionJson(id: id, callId: 'call-$id', modality: 'voice'));
         return;
       }
 
@@ -151,23 +105,7 @@ final class VoiceTestRouter {
           await gate.future;
         }
         voiceStoppedIds.add(id);
-        await _writeJson(request, _sessionJson(id: id, callId: ''));
-        return;
-      }
-
-      if (segments.length == 5 && segments[4] == 'responses' && method == 'POST') {
-        if (failResponses) {
-          await _writeError(request, 503, 'responses unavailable');
-          return;
-        }
-        if (body != null) asked.add(body);
-        await _writeJson(request, {
-          'id': 'r-${asked.length}',
-          'session_id': id,
-          'said': body?['text'] ?? '',
-          'status': 'running',
-          'created_at': '2026-09-24T15:54:56Z',
-        });
+        await _writeJson(request, _sessionJson(id: id));
         return;
       }
     }
@@ -178,14 +116,13 @@ final class VoiceTestRouter {
   Map<String, Object?> _sessionJson({
     required String id,
     String callId = '',
-    String callType = 'default',
     String modality = 'text',
   }) => {
     'id': id,
     'agent': 'support',
     'agent_id': 'a1',
     'call_id': callId,
-    'call_type': callType,
+    'call_type': 'default',
     'config_id': 'c1',
     'conversation_id': '',
     'created_at': '2026-09-24T09:54:56.038055-06:00',
@@ -248,7 +185,6 @@ final class VoiceTestSocket {
     _socket.listen((frame) {
       final decoded = jsonDecode('$frame') as Map<String, Object?>;
       onCommand(decoded);
-      _commands.add(decoded);
       if (decoded['type'] == 'close') {
         unawaited(_socket.close(1000, 'the session ended'));
       }
@@ -257,9 +193,6 @@ final class VoiceTestSocket {
 
   final WebSocket _socket;
   final Socket _connection;
-  final _commands = <Map<String, Object?>>[];
-
-  List<Map<String, Object?>> get receivedCommands => _commands;
 
   void send(Map<String, Object?> event) => _socket.add(jsonEncode(event));
 

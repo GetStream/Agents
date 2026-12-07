@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_agents_voice/src/ui/ui.dart';
@@ -73,18 +72,23 @@ void main() {
         expect(find.text('Agent'), findsNothing);
         expect(find.text('Hello there'), findsOneWidget);
 
-        // AgentCaptionView.controller binds to AIVoiceController.
-        final agents = StreamAgents(url: Uri.parse('http://127.0.0.1:1'), customerId: 'acme');
-        final voice = AIVoiceController.standalone(agents: agents);
+        // AgentCaptionView.controller binds to AIVoiceController.caption and clears on leave.
+        final voice = AIVoiceController.preview(
+          isJoined: true,
+          caption: const VoiceCaption(text: 'Live caption text', isUser: false),
+        );
+        addTearDown(voice.dispose);
 
         await tester.pumpWidget(
           MaterialApp(home: Scaffold(body: AgentCaptionView.controller(voice))),
         );
+        expect(find.text('Live caption text'), findsOneWidget);
+
+        await voice.leave();
+        await tester.pump();
         expect(find.byType(Text), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
-        voice.dispose();
-        agents.close();
       },
     );
 

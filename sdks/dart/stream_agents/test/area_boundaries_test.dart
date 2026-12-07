@@ -118,6 +118,7 @@ void main() {
     final violations = <String>[
       for (final path in _directives('test/').keys)
         if (!allowedTopLevel.contains(path) &&
+            !path.startsWith('test/support/') &&
             !_areas.any((area) => path.startsWith('test/$area/')))
           '[stray test file] $path',
     ];
@@ -135,7 +136,7 @@ void main() {
                   !_reaches[area]!.any(
                     (other) => uri == 'package:stream_agents/src/$other/$other.dart',
                   )) ||
-              _leavesArea(path, uri, area)) {
+              _leavesTestArea(path, uri, area)) {
             violations.add('[test/$area forbidden import] $path: $uri');
           }
           if (_ownersOf(uri) case final owners when owners.isNotEmpty && !owners.contains(area)) {
@@ -190,10 +191,16 @@ Set<String> _ownersOf(String uri) {
   };
 }
 
-/// Whether a relative [uri] in the file at [path] climbs out of [area]'s directory.
+/// Whether a relative [uri] in a `lib/src/<area>/` file climbs out of [area]'s directory.
 bool _leavesArea(String path, String uri, String area) {
   if (uri.contains(':')) return false;
-  final root = path.startsWith('lib/') ? 'lib/src/$area' : 'test/$area';
   final resolved = Uri.parse(path).resolve(uri).path;
-  return !resolved.startsWith('$root/');
+  return !resolved.startsWith('lib/src/$area/');
+}
+
+/// Whether a relative [uri] in a `test/<area>/` file climbs outside [area] or `test/support/`.
+bool _leavesTestArea(String path, String uri, String area) {
+  if (uri.contains(':')) return false;
+  final resolved = Uri.parse(path).resolve(uri).path;
+  return !resolved.startsWith('test/$area/') && !resolved.startsWith('test/support/');
 }
