@@ -610,6 +610,17 @@ func (s *SimulationSuite) TestAConversationThatUsedUpTheCasesTimeIsNotCalledAJud
 	s.Equal("simulation: could not get a ruling", kase.Error)
 }
 
+// A cancelled run wants no ruling, even when the judge's model fails as it is cancelled.
+func (s *SimulationSuite) TestAJudgeOfACancelledConversationIsNotCalledUnavailable() {
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	_, err := s.ruledIn(ctx, &failingModel{err: &llm.ProviderFailure{Err: errors.New(judgeVendorSaid), Transient: true}})
+
+	kase := s.erroredOnRuling(err)
+
+	s.Equal("simulation: could not get a ruling", kase.Error)
+}
+
 // Defect: a judge whose vendor was down left only "could not get a ruling".
 func (s *SimulationSuite) TestAJudgeWhoseModelWasUnavailableSaysTheAgentWasNotJudgedAndToRunAgain() {
 	_, err := s.ruledIn(s.ctx, &failingModel{err: &llm.ProviderFailure{Err: errors.New(judgeVendorSaid), Transient: true}})

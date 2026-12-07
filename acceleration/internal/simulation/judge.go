@@ -122,14 +122,13 @@ func rule(
 
 // judgeFailed marks a failure of the judge that asking again can get past. A walk whose
 // candidates failed beside one refused for money is a vendor failure too, and asking again
-// is refused the same way, so it keeps its money code without being told to run again. A
-// deadline of the conversation (parent) that passed is the conversation's: it took the time
-// the judge was to have, and a run asked again takes as long.
+// is refused the same way, so it keeps its money code without being told to run again. When
+// the conversation's own context (parent) ended, whatever the judge then failed with is the
+// conversation's: it was cancelled, or it took the time the judge was to have, and a run
+// asked again takes as long.
 func judgeFailed(parent context.Context, err error) error {
 	switch {
-	case policy.Code(err) != "":
-		return err
-	case errors.Is(err, context.DeadlineExceeded) && parent.Err() != nil:
+	case policy.Code(err) != "", parent.Err() != nil:
 		return err
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Errorf("%w: %w", errJudgeTimedOut, err)
