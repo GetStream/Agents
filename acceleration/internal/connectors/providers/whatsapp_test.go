@@ -308,3 +308,26 @@ func (s *WhatsAppSuite) TestRevision6IsRevision5WithTheFormText() {
 	}
 	s.Equal(five, withoutText)
 }
+
+// A customer reads each setup step beside Meta's App Dashboard and the router's dashboard, so a
+// step names the field it means by the label the dashboard shows, and points at no "here", "this
+// form" or "them" the reader must guess. Defects caught: step 1 or 2 not naming the provider app
+// fields (the labels the manifest itself gives, and the dashboard's Callback URL and Verify
+// token), step 6 not saying the connection is the app's, and a vague pointer coming back.
+func (s *WhatsAppSuite) TestTheSetupStepsNameTheFieldsTheyMean() {
+	steps := s.manifest.Setup.Steps
+	s.Require().Len(steps, 6)
+	s.Contains(steps[0].Description, s.manifest.ProviderApp.IDLabel)
+	s.Contains(steps[0].Description, s.manifest.ProviderApp.SecretLabel)
+	s.Contains(steps[0].Description, "Provider app")
+	s.Contains(steps[1].Description, "Callback URL")
+	s.Contains(steps[1].Description, "Verify token")
+	s.Contains(steps[5].Description, "Owner: App")
+	s.Contains(steps[5].Description, s.manifest.Inputs[0].Label)
+	for _, step := range steps {
+		for _, vague := range []string{" here", "this form", "owned by"} {
+			s.NotContains(step.Description+" ", vague, step.Title)
+		}
+	}
+	s.NotContains(s.manifest.ProviderApp.SecretDescription, "X-Hub-Signature-256", "a header name means nothing to a customer")
+}

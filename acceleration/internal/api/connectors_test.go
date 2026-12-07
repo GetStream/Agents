@@ -171,7 +171,7 @@ func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 	s.Equal("Meta App ID", whatsapp.ProviderApp.IDLabel)
 	s.Contains(whatsapp.ProviderApp.IDDescription, "Verify token")
 	s.Equal("Meta App Secret", whatsapp.ProviderApp.SecretLabel)
-	s.Contains(whatsapp.ProviderApp.SecretDescription, "X-Hub-Signature-256")
+	s.Contains(whatsapp.ProviderApp.SecretDescription, "Meta signs every webhook with it")
 	s.Require().NotNil(whatsapp.Setup)
 	s.Equal("https://developers.facebook.com/apps", whatsapp.Setup.URL)
 	var titles []string
