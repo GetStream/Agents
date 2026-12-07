@@ -5377,6 +5377,9 @@ func (a *Agent) abandonReply(participant stt.Participant, still func(turnID stri
 	now := time.Now()
 	voiced, played := a.voiced, max(0, now.Sub(a.voicedAt)-a.pausedSinceLocked(a.voicedPausedAt, now))
 	cut := a.cutShortLocked(turnID, now)
+	if u := a.heard[turnID]; u != nil && u.cutAt.IsZero() {
+		u.cutAt = now
+	}
 	a.markAbandonedLocked(turnID)
 	// A reply held for a lone greeting is never released once abandoned, and what it holds
 	// was counted as being said.

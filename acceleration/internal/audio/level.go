@@ -103,9 +103,16 @@ func (l *Leveller) levelBlock(in, out []int16, share float64) {
 	target = min(target, ceiling)
 
 	from := l.gain
+	endGain := target
+	if share < 0.5 {
+		// Scale a short trailing sub-block's ramp by share so it moves at the same
+		// per-sample gain slope as a full 10 ms block instead of stepping abruptly or
+		// collapsing gain on a zero-crossing sliver.
+		endGain = min(from+(target-from)*share, ceiling)
+	}
 	for i, sample := range in {
-		gain := min(from+(target-from)*float64(i+1)/float64(len(in)), ceiling)
+		gain := min(from+(endGain-from)*float64(i+1)/float64(len(in)), ceiling)
 		out[i] = clamp(float64(sample) * gain)
 	}
-	l.gain = target
+	l.gain = endGain
 }

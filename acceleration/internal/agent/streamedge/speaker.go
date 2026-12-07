@@ -506,7 +506,11 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, ech
 	if len(frame) <= dtxFrameBytes {
 		frame = nil
 	}
-	s.frames = s.frames[1:]
+	// Compact in place so popped packet references are released immediately and the backing
+	// array capacity stays stable across long monologues without allocating in NextSample.
+	n := copy(s.frames, s.frames[1:])
+	s.frames[n] = nil
+	s.frames = s.frames[:n]
 	s.takeVoice()
 	action := echoKeep
 	switch {
@@ -529,16 +533,24 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, ech
 	sample := webrtcmedia.Sample{Data: frame, Duration: opusFrameDuration}
 	// A report whose frame never came, because the encoder had nothing to give for it, is
 	// behind the track by now and is let go rather than left to hold up the ones after it.
-	for len(s.armed) > 0 && s.armed[0].seq < seq {
-		s.armed[0] = armedMark{}
-		s.armed = s.armed[1:]
+	drop := 0
+	for drop < len(s.armed) && s.armed[drop].seq < seq {
+		drop++
 	}
-	if len(s.armed) == 0 || s.armed[0].seq != seq {
+	var marked armedMark
+	matched := drop < len(s.armed) && s.armed[drop].seq == seq
+	if matched {
+		marked = s.armed[drop]
+		drop++
+	}
+	if drop > 0 {
+		rem := copy(s.armed, s.armed[drop:])
+		clear(s.armed[rem:])
+		s.armed = s.armed[:rem]
+	}
+	if !matched {
 		return sample, nil, time.Time{}, action
 	}
-	marked := s.armed[0]
-	s.armed[0] = armedMark{}
-	s.armed = s.armed[1:]
 	return sample, marked.marks, s.now(), action
 }
 
@@ -623,7 +635,12 @@ func (s *speaker) drop() {
 func (s *speaker) forgetFramesLocked() {
 	s.dropped += uint64(len(s.frames))
 	s.head += uint64(len(s.frames))
-	s.frames = nil
+	if cap(s.frames) > 2*playoutFrames {
+		s.frames = nil
+	} else {
+		clear(s.frames)
+		s.frames = s.frames[:0]
+	}
 	clear(s.armed)
 	s.armed = s.armed[:0]
 }

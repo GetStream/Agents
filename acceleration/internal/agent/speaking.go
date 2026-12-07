@@ -42,6 +42,9 @@ type utterance struct {
 	timings []tts.WordTiming
 	// closed is set once a streaming voice was told the utterance is over. Agent.mu guards it.
 	closed bool
+	// cutAt records when the utterance was interrupted, so a native reply completing later
+	// measures what was heard at the cut rather than when the completion drained. Agent.mu guards it.
+	cutAt time.Time
 	// published is set once any of its audio went to the edge.
 	published atomic.Bool
 	// abandoned is set once its turn is abandoned, checked lock-free under the edge queue lock

@@ -1390,11 +1390,21 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 
 	summary := strings.TrimSpace(arguments.Summary)
 	if summary == "" {
+		// Wait for the handover announcement spoken in this reply before leaving. Native
+		// providers can hold the turn open until the tool answer arrives, so only cascade
+		// waits here. Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 	if !a.awaitArrival(ctx, known) {
 		a.logger.Info("nobody answered the transfer in time, so the summary was not spoken",
 			"to", arguments.To)
+		// Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
@@ -1405,12 +1415,30 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 
+	finishCtx := ctx
+	var cancelFinish context.CancelFunc
 	// A native model has no way to read the summary out, so it is asked to introduce the
 	// caller from it instead.
 	if model := a.speech(); model != nil {
+		// Mark awaiting before prompting so Finish waits for the prompted reply to start
+		// and play out rather than returning while turnPhase is still idle.
+		a.mu.Lock()
+		a.nativeAwaiting = true
+		a.mu.Unlock()
 		if err := model.Prompt("A colleague has just joined the call to take over. Introduce the caller to them from this summary, then stop: " + summary); err != nil {
+			a.mu.Lock()
+			a.nativeAwaiting = false
+			if a.speakingTurn == turnID {
+				a.speakingTurn = ""
+				a.saying = ""
+			}
+			a.mu.Unlock()
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
+		// Bound the wait so a provider that drops or rejects the prompt asynchronously
+		// cannot keep the agent on the call forever after the human has joined.
+		finishCtx, cancelFinish = context.WithTimeout(ctx, goodbyeLength)
+		defer cancelFinish()
 	} else if err := a.speakWhole(turnID, summary); err != nil {
 		a.mu.Lock()
 		if a.speakingTurn == turnID {
@@ -1422,7 +1450,18 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
 	}
-	if err := a.Finish(ctx); err != nil {
+	if err := a.Finish(finishCtx); err != nil {
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.nativeAwaiting = false
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
+			return "The caller has been transferred and you have left the call.", true, nil
+		}
 		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
@@ -1437,6 +1476,13 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 // A cancelled ctx is the caller's, however Finish returned.
 func (a *Agent) endCall(ctx context.Context) (string, bool, error) {
 	if a.Finish(ctx) != nil || ctx.Err() != nil {
+		return endCallCancelled, false, nil
+	}
+	return a.hangUp(ctx)
+}
+
+func (a *Agent) hangUp(ctx context.Context) (string, bool, error) {
+	if ctx.Err() != nil {
 		return endCallCancelled, false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endCallTimeout)
@@ -1482,21 +1528,48 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 	}()
 	start := time.NewTimer(goodbyeWait)
 	defer start.Stop()
+	timedOut := false
+	waitFinish := false
 	select {
 	case <-bye.started:
+		waitFinish = true
+	case <-start.C:
+		a.mu.Lock()
+		if bye.reply != "" {
+			// A goodbye started right as goodbyeWait elapsed; give it goodbyeLength.
+			waitFinish = true
+		} else {
+			// The model obeyed "say nothing more" so replyStarted never cleared
+			// nativeAwaiting; release it so Finish drains any pre-tool audio.
+			a.nativeAwaiting = false
+			// If a pre-tool same-turn response itself stalled, hang up directly rather
+			// than waiting forever on generating/utterances in Finish.
+			timedOut = a.generating || a.utterances > 0
+		}
+		a.mu.Unlock()
+	case <-ctx.Done():
+		return
+	}
+	if waitFinish {
 		finish := time.NewTimer(goodbyeLength)
 		defer finish.Stop()
 		select {
 		case <-bye.done:
 		case <-finish.C:
+			timedOut = true
 		case <-ctx.Done():
 			return
 		}
-	case <-start.C:
-	case <-ctx.Done():
-		return
 	}
-	_, left, err := a.endCall(ctx)
+	var left bool
+	var err error
+	if timedOut {
+		// The goodbye or pre-tool turn never completed within its bound, so hang up
+		// directly rather than waiting in Finish on the stalled state.
+		_, left, err = a.hangUp(ctx)
+	} else {
+		_, left, err = a.endCall(ctx)
+	}
 	if err != nil {
 		a.logger.Error("could not end the call", "error", err)
 	}

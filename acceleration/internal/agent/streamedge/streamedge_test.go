@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/suite"
 
@@ -745,4 +746,45 @@ func (s *StreamEdgeSuite) TestPauseResumeDropAndClose() {
 	s.Require().NoError(talker.Close())
 	s.NoError(<-written)
 	s.False(talker.pending())
+}
+
+func (s *StreamEdgeSuite) TestLongContinuousPlayoutDoesNotGrowFramesOrArmedCapacity() {
+	talker, _ := s.timedSpeaker()
+	var warmFramesCap, warmArmedCap int
+	var warmFramesBase *[]byte
+	var warmArmedBase *armedMark
+
+	// Interleave writes with partial pops so the queue stays non-empty across a long
+	// continuous utterance without calling drop().
+	s.Require().NoError(talker.WriteMarked(speech(opusSampleRate, 100), new(playoutRecord)))
+	for i := range 200 {
+		for range 4 {
+			_, err := talker.NextSample(s.ctx)
+			s.Require().NoError(err)
+		}
+		s.Require().NoError(talker.WriteMarked(speech(opusSampleRate, 80), new(playoutRecord)))
+		if i == 10 {
+			talker.mu.Lock()
+			warmFramesCap, warmArmedCap = cap(talker.frames), cap(talker.armed)
+			warmFramesBase = unsafe.SliceData(talker.frames)
+			warmArmedBase = unsafe.SliceData(talker.armed)
+			talker.mu.Unlock()
+		}
+	}
+
+	talker.mu.Lock()
+	s.Positive(warmFramesCap)
+	s.Positive(warmArmedCap)
+	s.Equal(warmFramesCap, cap(talker.frames), "frames slice capacity must stay stable across continuous playout")
+	s.Equal(warmArmedCap, cap(talker.armed), "armed slice capacity must stay stable across continuous playout")
+	s.Equal(warmFramesBase, unsafe.SliceData(talker.frames), "frames must compact in place without reallocating backing storage")
+	s.Equal(warmArmedBase, unsafe.SliceData(talker.armed), "armed must compact in place without reallocating backing storage")
+	talker.mu.Unlock()
+
+	s.drain(talker)
+	talker.mu.Lock()
+	defer talker.mu.Unlock()
+	for _, slot := range talker.frames[:cap(talker.frames)] {
+		s.Nil(slot, "drained frame slots must release Opus packet references")
+	}
 }
