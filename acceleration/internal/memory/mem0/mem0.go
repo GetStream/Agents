@@ -401,7 +401,11 @@ func (s *Store) settle(ctx context.Context, who memory.Scope, of string) (memory
 	}
 	within := s.settleWithin
 	if deadline, ok := ctx.Deadline(); ok {
-		within = min(within, time.Until(deadline)-s.forgetReserve)
+		// A deadline that leaves less than forgetReserve still gives the wait noteWait, or half
+		// of what is left if less, so the events are read once rather than finished ones being
+		// reported as still extracting; the other half is left for the deletion.
+		left := time.Until(deadline)
+		within = min(within, max(left-s.forgetReserve, min(s.noteWait, left/2)))
 	}
 	// The events are dropped on ctx, not within the wait: one found finished as the wait ends
 	// is still dropped, and not read and billed again by the next deletion.

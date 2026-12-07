@@ -56,13 +56,15 @@ func (r *MemoryExtractions) write(ctx context.Context, appID string, of []string
 		key := r.store.redisKey(memoryExtractionsKey(appID, under))
 		commands = append(commands,
 			client.B().Zremrangebyscore().Key(key).Min("-inf").Max("("+strconv.FormatInt(now.Add(-pendingExtractionFor).UnixMilli(), 10)).Build())
-		if dropped != "" {
-			commands = append(commands, client.B().Zrem().Key(key).Member(dropped).Build())
-		}
+		// The event is added before the marker is dropped: a pipeline is not atomic, and a
+		// reader between the two then sees both rather than neither.
 		if added != "" {
 			commands = append(commands,
 				client.B().Zadd().Key(key).ScoreMember().ScoreMember(float64(now.UnixMilli()), added).Build(),
 				client.B().Pexpire().Key(key).Milliseconds(pendingExtractionFor.Milliseconds()).Build())
+		}
+		if dropped != "" {
+			commands = append(commands, client.B().Zrem().Key(key).Member(dropped).Build())
 		}
 	}
 	for _, response := range client.DoMulti(ctx, commands...) {

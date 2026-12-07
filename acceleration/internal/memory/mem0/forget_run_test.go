@@ -544,3 +544,18 @@ func (s *ForgetRunSuite) TestATruncateThatOutlastsTheWaitFails() {
 
 	s.Require().ErrorIs(err, ErrStillExtracting)
 }
+
+// Round 1 of the AI review on #3116: a deadline that leaves less than forgetReserve still reads
+// the events once, so an add mem0 has finished does not fail the deletion.
+func (s *ForgetRunSuite) TestADeadlineShorterThanTheReserveStillReadsTheEvents() {
+	s.store.forgetReserve = time.Second
+	s.remember()
+	time.Sleep(s.platform.extractFor)
+	ctx, cancel := context.WithTimeout(s.ctx, 800*time.Millisecond)
+	defer cancel()
+
+	_, err := s.store.ForgetRun(ctx, "acme", "session-1")
+
+	s.Require().NoError(err, "the finished event is read and the session deleted")
+	s.Zero(s.platform.kept("session-1"))
+}
