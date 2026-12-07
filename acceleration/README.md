@@ -541,7 +541,7 @@ A caller is one of four kinds, decided by the credential and not by the request:
 | server | a token with `kind: server` | every session of its customer |
 | authenticated | a token with `kind: authenticated` and a `user_id` | its own user's sessions |
 | guest | a token with `kind: guest` and a `user_id` | its own guest's sessions |
-| anonymous | a token with `kind: anonymous` and no `user_id`, or no token on `POST /v1/agents/guests` | the sessions opened by an anonymous caller |
+| anonymous | a token with `kind: anonymous`, or no token on `POST /v1/agents/guests` | the sessions opened under the same `user_id` name, which nobody checks; callers that name nobody share theirs |
 
 The three that are not `server` are levels of end user, and an app may turn the bottom two
 away. That is a `settings` document on the app row — `allow_anonymous` and `allow_guest`,
