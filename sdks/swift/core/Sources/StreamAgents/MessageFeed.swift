@@ -107,6 +107,35 @@ final class MessageFeed {
         return nil
     }
 
+    /// The page to sign in at for the connector call `id`, as the newest message that asks the
+    /// user `Backend.setUser` named to sign in for it shows it (`AgentMessage.asks`), or nil when
+    /// none does.
+    func signIn(_ id: String) -> URL? {
+        Self.signIn(id, in: messages, agentID: session.session.agentID, userID: session.backend.user?.id ?? "")
+    }
+
+    /// Declines the sign-in the connector call `id` waits on. Throws when no message asks the
+    /// user to sign in for it, so the card can be answered again.
+    func declineLogin(_ id: String) async throws {
+        guard signIn(id) != nil else {
+            throw AgentsError.configuration("no reply of the agent's shows tool call \(id) waiting for you to sign in")
+        }
+        try await session.declineLogin(id)
+    }
+
+    /// The page to sign in at for call `id`, with its handoff token, as the newest message in
+    /// `messages` that asks `userID` to sign in for it shows it, or nil.
+    static func signIn(_ id: String, in messages: [AgentMessage], agentID: String, userID: String) -> URL? {
+        for message in messages.reversed() {
+            guard let step = message.parts.lazy.compactMap(\.toolCall)
+                .first(where: { $0.id == id && $0.status == "awaiting_authorization" }),
+                message.asks(userID, about: step, agentID: agentID), let authorization = step.authorization
+            else { continue }
+            return authorization.launchURL
+        }
+        return nil
+    }
+
     /// Whether the agent couldn't write its reply: the model, or the speech-to-speech model on a
     /// call, failed. That leaves nothing in the channel; only the session says so.
     static func couldNotAnswer(_ event: AgentEvent) -> Bool {
@@ -162,7 +191,7 @@ final class MessageFeed {
         guard let observer else { return }
         guard let channel else {
             messages = TurnMessage.messages(
-                of: unkept.conversation, approvals: unkept.approvals, userID: session.session.userID,
+                of: unkept.conversation, approvals: unkept.approvals, userID: session.backend.user?.id ?? "",
                 isConnected: unkept.isConnected
             ).map(AgentMessage.init)
             observer(messages, false)

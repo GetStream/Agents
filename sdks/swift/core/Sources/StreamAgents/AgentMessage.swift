@@ -23,6 +23,9 @@ struct AgentMessage: Sendable {
 
     /// Who wrote it, the author's user id. Empty for an incognito session's turns.
     let writtenBy: String
+    /// Whether it is an incognito session's turn, which its own socket carried rather than a
+    /// channel anybody in it can post to.
+    let isTurn: Bool
     /// The request and the turn the reply was written for (its `support_runtime`), which answering
     /// a tool call it shows carries. Empty when it has none.
     let requestID: String
@@ -61,6 +64,7 @@ struct AgentMessage: Sendable {
         ui = MessagePart.UI(customData: customData ?? extraData)
         self.customData = extraData
         self.writtenBy = writtenBy
+        isTurn = false
         let runtime = extraData["support_runtime"]?.dictionaryValue
         requestID = runtime?["command_id"]?.stringValue ?? ""
         turnID = runtime?["turn_id"]?.stringValue ?? ""
@@ -74,15 +78,24 @@ struct AgentMessage: Sendable {
         role = message.isAgentReply ? .assistant : .user
         text = message.text
         isGenerating = message.isGenerating
-        parts = ReplyStep.steps(from: message.steps.map { (type: $0.type, payload: $0.payload) })
+        parts = message.steps
         attachments = []
         ui = MessagePart.UI(customData: message.customData)
         customData = message.customData
         writtenBy = ""
+        isTurn = true
         requestID = ""
         turnID = ""
         reasoning = LiveReasoning()
         thinking = message.reasoning
+    }
+
+    /// Whether `call`'s question, or sign-in, is for the person `userID` to answer here: the
+    /// agent wrote the message, or the session's socket carried it, and the call waits for them,
+    /// or for nobody named. Anybody in the channel can post a step under a real call's id.
+    func asks(_ userID: String, about call: ReplyStep.Tool, agentID: String) -> Bool {
+        guard isTurn || (!agentID.isEmpty && writtenBy == agentID) else { return false }
+        return call.targetUserID == nil || call.targetUserID == userID
     }
 
     /// A stored step keeps only the opening of its thinking; the whole of it came with the live

@@ -405,9 +405,13 @@ func workingLabel(_ skills: [String]) -> String {
 
 extension AIMessage {
     /// `message` as the state shows it: each of its steps a part, then its text, its UI and the
-    /// sources it cites. `startedAt` says when a call began, as this device saw it.
+    /// sources it cites. A call asks the person `userID` to allow it or to sign in only where
+    /// `AgentMessage.asks` says it is theirs to answer. `startedAt` says when a call began, as
+    /// this device saw it.
     init(
         _ message: AgentMessage,
+        userID: String,
+        agentID: String,
         startedAt: (_ id: String, _ status: ToolCallStatus, _ duration: TimeInterval?) -> Date? = { _, _, _ in nil }
     ) {
         var parts: [MessagePart] = []
@@ -421,7 +425,8 @@ extension AIMessage {
                             id: round.id, text: text, isStreaming: round.isStreaming,
                             duration: round.durationMS.map { TimeInterval($0) / 1000 })))
             case .toolCall(let call):
-                parts.append(.tool(ToolCall(call, startedAt: startedAt)))
+                parts.append(
+                    .tool(ToolCall(call, asksPerson: message.asks(userID, about: call, agentID: agentID), startedAt: startedAt)))
             }
         }
         if !message.text.isEmpty {
@@ -438,9 +443,12 @@ extension AIMessage {
 }
 
 extension ToolCall {
-    /// A call as its step on a reply shows it.
+    /// A call as its step on a reply shows it. Its question and its sign-in show only when
+    /// `asksPerson`: a card for somebody else, or on a message the agent did not write, offers
+    /// nothing to answer.
     init(
-        _ call: ReplyStep.Tool, startedAt: (_ id: String, _ status: ToolCallStatus, _ duration: TimeInterval?) -> Date?
+        _ call: ReplyStep.Tool, asksPerson: Bool,
+        startedAt: (_ id: String, _ status: ToolCallStatus, _ duration: TimeInterval?) -> Date?
     ) {
         // A client tool waiting for its device to run it is, for the person, running.
         let status = call.status == "awaiting_client" ? .running : ToolCallStatus(rawValue: call.status)
@@ -449,19 +457,22 @@ extension ToolCall {
         let summary = call.summary.nonBlank
         let duration = call.durationMS.flatMap { $0 >= 0 ? TimeInterval($0) / 1000 : nil }
         var approval: ToolApproval?
-        if let asked = call.approval {
-            approval = ToolApproval(
-                id: call.id, title: asked.title, message: asked.message ?? "", reason: asked.reason.nonBlank,
-                allowTitle: asked.allowTitle ?? "Allow", declineTitle: asked.declineTitle ?? "Decline")
-        } else if status == .awaitingApproval {
-            approval = ToolApproval(id: call.id, title: title, message: summary ?? "")
-        }
         var authorization: ToolAuthorization?
-        if let signIn = call.authorization {
-            authorization = ToolAuthorization(
-                id: call.id, title: signIn.title, message: signIn.message ?? "", url: signIn.launchURL)
-        } else if status == .awaitingAuthorization {
-            authorization = ToolAuthorization(id: call.id, title: displayTitle ?? "Connect account", message: summary ?? "")
+        if asksPerson {
+            if let asked = call.approval {
+                approval = ToolApproval(
+                    id: call.id, title: asked.title, message: asked.message ?? "", reason: asked.reason.nonBlank,
+                    allowTitle: asked.allowTitle ?? "Allow", declineTitle: asked.declineTitle ?? "Decline")
+            } else if status == .awaitingApproval {
+                approval = ToolApproval(id: call.id, title: title, message: summary ?? "")
+            }
+            if let signIn = call.authorization {
+                authorization = ToolAuthorization(
+                    id: call.id, title: signIn.title, message: signIn.message ?? "", url: signIn.launchURL)
+            } else if status == .awaitingAuthorization {
+                authorization = ToolAuthorization(
+                    id: call.id, title: displayTitle ?? "Connect account", message: summary ?? "")
+            }
         }
         self.init(
             id: call.id, name: call.name, title: title, status: status, detail: summary == title ? nil : summary,

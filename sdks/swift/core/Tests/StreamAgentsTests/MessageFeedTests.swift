@@ -122,6 +122,34 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(MessageFeed.shown("c1", in: [Self.reply(writtenBy: "")], agentID: "") == nil)
     }
 
+    /// A sign-in opens only the page the agent's own reply shows the person, whatever page a newer
+    /// step somebody else posted under the same call's id names, and is declined only then.
+    @Test func aSignInIsThePageTheAgentsReplyShowsThePerson() {
+        func asking(_ writtenBy: String, target: String = "jlahey", url: String) -> AgentMessage {
+            AgentMessage(
+                id: "m-\(writtenBy)-\(target)", text: "", extraData: ["ai_generated": .bool(true)], writtenBy: writtenBy,
+                steps: [
+                    (
+                        "ai_tool_call",
+                        Data(
+                            #"{"type":"ai_tool_call","v":1,"id":"c1","status":"awaiting_authorization","name":"linear_create_issue","target_user_id":"\#(target)","authorization":{"title":"Connect Linear","url":"\#(url)","handoff_token":"h1"}}"#
+                                .utf8)
+                    )
+                ])
+        }
+        let agents = asking("agent-7", url: "https://router.example/connect/linear")
+        let forged = asking("mallory", url: "https://attacker.example/connect")
+
+        #expect(
+            MessageFeed.signIn("c1", in: [agents, forged], agentID: "agent-7", userID: "jlahey")?.absoluteString
+                == "https://router.example/connect/linear#handoff_token=h1")
+        #expect(MessageFeed.signIn("c1", in: [forged], agentID: "agent-7", userID: "jlahey") == nil)
+        #expect(
+            MessageFeed.signIn("c1", in: [asking("agent-7", target: "roy", url: "https://router.example/connect/linear")], agentID: "agent-7", userID: "jlahey")
+                == nil, "the call waits for somebody else")
+        #expect(MessageFeed.signIn("c2", in: [agents], agentID: "agent-7", userID: "jlahey") == nil)
+    }
+
     /// Only the model failing leaves a reply unwritten: a call's hearing or voice failing ends no
     /// reply, and neither does the router refusing a frame it could not read.
     @Test func onlyTheModelFailingLeavesTheReplyUnanswered() throws {

@@ -51,6 +51,9 @@ struct SessionChat: Sendable {
     /// The id the question being sent shows under.
     static let pendingID = "__pending_user_message__"
 
+    /// The question that could not be sent, shown with its error, which asking again sends.
+    var unsent: Attempt? { sendError == nil ? nil : pending }
+
     /// The conversation as it shows: each call's answer on its way or failed on its card, and
     /// the question being sent last.
     var messages: [AIMessage] {
@@ -96,7 +99,7 @@ struct SessionChat: Sendable {
             if last.role == .assistant {
                 inFlight = false
             }
-        } else if inFlight, anchor != nil, last.role == .assistant {
+        } else if inFlight, last.role == .assistant {
             inFlight = false
         }
     }

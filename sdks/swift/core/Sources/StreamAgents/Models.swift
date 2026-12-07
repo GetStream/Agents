@@ -27,7 +27,8 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let modality: Modality
     /// The Stream Chat channel the session is kept in, typed or spoken. Empty for an incognito one.
     public let conversationID: String
-    /// The person the conversation is with, whom a tool that asks first asks.
+    /// The Stream user the agent joins the session's call as. It is not the person the session is
+    /// with: that is the user `Backend.setUser` named.
     public let userID: String
     public let projectID: String
     /// The team the session's usage is counted under. Empty for none.

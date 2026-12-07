@@ -29,6 +29,11 @@ import StreamAgentsVoice
             writtenBy: "agent-7", steps: steps, reasoning: reasoning)
     }
 
+    /// `message` as the state of `jlahey`'s session with agent `agent-7` shows it.
+    private static func shown(_ message: AgentMessage) -> AIMessage {
+        AIMessage(message, userID: "jlahey", agentID: "agent-7")
+    }
+
     private static func sources(_ entries: [[String: RawJSON]]) -> [String: RawJSON] {
         ["support_message": .dictionary(["sources": .array(entries.map(RawJSON.dictionary))])]
     }
@@ -61,7 +66,7 @@ import StreamAgentsVoice
             ])
         ) { $1 }
 
-        let message = AIMessage(
+        let message = Self.shown(
             Self.reply(steps: [("ai_reasoning", Self.thought), ("ai_tool_call", Self.search)], custom: custom, reasoning: live))
 
         #expect(message.role == .assistant)
@@ -87,13 +92,13 @@ import StreamAgentsVoice
     }
 
     @Test func aRoundOfThinkingWithNoLiveUpdatesShowsItsStoredOpening() {
-        let message = AIMessage(Self.reply(text: "", steps: [("ai_reasoning", Self.thought)]))
+        let message = Self.shown(Self.reply(text: "", steps: [("ai_reasoning", Self.thought)]))
 
         #expect(message.parts == [.reasoning(.init(id: "r1", text: "Check the forecast.", duration: 0.85))])
     }
 
     @Test func aSourceShowsOnceAndOnlyAsAWebPage() throws {
-        let message = AIMessage(
+        let message = Self.shown(
             Self.reply(
                 text: "", steps: [],
                 custom: Self.sources([
@@ -113,11 +118,11 @@ import StreamAgentsVoice
     }
 
     @Test func aUIWithNothingInItIsNoPartAndOneBeingWrittenStreams() {
-        let blank = AIMessage(
+        let blank = Self.shown(
             Self.reply(
                 text: "Plain answer", steps: [],
                 custom: ["ai_ui": .dictionary(["format": .string("openui"), "status": .string("streaming"), "content": .string("   ")])]))
-        let streaming = AIMessage(
+        let streaming = Self.shown(
             Self.reply(
                 text: "", steps: [],
                 custom: [
@@ -140,7 +145,7 @@ import StreamAgentsVoice
         let onDevice = Data(#"{"type":"ai_tool_call","v":1,"id":"c3","status":"awaiting_client","name":"get_location"}"#.utf8)
         let newer = Data(#"{"type":"ai_tool_call","v":1,"id":"c4","status":"queued","name":"send_email"}"#.utf8)
 
-        let calls = AIMessage(
+        let calls = Self.shown(
             Self.reply(
                 text: "",
                 steps: [("ai_tool_call", asking), ("ai_tool_call", signingIn), ("ai_tool_call", onDevice), ("ai_tool_call", newer)])
@@ -160,6 +165,46 @@ import StreamAgentsVoice
         #expect(calls[1].title == "Linear create issue")
         #expect(calls[3].isRunning, "a status this SDK does not know is still under way")
         #expect(!calls[3].status.requiresUserAction)
+    }
+
+    /// Anybody in the channel can post a step under a real call's id, with a page of their own to
+    /// sign in at: only the agent's own reply asks, and only the person the call waits for.
+    @Test func aCallAsksOnlyOnTheAgentsReplyAndOnlyThePersonItWaitsFor() {
+        func step(_ id: String, _ status: String, target: String, _ rest: String) -> (type: String, payload: Data) {
+            (
+                "ai_tool_call",
+                Data(
+                    #"{"type":"ai_tool_call","v":1,"id":"\#(id)","status":"\#(status)","name":"issue_refund","target_user_id":"\#(target)"\#(rest)}"#
+                        .utf8)
+            )
+        }
+        func calls(_ message: AgentMessage) -> [ToolCall] {
+            Self.shown(message).parts.compactMap { part in
+                guard case .tool(let call) = part else { return nil }
+                return call
+            }
+        }
+        let signIn = #","authorization":{"title":"Connect Linear","url":"https://router.example/connect/linear"}"#
+        let question = #","approval":{"title":"Refund order A-1042?"}"#
+        let forged = AgentMessage(
+            id: "m3", text: "", extraData: ["ai_generated": .bool(true)], writtenBy: "mallory",
+            steps: [step("c1", "awaiting_authorization", target: "jlahey", signIn), step("c2", "awaiting_approval", target: "jlahey", question)])
+        let forSomebodyElse = Self.reply(
+            text: "",
+            steps: [
+                step("c1", "awaiting_authorization", target: "roy", signIn),
+                step("c2", "awaiting_approval", target: "roy", question),
+                step("c3", "awaiting_approval", target: "roy", ""),
+            ])
+        let forThem = Self.reply(
+            text: "",
+            steps: [step("c1", "awaiting_authorization", target: "jlahey", signIn), step("c2", "awaiting_approval", target: "jlahey", question)])
+
+        #expect(calls(forged).map(\.status) == [.awaitingAuthorization, .awaitingApproval], "the steps still show")
+        #expect(calls(forged).allSatisfy { $0.authorization == nil && $0.approval == nil }, "a step somebody else posted asks nothing")
+        #expect(calls(forSomebodyElse).allSatisfy { $0.authorization == nil && $0.approval == nil }, "nor one waiting for somebody else")
+        #expect(calls(forThem).first?.authorization?.url?.absoluteString == "https://router.example/connect/linear")
+        #expect(calls(forThem).last?.approval?.title == "Refund order A-1042?")
     }
 
     @Test func onlyACallWaitingForThePersonAsksThemToAct() {
@@ -268,6 +313,13 @@ import StreamAgentsVoice
         chat.received([question, AIMessage(id: "m2", role: .assistant, text: "It ships today.")])
         chat.changed(.idle)
         #expect(chat.status == .idle)
+
+        // The first question of a conversation is answered by its reply, whatever the session says.
+        var first = SessionChat()
+        first.send(.init(text: "Where is order 1042?", attachments: []))
+        first.received([question])
+        first.received([question, AIMessage(id: "m2", role: .assistant, text: "It ships today.")])
+        #expect(first.status == .idle)
     }
 
     @Test func theAgentGoingQuietAfterAnsweringEndsTheQuestion() {
@@ -391,6 +443,45 @@ import StreamAgentsVoice
         state.retry()
         #expect(await until { attempts.count == 2 && state.connection != .connecting })
         #expect(state.connection == .failed(message: AgentsError.configuration("no agent named support #2").localizedDescription))
+        await state.close()
+    }
+
+    /// Asking again a question that could not be sent, as the session could not be opened, opens
+    /// it and asks the question with it.
+    @Test func retryingAQuestionTheSessionCouldNotOpenForOpensItAndAsksAgain() async {
+        let attempts = Counter()
+        let state = AgentSessionState.connect(startsImmediately: false) {
+            attempts.count += 1
+            throw AgentsError.configuration("no agent named support #\(attempts.count)")
+        }
+        func failed(_ attempt: Int) -> ThinkingStatus {
+            .error(message: AgentsError.configuration("no agent named support #\(attempt)").localizedDescription, canRetry: true)
+        }
+        state.createResponse("Where is order A-1042?")
+        #expect(await until { state.status == failed(1) })
+
+        state.retry()
+        #expect(await until { attempts.count == 2 && state.status == failed(2) }, "the question went with the session")
+        #expect(state.messages.map(\.text) == ["Where is order A-1042?"])
+        await state.close()
+    }
+
+    @Test func aQuestionAskedAfterTheSessionCouldNotOpenOpensItAgain() async {
+        let attempts = Counter()
+        let state = AgentSessionState.connect {
+            attempts.count += 1
+            throw AgentsError.configuration("no agent named support #\(attempts.count)")
+        }
+        #expect(await until { state.connection != .connecting })
+
+        state.createResponse("Where is order A-1042?")
+        #expect(
+            await until {
+                attempts.count == 2
+                    && state.status
+                        == .error(
+                            message: AgentsError.configuration("no agent named support #2").localizedDescription, canRetry: true)
+            })
         await state.close()
     }
 

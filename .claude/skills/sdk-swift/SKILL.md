@@ -502,13 +502,19 @@ channel lives in core's `MessageFeed`, and is tested there. `swift_assistant` us
   reply that shows the call waiting, with the reply's
   author as `writtenBy` and the step's `targetUserID`: a call on a message the agent did not
   write, or one waiting for somebody else, is refused, since anybody in the channel can post a
-  step. On a call there is no channel; show `state.voice.pendingApproval` with `AIToolApprovalCard`.
+  step. The person a step waits for is the user `Backend.setUser` named; never compare it with
+  `Session.userID`, which is the user the agent joins the call as (`vision-agent` when a device
+  opens a session and the config names none). The state shows a call's question, and its sign-in, only on such a reply: elsewhere the
+  call has no `approval` or `authorization`, whatever its step says. On a call there is no
+  channel; show `state.voice.pendingApproval` with `AIToolApprovalCard`.
 - A connector call that waits for the person to sign in is `awaiting_authorization` with an
   `authorization`, which `AIToolAuthorizationView(call:state:)` shows. Connect is the `signIn`
   the state was made with, such as `AIWebAuthentication.signIn(callbackURLScheme:)` with the scheme
   of the session's `SessionOptions.returnURL` (the app's own, in reverse domain form), and Not
   now is `session.declineLogin` (`state.declineToolAuthorization`). The sheet opens `authorization.launchURL`, the page with the handoff
-  token in its fragment, in a web authentication sheet. The router updates the step once the
+  token in its fragment, in a web authentication sheet. `connectTool` opens only the page the
+  agent's own reply shows the person (`MessageFeed.signIn`), and both refuse a call no such
+  reply shows waiting for them to sign in. The router updates the step once the
   provider has answered, and the call runs in the same reply. A session made without a
   `returnURL` sends the sign-in back to the dashboard, and the sheet never comes back.
 - A reply's interactive UI (`ai_ui`) reaches the session's socket first, as `ui_delta` and
@@ -531,7 +537,8 @@ channel lives in core's `MessageFeed`, and is tested there. `swift_assistant` us
   progress is kept in) into `Turn.steps`, whose calls alone are `Turn.toolCalls`, leaving the `tool_started`, `tool_updated` and
   `tool_ran` the router sends beside them alone so no call shows twice, and
   `TurnMessage` is the conversation in the channel's shape: one reply
-  per question, its steps as attachment payloads, rounds
+  per question, its steps the `ReplyStep`s a kept reply's attachments are read into (built
+  directly, not written as JSON to be read back), rounds
   numbered across the reply, the whole thinking in `reasoning`, and a call in `approvals` as
   `awaiting_approval` for `Session.userID`. `AgentMessage` wraps either source, and
   `MessageFeed` follows whichever the session has. Build from the value the `$conversation` sink hands over:

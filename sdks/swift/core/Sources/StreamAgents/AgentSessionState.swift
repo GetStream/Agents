@@ -230,6 +230,9 @@ private final class LiveChat: Driver {
     private var loading: Task<Void, Never>?
     private let requests = Requests()
     private var isClosed = false
+    /// The latest attempt to open the session. An earlier one can still be waiting, since reading
+    /// a channel does not stop when its task is cancelled; it then lets go of what it opened.
+    private var attempt = 0
 
     init(
         closeOnDispose: Bool, signIn: (@MainActor (URL) async throws -> Bool)?,
@@ -246,8 +249,10 @@ private final class LiveChat: Driver {
     func start() {
         guard !isClosed else { return }
         connecting?.cancel()
+        attempt += 1
+        let attempt = attempt
         state?.connection = .connecting
-        connecting = Task { [weak self] in await self?.openSession() }
+        connecting = Task { [weak self] in await self?.openSession(attempt) }
     }
 
     func open() {
@@ -255,11 +260,13 @@ private final class LiveChat: Driver {
         start()
     }
 
-    /// Asks, once the session is open: a question asked before it is shows at once and waits.
+    /// Asks, once the session is open: a question asked before it is shows at once and waits. A
+    /// session not opened yet, or that could not be, is opened first.
     func send(_ attempt: SessionChat.Attempt) {
         chat.send(attempt)
-        if state?.session == nil, state?.connection == .idle {
-            start()
+        switch state?.connection {
+        case .idle, .failed: start()
+        default: break
         }
         sending?.cancel()
         sending = Task { [weak self] in
@@ -292,7 +299,12 @@ private final class LiveChat: Driver {
 
     func retry() {
         if case .failed = state?.connection {
-            start()
+            // A question that could not be sent for want of the session goes once it opens.
+            if let unsent = chat.unsent {
+                send(unsent)
+            } else {
+                start()
+            }
         } else if state?.session?.failure != nil {
             start()
         } else if case .error = chat.status {
@@ -330,20 +342,22 @@ private final class LiveChat: Driver {
         }
     }
 
+    /// Opens the page the agent's reply asks the person to sign in at, which has to be `url`:
+    /// anybody in the channel can post a step with a page of their own under a real call's id.
     func connectTool(_ id: String, url: URL) {
         guard chat.decisions[id]?.isSending != true else { return }
-        guard let signIn else {
+        guard let signIn, let page = feed?.signIn(id), page == url else {
             chat.decisionFailed(id)
             return
         }
         _ = chat.deciding(id)
-        answer(id) { try await signIn(url) }
+        answer(id) { try await signIn(page) }
     }
 
     func declineToolAuthorization(_ id: String) {
-        guard let session = state?.session, chat.deciding(id) else { return }
+        guard let feed, chat.deciding(id) else { return }
         answer(id) {
-            try await session.declineLogin(id)
+            try await feed.declineLogin(id)
             return true
         }
     }
@@ -381,6 +395,8 @@ private final class LiveChat: Driver {
             }
             throw CancellationError()
         }
+        // Hung up while the session opened: the agent is not put on the call.
+        try Task.checkCancellation()
         if session.session.callID.isEmpty || !session.isOnCall {
             try await session.startVoice()
         }
@@ -394,8 +410,9 @@ private final class LiveChat: Driver {
         _ = try? await session.stopVoice()
     }
 
-    /// Opens the session, unless one is open with its socket going, and its conversation.
-    private func openSession() async {
+    /// Opens the session, unless one is open with its socket going, and its conversation. Each
+    /// `await` can end the attempt: `start()` made another, or `close()` ran.
+    private func openSession(_ attempt: Int) async {
         do {
             let session: AgentSession
             if let current = state?.session, current.failure == nil {
@@ -406,21 +423,40 @@ private final class LiveChat: Driver {
                     await release(made)
                     return
                 }
+                guard attempt == self.attempt else {
+                    // The session in use stays: `fromSession` makes the same one each time.
+                    if made !== state?.session {
+                        await made.detach()
+                    }
+                    return
+                }
+                let stopped = state?.session
                 feed = nil
                 following = []
+                sessionFailure = nil
                 state?.session = made
                 session = made
+                if let stopped, stopped !== made {
+                    // The session whose socket stopped. One the new session carries on, as
+                    // `attach` makes, is only detached, so the conversation goes on.
+                    if stopped.session.id == made.session.id {
+                        await stopped.detach()
+                    } else {
+                        await release(stopped)
+                    }
+                    guard attempt == self.attempt, !isClosed else { return }
+                }
             }
             if feed == nil {
                 let feed = try await MessageFeed(session)
-                guard !isClosed else { return }
+                guard attempt == self.attempt, !isClosed else { return }
                 self.feed = feed
                 follow(session, feed)
             }
             state?.connection = .ready
             showOffline()
         } catch {
-            guard let failure = AgentsError(reporting: error), !isClosed else { return }
+            guard let failure = AgentsError(reporting: error), attempt == self.attempt, !isClosed else { return }
             let offline = isNetworkGone || failure.isOffline
             state?.isOffline = offline
             state?.connection = .failed(
@@ -431,7 +467,7 @@ private final class LiveChat: Driver {
 
     private func follow(_ session: AgentSession, _ feed: MessageFeed) {
         feed.observe { [weak self] messages, hasOlderMessages in
-            self?.received(messages, hasOlderMessages: hasOlderMessages)
+            self?.received(messages, hasOlderMessages: hasOlderMessages, in: session)
         }
         // Published from the main actor, which is where the session changes. Each comes before
         // the session holds it, so the value handed over is what is read.
@@ -462,8 +498,9 @@ private final class LiveChat: Driver {
         .store(in: &following)
     }
 
-    private func received(_ messages: [AgentMessage], hasOlderMessages: Bool) {
-        chat.received(messages.map { AIMessage($0, startedAt: began) })
+    private func received(_ messages: [AgentMessage], hasOlderMessages: Bool, in session: AgentSession) {
+        let userID = session.backend.user?.id ?? ""
+        chat.received(messages.map { AIMessage($0, userID: userID, agentID: session.session.agentID, startedAt: began) })
         if state?.hasOlderMessages != hasOlderMessages {
             state?.hasOlderMessages = hasOlderMessages
         }
