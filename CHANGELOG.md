@@ -2,6 +2,15 @@
 
 ## Breaking Changes
 
+- Swift SDK: voice is its own product, `StreamAgentsVoice`, the only one that depends on Stream Video. An app on a call adds it beside `StreamAgents` and imports it where it uses `VoiceSession`, `agents.voice(...)` or `agents.use(_:)` with a `StreamVideo`; an app that only writes no longer links Stream Video.
+- Router: every Router API request carries one JWT, in `Authorization: Bearer <jwt>` on HTTP and as `stream-auth.<jwt>` in `Sec-WebSocket-Protocol` on a socket, with the key id in `?api_key=` (#2950).
+- Router: the headers `Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Stream-Server-Token`, `X-Stream-Server-Token-Key` and `X-Stream-User-Email` are no longer read. A backend names the user it acts for in the `user_id` claim, and sends a user's email as `email` in the body of `POST /v1/agents/connections/{id}/authorizations` (#2950).
+- Router: `noauth` needs `DEVELOPMENT=true` and an unsigned JWT with `kind` and `app_id`. An `anonymous` token has no `user_id` (#2950).
+- Router: `/v1/manage/*` takes an HS256 JWT signed with a key from `ROUTER_AUTH_MANAGE_KEYS`, and no longer `X-Manage-Key`, `X-Ops-Key`, `X-Activity-Key` or `X-Stream-Actor-Id`. Without manage keys it answers 400 `not_configured` (#2950).
+- API spec: the security schemes `AppToken`, `AuthType`, `CustomerId`, `ManageKey`, `OpsKey` and `ActivityKey` are gone, and `ApiKey` is the `api_key` query parameter. `BearerAuth` and `ManageAuth` replace them, and the generated clients lose their settings for those headers (#2950).
+- API spec: the scheduled task create loses its `X-Stream-User-Id` header parameter (name the user in the token), and `AuthorizationRequest` gains `email`. The management actor in the audit log has `kid` and `scope`, and `actor` is optional (#2950).
+- Go SDK: removes the exported header constants `CustomerHeader`, `UserHeader`, `UsageCategoriesHeader`, `AuthType*` and `APIKeyHeader` (#2950).
+- Rust SDK: removes `USAGE_CATEGORIES_HEADER` (#2950).
 - Dart SDK: a dropped session socket is opened again, so `AgentSession.connection` and `Connection` (`NotStarted`, `Connected`, `Disconnected`) are removed; `isConnected` is a `LiveValue<bool>` and `failure` a `LiveValue<AgentsException?>`, as Swift and Kotlin publish them, and a session is over once `conversation.state` is ended (#2940).
 - Dart SDK: `LiveUI.overlay` returns each in-flight reply's custom data by message id rather than the messages with it copied in (#2911).
 - Dart SDK: `TurnUI.status` is now `isStreaming`, `toWireJson()` is the `customData` getter, and `raw` is removed. `session.toolCalls` and `session.toolCallsForTurn(turnId)` are removed: a turn's calls are `turn.toolCalls`. `ToolCallStep` holds the call as `step.call`, a `ToolCallState` (`name` is `call.tool`, `status` is `call.status`, `summary` is `call.progress`, `duration` is `call.duration`), and `ToolCallStepStatus` is removed for the `ToolCallStatus` constants. A router from before 2026-11-18, which sends no `tool_call.*` frames, shows no tool steps (#2913).

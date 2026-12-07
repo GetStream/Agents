@@ -1,15 +1,15 @@
 import CoreImage
 import Foundation
 import ImageIO
-import StreamVideo
 
 /// What this device's camera showed lately, kept so the agent can look when it asks.
 ///
 /// The router asks with `get_video_frames` when its vision skill needs to see, naming the
 /// moment it took the question and how many frames it wants. The frames are sampled off the
 /// call's own camera twice a second, through a video filter that leaves every frame as it was,
-/// and the newest eight are kept: about four seconds.
-final class CameraFrames: @unchecked Sendable {
+/// and the newest eight are kept: about four seconds. The filter is `StreamAgentsVoice`'s, since
+/// the call is Stream Video's.
+package final class CameraFrames: @unchecked Sendable {
     /// The tool the router asks for frames with. It is answered here rather than offered to the
     /// model as one of the app's tools.
     static let toolName = "get_video_frames"
@@ -38,17 +38,10 @@ final class CameraFrames: @unchecked Sendable {
     private var counter = 0
     private let context = CIContext()
 
-    /// The filter the call's camera runs through, which keeps a frame now and then and leaves
-    /// each one as it was.
-    var filter: VideoFilter {
-        VideoFilter(id: "vision-agents-frames", name: "Frames the agent may look at") { [weak self] input in
-            self?.offer(input.originalImage.oriented(input.originalImageOrientation))
-            return input.originalImage
-        }
-    }
+    package init() {}
 
     /// Keeps the frame if one is due.
-    func offer(_ image: CIImage, at now: Date = Date()) {
+    package func offer(_ image: CIImage, at now: Date = Date()) {
         lock.lock()
         let due = now.timeIntervalSince(lastKept) >= Self.every
         if due {
@@ -70,7 +63,7 @@ final class CameraFrames: @unchecked Sendable {
     }
 
     /// Forgets every frame, for a camera turned off: what it showed before is not what it shows.
-    func clear() {
+    package func clear() {
         lock.lock()
         defer { lock.unlock() }
         kept = []

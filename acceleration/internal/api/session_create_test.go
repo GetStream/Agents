@@ -15,7 +15,6 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -267,9 +266,13 @@ func (s *SessionCreateSuite) TestAUserFirstKnownByTheirTimezoneIsOfTheKindTheirC
 		{auth.KindServer, store.UserKindAuthenticated},
 	} {
 		userID := s.utils.uuid()
-		ctx := reqctx.WithKind(routing.WithCaller(context.Background(), routing.Caller{UserID: userID}), row.kind)
+		id := reqctx.Identity{
+			AppID:  s.customerID(),
+			Caller: routing.Caller{UserID: userID},
+			Kind:   row.kind,
+		}
 
-		s.router.rememberTimezone(ctx, s.customerID(), session.Spec{Timezone: "Asia/Tokyo"})
+		s.router.rememberTimezone(context.Background(), id, session.Spec{Timezone: "Asia/Tokyo"})
 
 		var known string
 		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
@@ -426,7 +429,7 @@ func (s *RouterSuite) backendInAppOfItsOwn() *testClient {
 	s.giveApp(app.app.ID, id, "key-"+app.app.ID)
 	mine := s.app
 	s.app = app
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	backend := s.signedIn(auth.KindServer, "", server)
 	s.app = mine
 	return backend
 }

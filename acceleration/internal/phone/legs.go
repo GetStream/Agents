@@ -71,11 +71,11 @@ func (s *Service) OpenLeg(ctx context.Context, owner routing.Owner, leg store.Ca
 	if owner.OrganizationID == "" {
 		// Known when the row is written, but the concurrent calls of an organization are counted
 		// from its open legs.
-		membership, err := s.store.AppOrganizations.Get(ctx, owner.CustomerID)
+		orgID, err := s.store.Apps.OrganizationOf(ctx, owner.CustomerID)
 		if err != nil {
 			s.logger.Warn("could not tell whose organization a call leg is", "app_id", owner.CustomerID, "error", err)
 		}
-		owner.OrganizationID = membership.OrganizationID
+		owner.OrganizationID = orgID
 	}
 	if leg.Direction == store.Outbound {
 		s.gate.Dialed(ctx, owner.CustomerID, owner.OrganizationID, leg.RemoteNumber)

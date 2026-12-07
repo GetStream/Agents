@@ -90,14 +90,11 @@ type stillWords struct {
 	// then, and polled is the frame the agent was last asked whether it is speaking, which
 	// speaking says. A held check that wrote nothing, failed or blanked, waits out heldEvery as
 	// one that wrote the words does.
-	inFlight      bool
-	asked         int64
-	askedTalked   int64
-	polled        int64
-	speaking      bool
-	resumedFrom   int64
-	resumedLast   int64
-	resumedTalked int64
+	inFlight    bool
+	asked       int64
+	askedTalked int64
+	polled      int64
+	speaking    bool
 }
 
 // heldCheck is one held check, asked off the session's goroutine: at frame at, with talked voiced
@@ -225,7 +222,6 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 		return
 	}
 	s.inFlight, s.asked, s.askedTalked = true, heard, t.talked
-	s.resumedFrom, s.resumedLast, s.resumedTalked = 0, 0, 0
 	asker := t.asker
 	t.mu.Unlock()
 	audioLen := time.Duration(length) * frame
@@ -320,6 +316,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		return
 	}
 	text := strings.TrimSpace(words.Text)
+	speakingNow := asker.Speaking()
 	t.mu.Lock()
 	t.stillBound = stillBound(checked.Ending)
 	s, p := &t.still, &t.pause
@@ -327,6 +324,10 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 	switch {
 	case s.utterance != c.utterance:
 		why = "utterance over"
+	case t.floorMode != floorActive:
+		why = "stepped aside"
+	case speakingNow:
+		why = "agent speaking"
 	case words.Noise != "":
 		why = "words blanked"
 	}
@@ -347,14 +348,13 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		p.state = pauseEndedAwaitingWords
 		p.ended = &Ruled{Check: checked, Paused: c.paused, Utterance: c.utterance}
 		p.endedAt, p.participant, p.utterance = c.at, c.participant, c.utterance
-		p.resumedFrom, p.resumedLast, p.resumedTalked = s.resumedFrom, s.resumedLast, s.resumedTalked
 		if t.words != nil {
 			// Cut at the frame before the words were first seen as they stand, so that a final
 			// that brought them counts as settling them.
 			cut := pauseCheck{epoch: epoch, utterance: c.utterance, participant: c.participant, length: c.length, asked: c.asked}
 			t.cutLocked(cut, c.asked.Add(-held-frame))
 		} else {
-			p.words, p.noise = &text, words.Noise
+			p.words, p.language, p.noise = &text, words.Language, words.Noise
 			p.audioMs, p.wordsMs = float64(c.audio.Duration.Microseconds())/1000, float64(time.Since(c.asked).Microseconds())/1000
 		}
 	}

@@ -1,5 +1,6 @@
 import SwiftUI
 import StreamAgents
+import StreamAgentsVoice
 
 /// The controls for a spoken conversation: mute and hang up.
 ///

@@ -52,14 +52,11 @@ import (
 var tracer = tracing.Tracer("policy")
 
 // joinTimeout bounds every read of an app's policies: in the background, and the one a request
-// with no decision yet waits on, and how long Close waits on the memberships being written.
-// Recording which organization an app belongs to is given it too, but that write outlives it,
-// within the store's write timeout (AppOrganizations.Upsert).
+// with no decision yet waits on.
 const joinTimeout = 2 * time.Second
 
-// tierTTL is how long an organization's tier is believed without a request naming it before
-// organization_tiers is read again, so a tier another router was sent reaches this one's work,
-// a running session's included, within it.
+// tierTTL is how long an organization's tier is cached in memory before organizations.tier
+// is read again from Postgres.
 const tierTTL = 10 * time.Second
 
 // Settings are how an Enforcer reads money. Production passes Mode and Usage; the rest have
@@ -206,19 +203,10 @@ type Enforcer struct {
 	forgotten uint64
 	// warming is the apps whose decision is being read in the background on their behalf.
 	warming sync.Map
-	// members is which organization each app has already been recorded under by this
-	// process, so a membership is written once rather than on every request.
+	// members remembers the organization each app was last seen under in this process,
+	// so money and policy checks still know it during a Postgres blip.
 	members sync.Map
-	// joins is, for each app whose membership is being written, the organization to write
-	// next, empty for none: one write per app runs at a time, and the last organization named
-	// while it ran waits behind it. joining is those writes, which Close waits on; joinsClosed
-	// says Close has begun, after which none starts.
-	joinsMu     sync.Mutex
-	joins       map[string]string
-	joining     sync.WaitGroup
-	joinsClosed bool
-	// tiers is each organization's tier as this process last knew it, from a request or from
-	// organization_tiers, and what it last wrote there.
+	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
 	// now is the clock the tiers are kept by.
@@ -231,13 +219,10 @@ type Enforcer struct {
 	localBookings localBookings
 }
 
-// tierSeen is an organization's tier, empty when none is known, and when it was last known to
-// be so; and the tier this process last wrote to organization_tiers, and when.
+// tierSeen is an organization's tier, empty when none is known, and when it was last read.
 type tierSeen struct {
-	tier      string
-	at        time.Time
-	written   string
-	writtenAt time.Time
+	tier string
+	at   time.Time
 }
 
 // decision is what an app's policies say. Read through the store's cache, so from process memory once
@@ -286,30 +271,16 @@ func New(config *store.Store, settings Settings, logger *slog.Logger) (*Enforcer
 	}
 	e := &Enforcer{
 		config: config, logger: logger, settings: settings.withDefaults(),
-		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, joins: map[string]string{}, now: time.Now,
+		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, now: time.Now,
 	}
 	e.money.start(e)
 	return e, nil
 }
 
-// Close stops the money loop and waits for it, and waits up to joinTimeout for the memberships
-// being written. Admit keeps answering from what it last read.
+// Close stops the money loop and waits for it. Admit keeps answering from what it last read.
 func (e *Enforcer) Close() {
 	if e == nil {
 		return
-	}
-	e.joinsMu.Lock()
-	e.joinsClosed = true
-	e.joinsMu.Unlock()
-	joined := make(chan struct{})
-	go func() {
-		e.joining.Wait()
-		close(joined)
-	}()
-	select {
-	case <-joined:
-	case <-time.After(joinTimeout):
-		e.logger.Error("closed with memberships still being written")
 	}
 	e.money.stop()
 }
@@ -424,13 +395,9 @@ func layered(held quota.Quota, set *store.Quota, by quota.Setter) quota.Quota {
 	return held
 }
 
-// Join records that an app was seen under an organization, which is what an organization's
-// budget and policy are applied through, and the organization's tier as the request named it,
-// which work no request carries is recorded under. It also starts reading the app's decision
-// and its organization's account if this process has neither, so by the time the caller's
-// work is admitted both are in memory. It returns at once and does all of it in the
-// background.
-func (e *Enforcer) Join(ctx context.Context, appID, organizationID, tier string) {
+// Join starts reading an app's decision and its organization's account in the background if
+// this process has neither, so by the time the caller's work is admitted both are in memory.
+func (e *Enforcer) Join(ctx context.Context, appID, organizationID string) {
 	if e == nil || appID == "" {
 		return
 	}
@@ -438,52 +405,26 @@ func (e *Enforcer) Join(ctx context.Context, appID, organizationID, tier string)
 	if organizationID == "" {
 		return
 	}
-	e.money.want(organizationID)
-	e.seeTier(ctx, organizationID, tier)
-	if known, ok := e.members.Load(appID); ok && known == organizationID {
-		return
-	}
 	e.members.Store(appID, organizationID)
-	e.joinsMu.Lock()
-	defer e.joinsMu.Unlock()
-	if e.joinsClosed {
-		return
-	}
-	if _, running := e.joins[appID]; running {
-		e.joins[appID] = organizationID
-		return
-	}
-	e.joins[appID] = ""
-	e.joining.Add(1)
-	go func() {
-		defer e.joining.Done()
-		// An organization named later is written on a context of its own, not that request's.
-		for ctx, organization := ctx, organizationID; ; ctx = context.Background() {
-			e.record(ctx, appID, organization)
-			e.joinsMu.Lock()
-			organization = e.joins[appID]
-			if organization == "" || e.joinsClosed {
-				delete(e.joins, appID)
-				e.joinsMu.Unlock()
-				return
-			}
-			e.joins[appID] = ""
-			e.joinsMu.Unlock()
-		}
-	}()
+	e.money.want(organizationID)
 }
 
-// record writes that an app is in an organization, and reads its decision again once it is.
-func (e *Enforcer) record(ctx context.Context, appID, organizationID string) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinTimeout)
-	defer cancel()
-	if err := e.config.AppOrganizations.Upsert(ctx, &store.AppOrganization{AppID: appID, OrganizationID: organizationID}); err != nil {
-		e.members.Delete(appID)
-		e.logger.Error("could not record which organization an app belongs to",
-			"app", appID, "organization", organizationID, "error", err)
+// DropOrganization drops cached tier and decisions for an organization (and optionally an app)
+// after an upsert through the management API.
+func (e *Enforcer) DropOrganization(organizationID, appID string) {
+	if e == nil {
 		return
 	}
-	e.refresh(ctx, appID)
+	if organizationID != "" {
+		e.tiersMu.Lock()
+		delete(e.tiers, organizationID)
+		e.tiersMu.Unlock()
+		e.changed(store.ScopeOrganization, organizationID)
+	}
+	if appID != "" {
+		e.members.Delete(appID)
+		e.changed(store.ScopeApp, appID)
+	}
 }
 
 // warm starts reading an app's decision in the background when this process has none. It
@@ -521,55 +462,7 @@ func (e *Enforcer) warm(ctx context.Context, appID string) {
 	}()
 }
 
-// seeTier keeps the tier a request named for an organization, and records it in the background
-// when it is not the one this process last wrote. It writes at most once per organization per
-// tierTTL, so requests from proxies that disagree for a moment, as one whose cache has not
-// caught up does, are no stream of writes; a tier left unwritten is written by the first
-// request naming it after that, or by tier once tierTTL has passed. Empty names none.
-func (e *Enforcer) seeTier(ctx context.Context, organizationID, tier string) {
-	if tier == "" {
-		return
-	}
-	now := e.now()
-	e.tiersMu.Lock()
-	seen := e.tiers[organizationID]
-	seen.tier, seen.at = tier, now
-	due := seen.written != tier && now.Sub(seen.writtenAt) >= tierTTL
-	if due {
-		seen.written, seen.writtenAt = tier, now
-	}
-	e.tiers[organizationID] = seen
-	e.tiersMu.Unlock()
-	if due {
-		e.writeTier(ctx, organizationID, tier, now, now)
-	}
-}
-
-// writeTier records in the background that a request named the tier at seenAt, the write
-// marked as made at writtenAt. A write that fails is forgotten, so it is made again.
-func (e *Enforcer) writeTier(ctx context.Context, organizationID, tier string, seenAt, writtenAt time.Time) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinTimeout)
-		defer cancel()
-		if err := e.config.OrganizationTiers.Upsert(ctx, &store.OrganizationTier{OrganizationID: organizationID, Tier: tier, SeenAt: seenAt}); err != nil {
-			e.tiersMu.Lock()
-			if current := e.tiers[organizationID]; current.written == tier && current.writtenAt.Equal(writtenAt) {
-				current.written, current.writtenAt = "", time.Time{}
-				e.tiers[organizationID] = current
-			}
-			e.tiersMu.Unlock()
-			e.logger.Error("could not record an organization's tier", "organization", organizationID, "tier", tier, "error", err)
-		}
-	}()
-}
-
-// tier is an organization's tier: the one a request last named here, else the one recorded in
-// organization_tiers, read again once tierTTL has passed without a request. Empty when neither
-// is known, or the organization is not, and the row keeps the tier it was opened with. What a
-// read found, nothing included, and a read that failed, are each believed for tierTTL, so an
-// organization no request names costs one read per tierTTL rather than one per row. A tier a
-// request named that was never written, as one named within tierTTL of the last write before
-// the organization went quiet, is written then rather than read over.
+// tier returns an organization's tier from organizations.tier, cached in memory for tierTTL.
 func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	if organizationID == "" {
 		return ""
@@ -578,34 +471,16 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	e.tiersMu.Lock()
 	seen, known := e.tiers[organizationID]
 	fresh := known && now.Sub(seen.at) < tierTTL
-	unwritten := known && !fresh && seen.tier != "" && seen.tier != seen.written
-	if unwritten {
-		current := seen
-		current.at, current.written, current.writtenAt = now, seen.tier, now
-		e.tiers[organizationID] = current
-	}
 	e.tiersMu.Unlock()
 	if fresh {
 		return seen.tier
 	}
-	if unwritten {
-		// Named at seen.at, so a newer tier another router wrote meanwhile is kept.
-		e.writeTier(ctx, organizationID, seen.tier, seen.at, now)
-		return seen.tier
-	}
-	row, err := e.config.OrganizationTiers.Get(ctx, organizationID)
-	recorded := row.Tier
+	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
 	current := e.tiers[organizationID]
-	if current.at.After(seen.at) {
-		// A request named a tier while it was read, which is the newer.
-		return current.tier
-	}
-	// A read that failed, or found none, keeps the tier last known: the tier is a label on the
-	// row, and a Postgres blip is no reason to relabel it.
-	if err == nil && recorded != "" {
-		current.tier, current.written = recorded, recorded
+	if err == nil {
+		current.tier = recorded
 	}
 	current.at = e.now()
 	e.tiers[organizationID] = current
@@ -816,9 +691,9 @@ func (e *Enforcer) policies(ctx context.Context, appID string) (app, organizatio
 		return app, organization, "", err
 	}
 	app, organization, organizationID = read.App, read.Organization, read.OrganizationID
-	// An app seen for the first time is recorded under its organization in the background.
-	// Until that lands, the organization it came in under is the one whose floor applies:
-	// an app's first requests are not the ones to escape it.
+	// An app with no row in apps yet has no organization there. The organization it joined
+	// under (Join) is the one whose floor applies: an app's first requests are not the ones
+	// to escape it.
 	if pending, ok := e.members.Load(appID); ok && organizationID == "" {
 		organizationID, _ = pending.(string)
 		if organizationID != "" {

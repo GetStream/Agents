@@ -676,7 +676,7 @@ GROUP BY 1, 2, 3, 4, 5 ORDER BY customer_id, rows DESC, api_key, modality, provi
 		apps = append(apps, group.App)
 	}
 	var memberships []string
-	if err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").Where("app_id IN (?)", bun.In(apps)).
+	if err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").Where("id IN (?)", bun.In(apps)).
 		Scan(ctx, &memberships); err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: unowned usage: %w", err))
 	}

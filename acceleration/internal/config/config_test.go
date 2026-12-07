@@ -765,165 +765,85 @@ func (s *ConfigSuite) TestAnEpisodeIdlePeriodOfADayOrOfNothingIsRefused() {
 	s.NoError(err)
 }
 
-func (s *ConfigSuite) TestTheProxyDeclaresNoKindUnlessAskedFor() {
-	config, _, err := Load("")
-	s.Require().NoError(err)
-	s.False(config.Auth.ProxyDeclaresKind)
-
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
-	config, _, err = Load("")
-	s.Require().NoError(err)
-	s.True(config.Auth.ProxyDeclaresKind)
-}
-
-func (s *ConfigSuite) TestTheManageKeyIsNeverTheOpsKey() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "one-staff-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "one-staff-key")
-
+func (s *ConfigSuite) TestNoAuthRequiresDevelopment() {
+	s.T().Setenv("ROUTER_AUTH_MODE", "noauth")
 	_, _, err := Load("")
+	s.Require().ErrorContains(err, "DEVELOPMENT")
 
-	s.Require().ErrorContains(err, "auth.manage_key")
-	s.ErrorContains(err, "auth.ops_key")
-	s.NotContains(err.Error(), "one-staff-key", "the error names the settings, never the key")
+	s.T().Setenv("DEVELOPMENT", "true")
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.True(config.Development)
 }
 
-func (s *ConfigSuite) TestAManageKeyOfItsOwnIsTaken() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "the-ops-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "the-manage-key")
+func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
+	sign1 := "signing-key-one-at-least-32-bytes-long"
+	sign2 := "signing-key-two-at-least-32-bytes-long"
+	manage1 := "manage-key-one-at-least-32-bytes-long!"
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "k1:"+sign1+",k2:"+sign2)
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+manage1)
 
 	config, _, err := Load("")
-
 	s.Require().NoError(err)
-	s.Equal("the-manage-key", config.Auth.ManageKey)
+	s.Equal("k1:"+sign1+",k2:"+sign2, config.Auth.SigningKeys)
+	s.Equal("m1:"+manage1, config.Auth.ManageKeys)
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "broken-no-colon")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:too-short")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	// Sharing a secret between signing_keys and manage_keys is refused.
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+sign1)
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
 }
 
-// The keys the activity key tests set: each at least 32 bytes and starting "the-", so an
-// error can be checked to name no key.
-const (
-	theActivityKey    = "the-activity-key-0123456789abcdef"
-	theOldActivityKey = "the-old-activity-key-0123456789abcdef"
-	theOpsKey         = "the-ops-key-0123456789abcdef0123456789"
-	theManageKey      = "the-manage-key-0123456789abcdef0123"
-)
-
-func (s *ConfigSuite) TestThereIsNoActivityKeyUnlessOneIsSet() {
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Empty(config.Auth.ActivityKey)
-	s.Empty(config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestTheActivityKeysAreReadFromAFileAndExported() {
-	path := filepath.Join(s.T().TempDir(), "router.yaml")
-	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  ops_key: "+theOpsKey+"\n  manage_key: "+theManageKey+"\n"+
-		"  activity_key: "+theActivityKey+"\n  activity_key_previous: "+theOldActivityKey+"\n"), 0o600))
-
-	config, _, err := Load(path)
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey, config.Auth.ActivityKeyPrevious)
-	s.Equal(theActivityKey, os.Getenv("ROUTER_AUTH_ACTIVITY_KEY"))
-	s.Equal(theOldActivityKey, os.Getenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS"))
-}
-
-func (s *ConfigSuite) TestTheActivityKeysAreReadFromTheirVariables() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey)
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", theOldActivityKey)
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey, config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestAnActivityKeyIsNeverTheOpsOrTheManageKey() {
-	for _, tc := range []struct {
-		activity, previous, setting, same string
-	}{
-		{activity: theOpsKey, setting: "auth.activity_key (", same: "auth.ops_key"},
-		{activity: theManageKey, setting: "auth.activity_key (", same: "auth.manage_key"},
-		{activity: theActivityKey, previous: theOpsKey, setting: "auth.activity_key_previous", same: "auth.ops_key"},
-		{activity: theActivityKey, previous: theManageKey, setting: "auth.activity_key_previous", same: "auth.manage_key"},
-		// A rotation that has not started yet: only the previous key is set.
-		{previous: theOpsKey, setting: "auth.activity_key_previous", same: "auth.ops_key"},
+// A setting the router stopped reading is refused, not ignored, so a deployment that still sets it
+// fails at start and is told what to set instead. A variable set empty, as a compose file passes
+// one through from an .env that lacks it, holds nothing to refuse.
+func (s *ConfigSuite) TestARetiredAuthSettingRefusesTheStart() {
+	for _, row := range []struct{ env, key, instead string }{
+		{"ROUTER_AUTH_MANAGE_KEY", "auth.manage_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_OPS_KEY", "auth.ops_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY", "auth.activity_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", "auth.activity_key_previous", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_PROXY_DECLARES_KIND", "auth.proxy_declares_kind", "ROUTER_AUTH_SIGNING_KEYS"},
 	} {
-		s.Run(tc.setting+" "+tc.same, func() {
-			s.T().Setenv("ROUTER_AUTH_OPS_KEY", theOpsKey)
-			s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", tc.activity)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", tc.previous)
-
+		s.Run(row.env, func() {
+			s.T().Setenv(row.env, "")
 			_, _, err := Load("")
+			s.Require().NoError(err, "set empty")
 
-			s.Require().ErrorContains(err, tc.setting)
-			s.ErrorContains(err, tc.same)
-			s.NotContains(err.Error(), "the-", "the error names the settings, never the key")
+			s.T().Setenv(row.env, "an-old-value-that-must-not-be-echoed")
+			_, _, err = Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, row.key+" ("+row.env+") is no longer read")
+			s.ErrorContains(err, row.instead)
+			s.NotContains(err.Error(), "an-old-value-that-must-not-be-echoed")
 		})
 	}
 }
 
-// Defect: the activity keys checked against the manage key only when an ops key is set.
-func (s *ConfigSuite) TestAnActivityKeyIsNeverTheManageKeyOnARouterWithNoOpsKey() {
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theManageKey)
-
-	_, _, err := Load("")
-
-	s.Require().ErrorContains(err, "auth.activity_key (")
-	s.ErrorContains(err, "auth.manage_key")
-	s.NotContains(err.Error(), "the-", "the error names the settings, never the key")
-}
-
-// Defect: a short activity key, which a guess can reach, or one that is the ops key and a
-// space, which net/http trims back to the ops key, taken.
-func (s *ConfigSuite) TestAnActivityKeyIsLongAndHasNoSpaceAtEitherEnd() {
-	for name, tc := range map[string]struct{ activity, previous, setting string }{
-		"one byte":                   {activity: "a", setting: "auth.activity_key ("},
-		"31 bytes":                   {activity: theActivityKey[:31], setting: "auth.activity_key ("},
-		"a short previous key":       {activity: theActivityKey, previous: "the-old-key", setting: "auth.activity_key_previous"},
-		"the ops key and a space":    {activity: theOpsKey + " ", setting: "auth.activity_key ("},
-		"a space and the key":        {activity: " " + theActivityKey, setting: "auth.activity_key ("},
-		"the ops key and a tab":      {activity: theActivityKey, previous: theOpsKey + "\t", setting: "auth.activity_key_previous"},
-		"the manage key and a space": {previous: theManageKey + " ", setting: "auth.activity_key_previous"},
-	} {
+// Load's refusal of a key set is what the router logs when it stops, so a secret pasted without
+// its key id must not be in it.
+func (s *ConfigSuite) TestAKeySetRefusalNamesNoSecret() {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, name := range []string{"ROUTER_AUTH_SIGNING_KEYS", "ROUTER_AUTH_MANAGE_KEYS"} {
 		s.Run(name, func() {
-			s.T().Setenv("ROUTER_AUTH_OPS_KEY", theOpsKey)
-			s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", theManageKey)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", tc.activity)
-			s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", tc.previous)
+			s.T().Setenv(name, secret)
 
 			_, _, err := Load("")
 
-			s.Require().ErrorContains(err, tc.setting)
-			s.ErrorContains(err, "at least 32 bytes with no space at either end")
-			s.NotContains(err.Error(), "the-", "the error names the setting, never the key")
+			s.Require().Error(err)
+			s.ErrorContains(err, name)
+			s.NotContains(err.Error(), secret)
 		})
 	}
-}
-
-// Defect: the shortest key taken refused, so a 32-byte key from `openssl rand -hex 16` stops
-// the router.
-func (s *ConfigSuite) TestAnActivityKeyOf32BytesIsTaken() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey[:32])
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", theOldActivityKey[:32])
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey[:32], config.Auth.ActivityKey)
-	s.Equal(theOldActivityKey[:32], config.Auth.ActivityKeyPrevious)
-}
-
-func (s *ConfigSuite) TestAnActivityKeyIsTakenWithoutAnOpsOrAManageKey() {
-	s.T().Setenv("ROUTER_AUTH_ACTIVITY_KEY", theActivityKey)
-
-	config, _, err := Load("")
-
-	s.Require().NoError(err)
-	s.Equal(theActivityKey, config.Auth.ActivityKey)
 }
 
 func (s *ConfigSuite) TestTheInboundKeysAreACommaSeparatedListAndExported() {
@@ -1288,13 +1208,13 @@ func (s *ConfigSuite) TestAppModeIsRefusedWithoutPostgres() {
 	s.ErrorContains(err, "postgres.dsn")
 }
 
-// behindTheGateway sets what app mode needs: Postgres, a proxy that declares kinds, and the
+// behindTheGateway sets what app mode needs: Postgres, proxy mode, and the
 // gateway's mint endpoint.
 func (s *ConfigSuite) behindTheGateway() {
 	s.T().Setenv("ROUTER_STREAM_TENANCY", TenancyApp)
 	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://localhost/router")
 	s.T().Setenv("ROUTER_AUTH_MODE", "proxy")
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "v1:test-signing-key-at-least-32-bytes")
 	s.T().Setenv("ROUTER_STREAM_MINT_URL", "http://gateway-internal:8082")
 	s.T().Setenv("ROUTER_STREAM_MINT_TOKEN", "the-routers-bearer")
 }
@@ -1323,6 +1243,7 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 	for _, mode := range []string{"noauth", "api_key"} {
 		s.Run(mode, func() {
 			s.behindTheGateway()
+			s.T().Setenv("DEVELOPMENT", "true")
 			s.T().Setenv("ROUTER_AUTH_MODE", mode)
 
 			_, _, err := Load("")
@@ -1330,15 +1251,6 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 			s.ErrorContains(err, "auth.mode=proxy")
 		})
 	}
-}
-
-func (s *ConfigSuite) TestAppModeRefusesAProxyThatDeclaresNoKind() {
-	s.behindTheGateway()
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "false")
-
-	_, _, err := Load("")
-
-	s.ErrorContains(err, "auth.proxy_declares_kind")
 }
 
 func (s *ConfigSuite) TestAppModeRefusesToStartWithoutTheMintEndpoint() {

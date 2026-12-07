@@ -1,6 +1,5 @@
-// Package actingfor refuses a backend that acts for a user id Stream keeps for itself, named in X-Stream-User-Id or
-// ?user_id=. It is a package of its own until the acting-for user id moves into the token, after which the auth
-// middleware checks it once.
+// Package actingfor refuses a backend that acts for a user id Stream keeps for itself, named in the user_id claim of
+// its token. It is a package of its own until the auth middleware checks the claim once.
 package actingfor
 
 import (
@@ -9,12 +8,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/transitional"
 )
 
-// actingForField names the acting-for user id in a refusal.
-const actingForField = "the user acted for (" + auth.UserHeader + " or ?" + auth.UserParam + "=)"
+// actingForField names the acting-for user id in the check.
+const actingForField = "user_id"
+
+// refusal is what a backend reads when its token names a user id Stream keeps for itself.
+const refusal = `The user_id in your token starts with "!", which Stream keeps for its own users. Use a user ID that does not start with "!".`
 
 // Switch turns on refusing a reserved user id in the places CHA-7277 added: the
 // acting-for id, a guest's id and a call id that becomes the agent id. Off, such a request is
@@ -25,7 +26,7 @@ var Switch = transitional.Switch{
 }
 
 // Refuse refuses a backend's session, run, task or connection made for a user
-// id Stream keeps for itself, named in X-Stream-User-Id or ?user_id=. The router stores what it
+// id Stream keeps for itself, named in the user_id claim of its token. The router stores what it
 // writes under that id and acts as it in Chat.
 //
 // Why: the Chat proxy refuses such an id, but the router is reachable by other ways too. Reads
@@ -39,7 +40,7 @@ func Refuse(ctx context.Context, endpoint string) (apierr.APIError, bool) {
 	if refused == nil || !Applies(ctx, endpoint) {
 		return apierr.APIError{}, false
 	}
-	return apierr.InvalidRequest(actingForField + " " + refused.Message), true
+	return apierr.InvalidRequest(refusal), true
 }
 
 // Applies is whether a reserved id is refused to the caller of endpoint, which

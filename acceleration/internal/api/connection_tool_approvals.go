@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -64,11 +65,9 @@ type approvedConnectionToolsResponse struct {
 
 // registerToolApprovals declares the approve, server-side only like every connection
 // operation.
-func (s *Server) registerToolApprovals(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerToolApprovals(route *apirouting.Router) {
+	route.Post("/agents/connections/{id}/tools/approve", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "approveConnectionTools",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connections/{id}/tools/approve",
 		Summary:     "Approve a connection's tools again",
 		Description: "Pins tools of the connection at the schema the provider lists now, for the " +
 			"connection's current grant. A session pins a tool granted by name or by pattern the " +
@@ -93,7 +92,7 @@ func (s *Server) registerToolApprovals(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The tools approved"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.approveConnectionTools)
+	}, s.approveConnectionTools))
 }
 
 // approveConnectionTools pins the tools named at the digests the connection's last validate

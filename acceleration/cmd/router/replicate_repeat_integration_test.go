@@ -13,12 +13,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
@@ -78,6 +79,10 @@ func (s *ReplicateRepeatSuite) emptyStore(name string) *store.Store {
 // serveSource answers the export and the changes from the source store, as internal/api/datamove.go
 // does.
 func (s *ReplicateRepeatSuite) serveSource(w http.ResponseWriter, r *http.Request) {
+	if message := signedAsTheSourceServer(r); message != "" {
+		http.Error(w, message, http.StatusUnauthorized)
+		return
+	}
 	if err := s.source.StartDataCapture(r.Context(), "acme", time.Hour, time.Second); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -114,11 +119,33 @@ func (s *ReplicateRepeatSuite) serveSource(w http.ResponseWriter, r *http.Reques
 	}
 }
 
+// signedAsTheSourceServer is what the router checks of a request to the source: the app's api_key
+// in the query and a server token signed with the app's secret. It is empty when both hold.
+func signedAsTheSourceServer(r *http.Request) string {
+	if r.URL.Query().Get("api_key") != sourceKey {
+		return "the api_key is not the source's"
+	}
+	bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return "no bearer token"
+	}
+	var claims jwt.MapClaims
+	_, err := jwt.ParseWithClaims(bearer, &claims, func(*jwt.Token) (any, error) { return []byte(sourceSecret), nil },
+		jwt.WithValidMethods([]string{"HS256"}))
+	if err != nil {
+		return err.Error()
+	}
+	if claims["kind"] != "server" {
+		return "the token is not a server token"
+	}
+	return ""
+}
+
 // once runs `router replicate --once` against the source, with --as when as is not empty and
 // with --full when full is, on a deployment whose retention is retention.
 func (s *ReplicateRepeatSuite) onceWithin(as string, full bool, retention time.Duration) error {
 	args := []string{"--from", s.server.URL, "--api-key", sourceKey, "--api-secret", sourceSecret,
-		"--source-auth", auth.AuthTypeServer, "--once", "--poll", "1ms"}
+		"--once", "--poll", "1ms"}
 	if as != "" {
 		args = append(args, "--as", as)
 	}

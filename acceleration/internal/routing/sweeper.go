@@ -231,11 +231,11 @@ func (s *Sweeper) owned(ctx context.Context, rows []store.Request, organizations
 		if row.OrganizationID == "" {
 			organization, known := organizations[row.CustomerID]
 			if !known {
-				membership, err := s.store.AppOrganizations.Get(ctx, row.CustomerID)
+				orgID, err := s.store.Apps.OrganizationOf(ctx, row.CustomerID)
 				if err != nil {
 					return nil, err
 				}
-				organization = membership.OrganizationID
+				organization = orgID
 				organizations[row.CustomerID] = organization
 			}
 			if organization == "" {

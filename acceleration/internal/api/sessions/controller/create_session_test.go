@@ -97,7 +97,7 @@ func (s *CreateSessionControllerSuite) refuses(request payload.CreateSessionRequ
 // its own would.
 func (s *CreateSessionControllerSuite) answers(ctx context.Context, err error, status int, errorType, code, message string) {
 	s.T().Helper()
-	answer, refused := apierr.Of(s.controller().createFailure(ctx, "app-1", fmt.Errorf("outer: %w", err)))
+	answer, refused := apierr.Of(s.controller().createFailure(ctx, reqctx.Identity{AppID: "app-1", ServerSide: reqctx.ServerSideFrom(ctx)}, fmt.Errorf("outer: %w", err)))
 	s.Require().True(refused, "%v", err)
 	s.Equal(status, answer.GetStatus())
 	s.EqualValues(errorType, answer.Type)
@@ -129,7 +129,7 @@ func (s *CreateSessionControllerSuite) TestACallNobodyAnsweredIsAConflictNamingH
 func (s *CreateSessionControllerSuite) TestAnUnknownDeploymentAppGoesOnUnchanged() {
 	err := fmt.Errorf("outer: %w: %w", streamapp.ErrDeploymentAppUnknown, session.ErrNotConfigured)
 
-	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
+	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, err))
 
 	s.Empty(s.logged.String())
 }
@@ -148,7 +148,7 @@ func (s *CreateSessionControllerSuite) TestOnlyAServerIsToldWhatAConnectorBindin
 func (s *CreateSessionControllerSuite) TestAnyOtherErrorGoesOnUnchanged() {
 	err := errors.New("dial tcp 10.0.0.7")
 
-	s.Same(err, s.controller().createFailure(s.server, "app-1", err))
+	s.Same(err, s.controller().createFailure(s.server, reqctx.Identity{AppID: "app-1", ServerSide: true}, err))
 
 	s.Empty(s.logged.String())
 }
@@ -218,9 +218,13 @@ func (s *CreateSessionControllerSuite) TestALongRefusalIsCutInTheLog() {
 }
 
 // spoke is a session whose zone is remembered, opened by a signed-in user.
-func (s *CreateSessionControllerSuite) spoke() (context.Context, session.Spec) {
-	ctx := reqctx.WithKind(routing.WithCaller(s.device, routing.Caller{UserID: "user-1"}), auth.KindAuthenticated)
-	return ctx, session.Spec{Timezone: "Europe/Amsterdam"}
+func (s *CreateSessionControllerSuite) spoke() (reqctx.Identity, session.Spec) {
+	id := reqctx.Identity{
+		AppID:  "app-1",
+		Caller: routing.Caller{UserID: "user-1"},
+		Kind:   auth.KindAuthenticated,
+	}
+	return id, session.Spec{Timezone: "Europe/Amsterdam"}
 }
 
 // closedStore is a store whose database is gone, so each query it is asked fails and is logged.
@@ -233,30 +237,35 @@ func (s *CreateSessionControllerSuite) closedStore() *store.Store {
 
 // The session is open by then, so a zone that cannot be stored is logged and refuses nothing.
 func (s *CreateSessionControllerSuite) TestAZoneThatCannotBeStoredIsLogged() {
-	ctx, spec := s.spoke()
+	id, spec := s.spoke()
 
-	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", spec)
+	RememberTimezone(s.device, s.closedStore(), s.logger, id, spec)
 
 	s.Contains(s.logged.String(), `level=ERROR msg="could not store the user's timezone" user=user-1`)
 }
 
 // A router without a database opens sessions too. It must not panic on the zone.
 func (s *CreateSessionControllerSuite) TestARouterWithoutAStoreRemembersNoZone() {
-	ctx, spec := s.spoke()
+	id, spec := s.spoke()
 
-	RememberTimezone(ctx, nil, s.logger, "app-1", spec)
+	RememberTimezone(s.device, nil, s.logger, id, spec)
 
 	s.Empty(s.logged.String())
 }
 
 // Each of these would store a zone under a user who did not name it.
 func (s *CreateSessionControllerSuite) TestAZoneNobodyCheckedNamedIsNotStored() {
-	ctx, spec := s.spoke()
+	id, spec := s.spoke()
 	incognito := spec
 	incognito.Incognito = true
+	anon := id
+	anon.Kind = auth.KindAnonymous
+	unverified := id
+	unverified.Kind = ""
 
-	RememberTimezone(ctx, s.closedStore(), s.logger, "app-1", incognito)
-	RememberTimezone(reqctx.WithKind(ctx, auth.KindAnonymous), s.closedStore(), s.logger, "app-1", spec)
+	RememberTimezone(s.device, s.closedStore(), s.logger, id, incognito)
+	RememberTimezone(s.device, s.closedStore(), s.logger, anon, spec)
+	RememberTimezone(s.device, s.closedStore(), s.logger, unverified, spec)
 
 	s.Empty(s.logged.String())
 }

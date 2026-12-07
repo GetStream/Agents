@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
@@ -460,21 +461,17 @@ func text(value *string) string {
 }
 
 // registerVoices declares the operations served in voices.go.
-func (s *Server) registerVoices(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerVoices(route *apirouting.Router) {
+	route.Get("/agents/voices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listVoices",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices",
 		Summary:     "The voices the calling customer has brought with them",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The customer's voices, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listVoices)
-	register(api, huma.Operation{
+	}, s.listVoices))
+	route.Post("/agents/voices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices",
 		Summary:     "Name a voice of the customer's own",
 		Description: "A voice starts empty. Recordings are added to it one at a time, and then it is prepared " +
 			"with the text-to-speech providers that should be able to speak in it. An agent config " +
@@ -488,21 +485,17 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.createVoice)
-	register(api, huma.Operation{
+	}, s.createVoice))
+	route.Get("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getVoice",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "One voice, with its recordings and what each provider made of them",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The voice"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getVoice)
-	register(api, huma.Operation{
+	}, s.getVoice))
+	route.Put("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateVoice",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "Rename a voice",
 		Description: "Only what the voice is called changes. The recordings and the provider bindings are " +
 			"what it sounds like, and renaming it does not make it sound different.\n" +
@@ -513,11 +506,9 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateVoice)
-	register(api, huma.Operation{
+	}, s.updateVoice))
+	route.Delete("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteVoice",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "Delete a voice",
 		Description: "The voice is taken off every provider it was prepared with, so a deleted voice stops " +
 			"being billed for as well as stops being usable. Calls that spoke in it keep naming it.\n" +
@@ -528,11 +519,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"204": {Description: "The voice is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteVoice)
-	register(api, huma.Operation{
+	}, s.deleteVoice))
+	route.Post("/agents/voices/{id}/samples", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "addVoiceSample",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/voices/{id}/samples",
 		MaxBodyBytes:    maxVoiceSampleBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Add a recording to a voice",
@@ -546,11 +535,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"201": {Description: "The voice with the recording added"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.addVoiceSample)
-	register(api, huma.Operation{
+	}, s.addVoiceSample))
+	route.Post("/agents/voices/{id}/prepare", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "prepareVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices/{id}/prepare",
 		Summary:     "Teach the text-to-speech providers this voice",
 		Description: "Each provider is sent the recordings and hands back an id of its own, which is " +
 			"remembered so a session can ask for this voice by name. Providers are prepared " +
@@ -562,11 +549,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The voice with a binding per provider"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.prepareVoice)
-	register(api, huma.Operation{
+	}, s.prepareVoice))
+	route.Post("/agents/voices/{id}/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices/{id}/preview",
 		Summary:     "Hear a voice through one provider",
 		Description: "Says a short line in the voice with the provider's own copy of it, so what a caller " +
 			"will hear can be checked before an agent speaks in it. The provider must have the voice " +
@@ -577,11 +562,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The line, spoken"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.previewVoice)
-	register(api, huma.Operation{
+	}, s.previewVoice))
+	route.Get("/agents/voices/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listVoiceProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/providers",
 		Summary:     "The providers a voice can be prepared with",
 		Description: "Only the providers this deployment holds a key for and knows how to clone with. A voice " +
 			"with no binding for one of them has not been prepared there yet.",
@@ -589,11 +572,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The providers, sorted by name"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listVoiceProviders)
-	register(api, huma.Operation{
+	}, s.listVoiceProviders))
+	route.Get("/agents/voices/library", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listLibraryVoices",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/library",
 		Summary:     "The voices the speech providers offer",
 		Description: "The catalogue each provider publishes, so a voice can be picked by name rather than by " +
 			"pasting an id. Only providers this deployment holds a key for and that publish a " +
@@ -604,11 +585,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The voices, by provider and then name"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listLibraryVoices)
-	register(api, huma.Operation{
+	}, s.listLibraryVoices))
+	route.Get("/agents/voices/library/{provider}/{voice}/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewLibraryVoice",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/library/{provider}/{voice}/preview",
 		Summary:     "Hear a voice from a provider's library",
 		Description: "The sample the vendor already published, fetched through the router because two of them " +
 			"want the deployment's key to hand it over. Nothing is synthesised, so browsing a " +
@@ -617,7 +596,7 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The sample"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.previewLibraryVoice)
+	}, s.previewLibraryVoice))
 }
 
 type listVoicesRequest struct{}

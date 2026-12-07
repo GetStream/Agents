@@ -10,6 +10,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
@@ -167,16 +168,14 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		refuse(refusal, failure)
 		return
 	}
-	spec := specOf(sessionReq, customerID, config)
-	controller.KeyDeviceMemory(ctx, sessionReq, &spec)
-	// A socket session carries audio, so voice is started on it whatever the frame says.
-	spec.Text = false
-	keyDeviceAgent(ctx, &spec)
-	ctx = s.threadConversation(ctx, customerID, &spec)
-	spec.Caller = CallerFrom(ctx)
-	spec.CallerKind = KindFrom(ctx)
-	spec.NameProject(sessionReq.ProjectId, spec.CallerKind)
-	spec.Edge = edge
+	identity := reqctx.Identity{
+		OrganizationID: OrganizationFrom(ctx),
+		AppID:          customerID,
+		Caller:         CallerFrom(ctx),
+		Kind:           KindFrom(ctx),
+		ServerSide:     ServerSideFrom(ctx),
+	}
+	spec := controller.NewSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
 
 	created, err := s.sessions.Create(ctx, spec)
 	if answer, refused := moneyError(err); refused {
@@ -202,7 +201,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		refuse(refusal, answer)
 		return
 	}
-	s.rememberTimezone(ctx, customerID, spec)
+	s.rememberTimezone(ctx, identity, spec)
 	owner := OwnerFrom(ctx)
 	// Deferred before the session is closed, so it runs once the session has ended.
 	var ended socketEnd
@@ -218,7 +217,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	if err := writeFrame(frame{"type": "session", "session": sessionOf(ctx, created), "sample_rate": edge.SampleRate()}); err != nil {
+	if err := writeFrame(frame{"type": "session", "session": renderSession(ctx, created), "sample_rate": edge.SampleRate()}); err != nil {
 		ended = socketEnd{cause: clientGone}
 		return
 	}

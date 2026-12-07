@@ -14,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -85,14 +86,14 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	if err != nil {
 		return nil, err
 	}
-	held := config.STT.Merge(sttOptionsOf(request.Body.Options))
+	held := config.STT.Merge(toSTTOptions(request.Body.Options))
 	if err := held.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
 	if err := routing.CheckPriorityList(held.Providers); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	held, source := recordingOf(held, value(request.Body.Source.Url), value(request.Body.Source.Audio))
+	held, source := buildRecording(held, value(request.Body.Source.Url), value(request.Body.Source.Audio))
 	if err := source.Validate(); err != nil {
 		return nil, invalidRequest(err.Error())
 	}
@@ -124,8 +125,8 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 			failure = subErr
 		}
 		// Plain fields always encode.
-		raw, _ := json.Marshal(transcriptResult{Text: transcript.Text, Language: transcript.Language, Words: wordsOf(transcript.Words), Speakers: transcript.Speakers, Subtitles: subtitles, Summary: transcript.Summary, Entities: entitiesOf(transcript.Entities), AudioDurationMs: transcript.AudioDurationMs})
-		return &transcribeRecordingResponse{Body: transcriptionOf(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
+		raw, _ := json.Marshal(transcriptResult{Text: transcript.Text, Language: transcript.Language, Words: toTranscriptWords(transcript.Words), Speakers: transcript.Speakers, Subtitles: subtitles, Summary: transcript.Summary, Entities: toTranscriptEntities(transcript.Entities), AudioDurationMs: transcript.AudioDurationMs})
+		return &transcribeRecordingResponse{Body: toTranscription(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
 	}
 	if err := callbackComplaint(ctx, job.Callback); err != nil {
 		return nil, err
@@ -143,12 +144,12 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 		Source:     source,
 	})
 
-	return &transcribeRecordingResponse{Body: transcriptionOf(job)}, nil
+	return &transcribeRecordingResponse{Body: toTranscription(job)}, nil
 }
 
-// recordingOf is a recording as held asks for it to be transcribed, from url or audio, and
+// buildRecording is a recording as held asks for it to be transcribed, from url or audio, and
 // held with its target defaulted to the batch model for its languages.
-func recordingOf(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
+func buildRecording(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
 	if held.Target == "" {
 		held.Target = recordedTarget(held.Languages)
 	}
@@ -188,7 +189,7 @@ func (s *Server) getTranscription(ctx context.Context, request *getTranscription
 	if job.Modality != string(Stt) {
 		return nil, notFound("no such transcription")
 	}
-	return &getTranscriptionResponse{Body: transcriptionOf(job)}, nil
+	return &getTranscriptionResponse{Body: toTranscription(job)}, nil
 }
 
 // recordSpeech accepts a text and speaks the whole of it into one file.
@@ -208,7 +209,7 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 	if err != nil {
 		return nil, err
 	}
-	held := config.TTS.Merge(ttsOptionsOf(request.Body.Options))
+	held := config.TTS.Merge(toTTSOptions(request.Body.Options))
 	if held.Target == "" {
 		held.Target = recordedTarget(held.Languages)
 	}
@@ -244,7 +245,7 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 		}
 		// Plain fields always encode.
 		raw, _ := json.Marshal(speechResult{Audio: audio.Audio, Format: audio.Format, Characters: audio.Characters, AudioDurationMs: audio.AudioDurationMs, Voice: audio.Voice})
-		return &recordSpeechResponse{Body: speechOf(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
+		return &recordSpeechResponse{Body: toSpeech(inlineResult(ctx, job, provider.Provider, provider.Model, raw, failure))}, nil
 	}
 	if err := callbackComplaint(ctx, job.Callback); err != nil {
 		return nil, err
@@ -255,7 +256,7 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 
 	go s.record(context.WithoutCancel(ctx), job, recording)
 
-	return &recordSpeechResponse{Body: speechOf(job)}, nil
+	return &recordSpeechResponse{Body: toSpeech(job)}, nil
 }
 
 // getSpeech returns one speech job, and its audio once it has some.
@@ -275,7 +276,7 @@ func (s *Server) getSpeech(ctx context.Context, request *getSpeechRequest) (*get
 	if job.Modality != string(Tts) {
 		return nil, notFound("no such speech job")
 	}
-	return &getSpeechResponse{Body: speechOf(job)}, nil
+	return &getSpeechResponse{Body: toSpeech(job)}, nil
 }
 
 // transcribe runs one transcription job to its end and writes down what happened.
@@ -298,11 +299,11 @@ func (s *Server) transcribe(ctx context.Context, job store.Recording, recording 
 	encoded, err := json.Marshal(transcriptResult{
 		Language:        transcription.Language,
 		Text:            transcription.Text,
-		Words:           wordsOf(transcription.Words),
+		Words:           toTranscriptWords(transcription.Words),
 		Speakers:        transcription.Speakers,
 		Subtitles:       subtitles,
 		Summary:         transcription.Summary,
-		Entities:        entitiesOf(transcription.Entities),
+		Entities:        toTranscriptEntities(transcription.Entities),
 		AudioDurationMs: transcription.AudioDurationMs,
 	})
 	if err != nil {
@@ -358,9 +359,9 @@ func (s *Server) finished(ctx context.Context, job store.Recording, provider, mo
 		s.logger.Error("could not read back a finished recording", "recording", job.ID, "error", err)
 		return
 	}
-	var body any = transcriptionOf(finished)
+	var body any = toTranscription(finished)
 	if finished.Modality == string(Tts) {
-		body = speechOf(finished)
+		body = toSpeech(finished)
 	}
 	s.callBack(ctx, job.Callback, body)
 }
@@ -465,9 +466,9 @@ type speechResult struct {
 	Voice           string `json:"voice,omitempty"`
 }
 
-// transcriptionOf renders a transcription job for the wire, result and all when it has
+// toTranscription renders a transcription job for the wire, result and all when it has
 // one.
-func transcriptionOf(job store.Recording) Transcription {
+func toTranscription(job store.Recording) Transcription {
 	rendered := Transcription{
 		Id:        job.ID,
 		Status:    RecordingStatus(job.Status),
@@ -498,8 +499,8 @@ func transcriptionOf(job store.Recording) Transcription {
 	return rendered
 }
 
-// speechOf renders a speech job for the wire, audio and all when it has some.
-func speechOf(job store.Recording) Speech {
+// toSpeech renders a speech job for the wire, audio and all when it has some.
+func toSpeech(job store.Recording) Speech {
 	rendered := Speech{
 		Id:        job.ID,
 		Status:    RecordingStatus(job.Status),
@@ -534,7 +535,7 @@ func speechOf(job store.Recording) Speech {
 	return rendered
 }
 
-func wordsOf(words []stt.Word) []TranscriptWord {
+func toTranscriptWords(words []stt.Word) []TranscriptWord {
 	rendered := make([]TranscriptWord, 0, len(words))
 	for _, word := range words {
 		confidence := float32(word.Confidence)
@@ -549,7 +550,7 @@ func wordsOf(words []stt.Word) []TranscriptWord {
 	return rendered
 }
 
-func entitiesOf(entities []stt.Entity) []TranscriptEntity {
+func toTranscriptEntities(entities []stt.Entity) []TranscriptEntity {
 	rendered := make([]TranscriptEntity, 0, len(entities))
 	for _, entity := range entities {
 		start, end := entity.StartMs, entity.EndMs
@@ -612,11 +613,9 @@ func recordingReason(failure error) (reason, code string) {
 }
 
 // registerRecordings declares the operations served in recordings.go.
-func (s *Server) registerRecordings(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerRecordings(route *apirouting.Router) {
+	route.Post("/stt/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "transcribeRecording",
-		Method:          http.MethodPost,
-		Path:            "/v1/stt/recordings",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Transcribe a recording, off the live path",
@@ -632,21 +631,17 @@ func (s *Server) registerRecordings(api huma.API) {
 			"202": {Description: "The job was accepted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.transcribeRecording)
-	register(api, huma.Operation{
+	}, s.transcribeRecording))
+	route.Get("/stt/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTranscription",
-		Method:      http.MethodGet,
-		Path:        "/v1/stt/recordings/{id}",
 		Summary:     "One transcription job, and its transcript once it has one",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The job as it now stands"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getTranscription)
-	register(api, huma.Operation{
+	}, s.getTranscription))
+	route.Post("/tts/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "recordSpeech",
-		Method:      http.MethodPost,
-		Path:        "/v1/tts/recordings",
 		Summary:     "Speak a whole text into one audio file, off the live path",
 		Description: "The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same " +
 			"reason transcription is - an audiobook is not a conversation, and nothing is waiting to " +
@@ -658,17 +653,15 @@ func (s *Server) registerRecordings(api huma.API) {
 			"202": {Description: "The job was accepted"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.recordSpeech)
-	register(api, huma.Operation{
+	}, s.recordSpeech))
+	route.Get("/tts/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpeech",
-		Method:      http.MethodGet,
-		Path:        "/v1/tts/recordings/{id}",
 		Summary:     "One speech job, and its audio once it has some",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The job as it now stands"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getSpeech)
+	}, s.getSpeech))
 }
 
 type transcribeRecordingRequest struct {

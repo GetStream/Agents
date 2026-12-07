@@ -14,13 +14,13 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// tierReads counts the reads of organization_tiers a store makes.
+// tierReads counts the reads of organizations.tier a store makes.
 type tierReads struct{ reads atomic.Int64 }
 
 func (*tierReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) context.Context { return ctx }
 
 func (r *tierReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") && strings.Contains(event.Query, "organization_tiers") {
+	if strings.HasPrefix(strings.TrimSpace(event.Query), "SELECT") && strings.Contains(event.Query, `"organizations"`) {
 		r.reads.Add(1)
 	}
 }
@@ -46,12 +46,6 @@ func (s *PolicySuite) tiered() *tiered {
 	return t
 }
 
-func (s *PolicySuite) recordedTier() string {
-	tier, err := s.store.OrganizationTiers.Get(s.ctx, s.org)
-	s.Require().NoError(err)
-	return tier.Tier
-}
-
 func (s *PolicySuite) TestAnOrganizationWithNoTierIsReadOncePerTTL() {
 	t := s.tiered()
 
@@ -66,85 +60,30 @@ func (s *PolicySuite) TestAnOrganizationWithNoTierIsReadOncePerTTL() {
 
 func (s *PolicySuite) TestARecordedTierIsReadAgainOnceTheTTLHasPassed() {
 	t := s.tiered()
-	s.Require().NoError(s.store.OrganizationTiers.Upsert(s.ctx, &store.OrganizationTier{OrganizationID: s.org, Tier: "tier-a", SeenAt: time.Now()}))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
 	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
-	s.Require().NoError(s.store.OrganizationTiers.Upsert(s.ctx, &store.OrganizationTier{OrganizationID: s.org, Tier: "tier-b", SeenAt: time.Now().Add(time.Second)}))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
 
 	s.Equal("tier-a", t.enforcer.tier(s.ctx, s.org), "believed for the TTL")
 	t.clock = t.clock.Add(tierTTL)
-	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org), "another router's tier, once the TTL has passed")
+	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org), "the updated tier, once the TTL has passed")
 }
 
-func (s *PolicySuite) TestARequestsTierIsWrittenAtMostOncePerTTL() {
+func (s *PolicySuite) TestDropOrganizationInvalidatesCachedTierImmediately() {
 	t := s.tiered()
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-b"}))
 
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-a")
-	s.eventually(func() bool { return s.recordedTier() == "tier-a" }, 5*time.Second, 20*time.Millisecond)
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-b")
-	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org), "the request's tier is the one rows carry at once")
-	s.never(func() bool { return s.recordedTier() == "tier-b" }, 300*time.Millisecond, 20*time.Millisecond,
-		"a second write within the TTL")
+	t.enforcer.DropOrganization(s.org, "")
 
-	t.clock = t.clock.Add(tierTTL)
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-b")
-
-	s.eventually(func() bool { return s.recordedTier() == "tier-b" }, 5*time.Second, 20*time.Millisecond)
-}
-
-func (s *PolicySuite) TestATierNamedWithinTheTTLOfTheLastWriteIsWrittenOnceTheOrganizationGoesQuiet() {
-	t := s.tiered()
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-a")
-	s.eventually(func() bool { return s.recordedTier() == "tier-a" }, 5*time.Second, 20*time.Millisecond)
-	t.clock = t.clock.Add(time.Second)
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-b")
-
-	t.clock = t.clock.Add(tierTTL)
-
-	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org), "the request's tier, not the older one recorded")
-	s.eventually(func() bool { return s.recordedTier() == "tier-b" }, 5*time.Second, 20*time.Millisecond)
-	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org))
-}
-
-func (s *PolicySuite) TestAnUnwrittenTierIsNotWrittenOverANewerOne() {
-	t := s.tiered()
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-a")
-	s.eventually(func() bool { return s.recordedTier() == "tier-a" }, 5*time.Second, 20*time.Millisecond)
-	t.clock = t.clock.Add(time.Second)
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-b")
-	s.Require().NoError(s.store.OrganizationTiers.Upsert(s.ctx, &store.OrganizationTier{OrganizationID: s.org, Tier: "tier-c", SeenAt: t.clock.Add(time.Second)}))
-
-	t.clock = t.clock.Add(tierTTL)
-	t.enforcer.tier(s.ctx, s.org)
-
-	s.never(func() bool { return s.recordedTier() != "tier-c" }, 300*time.Millisecond, 20*time.Millisecond,
-		"another router's newer tier")
-}
-
-func (s *PolicySuite) TestAFailedWriteIsWrittenAgainByTheNextRequest() {
-	t := s.tiered()
-	working := t.enforcer.config
-	broken := s.tiered()
-	s.Require().NoError(broken.store.Close())
-	t.enforcer.config = broken.enforcer.config
-
-	// seeTier rather than Join, so no membership write is reading the store being swapped.
-	t.enforcer.seeTier(s.T().Context(), s.org, "tier-a")
-	s.eventually(func() bool {
-		t.enforcer.tiersMu.Lock()
-		defer t.enforcer.tiersMu.Unlock()
-		return t.enforcer.tiers[s.org].written == ""
-	}, 5*time.Second, 20*time.Millisecond, "the failed write is forgotten")
-	t.enforcer.config = working
-	t.enforcer.seeTier(s.T().Context(), s.org, "tier-a")
-
-	s.eventually(func() bool { return s.recordedTier() == "tier-a" }, 5*time.Second, 20*time.Millisecond,
-		"written within the TTL, since the first write never landed")
+	s.Equal("tier-b", t.enforcer.tier(s.ctx, s.org), "management upsert drops the cached tier immediately")
 }
 
 func (s *PolicySuite) TestAFailedReadKeepsTheLastTier() {
 	t := s.tiered()
-	t.enforcer.Join(s.T().Context(), s.app, s.org, "tier-a")
-	s.eventually(func() bool { return s.recordedTier() == "tier-a" }, 5*time.Second, 20*time.Millisecond)
+	s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: s.org, Name: s.org, Tier: "tier-a"}))
+	s.Require().Equal("tier-a", t.enforcer.tier(s.ctx, s.org))
 	s.Require().NoError(t.store.Close())
 	t.clock = t.clock.Add(tierTTL)
 

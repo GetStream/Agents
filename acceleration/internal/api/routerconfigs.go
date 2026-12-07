@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -46,7 +47,7 @@ func (s *Server) listRouterConfigs(ctx context.Context, _ *listRouterConfigsRequ
 
 	listed := make([]RouterConfig, 0, len(stored))
 	for _, config := range stored {
-		listed = append(listed, routerConfigOf(config))
+		listed = append(listed, toRouterConfig(config))
 	}
 	return &listRouterConfigsResponse{Body: listed}, nil
 }
@@ -68,7 +69,7 @@ func (s *Server) createRouterConfig(ctx context.Context, request *createRouterCo
 	if err := s.store.RouterConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errRouterNameTaken)
 	}
-	stored := routerConfigOf(config)
+	stored := toRouterConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: config.ID, ResourceName: config.Name,
 		Action: store.AuditCreated, Changes: auditDiff(nil, stored),
@@ -90,7 +91,7 @@ func (s *Server) getRouterConfig(ctx context.Context, request *getRouterConfigRe
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoRouterConfig, errUnknownRouterConfig)
 	}
-	return &getRouterConfigResponse{Body: routerConfigOf(config)}, nil
+	return &getRouterConfigResponse{Body: toRouterConfig(config)}, nil
 }
 
 // updateRouterConfig replaces a router config with what it now is.
@@ -116,12 +117,12 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	// other write clears the hash. The content is compared too, so a body that differs under
 	// the same hash is written rather than dropped.
 	if config.SyncHash != "" && config.SyncHash == existing.SyncHash &&
-		len(auditDiff(routerConfigOf(existing), routerConfigOf(config))) == 0 {
-		return &updateRouterConfigResponse{Body: routerConfigOf(existing)}, nil
+		len(auditDiff(toRouterConfig(existing), toRouterConfig(config))) == 0 {
+		return &updateRouterConfigResponse{Body: toRouterConfig(existing)}, nil
 	}
 	// A checked sync over a config no sync wrote, such as a dashboard edit, would write over it.
 	if request.Body.CheckChanges && existing.SyncHash == "" &&
-		len(auditDiff(routerConfigOf(existing), routerConfigOf(config))) > 0 {
+		len(auditDiff(toRouterConfig(existing), toRouterConfig(config))) > 0 {
 		return nil, errChangedOutsideSync
 	}
 	// That body is no sync of the file the hash names, such as a read sent back edited, so
@@ -134,7 +135,7 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	// A checked sync is written only over the config it was checked against: a write that
 	// lands in between is one the check never saw, so the sync is refused as it would be after.
 	if request.Body.CheckChanges {
-		err = s.store.RouterConfigs.Save(ctx, &config, existing.UpdatedAt)
+		err = s.store.RouterConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt)
 	} else {
 		err = s.store.RouterConfigs.Update(ctx, &config)
 	}
@@ -144,10 +145,10 @@ func (s *Server) updateRouterConfig(ctx context.Context, request *updateRouterCo
 	if err != nil {
 		return nil, storeFailure(err, errRouterNameTaken)
 	}
-	stored := routerConfigOf(config)
+	stored := toRouterConfig(config)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: config.ID, ResourceName: config.Name,
-		Action: store.AuditUpdated, Changes: auditDiff(routerConfigOf(existing), stored),
+		Action: store.AuditUpdated, Changes: auditDiff(toRouterConfig(existing), stored),
 	})
 	return &updateRouterConfigResponse{Body: stored}, nil
 }
@@ -172,7 +173,7 @@ func (s *Server) deleteRouterConfig(ctx context.Context, request *deleteRouterCo
 	}
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditRouterConfig, ResourceID: existing.ID, ResourceName: existing.Name,
-		Action: store.AuditDeleted, Changes: auditDiff(routerConfigOf(existing), nil),
+		Action: store.AuditDeleted, Changes: auditDiff(toRouterConfig(existing), nil),
 	})
 	return nil, nil
 }
@@ -193,18 +194,18 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		name      string
 		providers []string
 	}{
-		{"stt", sttOptionsOf(request.Stt).Providers},
-		{"tts", ttsOptionsOf(request.Tts).Providers},
-		{"sts", stsOptionsOf(request.Sts).Providers},
-		{"llm", llmOptionsOf(request.Llm).Providers},
-		{"search", searchOptionsOf(request.Search).Providers},
+		{"stt", toSTTOptions(request.Stt).Providers},
+		{"tts", toTTSOptions(request.Tts).Providers},
+		{"sts", toSTSOptions(request.Sts).Providers},
+		{"llm", toLLMOptions(request.Llm).Providers},
+		{"search", toSearchOptions(request.Search).Providers},
 	} {
 		if err := routing.CheckPriorityList(block.providers); err != nil {
 			return block.name + "." + err.Error(), false
 		}
 	}
 
-	held := sttOptionsOf(request.Stt)
+	held := toSTTOptions(request.Stt)
 	if err := held.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -212,7 +213,7 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		return message, false
 	}
 
-	voice := ttsOptionsOf(request.Tts)
+	voice := toTTSOptions(request.Tts)
 	if err := voice.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -220,7 +221,7 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 		return message, false
 	}
 
-	conversation := stsOptionsOf(request.Sts)
+	conversation := toSTSOptions(request.Sts)
 	if err := conversation.Validate(); err != nil {
 		return err.Error(), false
 	}
@@ -233,10 +234,10 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 	if message, ok := s.stsComplaint(conversation); !ok {
 		return message, false
 	}
-	if message, ok := s.chainComplaint(routing.LLM, llmOptionsOf(request.Llm).Providers); !ok {
+	if message, ok := s.chainComplaint(routing.LLM, toLLMOptions(request.Llm).Providers); !ok {
 		return message, false
 	}
-	if message, ok := s.chainComplaint(routing.Search, searchOptionsOf(request.Search).Providers); !ok {
+	if message, ok := s.chainComplaint(routing.Search, toSearchOptions(request.Search).Providers); !ok {
 		return message, false
 	}
 	return "", true
@@ -370,19 +371,19 @@ func storedRouterConfig(request RouterConfigRequest, customerID string) store.Ro
 	config := store.RouterConfig{
 		CustomerID: customerID,
 		Name:       strings.TrimSpace(request.Name),
-		STT:        sttOptionsOf(request.Stt),
-		TTS:        ttsOptionsOf(request.Tts),
-		LLM:        llmOptionsOf(request.Llm),
-		STS:        stsOptionsOf(request.Sts),
-		Search:     searchOptionsOf(request.Search),
+		STT:        toSTTOptions(request.Stt),
+		TTS:        toTTSOptions(request.Tts),
+		LLM:        toLLMOptions(request.Llm),
+		STS:        toSTSOptions(request.Sts),
+		Search:     toSearchOptions(request.Search),
 		SyncHash:   request.SyncHash,
 	}
 	config.STT.Keyterms = stt.CleanKeyterms(config.STT.Keyterms)
 	return config
 }
 
-// routerConfigOf renders a config for the wire.
-func routerConfigOf(config store.RouterConfig) RouterConfig {
+// toRouterConfig renders a config for the wire.
+func toRouterConfig(config store.RouterConfig) RouterConfig {
 	rendered := RouterConfig{
 		Id:        config.ID,
 		Name:      config.Name,
@@ -468,11 +469,9 @@ func recordedTarget(languages []string) string {
 }
 
 // registerRouterconfigs declares the operations served in routerconfigs.go.
-func (s *Server) registerRouterconfigs(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerRouterconfigs(route *apirouting.Router) {
+	route.Get("/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRouterConfigs",
-		Method:      http.MethodGet,
-		Path:        "/v1/router/configs",
 		Summary:     "The router configs the calling customer holds",
 		Description: "A router config is what an agent config is for a session, for a caller that routes one " +
 			"modality at a time: the target, the language and every per-modality option, decided " +
@@ -482,11 +481,9 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 			"200": {Description: "The customer's router configs, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listRouterConfigs)
-	register(api, huma.Operation{
+	}, s.listRouterConfigs))
+	route.Post("/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createRouterConfig",
-		Method:      http.MethodPost,
-		Path:        "/v1/router/configs",
 		Summary:     "Store a named set of per-modality routing options",
 		Description: "A modality block that names no target falls back to what a session falls back to, so a " +
 			"config only has to say what it wants changed.\n" +
@@ -498,21 +495,17 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.createRouterConfig)
-	register(api, huma.Operation{
+	}, s.createRouterConfig))
+	route.Get("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getRouterConfig",
-		Method:      http.MethodGet,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "One router config",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The config"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getRouterConfig)
-	register(api, huma.Operation{
+	}, s.getRouterConfig))
+	route.Put("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateRouterConfig",
-		Method:      http.MethodPut,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "Replace a router config",
 		Description: "Every field is written, so the body is what the config now is rather than what changed " +
 			"about it. Sockets already open keep the options they were started with.\n" +
@@ -523,11 +516,9 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateRouterConfig)
-	register(api, huma.Operation{
+	}, s.updateRouterConfig))
+	route.Delete("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteRouterConfig",
-		Method:      http.MethodDelete,
-		Path:        "/v1/router/configs/{id}",
 		Summary:     "Delete a router config",
 		Description: "The requests that ran under it still name it, so the config stops being usable rather " +
 			"than stops having existed.\n" +
@@ -538,7 +529,7 @@ func (s *Server) registerRouterconfigs(api huma.API) {
 			"204": {Description: "The config is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteRouterConfig)
+	}, s.deleteRouterConfig))
 }
 
 type listRouterConfigsRequest struct{}

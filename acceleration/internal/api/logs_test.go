@@ -153,7 +153,7 @@ func (s *LogsSuite) page(query string) AgentLogPage {
 // named. The caller closes the body.
 func (s *LogsSuite) stream(cursor, lastEventID string) *http.Response {
 	request, err := http.NewRequest(http.MethodGet,
-		s.server.URL+"/v1/agents/logs/stream?cursor="+cursor+"&severity=error", nil)
+		s.serverClient.requestURL(s.server.URL, "/v1/agents/logs/stream?cursor="+cursor+"&severity=error"), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	if lastEventID != "" {

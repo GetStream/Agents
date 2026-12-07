@@ -13,9 +13,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// seen records app as last seen under organization.
+// seen registers app under organization.
 func (s *SelfHostedLimitsSuite) seen(app, organization string) {
-	s.Require().NoError(s.store.AppOrganizations.Upsert(context.Background(), &store.AppOrganization{AppID: app, OrganizationID: organization}))
+	s.Require().NoError(s.store.Organizations.Ensure(context.Background(), organization))
+	s.Require().NoError(s.store.Apps.Upsert(context.Background(), &store.App{ID: app, OrganizationID: organization, Name: app}))
 }
 
 // sharedID is an app in no organization and an app of the organization of the same id, as their
@@ -217,10 +218,10 @@ func (s *SelfHostedLimitsSuite) TestAnAppWithTheIdOfAnOrganizationOfTwoAppsDoesN
 func (s *SelfHostedLimitsSuite) TestAnAppNoLongerInTheOrganizationOfItsOwnIdDoesNotListLimits() {
 	own, _, id := s.sharedID()
 	s.seen(id, id)
-	cached, err := s.store.AppOrganizations.Get(context.Background(), id)
+	cached, err := s.store.Apps.OrganizationOf(context.Background(), id)
 	s.Require().NoError(err)
-	s.Require().Equal(id, cached.OrganizationID)
-	_, err = s.store.GlobalDB().NewDelete().Model((*store.AppOrganization)(nil)).Where("app_id = ?", id).Exec(context.Background())
+	s.Require().Equal(id, cached)
+	_, err = s.store.GlobalDB().NewDelete().Model((*store.App)(nil)).Where("id = ?", id).Exec(context.Background())
 	s.Require().NoError(err)
 
 	s.refusedAsManaged(own.call(http.MethodGet, "/v1/spend/limits", nil))
@@ -257,43 +258,39 @@ func (s *SelfHostedLimitsSuite) TestAnAppInTheOrganizationOfItsOwnIdKeepsItsLimi
 	s.refusedSearch(organization)
 }
 
-// An app's first request in the organization of its own id can come before the router recorded
-// it there, and a later one that names none is answered once it has.
+// Once registered in the organization of its own id (via the Management API / apps table),
+// an app whose request names no organization is no longer refused.
 func (s *SelfHostedLimitsSuite) TestAnAppIsNotRefusedOnceRecordedInTheOrganizationOfItsOwnId() {
 	own, _, id := s.sharedID()
 	s.refusedAsManaged(own.call(http.MethodGet, "/v1/spend/limits", nil))
 
-	s.Require().Equal(http.StatusOK, s.backend(id, id).do(http.MethodGet, "/v1/spend/limits", nil, nil))
+	s.seen(id, id)
 
-	s.Eventually(func() bool {
-		return own.do(http.MethodGet, "/v1/spend/limits", nil, nil) == http.StatusOK
-	}, 5*time.Second, 20*time.Millisecond)
+	s.Equal(http.StatusOK, own.do(http.MethodGet, "/v1/spend/limits", nil, nil))
 }
 
-// memberRecordedElsewhere is an app its router recorded under id once, as its backend, recorded
-// under another organization since.
+// memberRecordedElsewhere is an app whose backend names organization id while its store row is
+// registered under another organization.
 func (s *SelfHostedLimitsSuite) memberRecordedElsewhere(id string) (organization *testClient, member string) {
 	member = s.utils.uuid()
 	organization = s.backend(member, id)
-	// Any call but one on limits, which records the app before it is answered.
-	organization.call(http.MethodGet, "/v1/account", nil)
-	s.Require().Eventually(func() bool { return s.recorded(member) == id }, 5*time.Second, 20*time.Millisecond)
 	s.seen(member, s.utils.uuid())
 	return organization, member
 }
 
-// recorded is the organization an app is recorded under.
+// recorded is the organization an app is registered under.
 func (s *SelfHostedLimitsSuite) recorded(app string) string {
-	owners, err := s.store.AppOrganizations.OrganizationsOf(context.Background(), []string{app})
+	org, err := s.store.Apps.OrganizationOf(context.Background(), app)
 	s.Require().NoError(err)
-	return owners[app]
+	return org
 }
 
-// A router records an app under an organization once, so the record can be of one the app named
-// since. The organization a call on limits names is its organization all the same.
-func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasALimit() {
-	id := s.utils.uuid()
-	organization, member := s.memberRecordedElsewhere(id)
+// Once a member app is registered under an organization id, an app with that same id calling
+// without an organization claim is refused as managed.
+func (s *SelfHostedLimitsSuite) TestAnAppWithAMembersOrganizationIdIsRefusedAfterALimit() {
+	id, member := s.utils.uuid(), s.utils.uuid()
+	s.seen(member, id)
+	organization := s.backend(member, id)
 
 	s.limitAs(organization, teamLimit(4242))
 
@@ -301,11 +298,11 @@ func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasALimit() {
 	s.Equal(id, s.recorded(member))
 }
 
-func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasAGrant() {
-	id := s.utils.uuid()
-	organization, member := s.memberRecordedElsewhere(id)
+func (s *SelfHostedLimitsSuite) TestAnAppWithAMembersOrganizationIdIsRefusedAfterAGrant() {
+	id, member := s.utils.uuid(), s.utils.uuid()
+	s.seen(member, id)
+	organization := s.backend(member, id)
 	limit := s.limitAs(organization, teamLimit(4242))
-	s.seen(member, s.utils.uuid())
 
 	grant := s.grantAs(organization)
 
@@ -316,22 +313,22 @@ func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasAGrant() {
 	s.Len(s.limitsAs(organization), 1)
 }
 
-// A call on limits by an app recorded in the organization it names writes no record.
+// A call on limits by an app writes no row to apps.
 func (s *SelfHostedLimitsSuite) TestAnAppRecordedInItsOrganizationIsNotRecordedAgain() {
 	id := s.utils.uuid()
 	organization, member := s.memberRecordedElsewhere(id)
 	s.seen(member, id)
-	s.failQueries(`INSERT INTO "app_organizations"`)
+	s.failQueries(`INSERT INTO "apps"`)
 
 	s.limitAs(organization, teamLimit(4242))
 }
 
-// Staff's write records no app, whatever its headers name.
+// Staff's write records no app.
 func (s *SelfHostedLimitsSuite) TestStaffsLimitRecordsNoApp() {
 	id, elsewhere := s.utils.uuid(), s.utils.uuid()
-	organization, member := s.memberRecordedElsewhere(id)
+	_, member := s.memberRecordedElsewhere(id)
 	s.seen(member, elsewhere)
-	staff := organization.with(manageKeyHeader, suiteManageKey).with(actorIDHeader, "staff:"+s.utils.uuid())
+	staff := s.staffClient()
 	made := teamLimit(5)
 	made["organization_id"] = id
 
@@ -368,9 +365,7 @@ func (s *SelfHostedLimitsSuite) TestALimitOfASharedIdHoldsTheAppsWorkAndTheOrgan
 func (s *SelfHostedLimitsSuite) TestStaffManageTheLimitsOfASharedId() {
 	_, organization, id := s.sharedID()
 	limit := s.limitAs(organization, teamLimit(4242))
-	staff := &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey}, actorIDHeader: {"staff:" + s.utils.uuid()},
-	}}
+	staff := s.staffClient()
 	named := "?organization_id=" + url.QueryEscape(id)
 
 	var page LimitPage
@@ -388,22 +383,23 @@ func (s *SelfHostedLimitsSuite) TestStaffManageTheLimitsOfASharedId() {
 
 // What cannot be looked up is the router's failure, and no limit is read or written on it.
 func (s *SelfHostedLimitsSuite) TestLimitsAreNotReadWhileAnOrganizationsAppsCannotBe() {
-	own, organization, _ := s.sharedID()
+	own, organization, id := s.sharedID()
 	s.limitAs(organization, teamLimit(4242))
-	s.failQueries("AS member")
+	// Only the read of the organization's member apps fails, so a call that went on past it
+	// would read the limit.
+	s.failQueries(`FROM "apps" AS "ap" WHERE (organization_id = '` + id + `') ORDER BY "id"`)
 
 	s.Equal(http.StatusInternalServerError, own.do(http.MethodGet, "/v1/spend/limits", nil, nil))
 }
 
-func (s *SelfHostedLimitsSuite) TestALimitIsNotWrittenUnlessItsOrganizationIsRecorded() {
-	id, unread := s.utils.uuid(), s.utils.uuid()
-	for member, query := range map[string]string{
-		unread:         "app_id IN ('" + unread + "')",
-		s.utils.uuid(): `INSERT INTO "app_organizations"`,
-	} {
-		s.failQueries(query)
-		s.Equal(http.StatusInternalServerError, s.backend(member, id).do(http.MethodPost, "/v1/spend/limits", teamLimit(1), nil), query)
-	}
+func (s *SelfHostedLimitsSuite) TestALimitIsNotWrittenWhenAppMembershipCannotBeChecked() {
+	id, member, sibling := s.utils.uuid(), s.utils.uuid(), s.utils.uuid()
+	s.seen(member, id)
+	s.seen(sibling, id)
+	s.failQueries("id IN ('" + sibling + "')")
+	body := map[string]any{"subject": "app", "app_id": sibling, "interval": "daily", "limit_micros": 1}
+
+	s.Equal(http.StatusInternalServerError, s.backend(member, id).do(http.MethodPost, "/v1/spend/limits", body, nil))
 
 	limits, err := s.store.Limits.SelectOf(context.Background(), []string{id})
 	s.Require().NoError(err)

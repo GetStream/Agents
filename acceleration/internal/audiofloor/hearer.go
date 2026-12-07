@@ -101,9 +101,9 @@ type Checked struct {
 	Paused    time.Duration
 	Answer    Answer
 	// Acted says the router acted on the check's ruling: with the floor free, the turn ended
-	// on it; while the agent talked, its stop or shorten was handed to the agent, which may
-	// still keep talking over its own echo or a murmur, or the turn ended on it. A ruling to go
-	// on, or one the router let go of, as for words since replaced, was not acted on.
+	// on it; while the agent talked, its stop or shorten interrupted or shortened the reply
+	// (Overheard returned true), or the turn ended on it. A ruling to go on, one rejected as
+	// echo or murmur, or one the router let go of was not acted on.
 	Acted bool
 	// Point is the agent's end-of-turn point the check was read by (Ending.Name), empty over
 	// the agent, where there is no bar.
@@ -237,9 +237,8 @@ func (h *Hearer) check(ctx context.Context, turn harness.FlowTurn) (Check, time.
 	return check, latency, err
 }
 
-// rule reads the model's answer about turn by policy and the agent's choice of a point: the
-// ruling of the Hearer's own checks and of a transcriber asking for the agent (Asker).
-func (h *Hearer) rule(policy Policy, turn harness.FlowTurn, answer Answer) (Check, error) {
+// eval resolves the model's answer, policy bar and ending without mutating inARow.
+func (h *Hearer) eval(policy Policy, turn harness.FlowTurn, answer Answer) (Check, error) {
 	check, err := ended(answer)
 	if err != nil {
 		return Check{}, err
@@ -252,12 +251,28 @@ func (h *Hearer) rule(policy Policy, turn harness.FlowTurn, answer Answer) (Chec
 	}
 	check.Ending = h.ending(policy)
 	check.Bar = policy.Bar(check.Ending.Bars, turn.Paused, turn.FirstPause)
-	check.InARow = h.inARow.count(turn.ParticipantID, !turn.Waited, turn.Paused, *answer.PEOT >= check.Bar)
+	return check, nil
+}
+
+// applyInARow finishes a free-floor check using its consecutive-bar count inARow.
+func applyInARow(policy Policy, turn harness.FlowTurn, check Check, inARow int) Check {
+	check.InARow = inARow
 	check.Ended = check.InARow >= check.Ending.ChecksInARow || turn.Paused >= policy.Cap()
 	if !check.Ended {
 		check.Ruling = harness.Decided{Disposition: harness.Wait, Floor: harness.Continue, Again: policy.Interval()}
 	}
-	return check, nil
+	return check
+}
+
+// rule reads the model's answer about turn by policy and the agent's choice of a point: the
+// ruling of the Hearer's own checks and of a transcriber asking for the agent (Asker).
+func (h *Hearer) rule(policy Policy, turn harness.FlowTurn, answer Answer) (Check, error) {
+	check, err := h.eval(policy, turn, answer)
+	if err != nil || turn.Speaking {
+		return check, err
+	}
+	inARow := h.inARow.count(turn.ParticipantID, !turn.Waited, turn.Paused, *answer.PEOT >= check.Bar)
+	return applyInARow(policy, turn, check, inARow), nil
 }
 
 // ruleStill reads the model's answer about a turn whose words have held still as the policy's

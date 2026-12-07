@@ -66,8 +66,17 @@ actor SessionSocket {
             url = components.url!
         }
         var request = URLRequest(url: url)
-        for (name, value) in headers.merging(extra, uniquingKeysWith: { _, new in new }) {
+        let merged = headers.merging(extra, uniquingKeysWith: { _, new in new })
+        for (name, value) in merged {
             request.setValue(value, forHTTPHeaderField: name)
+        }
+        if let auth = merged["Authorization"], auth.hasPrefix("Bearer ") {
+            let token = String(auth.dropFirst("Bearer ".count))
+            if !token.isEmpty {
+                request.setValue(
+                    "\(Backend.wsProtocol), \(Backend.wsAuthProtocolPrefix)\(token)",
+                    forHTTPHeaderField: "Sec-WebSocket-Protocol")
+            }
         }
 
         openings += 1

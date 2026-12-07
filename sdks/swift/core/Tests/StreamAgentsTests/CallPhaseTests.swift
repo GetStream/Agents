@@ -1,6 +1,6 @@
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsVoice
 
 @Suite struct CallPhaseTests {
     @Test(arguments: Phase.allCases)

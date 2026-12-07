@@ -43,17 +43,10 @@ type inputValidator interface {
 	Validate(ctx context.Context) error
 }
 
-// validators run in order before the handler of every operation, the ones register declares
-// and the controllers humabind registers.
+// validators run in order before the handler of every operation registered on humabind.API.
 var validators = []humabind.ValidateFunc{
 	validateServerSideFields,
 	validateInput,
-}
-
-// register declares an operation. Use it, not huma.Register, so that the standard
-// validators run before the handler.
-func register[I, O any](api huma.API, operation huma.Operation, handler func(context.Context, *I) (*O, error)) {
-	humabind.RegisterOperation(api, operation, validators, handler)
 }
 
 // validateServerSideFields refuses a request when a caller that is not server-side sent a field
@@ -187,9 +180,9 @@ func tagsProblem(prefix *huma.PathBuffer, sent *map[string]string) *huma.ErrorDe
 	return nil
 }
 
-// problemOf is a refusal a domain package's validation made of the request as a whole, or of
+// errorDetailFrom is a refusal a domain package's validation made of the request as a whole, or of
 // the field when it names one, and nil when err is nil.
-func problemOf(prefix *huma.PathBuffer, name string, err error) *huma.ErrorDetail {
+func errorDetailFrom(prefix *huma.PathBuffer, name string, err error) *huma.ErrorDetail {
 	if err == nil {
 		return nil
 	}

@@ -329,7 +329,7 @@ func (s *Server) streamSTT(
 
 	// The two directions run at once: audio keeps arriving while transcripts come back,
 	// and a reader that waited for each would transcribe at the speed of the answers.
-	cost := unitCostOf(ctx)
+	cost := unitCostFrom(ctx)
 	var writing sync.WaitGroup
 	writing.Add(1)
 	go func() {
@@ -433,7 +433,7 @@ func (s *Server) streamTTS(
 	}
 	out.frame(started)
 
-	cost := unitCostOf(ctx)
+	cost := unitCostFrom(ctx)
 	var writing sync.WaitGroup
 	writing.Add(1)
 	go func() {
@@ -548,7 +548,7 @@ func (s *Server) streamLLM(
 			// Responses overlap, so a backend's each add up what they cost apart.
 			asked := ctx
 			var spent *routing.Spent
-			if unitCostOf(ctx) != nil {
+			if unitCostFrom(ctx) != nil {
 				asked, spent = routing.WithSpent(ctx)
 			}
 			stream, err := session.Create(asked, params)
@@ -653,7 +653,7 @@ func (s *Server) streamSTS(
 		sampleRate = defaultSampleRate
 	}
 	updates := newCallUpdates(session, held.Instructions, s.logger)
-	cost := unitCostOf(ctx)
+	cost := unitCostFrom(ctx)
 
 	var writing sync.WaitGroup
 	writing.Add(1)

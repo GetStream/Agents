@@ -1,7 +1,7 @@
 # internal/api
 
-New HTTP operations are controllers grouped by resource. They replace `register` in
-`validate.go`, which the operations still in `package api` use; do not add new ones that way.
+New HTTP operations are controllers grouped by resource. The operations still in `package api` are
+mounted with `route.<Method>` and `routing.LegacyHumaController`; do not add new ones that way.
 
 ```text
 <resource>/
@@ -15,6 +15,9 @@ New HTTP operations are controllers grouped by resource. They replace `register`
 
 - `endpoint/`: the transport-free `Controller`, `Spec` and `Access` types.
 - `humabind/`: turns a controller into a Huma operation and runs the validators.
+- `routing/`: composable `*routing.Router` with immutable `Prefix`, `Middleware`, `Without`, `Name`, `With`, and `Group` (see `docs/routing.md`).
+- `routes/`: one route file per routing surface (`public.go`, `api.go`, `manage.go`, `webhooks.go`, `consent.go`, `peers.go`).
+- `auth/`: `routing.Middleware` implementations (`RequireApp`, `AllowAnonymous`, `ServerOnly`, `RequireManage`).
 - `deps/`: `Container`, which holds what one process runs on and implements the `Deps` a resource's controllers read.
 - `schema/`: wire types used by more than one resource, and helpers for their optional fields (`ptr.go`).
 - `reqctx/`: who a request is from, read from its context.
@@ -66,8 +69,10 @@ the HTTP response.
   Huma operations or depend on `api.Server`.
 - Huma reads the body from `Input.Body` and writes `Output.Body`. Path, query and header
   fields live beside `Body` on the input.
-- `routes.go` contains no behavior. Register each controller with `humabind.Get`, `Post`,
-  `Put`, `Patch` or `Delete`.
+- `routes.go` contains no behavior. Register each controller directly on `*routing.Router` with
+  `route.Get`, `Post`, `Put`, `Patch` or `Delete` (using `Prefix`, `Group`, and `With`). Raw
+  `net/http` handlers use `routing.HTTP(fn)` and legacy Huma `(operation, handler)` pairs use
+  `routing.LegacyHumaController(op, fn)`.
 
 `sessions/controller/create_session.go` is the reference implementation; read it rather than
 copying a summary. Its shape:
@@ -96,21 +101,24 @@ func (d Deps) AudioFloor() *audiofloor.Client { return d.audioFloor }
 var _ controller.Deps = Deps{}
 
 // sessions/routes.go
-func Register(api *humabind.API, d Deps) {
-	humabind.Post(api.With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions)),
-		"/v1/agents/sessions", controller.CreateSession{Deps: d})
+func Register(route *routing.Router, d Deps) {
+	sessions := route.Prefix("/sessions").With(humabind.Require(d.Sessions() != nil, apierr.ErrNoSessions))
+	sessions.Post("/", controller.CreateSession{Deps: d})
 }
 ```
 
-`*humabind.API` is immutable: `humabind.New` takes the global validators once in `Server.newAPI`, and
-`api.With` returns a copy whose validators run after them for those routes only. `humabind.Require` refuses
-every request with the error it is given when its condition is false. Sessions passes `apierr.ErrNoSessions`
-on its route, so guarded controllers read `Sessions()` without a nil check while leaving the unguarded
-`api` available for routes that tolerate a missing layer (such as `querySessions`). When operations in one
-resource need different layers, derive a named API per route group with `api.With` rather than shadowing
-`api` or guarding the whole resource with every layer.
+`*routing.Router` is immutable: `Prefix`, `Middleware`, `Without`, `Name`, and `With` return a derived
+copy without mutating the parent router. `humabind.Require` refuses every request with the error it is
+given when its condition is false. Sessions passes `apierr.ErrNoSessions` on `sessions`, so guarded
+controllers read `Sessions()` without a nil check while leaving the unguarded `route` available for
+routes that tolerate a missing layer (such as `querySessions`). When operations in one resource need
+different layers, derive a named router per route group with `route.With` rather than shadowing `route`
+or guarding the whole resource with every layer.
 
-A new resource's `Register` is called from `Server.newAPI` in `openapi.go`.
+A new resource's `Register` is mounted in the appropriate route file under `internal/api/routes/` (for
+customer endpoints, `routes/api.go`; for management endpoints, `routes/manage.go`), wired from
+`Server.RouteDeps()` in `openapi.go` and bound to `*http.Server` instances in `cmd/router/main.go`.
+See `acceleration/docs/routing.md`.
 
 ## Errors
 

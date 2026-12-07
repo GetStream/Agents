@@ -158,12 +158,44 @@ class VisionAgentsTest {
         agents.sessions.query()
 
         val arrived = router.requests.single()
-        assertEquals("jwt", arrived.header("Stream-Auth-Type"))
-        assertEquals("acme", arrived.header("X-Customer-Id"))
-        assertNull(arrived.header("Authorization"))
+        assertNull(arrived.header("Stream-Auth-Type"))
+        assertNull(arrived.header("X-Customer-Id"))
         assertNull(arrived.header("X-Stream-User-Id"))
+        assertEquals("Bearer ${Backend.unsignedToken("acme", null)}", arrived.header("Authorization"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
+    }
+
+    @Test
+    fun `a device on a router with nothing in front is its user, or anonymous without one`() {
+        val named = unsignedParts(Backend.unsignedToken("acme", "jlahey"))
+        assertEquals("""{"typ":"JWT"}""", named.header)
+        assertEquals("", named.signature)
+        assertEquals(
+            buildJsonObject { put("kind", "authenticated"); put("app_id", "acme"); put("user_id", "jlahey") },
+            named.claims,
+        )
+
+        val nobody = unsignedParts(Backend.unsignedToken("acme", null)).claims
+        assertEquals(buildJsonObject { put("kind", "anonymous"); put("app_id", "acme") }, nobody)
+    }
+
+    @Test
+    fun `a control character or a quote in a user id still makes a token the router can read`() {
+        val awkward = "ja\"n\\e\u0001\n"
+
+        val claims = unsignedParts(Backend.unsignedToken("a\tcme", awkward)).claims
+
+        assertEquals(awkward, claims.getValue("user_id").jsonPrimitive.content)
+        assertEquals("a\tcme", claims.getValue("app_id").jsonPrimitive.content)
+    }
+
+    private class Unsigned(val header: String, val claims: kotlinx.serialization.json.JsonObject, val signature: String)
+
+    private fun unsignedParts(token: String): Unsigned {
+        val parts = token.split(".", limit = 3)
+        fun decoded(part: String) = String(java.util.Base64.getUrlDecoder().decode(part))
+        return Unsigned(decoded(parts[0]), Json.parseToJsonElement(decoded(parts[1])).jsonObject, parts[2])
     }
 
     @Test
@@ -188,7 +220,10 @@ class VisionAgentsTest {
 
         agents.sessions.query()
 
-        assertEquals("jlahey", router.requests.single().header("X-Stream-User-Id"))
+        assertEquals(
+            "Bearer ${Backend.unsignedToken("acme", "jlahey")}",
+            router.requests.single().header("Authorization"),
+        )
     }
 
     @Test
@@ -200,10 +235,10 @@ class VisionAgentsTest {
         local.sessions.query()
 
         val arrived = router.requests.single()
-        assertEquals("acme", arrived.header("X-Customer-Id"))
-        assertEquals("jlahey", arrived.header("X-Stream-User-Id"))
+        assertNull(arrived.header("X-Customer-Id"))
+        assertNull(arrived.header("X-Stream-User-Id"))
         assertNull(arrived.query["api_key"])
-        assertNull(arrived.header("Authorization"))
+        assertEquals("Bearer ${Backend.unsignedToken("acme", "jlahey")}", arrived.header("Authorization"))
         assertEquals("stream-key", local.backend.streamCredentials().apiKey)
         local.close()
     }
@@ -221,7 +256,7 @@ class VisionAgentsTest {
         assertEquals(listOf("Bearer token-1", "Bearer token-1"), router.requests.map { it.header("Authorization") })
         assertEquals(listOf("key-1"), router.requests.first().query["api_key"])
         assertNull(router.requests.first().header("X-Api-Key"))
-        assertEquals("jwt", router.requests.first().header("Stream-Auth-Type"))
+        assertNull(router.requests.first().header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, router.requests.first().header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", router.requests.first().header("User-Agent"))
         assertNull(router.requests.first().header("X-Customer-Id"))
@@ -1045,8 +1080,8 @@ class VisionAgentsTest {
         val (refused, renewal, retried) = router.requests.toList()
         assertEquals("Bearer old", refused.header("Authorization"))
         assertEquals("/v1/agents/guests", renewal.path)
-        assertEquals("anonymous", renewal.header("Stream-Auth-Type"), "the expired token proves nothing")
-        assertNull(renewal.header("Authorization"))
+        assertNull(renewal.header("Stream-Auth-Type"))
+        assertNull(renewal.header("Authorization"), "the expired token proves nothing")
         assertEquals("""{"id":"guest-1","refresh_secret":"s1"}""", renewal.body)
         assertEquals("Bearer new", retried.header("Authorization"))
         assertEquals("s2", Json.parseToJsonElement(store.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
@@ -1211,7 +1246,8 @@ class VisionAgentsTest {
 
         assertTrue("signed out" in failure.message.orEmpty(), failure.message)
         val renewal = router.requests.single { it.method == "POST" }
-        assertEquals("anonymous", renewal.header("Stream-Auth-Type"), "the guest's renewal went as somebody else")
+        assertNull(renewal.header("Stream-Auth-Type"))
+        assertNull(renewal.header("Authorization"), "the guest's renewal went as somebody else")
         assertEquals("s2", Json.parseToJsonElement(file.read()!!).jsonObject["refresh_secret"]?.jsonPrimitive?.content)
         keyed.close()
     }
@@ -1254,7 +1290,7 @@ class VisionAgentsTest {
 
         assertEquals("guest-1", guest.id)
         val arrived = router.requests.single()
-        assertEquals("anonymous", arrived.header("Stream-Auth-Type"))
+        assertNull(arrived.header("Stream-Auth-Type"))
         assertEquals(Backend.CLIENT, arrived.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", arrived.header("User-Agent"))
         assertNull(arrived.header("Authorization"))

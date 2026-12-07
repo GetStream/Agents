@@ -12,7 +12,7 @@ import {
   type InboundMessage,
 } from "../src/index.js";
 import { captureLogs, messages, quiet } from "./logs.js";
-import { TestRouter, claimsOf, type Connection } from "./router.js";
+import { TestRouter, claimsOf, wsTokenOf, type Connection } from "./router.js";
 
 describe("Dispatch", () => {
   let router: TestRouter;
@@ -47,7 +47,7 @@ describe("Dispatch", () => {
     await settle();
 
     assert.equal(connection.query.get("capacity"), "2");
-    assert.equal(connection.query.get("customer_id"), "local");
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["app_id"], "local");
     assert.equal(dispatch.state.getLatestValue().workerId, "worker_7");
 
     dispatch.stop();
@@ -1014,14 +1014,14 @@ describe("Dispatch", () => {
         const request = router.last;
         assert.equal(request.path, "/v1/agents/sessions/sess_1/responses");
         assert.deepEqual(request.body, { text: "are you open today", request_id: "req_1" });
-        assert.equal(request.headers["x-stream-user-id"], "ana");
+        assert.equal(request.headers["x-stream-user-id"], undefined);
         const token = (request.headers["authorization"] ?? "").replace(/^Bearer /, "");
         assert.equal(
-          claimsOf(token)["server"],
-          true,
+          claimsOf(token)["kind"],
+          "server",
           "a token minted for the user would hand the text straight back to a worker",
         );
-        assert.equal(claimsOf(token)["user_id"], undefined);
+        assert.equal(claimsOf(token)["user_id"], "ana");
       }
     });
 

@@ -542,19 +542,19 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 	a := p.a
 	left, ok := a.droppingEcho(transcriptOf(participant, ruled), "a check over the agent")
 	if !ok {
-		a.resumePlayout()
+		a.resumePlayoutFor(participant.ID)
 		return false
 	}
 	if !takesFloor(left) {
 		a.logger.Debug("a check over the agent ruled on a murmur, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
-		a.resumePlayout()
+		a.resumePlayoutFor(participant.ID)
 		return false
 	}
 	if a.isShortEchoPrefix(transcriptOf(participant, ruled), left) {
 		a.logger.Debug("a check over the agent ruled on a two-word echo prefix, waiting for more words",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
-		a.resumePlayout()
+		a.resumePlayoutFor(participant.ID)
 		return false
 	}
 	state := a.floor()
@@ -567,7 +567,7 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		greetsAlone(unrepeated(left, a.converse.cadence.Repeating(participant.ID))) {
 		a.logger.Debug("a check over the agent ruled on a greeting the held reply answers, which is no reason to stop",
 			"participant", participant.ID, "text", left, "floor", ruled.Ruling.Floor)
-		a.resumePlayout()
+		a.resumePlayoutFor(participant.ID)
 		return false
 	}
 	actions := a.converse.Overheard(ruled.Ruling, participant, left, ruled.Utterance, a.answerHeardBefore(ruled.Began), state)
@@ -575,19 +575,19 @@ func (p pauseAsker) Overheard(participant stt.Participant, ruled audiofloor.Rule
 		return act.Kind == ActInterrupt || act.Kind == ActShorten
 	})
 	if !acted {
-		a.resumePlayout()
+		a.resumePlayoutFor(participant.ID)
 	}
 	a.act(actions)
 	return acted
 }
 
-func (p pauseAsker) PausePlayout()  { p.a.pausePlayout() }
-func (p pauseAsker) ResumePlayout() { p.a.resumePlayout() }
+func (p pauseAsker) PausePlayout(participant string)  { p.a.pausePlayout(participant) }
+func (p pauseAsker) ResumePlayout(participant string) { p.a.resumePlayoutFor(participant) }
 
 // maxPlayoutPause bounds how long playout can stay muted waiting on a floor check.
 const maxPlayoutPause = 800 * time.Millisecond
 
-func (a *Agent) pausePlayout() {
+func (a *Agent) pausePlayout(participant string) {
 	playout, ok := a.options.Edge.(PausablePlayout)
 	if !ok || !a.actsOnChorusASR() {
 		return
@@ -598,6 +598,16 @@ func (a *Agent) pausePlayout() {
 	now := time.Now()
 	a.mu.Lock()
 	turnID := a.speakingTurn
+	if a.playoutPaused {
+		if participant != "" && !a.closed && !a.switching.Load() && !a.interrupting && turnID != "" && turnID == a.playoutPausedTurn {
+			if a.playoutHolds == nil {
+				a.playoutHolds = map[string]struct{}{}
+			}
+			a.playoutHolds[participant] = struct{}{}
+		}
+		a.mu.Unlock()
+		return
+	}
 	eligible := a.canSoftPauseLocked(turnID)
 	a.mu.Unlock()
 	if !eligible {
@@ -619,18 +629,24 @@ func (a *Agent) pausePlayout() {
 	a.playoutPaused = true
 	a.playoutPausedTurn = turnID
 	a.playoutPausedFrom = now
+	if participant != "" {
+		if a.playoutHolds == nil {
+			a.playoutHolds = map[string]struct{}{}
+		}
+		a.playoutHolds[participant] = struct{}{}
+	}
 	if ctx := a.ctx; ctx != nil {
 		pausedAt := now
 		a.running.Add(1)
 		a.playoutPauseTimer = time.AfterFunc(maxPlayoutPause, func() {
 			goroutine.Go(ctx, func() {
 				defer a.running.Done()
-				a.resumePlayoutAt(pausedAt)
+				a.resumePlayoutAt("", true, pausedAt)
 			})
 		})
 	}
 	a.mu.Unlock()
-	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID)
+	a.logger.Debug("muted agent playout on caller speech onset", "turn", turnID, "participant", participant)
 }
 
 func (a *Agent) canSoftPauseLocked(turnID string) bool {
@@ -641,9 +657,13 @@ func (a *Agent) canSoftPauseLocked(turnID string) bool {
 		turnID != "" && a.speakingTurn == turnID && !strings.HasPrefix(turnID, backchannelPrefix) && a.unheard.turnID != turnID
 }
 
-func (a *Agent) resumePlayout() { a.resumePlayoutAt(time.Time{}) }
+func (a *Agent) resumePlayout() { a.resumePlayoutAt("", true, time.Time{}) }
 
-func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
+func (a *Agent) resumePlayoutFor(participant string) {
+	a.resumePlayoutAt(participant, false, time.Time{})
+}
+
+func (a *Agent) resumePlayoutAt(participant string, force bool, pausedAt time.Time) {
 	a.playoutMu.Lock()
 	defer a.playoutMu.Unlock()
 
@@ -652,6 +672,15 @@ func (a *Agent) resumePlayoutAt(pausedAt time.Time) {
 	if !a.playoutPaused || (!pausedAt.IsZero() && !a.playoutPausedFrom.Equal(pausedAt)) {
 		a.mu.Unlock()
 		return
+	}
+	if !force {
+		if participant != "" {
+			delete(a.playoutHolds, participant)
+		}
+		if len(a.playoutHolds) > 0 {
+			a.mu.Unlock()
+			return
+		}
 	}
 	pausedTurn := a.playoutPausedTurn
 	_, pausedFrom := a.clearPlayoutPauseLocked(now)
@@ -677,6 +706,7 @@ func (a *Agent) clearPlayoutPauseLocked(now time.Time) (paused bool, pausedFrom 
 			a.running.Done()
 		}
 	}
+	clear(a.playoutHolds)
 	if !a.playoutPaused {
 		return false, time.Time{}
 	}

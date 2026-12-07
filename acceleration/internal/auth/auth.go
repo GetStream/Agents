@@ -1,15 +1,17 @@
 // Package auth decides who a request is from.
 //
 // Four modes, because four deployments have four different answers already available to
-// them. Standing on its own the router verifies an API key and a token signed with that
-// key's secret. Behind a proxy that has already authenticated the caller there is nothing
-// left to verify, so it reads the principal the proxy names. On a laptop there is nobody
-// to authenticate and nothing worth protecting, so it asks for nothing. And a deployment
-// with an answer of its own supplies an Authenticator instead of choosing between these.
+// them:
+//   - api_key: verifies an HS256 JWT against the sealed secret registered for ?api_key=.
+//   - proxy: verifies an HS256 JWT signed by an authenticating proxy using ROUTER_AUTH_SIGNING_KEYS.
+//   - noauth: reads unsigned JWT claims (alg unset) with no verification; requires DEVELOPMENT=true.
+//   - custom: uses an Authenticator supplied in code via api.WithAuthenticator.
 package auth
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -25,25 +27,16 @@ import (
 type Mode string
 
 const (
-	// APIKey verifies an API key and a token signed with the secret belonging to it.
-	//
-	// It is the default. A default that trusts whatever reaches it is only correct when
-	// something else guarantees that nothing does, and that guarantee is a NetworkPolicy
-	// in one deployment and nothing at all in the next: it cannot be what a deployment
-	// gets by saying nothing. This one fails closed instead, refusing to start without
-	// the store and the key encryption key rather than refusing every request later.
+	// APIKey verifies an API key (?api_key=) and an HS256 JWT signed with that key's
+	// symmetric secret (stored encrypted in the global database). It is the default.
 	APIKey Mode = "api_key"
-	// Proxy trusts the headers something in front of the router sets, and is only safe
-	// when nothing else can reach the router. The proxy authenticates, rate limits, and
-	// overwrites those headers so a caller cannot name itself.
+	// Proxy verifies an HS256 JWT signed by an authenticating proxy in front of the router
+	// using a key from ROUTER_AUTH_SIGNING_KEYS.
 	Proxy Mode = "proxy"
-	// NoAuth asks for nothing. The tenant comes from the customer header and every caller
-	// is that customer's own backend, because there is nothing here that could tell one
-	// from anything else. It is for a laptop.
+	// NoAuth reads unsigned JWT claims (alg unset) without signature verification.
+	// It requires DEVELOPMENT=true.
 	NoAuth Mode = "noauth"
-	// Custom is an Authenticator the deployment supplies itself. New does not build one:
-	// there is nothing to build, and the mode exists so that configuration naming it is
-	// understood rather than rejected.
+	// Custom is an Authenticator the deployment supplies itself via api.WithAuthenticator.
 	Custom Mode = "custom"
 )
 
@@ -61,134 +54,74 @@ func ParseMode(value string) (Mode, error) {
 }
 
 const (
-	// OrganizationHeader and AppHeader are what the proxy names the caller in. They are
-	// read in Proxy mode and ignored entirely in APIKey mode, where the key decides who
-	// the caller is and a header would only be a way around it.
-	OrganizationHeader = "X-Stream-Organization-Id"
-	AppHeader          = "X-Stream-App-Id"
-	// ServerTokenHeader is a server token the proxy minted for the app it named, and
-	// ServerTokenKeyHeader the app's key it goes with. The router acts in the app with it
-	// when it holds none of the app's secrets.
-	ServerTokenHeader    = "X-Stream-Server-Token"
-	ServerTokenKeyHeader = "X-Stream-Server-Token-Key"
 	// HookAppHeader is the app a Stream webhook came from, written by the proxy only once
 	// it checked the webhook's signature with that app's secret.
 	HookAppHeader = "X-Stream-Hook-App"
-	// APIKeyHeader carries the public half of the credential.
-	APIKeyHeader = "X-Api-Key"
-	// AuthTypeHeader names which kind of credential the caller believes it is presenting.
-	AuthTypeHeader = "Stream-Auth-Type"
-	// AuthTypeParam is the same declaration in the query, for a socket, because a browser
-	// WebSocket cannot set a header; a plain request may send it too. Only Proxy mode
-	// without declared kinds reads it, and only as AuthTypeJWT or AuthTypeAnonymous: there
-	// it can only make a caller weaker than the backend saying nothing makes it, so a
-	// socket still has no way to claim to be a backend.
-	AuthTypeParam = "stream-auth-type"
-	// APIKeyParam and TokenParam carry the same two values on a socket, because a browser
-	// WebSocket cannot set a header.
+	// APIKeyParam is the query parameter carrying the public API key id on HTTP and WS.
 	APIKeyParam = "api_key"
-	TokenParam  = "token"
-	// CustomerHeader and CustomerParam name the tenant directly, with no organization
-	// around it. They are what a local deployment running without a proxy and without keys
-	// uses, and they are read in NoAuth and Proxy modes.
-	CustomerHeader = "X-Customer-Id"
-	CustomerParam  = "customer_id"
-	// UserHeader and UserParam name the end user the request is for, which is what a daily
-	// limit is counted against and who owns the sessions opened for them.
-	//
-	// In Proxy mode they are whatever the proxy decided. In APIKey mode the token's
-	// user_id claim is the answer for an end user, since a header a caller writes itself
-	// is a limit a caller can reset — but a server-side caller is read from the header,
-	// because one that holds the secret could mint a token for any user it liked and so
-	// has nothing to gain by lying. They are not read at all in NoAuth mode, where there
-	// is no credential behind them to make them worth anything.
-	UserHeader = "X-Stream-User-Id"
-	UserParam  = "user_id"
-	// EmailHeader is the address the user UserHeader names signs in with, as the app's
-	// backend knows it. It is read from a server-side caller only, for the reason UserHeader
-	// is believed from one; from an end user's device it would let one person claim
-	// another's address. The router keeps the latest one per user (store.Users.SetEmail).
-	EmailHeader = "X-Stream-User-Email"
-	// APIKeyIDHeader, TierHeader and UsageCategoriesHeader are what the proxy says every
-	// usage entry is named by beside the app: the public key the request was made with, the
-	// organization's tier, an opaque string, and the usage categories the token names, its
-	// team among them as team:<name>, joined with commas. In APIKey mode the key is the one
-	// verified and the tier is not read; a server-side caller, or any caller in NoAuth mode,
-	// may name its categories in UsageCategoriesHeader.
-	APIKeyIDHeader        = "X-Stream-Api-Key-Id"
-	TierHeader            = "X-Stream-Organization-Tier"
-	UsageCategoriesHeader = "X-Stream-Usage-Categories"
-	// KYCHeader carries whether the organization passed identity verification: the proxy
-	// sends "verified" or "not-verified". The router does not read it in APIKey mode.
-	KYCHeader = "X-Stream-Organization-KYC"
+	// WSProtocol is the WebSocket subprotocol negotiated by the router.
+	WSProtocol = "stream-agents.v1"
+	// WSAuthProtocolPrefix is the prefix of the WebSocket subprotocol carrying the JWT.
+	WSAuthProtocolPrefix = "stream-auth."
 )
 
-// The KYCHeader values: an organization that passed identity verification, and one that has not.
+// The OrganizationKYC values: an organization that passed identity verification, and one that has not.
 const (
 	KYCVerified    = "verified"
 	KYCNotVerified = "not-verified"
 )
 
-// NoAuthKey is the key every request in NoAuth mode is recorded under, since none is presented.
-const NoAuthKey = "noauth"
-
-// ErrInvalidUsageCategories is usage categories that break the rule every usage entry is held
-// to (usage.CheckCategories). The request is refused rather than recorded under fewer.
-//
-// The credential was good, so the principal returned beside this error names the app, its
-// organization and the key, and the refusal can be logged and counted under that app. The rest
-// of that principal is not settled and must not be trusted.
-var ErrInvalidUsageCategories = errors.New("auth: invalid usage categories")
-
+// Management API JWT scopes.
 const (
-	// AuthTypeServer is a request an integration makes for itself, from a process the
-	// customer runs. AuthTypeJWT is one it makes on an end user's behalf.
-	//
-	// What a caller naming neither is taken to be depends on the mode, and each way round
-	// is right for its own: APIKey verifies, so it assumes the weaker of the two, while
-	// NoAuth believes what it is told and a deployment with no proxy in front of it is a
-	// local one where every caller is a backend.
-	AuthTypeServer = "server"
-	AuthTypeJWT    = "jwt"
-	// AuthTypeAnonymous is Stream's own name for a caller presenting no token at all.
-	// Such a caller may still go by a name, and nothing has checked it.
-	AuthTypeAnonymous = "anonymous"
+	ScopeManage       = "manage"
+	ScopeActivityRead = "activity:read"
 )
+
+// NoAuthKey is the key recorded when no ?api_key= query parameter is supplied in NoAuth mode.
+const NoAuthKey = "noauth"
 
 // ErrUnauthenticated is every authentication failure. It is one error rather than several
 // because telling a caller that the key was real but the token was not is a way to find
 // out which keys exist.
 var ErrUnauthenticated = errors.New("auth: unauthenticated")
 
+// ErrForbidden says the caller authenticated, but lacks the permission/scope required.
+var ErrForbidden = errors.New("auth: forbidden")
+
 // ErrLevelRefused says the caller proved who it is and the app does not admit that sort of
-// user. It is kept apart from ErrUnauthenticated because the two are opposite advice: one
-// caller should go and find a credential, and the other has a perfectly good one and needs
-// to be told that this app does not take guests. Nothing is leaked by the distinction,
-// since it is only ever reached by a caller that already authenticated.
+// user.
 var ErrLevelRefused = errors.New("auth: this app does not admit this kind of user")
 
-// Kind is what sort of caller a request is from. It is recorded alongside the user id
-// wherever one person's things have to be kept from another's, because the id on its own
-// does not say whether anybody checked it.
+// ErrInvalidUsageCategories is usage categories that break the rule every usage entry is held
+// to (usage.CheckCategories). The request is refused rather than recorded under fewer.
+var ErrInvalidUsageCategories = errors.New("auth: invalid usage categories")
+
+// ErrManageDisabled says management authentication has no keys configured.
+var ErrManageDisabled = errors.New("auth: management API is not configured")
+
+// Kind is what sort of caller a request is from.
 type Kind string
 
 const (
-	// KindServer is a process the customer runs, acting for itself.
+	// KindServer is a process the customer runs, acting for itself or on behalf of a user.
 	KindServer Kind = "server"
 	// KindAuthenticated is an end user whose token was verified.
 	KindAuthenticated Kind = "authenticated"
-	// KindGuest is an end user whose verified token says the role guest: a real user with a
-	// temporary account rather than one the customer knows. The app signs such a token itself.
-	// One Stream issues, or this router mints for a new guest (POST /v1/agents/guests), says no
-	// role, so its holder is KindAuthenticated, and a guest the router minted is known by its
-	// row (routing.Caller.Guest). What is theirs is kept apart from a KindAuthenticated user's of
-	// the same id, an app may turn them away (Levels), and neither scheduling nor the
-	// connectors a user owns are offered to them.
+	// KindGuest is an end user with a temporary guest account.
 	KindGuest Kind = "guest"
-	// KindAnonymous is an end user who presented no token. Whatever name such a caller
-	// goes by is a claim nobody checked, which is why the kind travels with it.
+	// KindAnonymous is an unauthenticated or anonymous caller with no verified user id.
 	KindAnonymous Kind = "anonymous"
 )
+
+// Valid reports whether k is one of the four recognised kinds.
+func (k Kind) Valid() bool {
+	switch k {
+	case KindServer, KindAuthenticated, KindGuest, KindAnonymous:
+		return true
+	default:
+		return false
+	}
+}
 
 // Verified reports whether a token was checked for this kind of caller, which is what
 // makes the user id worth anything.
@@ -196,10 +129,30 @@ func (k Kind) Verified() bool {
 	return k == KindServer || k == KindAuthenticated || k == KindGuest
 }
 
+// IsServer reports whether the caller is a customer backend.
+func (k Kind) IsServer() bool { return k == KindServer }
+
+// IsGuest reports whether the caller is a temporary guest account.
+func (k Kind) IsGuest() bool { return k == KindGuest }
+
+// IsEndUser reports whether the caller is a verified end-user device (authenticated or guest).
+func (k Kind) IsEndUser() bool { return k == KindAuthenticated || k == KindGuest }
+
+// UserRecordKind returns the users-table kind ("guest" or "authenticated") for a verified
+// caller, or ("", false) when the caller is anonymous or unrecognized and must not be recorded.
+func (k Kind) UserRecordKind() (string, bool) {
+	switch k {
+	case KindGuest:
+		return "guest", true
+	case KindAuthenticated, KindServer:
+		return "authenticated", true
+	default:
+		return "", false
+	}
+}
+
 // Reaches reports whether a caller of kind k going by userID may have what is kept under the
-// same user id for a caller of kind owner. The customer's backend reaches all of it, anybody
-// else what their own kind opened, and a verified user also what a backend opened in their name
-// (session.Owner.Reaches).
+// same user id for a caller of kind owner.
 func (k Kind) Reaches(owner Kind, userID string) bool {
 	return k == KindServer || k == owner ||
 		(owner == KindServer && k.Verified() && userID != "")
@@ -210,34 +163,26 @@ func (k Kind) Reaches(owner Kind, userID string) bool {
 type Principal struct {
 	OrganizationID string
 	AppID          string
-	// UserID is the end user the caller is acting for, which is who a daily limit is
-	// counted against and who owns the sessions they open. It is empty for a request a
-	// backend makes for itself, since there is no user behind one.
+	// UserID is the end user the caller is acting for. A name nobody checked, and optional, when
+	// Kind == KindAnonymous; optional when Kind == KindServer; required when Kind ==
+	// KindAuthenticated or KindGuest.
 	UserID string
-	// Kind is what sort of caller this is. It qualifies UserID: an anonymous caller may
-	// name any user id it likes, so the name alone cannot be what one person's session is
-	// kept from another by.
-	Kind Kind
-	// ServerSide is whether the caller is a process the customer runs rather than an end
-	// user's device. It is what every operation not marked client-accessible asks for: a
-	// browser holding a token its own backend minted may hold a conversation, and may not
-	// rewrite the agent holding it or replace what the agent knows.
-	ServerSide bool
-	// Email is the address a server-side caller said UserID signs in with (EmailHeader).
-	// Empty for every other caller, whatever it sent.
+	// Email is the address the end user signs in with, as the app's backend knows it, from the
+	// email claim of a server token. Empty for any other kind: a token a device holds could
+	// otherwise claim another person's address.
 	Email string
-	// APIKey is the public key the request was made with, never its secret: NoAuthKey in
-	// NoAuth mode, and empty behind a proxy that did not say.
+	// Kind is what sort of caller this is.
+	Kind Kind
+	// ServerSide is true when Kind == KindServer.
+	ServerSide bool
+	// APIKey is the public key id from ?api_key=, NoAuthKey in noauth mode when absent,
+	// or empty in proxy mode when absent.
 	APIKey string
-	// OrganizationTier is the organization's tier as the proxy named it. Empty in every other
-	// mode, where the organization's last known tier applies.
-	OrganizationTier string
-	// OrganizationKYC is the value of KYCHeader, "verified" or "not-verified". A proxy that
-	// declares kinds and sends no header gives "not-verified". It is empty in every mode that
-	// does not read the header.
+	// OrganizationKYC is whether the organization passed identity verification ("verified" or
+	// "not-verified"), read from the proxy JWT's organization_kyc claim in proxy mode (defaulting
+	// to "not-verified" when absent). Empty in api_key and noauth modes.
 	OrganizationKYC string
-	// Levels is which sorts of end user the app its key resolved to turns away. Zero in every
-	// other mode, where no app is resolved.
+	// Levels is which sorts of end user the app its key resolved to turns away.
 	Levels Levels
 	// UsageCategories are what the customer counts the request's usage under, sorted, each
 	// once, the user's team among them as team:<name>. Nil names none.
@@ -248,22 +193,13 @@ type Principal struct {
 type App struct {
 	OrganizationID string
 	AppID          string
-	// Secret signs the caller's token, so it is held recoverably rather than hashed.
+	// Secret is the unsealed HS256 symmetric secret used to verify caller JWTs.
 	Secret string
 	// Levels is which sorts of end user this app turns away.
 	Levels Levels
 }
 
 // Levels says which sorts of end user an app refuses.
-//
-// It is written as refusals rather than permissions so that the zero value admits
-// everybody. Every mode but APIKey resolves no app at all, and an app that has never been
-// configured has no settings document, so the zero value is what most callers are measured
-// against: if it denied, turning authentication on would lock out every end user of every
-// deployment that had not yet written a row.
-//
-// A backend is never refused. It holds the secret, so it could mint a token for any user
-// it liked, and a switch it can turn off for itself is not a control.
 type Levels struct {
 	NoAnonymous bool
 	NoGuest     bool
@@ -281,8 +217,8 @@ func (l Levels) Admits(kind Kind) bool {
 	}
 }
 
-// Lookup resolves the public half of a credential to the app holding it. It returns
-// ErrUnauthenticated when there is no such key, or it has been revoked or has expired.
+// Lookup resolves the public half of a credential (?api_key=) to the app holding it.
+// It returns ErrUnauthenticated when there is no such key, or it has been revoked or expired.
 type Lookup func(ctx context.Context, key string) (App, error)
 
 // Authenticator resolves the principal a request carries. A credential it refuses is
@@ -291,8 +227,13 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, r *http.Request) (Principal, error)
 }
 
-// Func adapts a plain function to an Authenticator, which is the whole of what a
-// deployment answering the question its own way has to write.
+// AnonymousAuthenticator is optionally implemented by authenticators that can resolve an
+// unauthenticated request (such as POST /v1/agents/guests with only ?api_key=).
+type AnonymousAuthenticator interface {
+	AuthenticateAnonymous(ctx context.Context, r *http.Request) (Principal, error)
+}
+
+// Func adapts a plain function to an Authenticator.
 type Func func(ctx context.Context, r *http.Request) (Principal, error)
 
 // Authenticate calls f.
@@ -300,165 +241,118 @@ func (f Func) Authenticate(ctx context.Context, r *http.Request) (Principal, err
 	return f(ctx, r)
 }
 
-// New returns the authenticator for a mode. APIKey needs somewhere to look keys up, which
-// is Postgres, so a deployment without a store cannot run it. Custom has nothing to build:
-// the authenticator is the deployment's, and it is passed to the server directly.
-func New(mode Mode, lookup Lookup) (Authenticator, error) {
-	switch mode {
+// Options configures New.
+type Options struct {
+	Mode        Mode
+	Development bool
+	Lookup      Lookup
+	SigningKeys KeySet
+}
+
+// New returns the authenticator for the configured mode.
+func New(opts Options) (Authenticator, error) {
+	switch opts.Mode {
 	case NoAuth:
-		return open{}, nil
+		if !opts.Development {
+			return nil, errors.New("auth: noauth mode requires DEVELOPMENT=true")
+		}
+		return noAuth{}, nil
 	case Proxy:
-		return proxied{}, nil
+		if opts.SigningKeys.Empty() {
+			return nil, fmt.Errorf("auth: %s requires ROUTER_AUTH_SIGNING_KEYS", Proxy)
+		}
+		return proxied{keys: opts.SigningKeys}, nil
 	case APIKey:
-		if lookup == nil {
+		if opts.Lookup == nil {
 			return nil, fmt.Errorf("auth: %s needs a store to look keys up in", APIKey)
 		}
-		return keyed{lookup: lookup}, nil
+		return keyed{lookup: opts.Lookup}, nil
 	case Custom:
 		return nil, fmt.Errorf("auth: %s builds no authenticator; supply one with api.WithAuthenticator", Custom)
 	default:
-		return nil, fmt.Errorf("auth: unknown mode %q", mode)
+		return nil, fmt.Errorf("auth: unknown mode %q", opts.Mode)
 	}
 }
 
-// open asks for nothing and takes every caller for the customer's own backend.
-//
-// The user and the auth type are deliberately not read. In Proxy mode they are worth
-// something because something verified them and overwrote them; here nothing did, so
-// reading them would only be a way for a caller to name itself anything it liked, and the
-// name it chose would then be what one person's sessions were kept from another's by. A
-// deployment that wants end users to be told apart has a mode for that.
-type open struct{}
+// noAuth parses an unsigned JWT (alg unset) without verifying any signature.
+type noAuth struct{}
 
-func (open) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
-	app := strings.TrimSpace(r.Header.Get(CustomerHeader))
-	if app == "" {
-		app = strings.TrimSpace(r.URL.Query().Get(CustomerParam))
-	}
-	if app == "" {
+func (noAuth) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
+	token := requestToken(r, false)
+	if token == "" {
 		return Principal{}, ErrUnauthenticated
 	}
-	categories, err := headerCategories(r)
+	claims, err := parseUnsignedJWT(token)
 	if err != nil {
-		return Principal{AppID: app, APIKey: NoAuthKey}, err
+		return Principal{}, ErrUnauthenticated
 	}
-	return Principal{AppID: app, Kind: KindServer, ServerSide: true, APIKey: NoAuthKey, UsageCategories: categories}, nil
+	apiKey := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	if apiKey == "" {
+		apiKey = NoAuthKey
+	}
+	return principalFromClaims(claims, "", "", apiKey, Levels{}, true)
 }
 
-// ProxyOptions says how much the proxy in front of the router vouches for.
-type ProxyOptions struct {
-	// DeclaresKind says the proxy authenticates every caller and writes the kind it
-	// verified. The router then believes only what such a proxy writes: the app header,
-	// not the customer fallbacks a local deployment uses; a user_id parameter only from a
-	// server caller; and the declared kind, with a caller that declares none taken for an
-	// end user rather than a backend, so a proxy that forgets to say is refused rather than
-	// trusted.
-	DeclaresKind bool
+func (noAuth) AuthenticateAnonymous(_ context.Context, r *http.Request) (Principal, error) {
+	apiKey := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	if apiKey == "" {
+		apiKey = NoAuthKey
+	}
+	return Principal{Kind: KindAnonymous, APIKey: apiKey}, nil
 }
 
-// NewProxy builds the Proxy authenticator with the options the deployment gave it. New
-// builds the same thing with none.
-func NewProxy(options ProxyOptions) Authenticator { return proxied{declares: options.DeclaresKind} }
-
-// proxied reads the principal a proxy named.
+// proxied verifies an HS256 JWT signed by an authenticating proxy.
+// In proxy mode, the Authorization header is expected for both HTTP and WebSockets.
 type proxied struct {
-	declares bool
+	keys KeySet
 }
 
 func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, error) {
-	app := strings.TrimSpace(r.Header.Get(AppHeader))
-	// A local deployment with no gateway names the tenant directly. A proxy that declares
-	// kinds overwrites the app header, so a customer named any other way is one it did not
-	// vouch for.
-	if app == "" && !p.declares {
-		app = strings.TrimSpace(r.Header.Get(CustomerHeader))
-	}
-	if app == "" && !p.declares {
-		app = strings.TrimSpace(r.URL.Query().Get(CustomerParam))
-	}
-	if app == "" {
+	token := ExtractBearerToken(r)
+	if token == "" {
 		return Principal{}, ErrUnauthenticated
 	}
-	// The auth type is believed for the same reason the app id is: the proxy has already
-	// verified the credential and overwrites this header rather than forwarding the
-	// caller's own. Saying nothing means server-side to a proxy that does not declare
-	// kinds, because its callers are all backends. To one that does, saying nothing is a
-	// gap, and a gap is filled with the weaker of the two.
-	declared := authTypeOf(r)
-	// Only here, where saying nothing is the strongest answer, can the query only weaken.
-	if declared == "" && !p.declares {
-		declared = endUserParam(r)
-	}
-	named := strings.TrimSpace(r.Header.Get(UserHeader))
-	kind := KindServer
-	if p.declares {
-		kind = KindAuthenticated
-		if named == "" {
-			kind = KindAnonymous
-		}
-	}
-	switch {
-	case strings.EqualFold(declared, AuthTypeAnonymous):
-		kind = KindAnonymous
-	case strings.EqualFold(declared, AuthTypeJWT):
-		kind = KindAuthenticated
-	case strings.EqualFold(declared, AuthTypeServer):
-		kind = KindServer
-	}
-	// A socket cannot set a header, so a user may come in the query string. Behind a proxy
-	// that declares kinds, only a backend may name somebody that way: an end user's own id
-	// is in the header the proxy wrote from their token.
-	if named == "" && (!p.declares || kind == KindServer) {
-		named = strings.TrimSpace(r.URL.Query().Get(UserParam))
-	}
-	// The key, the tier, the KYC state and the categories are trusted the same way as the app
-	// id: the proxy sets them for the caller it authenticated and removes any copy the caller
-	// sent.
-	categories, err := headerCategories(r)
+	claims, err := verifyHS256(token, p.keys, false)
 	if err != nil {
-		return Principal{OrganizationID: strings.TrimSpace(r.Header.Get(OrganizationHeader)), AppID: app,
-			APIKey: strings.TrimSpace(r.Header.Get(APIKeyIDHeader))}, err
+		return Principal{}, ErrUnauthenticated
 	}
-	principal := Principal{
-		OrganizationID:   strings.TrimSpace(r.Header.Get(OrganizationHeader)),
-		AppID:            app,
-		UserID:           named,
-		Kind:             kind,
-		ServerSide:       kind == KindServer,
-		APIKey:           strings.TrimSpace(r.Header.Get(APIKeyIDHeader)),
-		OrganizationTier: strings.TrimSpace(r.Header.Get(TierHeader)),
-		OrganizationKYC:  strings.TrimSpace(r.Header.Get(KYCHeader)),
-		UsageCategories:  categories,
+	// In proxy mode, api_key and organization_kyc are trusted only from the proxy-signed JWT claims.
+	apiKey := stringClaim(claims, "api_key")
+	principal, err := principalFromClaims(claims, "", "", apiKey, Levels{}, true)
+	if err != nil {
+		return principal, err
 	}
-	if principal.ServerSide {
-		principal.Email = strings.TrimSpace(r.Header.Get(EmailHeader))
+	kyc := stringClaim(claims, "organization_kyc")
+	if kyc == "" {
+		// Fail closed in proxy mode: a proxy JWT omitting organization_kyc is treated as not-verified.
+		kyc = KYCNotVerified
 	}
-	// A gateway that declares kinds but sends no KYC is older than the header, so the
-	// organization is taken as not verified rather than let it buy numbers unchecked.
-	if principal.OrganizationKYC == "" && p.declares {
-		principal.OrganizationKYC = KYCNotVerified
-	}
+	principal.OrganizationKYC = kyc
 	return principal, nil
 }
 
-// keyed verifies an API key and the token signed with its secret.
+func (p proxied) AuthenticateAnonymous(_ context.Context, _ *http.Request) (Principal, error) {
+	return Principal{Kind: KindAnonymous}, nil
+}
+
+// keyed verifies ?api_key= and an HS256 JWT signed with that key's symmetric secret.
 type keyed struct {
 	lookup Lookup
 }
 
 func (k keyed) Authenticate(ctx context.Context, r *http.Request) (Principal, error) {
-	key, token := credentials(r)
+	key := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	token := requestToken(r, false)
 	if key == "" || token == "" {
 		return Principal{}, ErrUnauthenticated
 	}
-
 	app, err := k.lookup(ctx, key)
 	if err != nil {
 		return Principal{}, err
 	}
-
-	// The method is pinned rather than taken from the token, because a token is allowed to
-	// name its own algorithm and "none" is one of the names.
+	if app.Secret == "" {
+		return Principal{}, ErrUnauthenticated
+	}
 	claims := jwt.MapClaims{}
 	_, err = jwt.ParseWithClaims(token, claims,
 		func(*jwt.Token) (any, error) { return []byte(app.Secret), nil },
@@ -468,146 +362,255 @@ func (k keyed) Authenticate(ctx context.Context, r *http.Request) (Principal, er
 	if err != nil {
 		return Principal{}, ErrUnauthenticated
 	}
-
-	// Both halves have to agree, and they fail closed in opposite directions. The header
-	// cannot promote a request on its own because nothing signs it; the claim cannot
-	// either, so a server token handed to a browser that sends the client header is
-	// treated as the client it is.
-	serverSide := strings.EqualFold(authTypeOf(r), AuthTypeServer) && serverToken(claims)
-
-	// A verified token naming a user is the only thing that makes a user id worth
-	// anything. One that names nobody leaves the caller anonymous, free to go by the
-	// unverified name in the header the way a proxied caller does, and kept apart from
-	// every verified user by the kind rather than by the name.
-	principal := Principal{
-		OrganizationID: app.OrganizationID,
-		AppID:          app.AppID,
-		UserID:         userClaim(claims),
-		Kind:           KindAuthenticated,
-		ServerSide:     serverSide,
-		APIKey:         key,
-		Levels:         app.Levels,
+	principal, err := principalFromClaims(claims, app.OrganizationID, app.AppID, key, app.Levels, false)
+	if err != nil {
+		return principal, err
 	}
-	// The categories a token was signed with are the app's own word for them, as the proxy
-	// reads them. A backend may name them in the header instead, since it could sign any.
-	if principal.UsageCategories, err = claimCategories(claims); err != nil {
-		return Principal{OrganizationID: app.OrganizationID, AppID: app.AppID, APIKey: key}, err
-	}
-	if principal.UsageCategories == nil && serverSide {
-		if principal.UsageCategories, err = headerCategories(r); err != nil {
-			return Principal{OrganizationID: app.OrganizationID, AppID: app.AppID, APIKey: key}, err
-		}
-	}
-	switch {
-	case serverSide:
-		principal.Kind = KindServer
-		// A server token names no user, by definition: one that named a user would be a
-		// token minted for that user to hold. The header is how a backend says which of
-		// its users it is acting for, and it is worth believing here for the same reason
-		// it would be pointless to lie in — a caller holding the secret can mint a token
-		// for anyone. What it buys is that the sessions it opens belong to that user, so
-		// the user's own device can reach them afterwards.
-		principal.UserID = user(r)
-		principal.Email = strings.TrimSpace(r.Header.Get(EmailHeader))
-	case principal.UserID == "":
-		principal.Kind = KindAnonymous
-		principal.UserID = user(r)
-	case guestToken(claims):
-		principal.Kind = KindGuest
-	}
-
-	// Checked after the kind is settled, because which levels an app admits is a question
-	// about the kind rather than about the credential. A backend is never refused.
-	//
-	// The principal goes back beside the error, as it does for invalid usage categories, so
-	// that the refusal can be logged as the level it was. Nothing is leaked by that, because
-	// the caller has already proved who it is.
 	if !app.Levels.Admits(principal.Kind) {
 		return principal, ErrLevelRefused
 	}
 	return principal, nil
 }
 
-// authTypeOf reads the caller's declaration, which is absent from every request written
-// before there was anything to declare.
-func authTypeOf(r *http.Request) string {
-	return strings.TrimSpace(r.Header.Get(AuthTypeHeader))
-}
-
-// DeclaredAuthType is what the caller declared as its kind of credential: the header, else a
-// socket's query parameter when it names an end user. It is read for logging, not trusted.
-func DeclaredAuthType(r *http.Request) string {
-	if declared := authTypeOf(r); declared != "" {
-		return declared
+func (k keyed) AuthenticateAnonymous(ctx context.Context, r *http.Request) (Principal, error) {
+	key := strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
+	if key == "" {
+		return Principal{}, ErrUnauthenticated
 	}
-	return endUserParam(r)
+	app, err := k.lookup(ctx, key)
+	if err != nil {
+		return Principal{}, err
+	}
+	p := Principal{
+		OrganizationID: app.OrganizationID,
+		AppID:          app.AppID,
+		Kind:           KindAnonymous,
+		APIKey:         key,
+		Levels:         app.Levels,
+	}
+	if !app.Levels.Admits(KindAnonymous) {
+		return p, ErrLevelRefused
+	}
+	return p, nil
 }
 
-// endUserParam reads AuthTypeParam, and only when it names an end user.
-func endUserParam(r *http.Request) string {
-	declared := strings.TrimSpace(r.URL.Query().Get(AuthTypeParam))
-	if strings.EqualFold(declared, AuthTypeJWT) || strings.EqualFold(declared, AuthTypeAnonymous) {
-		return declared
+// principalFromClaims validates the Router API JWT claims and constructs a Principal.
+// When fromClaims is true (proxy/noauth), organization_id and app_id are read from claims;
+// otherwise fixedOrg and fixedApp (from ?api_key= DB lookup) are authoritative.
+func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string, levels Levels, fromClaims bool) (Principal, error) {
+	// A proxy signs its own tokens and writes the kind of each. A token the app signs with its
+	// secret may come from a Stream SDK, which writes none.
+	kind, ok := claimedKind(claims, !fromClaims)
+	if !ok {
+		return Principal{}, ErrUnauthenticated
+	}
+
+	userID := stringClaim(claims, "user_id")
+	email := ""
+	switch kind {
+	case KindAnonymous:
+		// The name is one nobody checked, as the header an anonymous caller went by on the
+		// router before. The kind keeps it apart from a verified user of the same name, and
+		// it is what keeps one anonymous device's sessions from another's.
+	case KindAuthenticated, KindGuest:
+		if userID == "" {
+			return Principal{}, ErrUnauthenticated
+		}
+	case KindServer:
+		// user_id is optional: empty when acting for itself, set when acting on behalf of a user.
+		email = stringClaim(claims, "email")
+	}
+
+	orgID, appID := fixedOrg, fixedApp
+	if fromClaims {
+		orgID = stringClaim(claims, "organization_id")
+		appID = stringClaim(claims, "app_id")
+	}
+	if appID == "" {
+		return Principal{}, ErrUnauthenticated
+	}
+
+	categories, err := claimCategories(claims, fromClaims)
+	if err != nil {
+		return Principal{OrganizationID: orgID, AppID: appID, APIKey: apiKey}, err
+	}
+
+	return Principal{
+		OrganizationID:  orgID,
+		AppID:           appID,
+		UserID:          userID,
+		Email:           email,
+		Kind:            kind,
+		ServerSide:      kind == KindServer,
+		APIKey:          apiKey,
+		Levels:          levels,
+		UsageCategories: categories,
+	}, nil
+}
+
+// claimedKind is the kind of caller a token says. A token that says none is read, when
+// readsKindless is true, as the router read one before it had kinds. Nothing but a token saying
+// kind: server is a server, so a token that names no kind never gives a caller the reach of a
+// backend.
+//
+//	user_id  role      read as
+//	none     any       anonymous
+//	set      guest     guest
+//	set      other     authenticated
+//
+// A kind that is present and is not one of the four is refused, an empty one included.
+func claimedKind(claims jwt.MapClaims, readsKindless bool) (Kind, bool) {
+	if raw, said := claims["kind"]; said && raw != nil {
+		text, isText := raw.(string)
+		kind := Kind(strings.TrimSpace(text))
+		return kind, isText && kind.Valid()
+	}
+	if !readsKindless {
+		return "", false
+	}
+	switch {
+	case stringClaim(claims, "user_id") == "":
+		return KindAnonymous, true
+	case strings.EqualFold(stringClaim(claims, "role"), string(KindGuest)):
+		return KindGuest, true
+	default:
+		return KindAuthenticated, true
+	}
+}
+
+// parseUnsignedJWT parses a JWT whose header leaves "alg" unset (absent or empty).
+// Any non-empty alg (including "none", "HS256", "ES256") is rejected so noauth tokens are
+// structurally distinct from signed tokens.
+func parseUnsignedJWT(token string) (jwt.MapClaims, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, ErrUnauthenticated
+	}
+	if parts[2] != "" {
+		return nil, ErrUnauthenticated
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, ErrUnauthenticated
+	}
+	var header map[string]any
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, ErrUnauthenticated
+	}
+	if rawAlg, exists := header["alg"]; exists && rawAlg != nil {
+		if alg, ok := rawAlg.(string); !ok || strings.TrimSpace(alg) != "" {
+			return nil, ErrUnauthenticated
+		}
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, ErrUnauthenticated
+	}
+	claims := jwt.MapClaims{}
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil, ErrUnauthenticated
+	}
+	return claims, nil
+}
+
+// verifyHS256 verifies an HS256 JWT against keys. If requireKID is true, the JWT header must
+// carry a kid present in keys. Otherwise, a present kid must match keys, and an absent kid
+// is tried against every key in keys.
+func verifyHS256(token string, keys KeySet, requireKID bool) (jwt.MapClaims, error) {
+	parser := jwt.NewParser(
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
+	)
+	// First peek the unverified header to check kid.
+	unverified, _, err := parser.ParseUnverified(token, jwt.MapClaims{})
+	if err != nil {
+		return nil, ErrUnauthenticated
+	}
+	kid, _ := unverified.Header["kid"].(string)
+	kid = strings.TrimSpace(kid)
+	if kid != "" {
+		secret, ok := keys.Lookup(kid)
+		if !ok {
+			return nil, ErrUnauthenticated
+		}
+		claims := jwt.MapClaims{}
+		if _, err := parser.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
+			return secret, nil
+		}); err != nil {
+			return nil, ErrUnauthenticated
+		}
+		return claims, nil
+	}
+	if requireKID {
+		return nil, ErrUnauthenticated
+	}
+	for _, entry := range keys.Entries() {
+		claims := jwt.MapClaims{}
+		if _, err := parser.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) {
+			return entry.Secret, nil
+		}); err == nil {
+			return claims, nil
+		}
+	}
+	return nil, ErrUnauthenticated
+}
+
+// IsWebSocketUpgrade reports whether r is a WebSocket upgrade handshake.
+func IsWebSocketUpgrade(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket")
+}
+
+// ExtractBearerToken extracts the token from an Authorization: Bearer <jwt> header.
+func ExtractBearerToken(r *http.Request) string {
+	header := strings.TrimSpace(r.Header.Get("Authorization"))
+	if header == "" {
+		return ""
+	}
+	if len(header) > len("Bearer ") && strings.EqualFold(header[:len("Bearer ")], "Bearer ") {
+		return strings.TrimSpace(header[len("Bearer "):])
 	}
 	return ""
 }
 
-// user reads the end user a proxy named, from the header or from the socket's query string.
-func user(r *http.Request) string {
-	if named := strings.TrimSpace(r.Header.Get(UserHeader)); named != "" {
-		return named
+// ExtractWSToken extracts the JWT from Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>.
+func ExtractWSToken(r *http.Request) string {
+	for _, header := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, proto := range strings.Split(header, ",") {
+			proto = strings.TrimSpace(proto)
+			if rest, ok := strings.CutPrefix(proto, WSAuthProtocolPrefix); ok {
+				if tok := strings.TrimSpace(rest); tok != "" {
+					return tok
+				}
+			}
+		}
 	}
-	return strings.TrimSpace(r.URL.Query().Get(UserParam))
+	return ""
 }
 
-// userClaim reads the user a token was minted for. Only a string is accepted: a claim of
-// some other shape is a token that does not name a user, not a user with an unusual name.
-func userClaim(claims jwt.MapClaims) string {
-	named, _ := claims["user_id"].(string)
-	return strings.TrimSpace(named)
+// HasCredentials reports whether r carries a JWT credential (Authorization header or
+// Sec-WebSocket-Protocol stream-auth.* entry). Used by AllowAnonymous so invalid tokens are
+// never silently downgraded to anonymous.
+func HasCredentials(r *http.Request) bool {
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return true
+	}
+	return ExtractWSToken(r) != ""
 }
 
-// guestToken reads whether a token says the role guest, which the app that signs it decides. A
-// token of Stream's own says none, nor does the one this router mints a new guest (KindGuest).
-func guestToken(claims jwt.MapClaims) bool {
-	role, _ := claims["role"].(string)
-	return strings.EqualFold(strings.TrimSpace(role), string(KindGuest))
+func requestToken(r *http.Request, proxyMode bool) string {
+	if !proxyMode && IsWebSocketUpgrade(r) {
+		return ExtractWSToken(r)
+	}
+	return ExtractBearerToken(r)
 }
 
-// serverToken reads Stream's own marking of a server-side token: `server` set, and no
-// `user_id`, since a token naming a user is one minted for that user to hold. The flag is
-// written as a boolean by some SDKs and as the string "true" by others, so both are read.
-func serverToken(claims jwt.MapClaims) bool {
-	if _, named := claims["user_id"]; named {
-		return false
-	}
-	switch flag := claims["server"].(type) {
-	case bool:
-		return flag
-	case string:
-		return strings.EqualFold(flag, "true")
-	default:
-		return false
-	}
+func stringClaim(claims jwt.MapClaims, name string) string {
+	val, _ := claims[name].(string)
+	return strings.TrimSpace(val)
 }
 
-// headerCategories reads UsageCategoriesHeader: categories joined with commas, the team's
-// among them as team:<name>. None is nil.
-func headerCategories(r *http.Request) ([]string, error) {
-	joined := strings.TrimSpace(r.Header.Get(UsageCategoriesHeader))
-	if joined == "" {
-		return nil, nil
-	}
-	categories := strings.Split(joined, ",")
-	for i, category := range categories {
-		categories[i] = strings.TrimSpace(category)
-	}
-	return checkedCategories(categories)
-}
-
-// claimCategories reads a verified token's usage_categories and team claims as the proxy
-// reads them: team: is reserved for the team claim, which is added as team:<name>. None is nil.
-func claimCategories(claims jwt.MapClaims) ([]string, error) {
+// claimCategories reads a token's usage_categories and team claims.
+func claimCategories(claims jwt.MapClaims, allowTeamInCategories bool) ([]string, error) {
 	var categories []string
 	if raw, named := claims["usage_categories"]; named && raw != nil {
 		listed, ok := raw.([]any)
@@ -619,8 +622,10 @@ func claimCategories(claims jwt.MapClaims) ([]string, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: the usage_categories claim is not an array of strings", ErrInvalidUsageCategories)
 			}
-			if _, team := usage.TeamOf(category); team {
-				return nil, fmt.Errorf("%w: %s is reserved, use the team claim", ErrInvalidUsageCategories, usage.TeamPrefix)
+			if !allowTeamInCategories {
+				if _, team := usage.TeamOf(category); team {
+					return nil, fmt.Errorf("%w: %s is reserved, use the team claim", ErrInvalidUsageCategories, usage.TeamPrefix)
+				}
 			}
 			categories = append(categories, category)
 		}
@@ -646,22 +651,4 @@ func checkedCategories(categories []string) ([]string, error) {
 		return nil, fmt.Errorf("%w: %s", ErrInvalidUsageCategories, strings.TrimPrefix(err.Error(), "usage: "))
 	}
 	return categories, nil
-}
-
-// credentials pulls the key and the token off a request. The query string is the socket's
-// way in, since a browser WebSocket carries no headers of its own.
-func credentials(r *http.Request) (key, token string) {
-	key = strings.TrimSpace(r.Header.Get(APIKeyHeader))
-	if header := strings.TrimSpace(r.Header.Get("Authorization")); header != "" {
-		if rest, found := strings.CutPrefix(header, "Bearer "); found {
-			token = strings.TrimSpace(rest)
-		}
-	}
-	if key == "" {
-		key = strings.TrimSpace(r.URL.Query().Get(APIKeyParam))
-	}
-	if token == "" {
-		token = strings.TrimSpace(r.URL.Query().Get(TokenParam))
-	}
-	return key, token
 }

@@ -267,15 +267,6 @@ func (s *ThreadChannelSuite) TestAFinishedReplyAfterTheHookIsClearedIsHandedToNo
 	s.Never(func() bool { return len(s.handedOver()) > 0 }, 200*time.Millisecond, 20*time.Millisecond)
 }
 
-// The Router's bar is for the one thread channel it names (BarThread).
-func (s *ThreadChannelSuite) TestABarIsForTheOneChannelItNames() {
-	barred := conversation.BarThread(context.Background(), s.cid)
-
-	s.True(conversation.Barred(barred, s.cid))
-	s.False(conversation.Barred(barred, "agent:"+conversation.ThreadChannelPrefix+uuid.NewString()))
-	s.False(conversation.Barred(context.Background(), s.cid))
-}
-
 // A conversation in a session command channel has no external thread to hand a reply to.
 func (s *ThreadChannelSuite) TestAReplyInASupportChannelIsNotHandedOver() {
 	c, _, _, err := s.service.Open(context.Background(), "customer", "agent", "")

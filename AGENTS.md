@@ -12,7 +12,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package, `core`: state and API, the chat channel, and voice over Stream Video. Its views are Stream Chat's AI components (`StreamChatAI`) |
+| `sdks/swift/`     | One iOS package with two products: `StreamAgents` (`core`: state and API, the chat channel) and `StreamAgentsVoice` (`voice`: voice over Stream Video, the only one that depends on it). Its views are Stream Chat's AI components (`StreamChatAI`) |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |
@@ -119,8 +119,8 @@ The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rende
 is never edited by hand.
 
 - A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
-  still in `package api` use `register` (the function in `internal/api/validate.go`, not
-  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
+  still in `package api` are mounted with `route.<Method>` and `apirouting.LegacyHumaController`,
+  as `internal/api/session_update.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
@@ -136,8 +136,9 @@ is never edited by hand.
     shows in `openapi.yaml`. A new rule is one entry in the table in `valuerule.go`. It works on a
     field of a request body, not on a path or query parameter.
   - A field only a backend may send carries `serverside:"true"`
-    and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
-    client-side request that sends it with a 403 `server_side_only`, naming each field. The
+    and is a pointer, slice, map or interface, so nil is "not sent". The validators in
+    `internal/api/validate.go` refuse a client-side request that sends it with a 403
+    `server_side_only`, naming each field. The
     session socket calls `serverside.Refuse` to do the same. Never write that check by hand.
   - A rule across fields (two fields that exclude each other) or on a value that must be parsed
     is a `Validate(ctx context.Context) error` method on the body type, or on the request type

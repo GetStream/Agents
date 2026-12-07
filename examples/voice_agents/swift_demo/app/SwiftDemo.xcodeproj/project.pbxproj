@@ -20,6 +20,7 @@
 		A1000202 /* StreamChat in Frameworks */ = {isa = PBXBuildFile; productRef = A1000302 /* StreamChat */; };
 		A1000203 /* StreamChatAI in Frameworks */ = {isa = PBXBuildFile; productRef = A1000303 /* StreamChatAI */; };
 		A1000204 /* StreamVideo in Frameworks */ = {isa = PBXBuildFile; productRef = A1000304 /* StreamVideo */; };
+		A1000205 /* StreamAgentsVoice in Frameworks */ = {isa = PBXBuildFile; productRef = A1000305 /* StreamAgentsVoice */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -45,6 +46,7 @@
 				A1000202 /* StreamChat in Frameworks */,
 				A1000203 /* StreamChatAI in Frameworks */,
 				A1000204 /* StreamVideo in Frameworks */,
+				A1000205 /* StreamAgentsVoice in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -105,6 +107,7 @@
 				A1000302 /* StreamChat */,
 				A1000303 /* StreamChatAI */,
 				A1000304 /* StreamVideo */,
+				A1000305 /* StreamAgentsVoice */,
 			);
 			productName = SwiftDemo;
 			productReference = A1000010 /* SwiftDemo.app */;
@@ -337,6 +340,10 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A1000B06 /* XCRemoteSwiftPackageReference "stream-video-swift" */;
 			productName = StreamVideo;
+		};
+		A1000305 /* StreamAgentsVoice */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = StreamAgentsVoice;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

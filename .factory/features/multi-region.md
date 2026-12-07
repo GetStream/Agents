@@ -247,8 +247,9 @@ Two benchmarks matter: the load ramp of real voice agents (`performance_benchmar
 
 `compose.shards.yaml` runs shard `us` on :8080 and shard `eu` on :8081 against one Postgres
 server and separate Redis. Toxiproxy sits on the links that cross a region: the EU router's
-global Postgres and Redis. Put `ROUTER_MOCK_PROVIDERS=true` and `ROUTER_AUTH_MODE=noauth`
-in the root `.env`, then from the repo root:
+global Postgres and Redis. Put `ROUTER_MOCK_PROVIDERS=true`, `ROUTER_AUTH_MODE=noauth`
+and `DEVELOPMENT=true` in the root `.env` (the router refuses `noauth` without `DEVELOPMENT=true`),
+then from the repo root:
 
 ```bash
 acceleration/dev/shards.sh up            # build the router, start both shards

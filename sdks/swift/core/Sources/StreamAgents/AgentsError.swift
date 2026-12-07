@@ -148,7 +148,7 @@ extension AgentsError {
     /// What to report `error` as: nothing for none or a cancellation, which is a close or a
     /// view going away rather than a failure; itself when it is one of these; and otherwise a
     /// failure to get through, which keeps it.
-    init?(reporting error: (any Error)?) {
+    package init?(reporting error: (any Error)?) {
         switch error {
         case nil, is CancellationError: return nil
         case let error as AgentsError: self = error

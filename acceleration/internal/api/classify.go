@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -28,7 +29,7 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		return nil, notConfigured("this deployment does not route classification")
 	}
 
-	asked, err := decisionRequestOf(request.Body)
+	asked, err := buildDecisionRequest(request.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +57,7 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 
 	answers := make(map[string]ClassifyAnswer, len(result.Answers))
 	for id, answer := range result.Answers {
-		answers[id] = classifyAnswerOf(asked.Questions[id].Type, answer)
+		answers[id] = toClassifyAnswer(asked.Questions[id].Type, answer)
 	}
 	model := session.Model()
 	if result.Model != "" {
@@ -93,17 +94,17 @@ func (r *ClassifyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []err
 	if text, ok := r.State.(string); r.State == nil || ok && strings.TrimSpace(text) == "" {
 		state = invalid(prefix, "state", "there is nothing to judge", nil)
 	}
-	asked, err := decisionRequestOf(*r)
+	asked, err := buildDecisionRequest(*r)
 	if err == nil {
 		err = asked.Validate()
 	}
-	return problems(state, problemOf(prefix, "questions", err), tagsProblem(prefix, r.Tags))
+	return problems(state, errorDetailFrom(prefix, "questions", err), tagsProblem(prefix, r.Tags))
 }
 
-// decisionRequestOf builds the questions through decisionmodel's constructors, which are what keep each
+// buildDecisionRequest builds the questions through decisionmodel's constructors, which are what keep each
 // type paired with the criteria it means. A choice with nothing to choose from or a score
 // with nowhere to land is refused here, since a classifier would answer it with nonsense.
-func decisionRequestOf(body ClassifyRequest) (decisionmodel.Request, error) {
+func buildDecisionRequest(body ClassifyRequest) (decisionmodel.Request, error) {
 	questions := make(map[string]decisionmodel.Question, len(body.Questions))
 	for id, question := range body.Questions {
 		switch question.Type {
@@ -128,9 +129,9 @@ func decisionRequestOf(body ClassifyRequest) (decisionmodel.Request, error) {
 	return decisionmodel.Request{State: body.State, Questions: questions}, nil
 }
 
-// classifyAnswerOf fills only the fields the question's type carries, so a noul does not
+// toClassifyAnswer fills only the fields the question's type carries, so a noul does not
 // come back with a confidence of zero that means nothing.
-func classifyAnswerOf(asked decisionmodel.QuestionType, answer decisionmodel.Answer) ClassifyAnswer {
+func toClassifyAnswer(asked decisionmodel.QuestionType, answer decisionmodel.Answer) ClassifyAnswer {
 	switch asked {
 	case decisionmodel.TypeNoul:
 		return ClassifyAnswer{Type: Noul, Yes: &answer.Yes}
@@ -153,11 +154,9 @@ func classifyAnswerOf(asked decisionmodel.QuestionType, answer decisionmodel.Ans
 }
 
 // registerClassify declares the operations served in classify.go.
-func (s *Server) registerClassify(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerClassify(route *apirouting.Router) {
+	route.Post("/classify", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "classify",
-		Method:      http.MethodPost,
-		Path:        "/v1/classify",
 		Summary:     "Ask a classifier typed questions about a piece of text",
 		Description: "The decision_model modality, reachable on its own rather than only inside a guardrail. Every " +
 			"question is put to the decision model at once and each comes back as a typed answer with " +
@@ -176,7 +175,7 @@ func (s *Server) registerClassify(api huma.API) {
 			"503": errorResponse("The classifier is overloaded or could not be reached. Ask again after a wait."),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.classify)
+	}, s.classify))
 }
 
 type classifyRequest struct {

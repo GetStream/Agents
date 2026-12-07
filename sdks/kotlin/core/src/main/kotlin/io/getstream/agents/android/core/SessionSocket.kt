@@ -255,6 +255,10 @@ internal class SessionSocket(
                 Result.success(
                     client.webSocketSession(url) {
                         headers.forEach { (name, value) -> header(name, value) }
+                        val bearer = headers["Authorization"]?.removePrefix("Bearer ").orEmpty()
+                        if (bearer.isNotEmpty()) {
+                            header("Sec-WebSocket-Protocol", "${Backend.WS_PROTOCOL}, ${Backend.WS_AUTH_PREFIX}$bearer")
+                        }
                     },
                 )
             } catch (_: CancellationException) {

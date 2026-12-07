@@ -32,7 +32,7 @@ import (
 )
 
 func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
-	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
+	sent, ok := toSessionFrame(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)})
 
 	require.True(t, ok)
 	require.Equal(t, true, sent["on_call"], "a client would take the call for over")
@@ -41,7 +41,7 @@ func TestAnAgentOnACallJoinsOnTheCall(t *testing.T) {
 func TestAnAgentHoldingTheConversationInWritingJoinsOnNoCall(t *testing.T) {
 	// Voice stopping sends this and no left, so a client reading it as on the call holds every
 	// written reply waiting for a voice.
-	sent, ok := frameOf(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Text: true})
+	sent, ok := toSessionFrame(agent.Joined{At: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), Text: true})
 
 	require.True(t, ok)
 	require.Equal(t, false, sent["on_call"])
@@ -50,7 +50,7 @@ func TestAnAgentHoldingTheConversationInWritingJoinsOnNoCall(t *testing.T) {
 func TestASettledTaskListsTheFilesItsCodeHandedBack(t *testing.T) {
 	render := sandbox.Attachment{Name: "teapot.png", MIME: "image/png", URL: "https://cdn.example/teapot.png", Size: 3}
 
-	sent, ok := frameOf(agent.TaskSettled{TaskID: "task-1", Skill: "render", Text: "A teapot.", Files: []sandbox.Attachment{render}})
+	sent, ok := toSessionFrame(agent.TaskSettled{TaskID: "task-1", Skill: "render", Text: "A teapot.", Files: []sandbox.Attachment{render}})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -60,7 +60,7 @@ func TestASettledTaskListsTheFilesItsCodeHandedBack(t *testing.T) {
 }
 
 func TestASettledTaskWithNoFilesSaysSoWithAnEmptyList(t *testing.T) {
-	sent, ok := frameOf(agent.TaskSettled{TaskID: "task-1", Text: "Twelve."})
+	sent, ok := toSessionFrame(agent.TaskSettled{TaskID: "task-1", Text: "Twelve."})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -73,7 +73,7 @@ func TestAToolStartedWithoutPreSpeechIsTheFrameItAlwaysWas(t *testing.T) {
 	// connector's at all.
 	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 
-	sent, ok := frameOf(agent.ToolStarted{ID: "call-1", TurnID: "turn-1", Tool: "crm__slow", StartedAt: at})
+	sent, ok := toSessionFrame(agent.ToolStarted{ID: "call-1", TurnID: "turn-1", Tool: "crm__slow", StartedAt: at})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -85,7 +85,7 @@ func TestAToolStartedWithoutPreSpeechIsTheFrameItAlwaysWas(t *testing.T) {
 func TestAFinishedToolCallCarriesItsWholeState(t *testing.T) {
 	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 
-	sent, ok := frameOf(session.ToolCallChanged{Phase: session.ToolCallFinished, State: session.ToolCallState{
+	sent, ok := toSessionFrame(session.ToolCallChanged{Phase: session.ToolCallFinished, State: session.ToolCallState{
 		ID: "call-1", Tool: "book_flight", TurnID: "turn-1", Status: session.ToolCallSuccess,
 		Progress: "Booking", StartedAt: at, Duration: 1500 * time.Millisecond, ApprovedAt: at.Add(time.Second),
 	}})
@@ -99,7 +99,7 @@ func TestAFinishedToolCallCarriesItsWholeState(t *testing.T) {
 }
 
 func TestAToolCallsDataIsInItsStateAndAnUpdateWithOnlyDataSaysNothing(t *testing.T) {
-	sent, ok := frameOf(session.ToolCallChanged{Phase: session.ToolCallProgress, State: session.ToolCallState{
+	sent, ok := toSessionFrame(session.ToolCallChanged{Phase: session.ToolCallProgress, State: session.ToolCallState{
 		ID: "call-1", Tool: "search_flights", Status: session.ToolCallInProgress, Custom: map[string]any{"cheapest": 129},
 	}})
 	require.True(t, ok)
@@ -107,14 +107,14 @@ func TestAToolCallsDataIsInItsStateAndAnUpdateWithOnlyDataSaysNothing(t *testing
 	require.NoError(t, err)
 	require.JSONEq(t, `{"cheapest":129}`, string(mustField(t, raw, "custom")))
 
-	_, said := frameOf(agent.ToolUpdated{ID: "call-1", Tool: "search_flights", Custom: map[string]any{"cheapest": 129}})
+	_, said := toSessionFrame(agent.ToolUpdated{ID: "call-1", Tool: "search_flights", Custom: map[string]any{"cheapest": 129}})
 	require.False(t, said, "an update with only data was sent as something said")
 }
 
 func TestAToolStartedCarriesItsBindingsPreSpeech(t *testing.T) {
 	at := time.Date(2026, 10, 7, 12, 0, 0, 0, time.UTC)
 
-	sent, ok := frameOf(agent.ToolStarted{ID: "call-1", TurnID: "turn-1", Tool: "crm__slow", StartedAt: at,
+	sent, ok := toSessionFrame(agent.ToolStarted{ID: "call-1", TurnID: "turn-1", Tool: "crm__slow", StartedAt: at,
 		PreSpeech: "Let me pull that up."})
 
 	require.True(t, ok)
@@ -132,7 +132,7 @@ func mustField(t *testing.T, raw []byte, name string) json.RawMessage {
 }
 
 func TestATurnFrameCarriesWhenTheFirstFrameWasQueuedAndHeard(t *testing.T) {
-	sent, ok := frameOf(agent.Turn{
+	sent, ok := toSessionFrame(agent.Turn{
 		TurnID:               "turn-1",
 		RoundtripMs:          1400,
 		SpeechEndToAudioMs:   1520,
@@ -158,7 +158,7 @@ func TestATimelineEntryCarriesWhenTheFirstFrameWasQueuedAndHeard(t *testing.T) {
 		{TurnID: "turn-2", RoundtripMs: &roundtrip},
 	}
 
-	timeline := timelineOf(turns, nil, nil, nil)
+	timeline := buildCallTimeline(turns, nil, nil, nil)
 
 	require.Len(t, timeline, 2)
 	require.Equal(t, &queued, timeline[0].FirstFrameQueuedMs)
@@ -177,7 +177,7 @@ func TestATimelineEntryDoesNotTakeAReplyTalkedOverAsSaid(t *testing.T) {
 		{Speaker: "agent", Agent: true, Text: "It is, and it will be all week.", At: start.Add(time.Second), Interrupted: true},
 	}
 
-	timeline := timelineOf(turns, said, nil, nil)
+	timeline := buildCallTimeline(turns, said, nil, nil)
 
 	require.Equal(t, "Is it raining?", *timeline[0].Heard)
 	require.Nil(t, timeline[0].Said, "what it was going to say is not what it said")
@@ -193,14 +193,14 @@ func TestTheWordsOfALineNameItFromTheFirstOfThemToItsRuling(t *testing.T) {
 		agent.Heard{Text: "Where is my order?", LineID: "line-1"},
 		agent.Decided{Kind: string(agent.ActIgnore), LineID: "line-1"},
 	} {
-		sent, ok := frameOf(event)
+		sent, ok := toSessionFrame(event)
 		require.True(t, ok)
 		require.Equal(t, "line-1", sent["line_id"])
 	}
 }
 
 func TestAFrameAboutNoLineLeavesTheLineOut(t *testing.T) {
-	sent, ok := frameOf(agent.Heard{Text: "typed into the call"})
+	sent, ok := toSessionFrame(agent.Heard{Text: "typed into the call"})
 
 	require.True(t, ok)
 	require.NotContains(t, sent, "line_id")
@@ -210,7 +210,7 @@ func TestAFrameAboutNoLineLeavesTheLineOut(t *testing.T) {
 }
 
 func TestAScriptedLineIsShownAsSaid(t *testing.T) {
-	sent, ok := frameOf(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
+	sent, ok := toSessionFrame(agent.Said{TurnID: "say-1", Text: "Hi, thanks for getting in touch."})
 
 	require.True(t, ok)
 	require.Equal(t, "said", sent["type"], "a client waiting on the model's answer would take it for one")
@@ -219,15 +219,15 @@ func TestAScriptedLineIsShownAsSaid(t *testing.T) {
 }
 
 func TestALineSaidUnaskedSaysWhatItIsFor(t *testing.T) {
-	greeting, ok := frameOf(agent.Said{TurnID: "say-1", Text: "Hi.", Purpose: agent.PurposeGreeting})
+	greeting, ok := toSessionFrame(agent.Said{TurnID: "say-1", Text: "Hi.", Purpose: agent.PurposeGreeting})
 	require.True(t, ok)
 	require.Equal(t, agent.PurposeGreeting, greeting["purpose"])
 
-	checkIn, ok := frameOf(agent.Responded{TurnID: "back-1", Text: "Still there?", Purpose: agent.PurposeCheckIn})
+	checkIn, ok := toSessionFrame(agent.Responded{TurnID: "back-1", Text: "Still there?", Purpose: agent.PurposeCheckIn})
 	require.True(t, ok)
 	require.Equal(t, agent.PurposeCheckIn, checkIn["purpose"])
 
-	answer, ok := frameOf(agent.Responded{TurnID: "turn-1", Text: "Yes."})
+	answer, ok := toSessionFrame(agent.Responded{TurnID: "turn-1", Text: "Yes."})
 	require.True(t, ok)
 	require.NotContains(t, answer, "purpose")
 }
@@ -240,7 +240,7 @@ func flowCall(success bool, errorCode string) llm.CallTiming {
 
 func TestAServedModelCallIsTheFrameItAlwaysWas(t *testing.T) {
 	// The bytes base 7b510a431 sends for this call.
-	sent, ok := frameOf(agent.ModelCall{CallTiming: flowCall(true, "")})
+	sent, ok := toSessionFrame(agent.ModelCall{CallTiming: flowCall(true, "")})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -250,7 +250,7 @@ func TestAServedModelCallIsTheFrameItAlwaysWas(t *testing.T) {
 }
 
 func TestACancelledModelCallSaysItWasCancelled(t *testing.T) {
-	sent, ok := frameOf(agent.ModelCall{CallTiming: flowCall(false, "cancelled")})
+	sent, ok := toSessionFrame(agent.ModelCall{CallTiming: flowCall(false, "cancelled")})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -263,7 +263,7 @@ func TestACancelledModelCallSaysItWasCancelled(t *testing.T) {
 func TestAFailedModelCallSaysWhatTheProviderAnswered(t *testing.T) {
 	failed := flowCall(false, "create_failed")
 	failed.ErrorMessage = `POST "https://gemma.example/v1/chat/completions": 502 Bad Gateway : failed to connect to local service`
-	sent, ok := frameOf(agent.ModelCall{CallTiming: failed})
+	sent, ok := toSessionFrame(agent.ModelCall{CallTiming: failed})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -276,7 +276,7 @@ func TestAFailedModelCallSaysWhatTheProviderAnswered(t *testing.T) {
 func TestAServedModelCallCarriesNoMessageWhateverItsTimingHeld(t *testing.T) {
 	served := flowCall(true, "")
 	served.ErrorMessage = "a failure the provider recovered from"
-	sent, ok := frameOf(agent.ModelCall{CallTiming: served})
+	sent, ok := toSessionFrame(agent.ModelCall{CallTiming: served})
 
 	require.True(t, ok)
 	require.NotContains(t, sent, "error_message")
@@ -291,7 +291,7 @@ func timelineCall(t *testing.T, request store.Request) []byte {
 	request.StartedAt = time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
 	request.Provider, request.Model, request.LatencyMs = "stub", "fast", &latency
 	request.InputTokens, request.OutputTokens = 10, 2
-	timeline := timelineOf([]store.Turn{{TurnID: "turn-1"}}, nil, []store.Request{request}, nil)
+	timeline := buildCallTimeline([]store.Turn{{TurnID: "turn-1"}}, nil, []store.Request{request}, nil)
 	require.Len(t, timeline, 1)
 	require.NotNil(t, timeline[0].ModelCalls)
 	raw, err := json.Marshal(*timeline[0].ModelCalls)
@@ -323,7 +323,7 @@ func TestAFailedModelCallOnTheTimelineSaysWhatTheProviderAnswered(t *testing.T) 
 func TestASpeakingFrameSaysWhatStartedBeingHeardAndWhen(t *testing.T) {
 	at := time.Date(2026, 10, 22, 9, 30, 0, 123456789, time.UTC)
 
-	sent, ok := frameOf(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#0", Text: "Hello there.", At: at})
+	sent, ok := toSessionFrame(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#0", Text: "Hello there.", At: at})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -335,20 +335,20 @@ func TestASpeakingFrameSaysWhatStartedBeingHeardAndWhen(t *testing.T) {
 func TestASpeakingFrameReportedBeforeTheTrackGotToItSaysHowLongUntilItIsHeard(t *testing.T) {
 	at := time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC)
 
-	sent, ok := frameOf(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#1", Text: "Four.", At: at, DelayMs: 640})
+	sent, ok := toSessionFrame(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#1", Text: "Four.", At: at, DelayMs: 640})
 
 	require.True(t, ok)
 	require.Equal(t, 640.0, sent["delay_ms"])
 }
 
 func TestAnInterruptedFrameSaysHowMuchOfTheUtteranceCutWasHeard(t *testing.T) {
-	sent, ok := frameOf(agent.Interrupted{TurnID: "turn-1", SynthesisID: "turn-1#2", HeardMs: 420})
+	sent, ok := toSessionFrame(agent.Interrupted{TurnID: "turn-1", SynthesisID: "turn-1#2", HeardMs: 420})
 
 	require.True(t, ok)
 	require.Equal(t, "turn-1#2", sent["synthesis_id"])
 	require.Equal(t, 420.0, sent["heard_ms"])
 
-	unheard, ok := frameOf(agent.Interrupted{TurnID: "turn-2"})
+	unheard, ok := toSessionFrame(agent.Interrupted{TurnID: "turn-2"})
 
 	require.True(t, ok)
 	require.NotContains(t, unheard, "heard_ms", "nothing heard is not zero heard, so a client keeps its own count")
@@ -356,7 +356,7 @@ func TestAnInterruptedFrameSaysHowMuchOfTheUtteranceCutWasHeard(t *testing.T) {
 }
 
 func TestASpokeFrameCarriesTheCharactersSynthesisedAndTheUtterance(t *testing.T) {
-	sent, ok := frameOf(agent.Spoke{TurnID: "turn-1", SynthesisID: "turn-1#0", Characters: 12, AudioDurationMs: 900, TimeToFirstByteMs: 140})
+	sent, ok := toSessionFrame(agent.Spoke{TurnID: "turn-1", SynthesisID: "turn-1#0", Characters: 12, AudioDurationMs: 900, TimeToFirstByteMs: 140})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -368,7 +368,7 @@ func TestASpokeFrameCarriesTheCharactersSynthesisedAndTheUtterance(t *testing.T)
 func TestASpeakingFrameSaysWhereItsUtteranceIsInTheReplysMessage(t *testing.T) {
 	at := time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC)
 
-	sent, ok := frameOf(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#1",
+	sent, ok := toSessionFrame(agent.Speaking{TurnID: "turn-1", SynthesisID: "turn-1#1",
 		Text: "Your card ends in last four digits, 1234.", Message: &agent.MessageSpan{Start: 6, End: 39}, At: at})
 
 	require.True(t, ok)
@@ -379,7 +379,7 @@ func TestASpeakingFrameSaysWhereItsUtteranceIsInTheReplysMessage(t *testing.T) {
 }
 
 func TestASpokeFrameSaysWhereAllOfItsUtteranceIsInTheReplysMessage(t *testing.T) {
-	sent, ok := frameOf(agent.Spoke{TurnID: "turn-1", SynthesisID: "turn-1", Characters: 48, AudioDurationMs: 2900,
+	sent, ok := toSessionFrame(agent.Spoke{TurnID: "turn-1", SynthesisID: "turn-1", Characters: 48, AudioDurationMs: 2900,
 		Message: &agent.MessageSpan{End: 41}})
 
 	require.True(t, ok)
@@ -388,7 +388,7 @@ func TestASpokeFrameSaysWhereAllOfItsUtteranceIsInTheReplysMessage(t *testing.T)
 }
 
 func TestAnInterruptedFrameSaysWhereTheUtteranceCutIsInTheReplysMessage(t *testing.T) {
-	sent, ok := frameOf(agent.Interrupted{TurnID: "turn-1", SynthesisID: "turn-1#2", HeardMs: 420,
+	sent, ok := toSessionFrame(agent.Interrupted{TurnID: "turn-1", SynthesisID: "turn-1#2", HeardMs: 420,
 		Message: &agent.MessageSpan{Start: 39, End: 70}})
 
 	require.True(t, ok)
@@ -404,7 +404,7 @@ func TestFramesOfAnUtteranceWithNoKnownPlaceInTheMessageLeaveItOut(t *testing.T)
 		agent.Spoke{TurnID: "turn-1", SynthesisID: "turn-1", Characters: 3},
 		agent.Interrupted{TurnID: "turn-1"},
 	} {
-		sent, ok := frameOf(event)
+		sent, ok := toSessionFrame(event)
 
 		require.True(t, ok)
 		require.NotContains(t, sent, "message_start")
@@ -413,11 +413,11 @@ func TestFramesOfAnUtteranceWithNoKnownPlaceInTheMessageLeaveItOut(t *testing.T)
 }
 
 func TestACallTheCallerAlreadyAllowedSaysSoOnBothSockets(t *testing.T) {
-	asked, ok := frameOf(session.ToolCall{ID: "call-1", Name: "book_flight", Arguments: `{}`, Run: true, Approved: true})
+	asked, ok := toSessionFrame(session.ToolCall{ID: "call-1", Name: "book_flight", Arguments: `{}`, Run: true, Approved: true})
 	require.True(t, ok)
 	require.Equal(t, true, asked["approved"])
 
-	plain, ok := frameOf(session.ToolCall{ID: "call-2", Name: "book_flight", Arguments: `{}`, Run: true})
+	plain, ok := toSessionFrame(session.ToolCall{ID: "call-2", Name: "book_flight", Arguments: `{}`, Run: true})
 	require.True(t, ok)
 	require.NotContains(t, plain, "approved", "a call nobody was asked about carries no approval")
 
@@ -426,7 +426,7 @@ func TestACallTheCallerAlreadyAllowedSaysSoOnBothSockets(t *testing.T) {
 }
 
 func TestASequencedEventIsItsOwnFrameWithACursor(t *testing.T) {
-	sent, ok := frameOf(session.Sequenced{Cursor: "a1b2.7", Event: agent.ResponseDelta{TurnID: "turn-1", Text: "Hel"}})
+	sent, ok := toSessionFrame(session.Sequenced{Cursor: "a1b2.7", Event: agent.ResponseDelta{TurnID: "turn-1", Text: "Hel"}})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -437,7 +437,7 @@ func TestASequencedEventIsItsOwnFrameWithACursor(t *testing.T) {
 func TestAReplysThinkingReachesTheSocketUnderItsTurn(t *testing.T) {
 	// An incognito session keeps no Chat message to stream the thinking into, so the socket
 	// is the only place a client sees it.
-	sent, ok := frameOf(agent.ReasoningDelta{TurnID: "turn-1", Text: "The user wants Lisbon."})
+	sent, ok := toSessionFrame(agent.ReasoningDelta{TurnID: "turn-1", Text: "The user wants Lisbon."})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -448,7 +448,7 @@ func TestAReplysThinkingReachesTheSocketUnderItsTurn(t *testing.T) {
 func TestAResumedFrameCarriesTheReceiptOfTheCommandAskedAfter(t *testing.T) {
 	receipt := conversation.CommandReceipt{CommandID: "command-1", UserMessageID: "command-1", AssistantMessageID: "reply-1", State: "interrupted"}
 
-	sent, ok := frameOf(session.Resumed{Cursor: "a1b2.0", Complete: false, Command: &receipt})
+	sent, ok := toSessionFrame(session.Resumed{Cursor: "a1b2.0", Complete: false, Command: &receipt})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
@@ -460,8 +460,8 @@ func TestAResumedFrameCarriesTheReceiptOfTheCommandAskedAfter(t *testing.T) {
 func TestOnlyAResumableSocketIsToldTheRouterIsRestarting(t *testing.T) {
 	halted := func() bool { return true }
 
-	code, reason := endingOf(resuming{resumable: true}, halted)()
-	plain, _ := endingOf(resuming{}, halted)()
+	code, reason := resolveEnding(resuming{resumable: true}, halted)()
+	plain, _ := resolveEnding(resuming{}, halted)()
 
 	require.Equal(t, websocket.CloseServiceRestart, code)
 	require.Equal(t, "router restarting", reason)
@@ -469,7 +469,7 @@ func TestOnlyAResumableSocketIsToldTheRouterIsRestarting(t *testing.T) {
 }
 
 func TestAResumableSocketWhoseSessionEndedIsToldItEnded(t *testing.T) {
-	code, _ := endingOf(resuming{resumable: true}, func() bool { return false })()
+	code, _ := resolveEnding(resuming{resumable: true}, func() bool { return false })()
 
 	require.Equal(t, websocket.CloseNormalClosure, code)
 }
@@ -491,7 +491,7 @@ func TestAnErrorFrameForATurnTheScreenRefusedNamesTheRefusal(t *testing.T) {
 		"as the screen gave it": injection,
 		"wrapped on its way":    fmt.Errorf("agent: %w", injection),
 	} {
-		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		sent, ok := toSessionFrame(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
 		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
@@ -506,7 +506,7 @@ func TestAnErrorFrameForAnImageTheScreenCannotReadSaysSo(t *testing.T) {
 		"as the screen gave it": unreadable,
 		"wrapped on its way":    fmt.Errorf("agent: %w", unreadable),
 	} {
-		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		sent, ok := toSessionFrame(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection"`, string(mustField(t, raw, "code")), name)
 		require.JSONEq(t, `"invalid_request"`, string(mustField(t, raw, "error_type")), name)
@@ -525,7 +525,7 @@ func TestAnErrorFrameForATurnTheScreenCouldNotCheckNamesNoInjection(t *testing.T
 		"beside a request refusal of the classifier": fmt.Errorf("%w: %w: %w", policy.ErrPromptInjection, policy.ErrScreenUnchecked,
 			routing.Refused(fmt.Errorf("routing: internalvendor/judge-model does not take realtime"))),
 	} {
-		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		sent, ok := toSessionFrame(agent.Error{Err: err, Context: "llm"})
 		raw := marshalled(t, sent, ok)
 		require.JSONEq(t, `"prompt_injection_unchecked"`, string(mustField(t, raw, "code")), name)
 		require.JSONEq(t, `"unavailable"`, string(mustField(t, raw, "error_type")), name)
@@ -541,13 +541,13 @@ func TestAnErrorFrameForAFailureTheCallerCannotCorrectSaysOnlySomethingWentWrong
 		errors.New("store: custom model: FATAL: sorry, too many clients already (SQLSTATE=53300)"),
 		nil,
 	} {
-		sent, ok := frameOf(agent.Error{Err: err, Context: "llm"})
+		sent, ok := toSessionFrame(agent.Error{Err: err, Context: "llm"})
 		require.Equal(t, internal, string(marshalled(t, sent, ok)))
 	}
 }
 
 func TestAnErrorFrameForARefusalTheCallerCanCorrectSaysIt(t *testing.T) {
-	sent, ok := frameOf(agent.Error{Err: routing.Refused(errors.New("routing: down/news does not take category")), Context: "llm"})
+	sent, ok := toSessionFrame(agent.Error{Err: routing.Refused(errors.New("routing: down/news does not take category")), Context: "llm"})
 
 	require.Equal(t, `{"code":"invalid_request","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#invalid_request",`+
 		`"error":"routing: down/news does not take category","error_type":"invalid_request","type":"error"}`, string(marshalled(t, sent, ok)))
@@ -555,7 +555,7 @@ func TestAnErrorFrameForARefusalTheCallerCanCorrectSaysIt(t *testing.T) {
 
 func TestAnErrorFrameForAModelThatFailedIsModelFailed(t *testing.T) {
 	failed := &llm.ProviderFailure{Err: errors.New(`gemini: http 503: {"error":"backend unavailable"}`), Transient: true}
-	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", failed), Context: "llm"})
+	sent, ok := toSessionFrame(agent.Error{Err: fmt.Errorf("agent: %w", failed), Context: "llm"})
 
 	require.Equal(t, `{"code":"model_failed","context":"llm","doc_url":"https://getstream.io/agents/docs/api/errors/#model_failed",`+
 		`"error":"something went wrong","error_type":"unavailable","type":"error"}`, string(marshalled(t, sent, ok)))
@@ -567,7 +567,7 @@ func TestAnErrorFrameForASpeechProviderThatFailedIsModelFailed(t *testing.T) {
 	failed := providerfailure.Wrap(errors.New("deepgram: NET-0001: no audio in 10 seconds"))
 	for name, sent := range map[string]frame{
 		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
-		"session": rendered(frameOf(agent.Error{Err: fmt.Errorf("tts: %w", failed), Context: "tts"})),
+		"session": rendered(toSessionFrame(agent.Error{Err: fmt.Errorf("tts: %w", failed), Context: "tts"})),
 	} {
 		raw, err := json.Marshal(sent)
 		require.NoError(t, err)
@@ -578,7 +578,7 @@ func TestAnErrorFrameForASpeechProviderThatFailedIsModelFailed(t *testing.T) {
 }
 
 func TestAnErrorFrameForATurnStoppedForMoneyNamesTheMoneyCode(t *testing.T) {
-	sent, ok := frameOf(agent.Error{Err: fmt.Errorf("agent: %w", policy.Refusal(errcode.InsufficientCredits, false)), Context: "llm"})
+	sent, ok := toSessionFrame(agent.Error{Err: fmt.Errorf("agent: %w", policy.Refusal(errcode.InsufficientCredits, false)), Context: "llm"})
 	raw := marshalled(t, sent, ok)
 
 	require.JSONEq(t, `"insufficient_credits"`, string(mustField(t, raw, "code")))
@@ -627,7 +627,7 @@ func TestAFailedTurnStoresTheCodeOfItsErrorFrame(t *testing.T) {
 func TestEveryErrorFrameCarriesACodeATypeAndADocURL(t *testing.T) {
 	failed := errors.New("vendor: connection reset")
 	for name, sent := range map[string]frame{
-		"session": rendered(frameOf(agent.Error{Err: failed, Context: "llm"})),
+		"session": rendered(toSessionFrame(agent.Error{Err: failed, Context: "llm"})),
 		"stt":     rendered(sttFrame(stt.Error{Err: failed, Context: "stream", Fatal: true})),
 		"llm":     rendered(llmFrame(llm.ResponseFailed{ResponseID: "r1", Err: failed, Context: "stream", Fatal: true})),
 	} {
@@ -641,7 +641,7 @@ func TestEveryErrorFrameCarriesACodeATypeAndADocURL(t *testing.T) {
 }
 
 func TestAToolThatRanWithoutAnErrorSaysNoError(t *testing.T) {
-	sent, ok := frameOf(agent.ToolRan{ID: "call-1", Tool: "lookup", Result: "found"})
+	sent, ok := toSessionFrame(agent.ToolRan{ID: "call-1", Tool: "lookup", Result: "found"})
 	raw := marshalled(t, sent, ok)
 
 	require.JSONEq(t, `""`, string(mustField(t, raw, "error")))
@@ -664,7 +664,7 @@ func TestAFailureFrameNeverCarriesACredentialARefusalEchoed(t *testing.T) {
 		"task settled": agent.TaskSettled{Err: echoed},
 		"tool ran":     agent.ToolRan{Err: echoed},
 	} {
-		sent, ok := frameOf(event)
+		sent, ok := toSessionFrame(event)
 		raw := marshalled(t, sent, ok)
 		require.NotContains(t, string(raw), token, name)
 		require.Contains(t, string(raw), `routing: unknown target \"x\"`, name)
@@ -689,18 +689,18 @@ func TestAnLLMSocketErrorForAProviderFailureSaysNothingOfIt(t *testing.T) {
 }
 
 func TestAUIDeltaFrameCarriesTheTurnFormatAndChunk(t *testing.T) {
-	sent, ok := frameOf(agent.UIDelta{TurnID: "turn-1", Format: "openui", Mode: "replace", Delta: "root = Card([hdr])"})
+	sent, ok := toSessionFrame(agent.UIDelta{TurnID: "turn-1", Format: "openui", Mode: "replace", Delta: "root = Card([hdr])"})
 
 	require.Equal(t, `{"delta":"root = Card([hdr])","format":"openui","turn_id":"turn-1","type":"ui_delta"}`,
 		string(marshalled(t, sent, ok)))
 }
 
 func TestAUIPatchAndVersionAreIncludedWhenPresent(t *testing.T) {
-	delta, ok := frameOf(agent.UIDelta{TurnID: "turn-2", Format: "openui", Version: "1.1", Mode: "patch", Delta: "$party = 4"})
+	delta, ok := toSessionFrame(agent.UIDelta{TurnID: "turn-2", Format: "openui", Version: "1.1", Mode: "patch", Delta: "$party = 4"})
 	require.Equal(t, `{"delta":"$party = 4","format":"openui","mode":"patch","turn_id":"turn-2","type":"ui_delta","version":"1.1"}`,
 		string(marshalled(t, delta, ok)))
 
-	completed, ok := frameOf(agent.UICompleted{TurnID: "turn-2", Format: "openui", Version: "1.1", Mode: "patch", Content: "$party = 4"})
+	completed, ok := toSessionFrame(agent.UICompleted{TurnID: "turn-2", Format: "openui", Version: "1.1", Mode: "patch", Content: "$party = 4"})
 	require.Equal(t, `{"content":"$party = 4","format":"openui","mode":"patch","turn_id":"turn-2","type":"ui_completed","version":"1.1"}`,
 		string(marshalled(t, completed, ok)))
 }
@@ -750,7 +750,7 @@ func TestATimelineEntryCarriesTheFloorChecksOfItsTurn(t *testing.T) {
 		floorChecked("", pauseFloorCheck(start.Add(9*time.Second))),
 	}
 
-	timeline := timelineOf(turns, nil, nil, checks)
+	timeline := buildCallTimeline(turns, nil, nil, checks)
 
 	raw, err := json.Marshal(timeline[0])
 	require.NoError(t, err)
@@ -789,13 +789,13 @@ func TestATimelineJoinsOnlyItsOwnCallsFloorChecks(t *testing.T) {
 		floorChecked("", overAgentFloorCheck(start.Add(700*time.Millisecond))),
 	}
 
-	timeline := timelineOf(turns, nil, nil, checks)
+	timeline := buildCallTimeline(turns, nil, nil, checks)
 
 	require.Nil(t, timeline[0].FloorChecks, "call-2's turn takes none of call-1's checks, though one names it")
 	require.Len(t, *timeline[1].FloorChecks, 1, "the pause, not the check over a reply it does not name")
 	require.Equal(t, FloorCheckKindPause, (*timeline[1].FloorChecks)[0].Kind)
 
-	timeline = timelineOf(turns, nil, nil, []store.CallEvent{other})
+	timeline = buildCallTimeline(turns, nil, nil, []store.CallEvent{other})
 	require.Len(t, *timeline[0].FloorChecks, 1, "call-2's own")
 }
 
@@ -807,7 +807,7 @@ func TestATimelineEntryCarriesItsLatestFortyFloorChecks(t *testing.T) {
 		checks = append(checks, floorChecked("turn-1", overAgentFloorCheck(start.Add(time.Duration(44-i)*time.Second))))
 	}
 
-	timeline := timelineOf([]store.Turn{{TurnID: "turn-1", StartedAt: start}}, nil, nil, checks)
+	timeline := buildCallTimeline([]store.Turn{{TurnID: "turn-1", StartedAt: start}}, nil, nil, checks)
 
 	kept := *timeline[0].FloorChecks
 	require.Len(t, kept, 40)
@@ -820,16 +820,16 @@ func TestATimelineEntryCarriesItsLatestFortyFloorChecks(t *testing.T) {
 // agent without chorus-asr floor control sends the frame it always did.
 func TestATurnFrameCarriesItsFloorChecksAsTheTimelineDoes(t *testing.T) {
 	at := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
-	sent, ok := frameOf(agent.Turn{TurnID: "turn-1", FloorChecks: []store.FloorCheck{overAgentFloorCheck(at)}})
+	sent, ok := toSessionFrame(agent.Turn{TurnID: "turn-1", FloorChecks: []store.FloorCheck{overAgentFloorCheck(at)}})
 
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
 	require.NoError(t, err)
-	entry, err := json.Marshal([]FloorCheck{floorCheckOf(overAgentFloorCheck(at))})
+	entry, err := json.Marshal([]FloorCheck{toFloorCheck(overAgentFloorCheck(at))})
 	require.NoError(t, err)
 	require.JSONEq(t, string(entry), string(mustField(t, raw, "floor_checks")))
 
-	plain, ok := frameOf(agent.Turn{TurnID: "turn-2"})
+	plain, ok := toSessionFrame(agent.Turn{TurnID: "turn-2"})
 	require.True(t, ok)
 	raw, err = json.Marshal(plain)
 	require.NoError(t, err)
@@ -847,7 +847,7 @@ func TestATurnCarriesItsGuardrailCheckOnItsFrameAndItsTimelineEntry(t *testing.T
 	const wire = `{"kind":"decision_model","model":"typesafe/jev-latest","probability":0.07,"threshold":0.6,
 		"allowed":true,"latency_ms":142.5,"held_ms":12,"mode":"parallel"}`
 
-	sent, ok := frameOf(agent.Turn{TurnID: "turn-1", Guardrail: &check})
+	sent, ok := toSessionFrame(agent.Turn{TurnID: "turn-1", Guardrail: &check})
 	require.True(t, ok)
 	raw, err := json.Marshal(sent)
 	require.NoError(t, err)
@@ -859,7 +859,7 @@ func TestATurnCarriesItsGuardrailCheckOnItsFrameAndItsTimelineEntry(t *testing.T
 	var row store.Turn
 	require.NoError(t, json.Unmarshal(stored, &row))
 
-	raw, err = json.Marshal(timelineOf([]store.Turn{row}, nil, nil, nil)[0])
+	raw, err = json.Marshal(buildCallTimeline([]store.Turn{row}, nil, nil, nil)[0])
 	require.NoError(t, err)
 	require.JSONEq(t, wire, string(mustField(t, raw, "guardrail")))
 }
@@ -868,17 +868,17 @@ func TestATurnCarriesItsGuardrailCheckOnItsFrameAndItsTimelineEntry(t *testing.T
 // sent as zero, either would read as a model sure the turn was harmless.
 func TestAGuardrailCheckLeavesOutWhatItDidNotProduce(t *testing.T) {
 	threshold := 0.6
-	failed, err := json.Marshal(guardrailCheckOf(store.GuardrailCheck{
+	failed, err := json.Marshal(toGuardrailCheck(store.GuardrailCheck{
 		Kind: "decision_model", Threshold: &threshold, Allowed: true, LatencyMs: 2000, Mode: "blocking", Failed: true,
 	}))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"kind":"decision_model","threshold":0.6,"allowed":true,"latency_ms":2000,"mode":"blocking","failed":true}`, string(failed))
 
-	webhook, err := json.Marshal(guardrailCheckOf(store.GuardrailCheck{Kind: "webhook", Allowed: false, LatencyMs: 80, Mode: "parallel"}))
+	webhook, err := json.Marshal(toGuardrailCheck(store.GuardrailCheck{Kind: "webhook", Allowed: false, LatencyMs: 80, Mode: "parallel"}))
 	require.NoError(t, err)
 	require.JSONEq(t, `{"kind":"webhook","allowed":false,"latency_ms":80,"mode":"parallel"}`, string(webhook))
 
-	plain, ok := frameOf(agent.Turn{TurnID: "turn-2"})
+	plain, ok := toSessionFrame(agent.Turn{TurnID: "turn-2"})
 	require.True(t, ok)
 	raw, err := json.Marshal(plain)
 	require.NoError(t, err)
@@ -886,20 +886,20 @@ func TestAGuardrailCheckLeavesOutWhatItDidNotProduce(t *testing.T) {
 }
 
 func TestOptionalTranscriptAnchoringAndReplaceFieldsAreOmittedWhenUnset(t *testing.T) {
-	plainReply, ok := frameOf(agent.Responding{TurnID: "r1"})
+	plainReply, ok := toSessionFrame(agent.Responding{TurnID: "r1"})
 	require.True(t, ok)
 	require.NotContains(t, plainReply, "in_reply_to")
 
-	anchoredReply, ok := frameOf(agent.Responding{TurnID: "r1", InReplyTo: "line-1"})
+	anchoredReply, ok := toSessionFrame(agent.Responding{TurnID: "r1", InReplyTo: "line-1"})
 	require.True(t, ok)
 	require.Equal(t, "line-1", anchoredReply["in_reply_to"])
 
-	appendDelta, ok := frameOf(agent.ResponseDelta{TurnID: "r1", Text: "hi"})
+	appendDelta, ok := toSessionFrame(agent.ResponseDelta{TurnID: "r1", Text: "hi"})
 	require.True(t, ok)
 	require.NotContains(t, appendDelta, "replace")
 	require.NotContains(t, appendDelta, "revision")
 
-	replaceDelta, ok := frameOf(agent.ResponseDelta{TurnID: "r1", Text: "hi", Replace: true, Revision: 3})
+	replaceDelta, ok := toSessionFrame(agent.ResponseDelta{TurnID: "r1", Text: "hi", Replace: true, Revision: 3})
 	require.True(t, ok)
 	require.Equal(t, true, replaceDelta["replace"])
 	require.Equal(t, 3, replaceDelta["revision"])

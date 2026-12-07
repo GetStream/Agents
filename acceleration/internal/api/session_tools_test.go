@@ -27,7 +27,7 @@ func TestADeclaredToolsApprovalReachesTheSpec(t *testing.T) {
 			Approval: &SessionToolApproval{Title: "Share your location?", Message: &message, ReasonArgument: &reason}},
 		{Name: "athena_read_canvas", Description: "Read a canvas", Approval: &SessionToolApproval{}},
 	}
-	spec := specOf(CreateSessionRequest{Tools: &tools}, "acme", nil)
+	spec := testSessionSpec(CreateSessionRequest{Tools: &tools}, "acme", nil)
 	require.Len(t, spec.Tools, 2)
 	require.True(t, spec.Tools[0].Client)
 	require.Equal(t, &harness.ToolApproval{Title: "Share your location?", Message: "Only your city is shared.", ReasonArgument: "purpose"}, spec.Tools[0].Approval)
@@ -59,7 +59,7 @@ func (s *SessionToolsSuite) TestADeclaredToolsPoliciesReachTheSpec() {
 		{Name: "book_flight", Description: "Book a flight"},
 	}
 
-	spec := specOf(CreateSessionRequest{Tools: &tools}, "acme", nil)
+	spec := testSessionSpec(CreateSessionRequest{Tools: &tools}, "acme", nil)
 
 	s.Require().Len(spec.Tools, 2)
 	s.True(spec.Tools[0].Interruptible)

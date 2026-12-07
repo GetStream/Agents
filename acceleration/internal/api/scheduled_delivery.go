@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -33,7 +34,7 @@ import (
 // its conversation. It is served by hand and named in no spec: only a peer
 // calls it, and only through the peer forwarder, which is what
 // node.Forwarded(ctx) attests.
-const scheduledPeerPath = "/internal/scheduled-tasks/deliver"
+const scheduledPeerPath = routes.ScheduledPeerPath
 
 // Custom fields marking a session a scheduled occurrence opened or carried on,
 // so it can be told from one the user opened.
@@ -790,13 +791,13 @@ func (s *Server) withOccurrence(ctx context.Context, claimed store.ClaimedSchedu
 		s.logger.Warn("could not read a re-dued scheduled task's runs", "task", task.ID, "error", err)
 		return claimed
 	}
-	claimed.Task = occurrenceOf(task, runs)
+	claimed.Task = nextOccurrence(task, runs)
 	return claimed
 }
 
-// occurrenceOf is the one-shot with its next run at the scheduled run, newest
+// nextOccurrence is the one-shot with its next run at the scheduled run, newest
 // first, whose time reads as the start; the task as it is when none does.
-func occurrenceOf(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
+func nextOccurrence(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
 	for _, run := range runs {
 		if run.Trigger == store.ScheduledTaskTriggerSchedule && readsAsStart(task, run.ScheduledFor) {
 			at := run.ScheduledFor

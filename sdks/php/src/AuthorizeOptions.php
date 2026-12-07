@@ -17,6 +17,7 @@ final readonly class AuthorizeOptions
     public function __construct(
         public ?string $returnUrl = null,
         public ?string $userId = null,
+        public ?string $email = null,
     ) {
     }
 }

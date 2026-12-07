@@ -64,7 +64,7 @@ func (s *PolicySuite) warnable(micros int64, enforcers ...*reading) {
 	s.usage().SetLimits(s.T(), s.org, usage.Limits{LowBalanceMicros: pointer(int64(5_000_000))})
 	s.usage().Credit(s.T(), s.org, micros)
 	for _, enforcer := range enforcers {
-		enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+		s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 		s.read(enforcer.Enforcer, s.org)
 	}
 }
@@ -72,7 +72,7 @@ func (s *PolicySuite) warnable(micros int64, enforcers ...*reading) {
 func (s *PolicySuite) TestCrossingLowSendsOneEventAcrossTwoRouters() {
 	first, second := s.billed(), s.billed()
 	other := fmt.Sprintf("app-other-%d", time.Now().UnixNano())
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: other, OrganizationID: s.org}))
+	s.registerApp(s.store, other, s.org)
 	mine, theirs := s.streamDestination(s.app), s.streamDestination(other)
 	s.warnable(10_000_000, first, second)
 	s.Empty(s.notices(s.org), "above the threshold, no warning")
@@ -219,7 +219,7 @@ func (s *PolicySuite) balance(enforcer *Enforcer) Balance {
 func (s *PolicySuite) TestAnOrganizationNeverGrantedCreditIsNotWarned() {
 	enforcer := s.billed()
 	s.streamDestination(s.app)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 	s.read(enforcer.Enforcer, s.org)
 
 	s.never(func() bool { return len(s.notices(s.org)) > 0 }, 10*quick.Fresh, 10*time.Millisecond, "nothing ran out")
@@ -229,7 +229,7 @@ func (s *PolicySuite) TestOffSendsNothing() {
 	enforcer := s.billed(func(settings *Settings) { settings.Mode = config.LimitsOff })
 	s.streamDestination(s.app)
 	s.usage().Credit(s.T(), s.org, 1_000_000)
-	enforcer.Join(s.T().Context(), s.app, s.org, usage.DefaultTier)
+	s.joinTier(enforcer, s.app, s.org, usage.DefaultTier)
 
 	s.never(func() bool { return len(s.notices(s.org)) > 0 }, 10*quick.Fresh, 10*time.Millisecond, "off reads no money")
 }

@@ -148,17 +148,6 @@ func insertSeedData(ctx context.Context, db *store.Store, seed SeedData) error {
 		if _, err := db.GlobalDB().NewInsert().Model(app).Exec(ctx); err != nil {
 			return fmt.Errorf("storetest: insert seed app %q: %w", app.ID, err)
 		}
-		membership := &store.AppOrganization{
-			AppID:          app.ID,
-			OrganizationID: app.OrganizationID,
-			SeenAt:         seedTimestamp,
-		}
-		if err := membership.Validate(); err != nil {
-			return fmt.Errorf("storetest: invalid seed app_organization %q: %w", app.ID, err)
-		}
-		if _, err := db.GlobalDB().NewInsert().Model(membership).Exec(ctx); err != nil {
-			return fmt.Errorf("storetest: insert seed app_organization %q: %w", app.ID, err)
-		}
 	}
 
 	agents := []*store.AgentConfig{&seed.VoiceAgent, &seed.TextAgent}

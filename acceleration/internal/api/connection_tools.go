@@ -20,6 +20,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/resolver"
@@ -214,11 +215,9 @@ type connectionToolsResponse struct {
 // check them against the provider, and read back the tools it found. All three are
 // server-side only, like every connection operation: credentials are secret, and a user's
 // connection is the backend's to manage for the user it acts for.
-func (s *Server) registerConnectionTools(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnectionTools(route *apirouting.Router) {
+	route.Put("/agents/connections/{id}/credentials", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putConnectionCredentials",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connections/{id}/credentials",
 		Summary:     "Set a connection's credentials",
 		Description: "Stores the credentials a connection's scheme takes, sealed, and connects it: an " +
 			"API key, a bearer token, an OAuth client for client credentials, an OAuth grant the " +
@@ -235,11 +234,9 @@ func (s *Server) registerConnectionTools(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connection, connected"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.putConnectionCredentials)
-	register(api, huma.Operation{
+	}, s.putConnectionCredentials))
+	route.Post("/agents/connections/{id}/validate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "validateConnection",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connections/{id}/validate",
 		Summary:     "Validate a connection",
 		Description: "Gets the connection's credential, renewing it when it must, and asks the " +
 			"provider for its tools, which GET .../tools then shows. A connection that needs a " +
@@ -256,11 +253,9 @@ func (s *Server) registerConnectionTools(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "What the validate found"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.validateConnection)
-	register(api, huma.Operation{
+	}, s.validateConnection))
+	route.Get("/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionTools",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connections/{id}/tools",
 		Summary:     "List a connection's tools",
 		Description: "The tools the connection offered when it was last validated, each with the " +
 			"schema digest an agent config's grant pins and whether it only reads. Empty until a validate listed them. Who " +
@@ -269,8 +264,8 @@ func (s *Server) registerConnectionTools(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connection's tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listConnectionTools)
-	s.registerToolApprovals(api)
+	}, s.listConnectionTools))
+	s.registerToolApprovals(route)
 }
 
 // putConnectionCredentials completes the connection's scheme with the values sent and stores
@@ -468,7 +463,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	if status := answered.status(); record.Code == "" && status >= http.StatusBadRequest {
 		record.Code = strconv.Itoa(status)
 	}
-	if err := s.store.ConnectorConnections.PutValidation(ctx, connection.CustomerID, connection.ID, record); err != nil {
+	if err := s.store.ConnectorConnections.SetValidation(ctx, connection.CustomerID, connection.ID, record); err != nil {
 		return nil, err
 	}
 	return response, nil

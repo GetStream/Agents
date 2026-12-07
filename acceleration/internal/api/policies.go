@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -17,8 +18,8 @@ var (
 	errNoPolicies     = notConfigured("policies are not available: no database configured")
 	errNoOrganization = APIError{
 		Type: ErrorTypeInvalidRequest, Code: codeMissingOrganization,
-		Message: "this request names no organization: it needs X-Stream-Organization-Id, " +
-			"or an API key belonging to one",
+		Message: "this request names no organization: use an API key that belongs to one, " +
+			"or a token with an organization_id claim",
 	}
 
 	// errBudgetMoved answers a policy that still sends a budget.
@@ -64,8 +65,8 @@ func (p *Policy) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	}
 	return problems(
 		retention,
-		problemOf(prefix, "data_policy", policyDataPolicyOf(p.DataPolicy).Floor().Validate()),
-		problemOf(prefix, "tags", routing.Tags(p.Tags).Validate()),
+		errorDetailFrom(prefix, "data_policy", toStorePolicyDataPolicy(p.DataPolicy).Floor().Validate()),
+		errorDetailFrom(prefix, "tags", routing.Tags(p.Tags).Validate()),
 	)
 }
 
@@ -87,8 +88,8 @@ func (*PolicyDataPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// policyDataPolicyOf and policyDataPolicyFor move a policy's data policy between the two shapes.
-func policyDataPolicyOf(sent *PolicyDataPolicy) store.PolicyDataPolicy {
+// toStorePolicyDataPolicy and policyDataPolicyFor move a policy's data policy between the two shapes.
+func toStorePolicyDataPolicy(sent *PolicyDataPolicy) store.PolicyDataPolicy {
 	if sent == nil {
 		return store.PolicyDataPolicy{}
 	}
@@ -135,12 +136,10 @@ type policyResponse struct {
 	Body Policy
 }
 
-func (s *Server) registerPolicies(api huma.API) {
+func (s *Server) registerPolicies(route *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
-	register(api, huma.Operation{
+	route.Get("/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppPolicy",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/app",
 		Summary:     "The calling app's policy",
 		Description: "What the app itself decided. Its organization's policy applies as well, " +
 			"as a floor the app can tighten and cannot loosen: the stricter data policy wins, " +
@@ -150,22 +149,18 @@ func (s *Server) registerPolicies(api huma.API) {
 			"200": {Description: "The app's policy"},
 		},
 		Errors: errs,
-	}, s.getAppPolicy)
-	register(api, huma.Operation{
+	}, s.getAppPolicy))
+	route.Put("/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppPolicy",
-		Method:      http.MethodPut,
-		Path:        "/v1/policies/app",
 		Summary:     "Replace the calling app's policy",
 		Description: "A field left out is no opinion, so the organization's setting shows " +
 			"through.\n\nServer-side only: it needs a server-side token, so it cannot be " +
 			"reached from an end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
-	}, s.updateAppPolicy)
-	register(api, huma.Operation{
+	}, s.updateAppPolicy))
+	route.Get("/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getOrganizationPolicy",
-		Method:      http.MethodGet,
-		Path:        "/v1/policies/organization",
 		Summary:     "The calling app's organization's policy",
 		Description: "Applies to every app the router has seen the organization name. A " +
 			"request that names no organization is a 400.",
@@ -173,17 +168,15 @@ func (s *Server) registerPolicies(api huma.API) {
 			"200": {Description: "The organization's policy"},
 		},
 		Errors: errs,
-	}, s.getOrganizationPolicy)
-	register(api, huma.Operation{
+	}, s.getOrganizationPolicy))
+	route.Put("/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateOrganizationPolicy",
-		Method:      http.MethodPut,
-		Path:        "/v1/policies/organization",
 		Summary:     "Replace the calling app's organization's policy",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached " +
 			"from an end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
-	}, s.updateOrganizationPolicy)
+	}, s.updateOrganizationPolicy))
 }
 
 // getAppPolicy returns what the calling app decided.
@@ -195,7 +188,7 @@ func (s *Server) getAppPolicy(ctx context.Context, _ *struct{}) (*policyResponse
 	if s.policies == nil {
 		return nil, errNoPolicies
 	}
-	policy, err := s.policyOf(ctx, store.ScopeApp, customerID)
+	policy, err := s.loadPolicy(ctx, store.ScopeApp, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -230,7 +223,7 @@ func (s *Server) getOrganizationPolicy(ctx context.Context, _ *struct{}) (*polic
 	if organizationID == "" {
 		return nil, errNoOrganization
 	}
-	policy, err := s.policyOf(ctx, store.ScopeOrganization, organizationID)
+	policy, err := s.loadPolicy(ctx, store.ScopeOrganization, organizationID)
 	if err != nil {
 		return nil, err
 	}
@@ -261,8 +254,8 @@ func (s *Server) updateOrganizationPolicy(ctx context.Context, request *policyRe
 // now reads.
 func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id string, sent Policy, auditedAs string) (Policy, error) {
 	document := store.PolicyDocument{
-		Quota:                     quotaOf(sent.Quota),
-		DataPolicy:                policyDataPolicyOf(sent.DataPolicy),
+		Quota:                     toStoreQuota(sent.Quota),
+		DataPolicy:                toStorePolicyDataPolicy(sent.DataPolicy),
 		PromptInjection:           sent.PromptInjection,
 		PromptInjectionFailClosed: sent.PromptInjectionFailClosed,
 		AllowedModels:             sent.AllowedModels,
@@ -312,11 +305,11 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 		ResourceType: store.AuditPolicy, ResourceID: id, ResourceName: string(scope),
 		Action: store.AuditUpdated, Changes: auditDiff(before, document),
 	})
-	return s.policyOf(ctx, scope, id)
+	return s.loadPolicy(ctx, scope, id)
 }
 
-// policyOf reads a scope's policy.
-func (s *Server) policyOf(ctx context.Context, scope store.PolicyScope, id string) (Policy, error) {
+// loadPolicy reads a scope's policy.
+func (s *Server) loadPolicy(ctx context.Context, scope store.PolicyScope, id string) (Policy, error) {
 	document, err := s.store.Policies.Get(ctx, scope, id)
 	if err != nil {
 		return Policy{}, err
@@ -356,8 +349,8 @@ func toolOutputRetentionComplaint(field string, retention options.Retention) (st
 	return "", true
 }
 
-// quotaOf is a sent quota as it is stored. One that sets neither number is no opinion.
-func quotaOf(sent *Quota) *store.Quota {
+// toStoreQuota is a sent quota as it is stored. One that sets neither number is no opinion.
+func toStoreQuota(sent *Quota) *store.Quota {
 	if sent == nil || sent.MessagesPerUserPerDay == nil && sent.TokensPerUserPerDay == nil {
 		return nil
 	}

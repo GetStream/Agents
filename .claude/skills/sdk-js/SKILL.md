@@ -135,10 +135,8 @@ dispatch, and the four modality streams.
 - A page's credentials go in the query string, because a browser WebSocket carries no headers.
   A backend holding the secret sends the same credential as upgrade headers instead
   (`Backend.socketHeaders`, added by `Socket.open`), since its token speaks for the whole app
-  and a URL is written into access logs. **A socket never says it is a backend.** The router reads a `stream-auth-type` query
-  parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
-  never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
-  socket opened from a browser claiming to be a backend. Never send `server` there.
+  and a URL is written into access logs. The token is the only thing that says whether the caller is a
+  backend or a user, so no query parameter or header names an auth type.
 - A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
   cannot send the header. The router reads that parameter on a socket route when the header is
   absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
@@ -268,10 +266,7 @@ sessions share one Stream Chat and one Video socket, counted off Node's diagnost
 The README says how to run the second router it needs. Add to it when a new server-side
 operation or a new Stream connection appears.
 
-They earn it. The QA suite is what found that the hosted deployments want the credential spelled
-Stream's own way — `api_key`, not `X-Api-Key`, and `stream-auth-type: jwt` whoever the token is
-for — which is the `authenticate` switch in `backend.ts` and which the SDK simply could not do
-before. It also found that an ambient `STREAM_API_SECRET` was quietly turning a browser-shaped
+They earn it: they found that an ambient `STREAM_API_SECRET` was quietly turning a browser-shaped
 client into a backend.
 
 Where a deployment does something other than what it should, the test says what it should and is
@@ -384,8 +379,7 @@ Reject it if it:
 - copies a schema default into a request, or sends a field the caller did not set;
 - handles a tool call anywhere a caller must be iterating for it to run;
 - treats an unknown frame as fatal, or drops its payload;
-- adds reconnection, a `stream-auth-type` query parameter naming anything but `jwt` or
-  `anonymous`, or a `typeof window` branch;
+- adds reconnection, an auth-type query parameter or header, or a `typeof window` branch;
 - opens two readers on one socket;
 - asserts that a method was called, or replaces the test server with a stubbed `fetch`;
 - hand-edits `src/generated/api.ts`.

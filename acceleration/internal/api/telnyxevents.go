@@ -7,13 +7,14 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/vendorevent"
 )
 
 // telnyxEventsHookPath is where the Telnyx account's notification channel sends account
 // events: port-outs, port-ins, number orders.
-const telnyxEventsHookPath = telnyxCallHookPath + "/events"
+const telnyxEventsHookPath = routes.Version + routes.TelnyxEventsHookPath
 
 // telnyxEventFields is the part of a Telnyx event the router reads.
 type telnyxEventFields struct {

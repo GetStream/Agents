@@ -5,6 +5,7 @@ import Testing
 import os
 
 @testable import StreamAgents
+@testable import StreamAgentsVoice
 
 @Suite struct SessionsTests {
     @Test func anUpdateSendsOnlyWhatChangedAndReturnsTheSession() async throws {
@@ -354,6 +355,34 @@ import os
 
     private static let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
         "local result"
+    }
+
+    /// The token a socket carries sits in the subprotocol, next to the one that names the
+    /// protocol, because a browser or a phone cannot always set an Authorization header on a socket.
+    @MainActor
+    @Test func aSocketOffersItsTokenAsASubprotocolAndSaysWhoTheUserIs() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "jlahey"), token: "unused")
+
+        let session = try await agents.agent("myagent").sessions.create(SessionOptions())
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try #require(try await requests.next())
+        let watched = try #require(try await requests.next())
+        let offered = try #require(watched.headers["sec-websocket-protocol"])
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(offered.first == "stream-agents.v1")
+        let token = try #require(offered.last?.dropFirst("stream-auth.".count))
+        #expect(watched.headers["authorization"] == "Bearer \(token)")
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        #expect(parts.count == 3 && parts[2].isEmpty, "a noauth token is unsigned")
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        let claims = try JSONDecoder().decode([String: String].self, from: try #require(Data(base64Encoded: payload)))
+        #expect(claims == ["kind": "authenticated", "app_id": "acme", "user_id": "jlahey"])
     }
 
     /// A session opened is watched by the time it returns, so the router's call of one of its

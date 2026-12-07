@@ -122,10 +122,13 @@ class AgentSessionTest {
         val chat = agents.chat()
 
         val handshake = router.handshakes.single()
+        val expectedToken = Backend.unsignedToken("acme", "jlahey")
         assertEquals("/v1/agents/sessions/s1/events", handshake.path)
-        assertEquals("jwt", handshake.header("Stream-Auth-Type"))
-        assertEquals("acme", handshake.header("X-Customer-Id"))
-        assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
+        assertNull(handshake.header("Stream-Auth-Type"))
+        assertNull(handshake.header("X-Customer-Id"))
+        assertNull(handshake.header("X-Stream-User-Id"))
+        assertEquals("Bearer $expectedToken", handshake.header("Authorization"))
+        assertEquals("stream-agents.v1, stream-auth.$expectedToken", handshake.header("Sec-WebSocket-Protocol"))
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(

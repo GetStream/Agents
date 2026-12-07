@@ -58,7 +58,7 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registration, failure := registrationOf(r)
+	registration, failure := parseDispatchRegistration(r)
 	if failure != "" {
 		writeError(w, invalidRequest(failure))
 		return
@@ -188,13 +188,13 @@ func (s *Server) workerShards(ctx context.Context, customerID string) ([]string,
 	return s.shards.Allowed(policy), nil
 }
 
-// registrationOf reads what a worker says about itself off its query string, returning why
+// parseDispatchRegistration reads what a worker says about itself off its query string, returning why
 // it cannot be registered if anything in there is not something a worker can be.
 //
 // Saying `active` at all, even as zero, is what says the worker reports each piece of work
 // finished. A worker that says nothing is one built against an older router, which can only
 // be held to its queue.
-func registrationOf(r *http.Request) (dispatch.Registration, string) {
+func parseDispatchRegistration(r *http.Request) (dispatch.Registration, string) {
 	asked := r.URL.Query()
 	registration := dispatch.Registration{Capacity: defaultCapacity}
 
@@ -492,10 +492,10 @@ func readWorkerFrame(connection *websocket.Conn) ([]byte, *frameNames, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return workerFrameOf(reader)
+	return parseWorkerFrame(reader)
 }
 
-func workerFrameOf(reader io.Reader) ([]byte, *frameNames, error) {
+func parseWorkerFrame(reader io.Reader) ([]byte, *frameNames, error) {
 	payload, err := io.ReadAll(io.LimitReader(reader, maxSocketMessage+1))
 	if err != nil || len(payload) <= maxSocketMessage {
 		return payload, nil, err
