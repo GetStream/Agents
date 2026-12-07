@@ -489,8 +489,10 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 		return err
 	}
 	client := s.connectorTransports.Anonymous()
-	// Each try builds its own client, whose pool nothing else uses.
-	defer client.CloseIdleConnections()
+	// Each try builds its own client, whose pool nothing else uses. The client below gets
+	// wrapping transports without CloseIdleConnections, so a copy keeps the pool's own.
+	pool := *client
+	defer pool.CloseIdleConnections()
 	mcpAnswered := &mcpAnswer{base: client.Transport}
 	answered := &lastAnswer{base: mcpAnswered}
 	client.Transport = answered
