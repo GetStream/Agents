@@ -194,6 +194,12 @@ class Backend:
             raise ValueError(
                 "api_key needs the secret it belongs to, or a token minted with it"
             )
+        if self.api_key and self.token and self.acting_for:
+            raise ValueError(
+                "a token handed in is sent as it is, so it cannot act for another user; "
+                "mint the token for that user with create_user_token, or hold the secret "
+                "and leave token off"
+            )
 
     @property
     def server_side(self) -> bool:
@@ -270,25 +276,28 @@ class Backend:
         """The JWT placed in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS)."""
         if not self.api_key:
             claims: dict[str, object] = {
-                "kind": "server",
                 "app_id": str(self.app_id),
                 **self._category_claims(),
             }
             if self.organization_id:
                 claims["organization_id"] = str(self.organization_id)
-            acting = self.acting_for or self.user_id
-            if acting:
-                claims["user_id"] = acting
+            claims.update(self._user_claims())
             return _unsigned(claims)
 
         if self.token:
             return self.token
 
-        claims = {"kind": "server", **self._category_claims()}
-        acting = self.acting_for or self.user_id
-        if acting:
-            claims["user_id"] = acting
+        claims = {**self._user_claims(), **self._category_claims()}
         return _sign(claims, str(self.api_secret))
+
+    def _user_claims(self) -> dict[str, object]:
+        """The kind and user a request is made as: the app acting for a user is a server
+        naming the user, a backend built for a user is that user, and neither is the app."""
+        if self.acting_for:
+            return {"kind": "server", "user_id": self.acting_for}
+        if self.user_id:
+            return {"kind": "authenticated", "user_id": self.user_id}
+        return {"kind": "server"}
 
     def client(self) -> AuthenticatedClient:
         """An HTTP client for the generated API, carrying Authorization: Bearer <jwt> and ?api_key=."""

@@ -75,9 +75,9 @@ class TestInboundCalling:
         Attaching is idempotent at the router, so a number already in service is left where
         it is and this only makes the test independent of whether anybody attached it.
         """
-        headers = stream._backend.Backend(
+        headers = stream.Client(
             url=os.environ[URL_ENV], customer_id=os.environ[CUSTOMER_ENV]
-        ).headers()
+        ).backend.headers
         async with httpx.AsyncClient(
             base_url=os.environ[URL_ENV],
             headers=headers,
