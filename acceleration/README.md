@@ -3432,7 +3432,7 @@ go run ./cmd/openapi
 uv run ../plugins/stream/generate.py
 uv run ../sdks/swift/generate.py
 uv run ../sdks/kotlin/generate.py
-(cd ../sdks/js && npm run types)
+(cd ../sdks/js && yarn types)
 REPO=$(git rev-parse --show-toplevel)
 docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
   mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate

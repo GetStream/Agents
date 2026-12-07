@@ -187,13 +187,18 @@ is never edited by hand.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 
-The JavaScript SDK is its own npm package, checked with node 22.
+The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
+(`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
+one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
+itself committed under `.yarn/releases` (no Corepack). The examples depend on the SDK as
+`workspace:*`, so they run `sdks/js/dist`, not a release.
 
 ```bash
+yarn install    # anywhere in the repository: the SDK and every example app
 cd sdks/js
-npm install
-npm run types   # regenerate src/generated/api.ts from the spec; --check in CI
-npm test        # typecheck, then the suite against a real http and ws server
+yarn types      # regenerate src/generated/api.ts from the spec; --check in CI
+yarn test       # typecheck, then the suite against a real http and ws server
+yarn dev        # rebuild dist/ and its types on every change, for the example apps
 ```
 
 ## Benchmark

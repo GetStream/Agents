@@ -14,7 +14,7 @@
     "@react-native-community/netinfo": "12.0.1",
     "@shopify/react-native-skia": "^2.14.0",
     "@stream-io/state-store": "^1.4.0",
-    "@stream-io/stream-agents": "^0.7.2",
+    "@stream-io/stream-agents": "workspace:*",
     "@types/jest": "30.0.0",
     "babel-preset-expo": "~58.0.0",
     "expo": "^58.0.8",
@@ -46,6 +46,8 @@
   },
   "devDependencies": {
     "@babel/plugin-transform-export-namespace-from": "^7.27.1",
+    "@react-native/jest-preset": "0.88.1",
+    "@react-native/metro-config": "0.88.1",
     "@types/react": "~19.3.0",
     "typescript": "6.0.3"
   },
@@ -59,11 +61,15 @@
   },
   "jest": {
     "preset": "jest-expo",
+    "resolver": "<rootDir>/jest.resolver.js",
     "testMatch": [
       "<rootDir>/tests/**/*.test.ts"
     ],
     "transformIgnorePatterns": [
       "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@stream-io/.*)"
     ]
+  },
+  "installConfig": {
+    "hoistingLimits": "workspaces"
   }
 }

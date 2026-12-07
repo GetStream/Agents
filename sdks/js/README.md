@@ -1426,28 +1426,39 @@ quiet does not hide the app's own bug, and with the default sink the console can
 
 ## Working on this package
 
+The package is a workspace of the repository's Yarn workspace, with the example apps that use
+it (`package.json` and `yarn.lock` at the repository root). Install from anywhere in the
+repository with `yarn install`; the `yarn` you already have runs the release committed under
+`.yarn/releases`, so Corepack is not needed. Then, here:
+
 ```bash
-npm install
-npm run types                          # regenerate src/generated/api.ts from the spec
-npm test                               # typecheck, then the suite
-npm run test:local                     # against a router running on this machine
-npm run test:qa                        # against the hosted deployments
-npm run test:integration               # device posture and one Stream connection, see below
-npm run build                          # dist/, what gets published
-npm run example build/examples/voice.js
+yarn types                          # regenerate src/generated/api.ts from the spec
+yarn test                           # typecheck, then the suite
+yarn test:local                     # against a router running on this machine
+yarn test:qa                        # against the hosted deployments
+yarn test:integration               # device posture and one Stream connection, see below
+yarn build                          # dist/, what gets published
+yarn dev                            # build, then rebuild dist/ and its types on every change
+yarn example build/examples/voice.js
 ```
 
+The example apps depend on this package as `workspace:*`, so they run its `dist/`, not a
+release: `yarn dev` here (or `yarn sdk:dev` from the root) next to an app's own dev server is
+the loop for a change that spans both. Yarn does not install a package version published less
+than two days ago (`npmMinimalAgeGate` in `.yarnrc.yml`).
+
 The generated types are committed, so installing the package needs no code generation, and
-`npm run types -- --check` is what CI uses to catch a spec that has moved without them.
+`yarn types --check` is what CI uses to catch a spec that has moved without them.
 `acceleration/api/openapi.yaml` is the source of truth: after editing it, regenerate every
 client — see [acceleration/README.md](../../acceleration/README.md).
 
 The tests run against a real HTTP server and a real WebSocket upgrade rather than a stubbed
 `fetch`, so what they exercise is the request this SDK actually puts on the wire.
 
-`npm test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
+`yarn test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
 once with the newest 9 and once with the newest 10. To run it against 9 here:
-`npm install --no-save stream-chat@^9`, then `npm test`, then `npm ci` to go back. The two
+`yarn add -D 'stream-chat@^9'`, then `yarn test`, then `git checkout package.json ../../yarn.lock`
+and `yarn install` to go back. The two
 live suites are not part of it and are not in CI: they talk to a deployment, and they skip
 rather than fail when there is none to
 talk to — a laptop with no router up, or a checkout with no credentials, is not a broken
@@ -1476,11 +1487,11 @@ go run ./cmd/router keys create --app-name sdk-suite      # prints the key and s
 ROUTER_ADDR=:8099 ROUTER_AUTH_MODE=api_key ROUTER_PUBLIC_URL=http://localhost:8099 go run ./cmd/router
 ```
 
-Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… npm run
+Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… yarn
 test:integration` (`INTEGRATION_ROUTER_URL` defaults to `http://localhost:8099`). The Stream
 half wants the Docker router on `STREAM_ACCELERATION_URL` with `STREAM_ACCELERATION_CUSTOMER_ID`,
 `STREAM_API_KEY` and `STREAM_API_SECRET`, all read from `.env`. Each half skips without its own.
-Run it from a shell without `.env` sourced, or `npm test` reads the same variables and fails.
+Run it from a shell without `.env` sourced, or `yarn test` reads the same variables and fails.
 
 They hold real conversations, so they spend the app's daily token allowance, and run often
 enough they will spend all of it. A test that finds it gone skips saying so rather than
@@ -1495,6 +1506,8 @@ counts only those scoped `sdk-js`: `feat(sdk-js):` moves the minor, `fix(sdk-js)
 `perf(sdk-js):` the patch, and while the package is 0.x a breaking change moves the minor too.
 A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
 as a dry run unless that box is unticked, printing the version and notes it would publish.
+semantic-release and its preset are devDependencies of the workspace root, locked in
+`yarn.lock`, and the workflow runs them as `yarn release:sdk-js`.
 
 It publishes with npm trusted publishing, so there is no token: npmjs.com trusts GitHub Actions
 for `GetStream/Agents`, workflow `release-sdk-js.yml`, which was set up once the first version
