@@ -691,9 +691,9 @@ func (e *Enforcer) policies(ctx context.Context, appID string) (app, organizatio
 		return app, organization, "", err
 	}
 	app, organization, organizationID = read.App, read.Organization, read.OrganizationID
-	// An app seen for the first time is recorded under its organization in the background.
-	// Until that lands, the organization it came in under is the one whose floor applies:
-	// an app's first requests are not the ones to escape it.
+	// An app with no row in apps yet has no organization there. The organization it joined
+	// under (Join) is the one whose floor applies: an app's first requests are not the ones
+	// to escape it.
 	if pending, ok := e.members.Load(appID); ok && organizationID == "" {
 		organizationID, _ = pending.(string)
 		if organizationID != "" {

@@ -150,7 +150,7 @@ func (s *StoreSuite) TestEachAppAreaClientAndDayIsARowOfItsOwn() {
 }
 
 // Defect: a hook's or a forward's row, which names only its app, written with no organization
-// when app_organizations holds the app's, so the day's digest leaves it out.
+// when the app's row in apps names one, so the day's digest leaves it out.
 func (s *StoreSuite) TestADeltaNamingNoOrganizationIsTheOneItsAppJoined() {
 	app, organization := "app-"+rand.Text(), "org-"+rand.Text()
 	s.member(app, organization)
@@ -162,8 +162,8 @@ func (s *StoreSuite) TestADeltaNamingNoOrganizationIsTheOneItsAppJoined() {
 	s.Equal(organization, s.activityOf(app, "agent_setup", AuditSourceCLI).organizationID)
 }
 
-// Defect: the organization app_organizations last saw the app under read over the one the
-// request named, which is the newer.
+// Defect: the organization the app's row in apps names read over the one the request named,
+// which is the newer.
 func (s *StoreSuite) TestADeltaNamingAnOrganizationKeepsIt() {
 	app := "app-" + rand.Text()
 	s.member(app, "org-"+rand.Text())

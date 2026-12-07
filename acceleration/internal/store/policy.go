@@ -156,8 +156,8 @@ func (r *Policies) Get(ctx context.Context, scope PolicyScope, id string) (Polic
 	})
 }
 
-// AppPolicies is what decides an app's requests: its own document, the organization it was
-// last seen under (AppOrganizations), empty for none, and that organization's document.
+// AppPolicies is what decides an app's requests: its own document, the organization the app
+// belongs to (apps.organization_id), empty for none, and that organization's document.
 type AppPolicies struct {
 	App            PolicyDocument `bun:"app" json:"app"`
 	OrganizationID string         `bun:"organization_id" json:"organization_id"`
@@ -285,14 +285,14 @@ func (r *Policies) HasUsers(ctx context.Context, appID string) (bool, error) {
 }
 
 // keys are what every replica cached of a scope's document. An organization's is in the
-// AppPolicies of every app seen under it, listed after the write committed: an app seen under
-// it since drops its own (AppOrganizations.Upsert). A listing that fails is logged, as a
+// AppPolicies of every app in it, listed after the write committed: an app moved into it
+// since drops its own (Apps.Upsert). A listing that fails is logged, as a
 // deletion that fails is (Store.forget), and the TTL covers it.
 func (r *Policies) keys(ctx context.Context, scope PolicyScope, id string) []string {
 	keys := policyKeys(scope, id)
 	if scope == ScopeOrganization && r.store.cache != nil {
 		// Detached, as the write it follows outlives its request, but bounded: a lock held on
-		// app_organizations would otherwise keep the write's caller waiting on this list.
+		// apps would otherwise keep the write's caller waiting on this list.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.store.writeTimeout)
 		defer cancel()
 		var apps []string
