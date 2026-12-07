@@ -101,6 +101,25 @@ func (u *dialogueUtterance) waitAnnounced(done <-chan struct{}) {
 	}
 }
 
+func (u *dialogueUtterance) waitAnnouncedWithin(wait time.Duration) bool {
+	if u.announced == nil {
+		return true
+	}
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // Dialogue speaks through the text-to-dialogue socket, which is what the v3 models are
 // served on.
 //
@@ -425,6 +444,9 @@ func (d *Dialogue) Close() error {
 	// Whatever the server never finished is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
 	for _, current := range d.remaining() {
+		if !current.waitAnnouncedWithin(sendWait) {
+			continue
+		}
 		_ = d.emitter.SendWithin(current.tracker.Complete(ProviderName, d.options.Model, true), sendWait)
 	}
 

@@ -259,15 +259,52 @@ func (u *utterance) waitAnnounced(done <-chan struct{}) {
 	}
 }
 
+func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
+	if u.announced == nil {
+		return true
+	}
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // socket owns one physical WebSocket generation. A reader and every utterance stay
 // attached to this value after a later connection replaces it.
 type socket struct {
 	conn *websocket.Conn
 	key  string
 
-	writeMu sync.Mutex
-	ended   chan struct{}
-	once    sync.Once
+	writeMu       sync.Mutex
+	ended         chan struct{}
+	once          sync.Once
+	connected     chan struct{}
+	connectedOnce sync.Once
+}
+
+func (s *socket) markConnected() {
+	if s.connected != nil {
+		s.connectedOnce.Do(func() { close(s.connected) })
+	}
+}
+
+func (s *socket) waitConnected(done <-chan struct{}) {
+	if s.connected == nil {
+		return
+	}
+	select {
+	case <-s.connected:
+	case <-done:
+	}
 }
 
 // TTS is a streaming ElevenLabs text-to-speech session.
@@ -436,7 +473,7 @@ func (t *TTS) Start(ctx context.Context) error {
 
 	dialCtx, cancel := context.WithCancel(ctx)
 	stopSession := context.AfterFunc(session, cancel)
-	_, response, connected, err := t.connect(dialCtx, connUnstarted)
+	sock, response, connected, err := t.connect(dialCtx, connUnstarted)
 	stopSession()
 	cancel()
 	if err != nil {
@@ -459,10 +496,14 @@ func (t *TTS) Start(ctx context.Context) error {
 	t.mu.Unlock()
 	t.requestMu.Unlock()
 	if shutdown {
+		if connected {
+			sock.markConnected()
+		}
 		return stack.Wrap(errors.New("elevenlabs: session closed"))
 	}
 	if connected {
 		t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+		sock.markConnected()
 	}
 	return nil
 }
@@ -500,26 +541,32 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	t.mu.Unlock()
 
 	opened := current == nil
-	var reconnected bool
+	var reconnectedSock *socket
 	if opened {
 		sock, _, connected, err := t.connect(t.session, connDisconnected)
 		if err != nil {
 			t.requestMu.Unlock()
 			return stack.Wrap(fmt.Errorf("elevenlabs: reconnect: %w", err))
 		}
-		reconnected = connected
+		if connected {
+			reconnectedSock = sock
+		}
 		t.mu.Lock()
 		if t.state == connShutdown {
 			t.mu.Unlock()
 			t.requestMu.Unlock()
+			if reconnectedSock != nil {
+				reconnectedSock.markConnected()
+			}
 			return stack.Wrap(errors.New("elevenlabs: session closed"))
 		}
 		if request.ID != "" {
 			if _, terminal := t.terminalIDs[request.ID]; terminal {
 				t.mu.Unlock()
 				t.requestMu.Unlock()
-				if reconnected {
+				if reconnectedSock != nil {
 					t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+					reconnectedSock.markConnected()
 				}
 				return nil
 			}
@@ -528,8 +575,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 		if t.conn != sock {
 			t.mu.Unlock()
 			t.requestMu.Unlock()
-			if reconnected {
+			if reconnectedSock != nil {
 				t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+				reconnectedSock.markConnected()
 			}
 			return stack.Wrap(errors.New("elevenlabs: connection ended before synthesis"))
 		}
@@ -578,8 +626,9 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
 	// consumer stopped draining a full Events buffer.
-	if reconnected {
+	if reconnectedSock != nil {
 		t.emitter.Send(tts.Connected{Provider: ProviderName, Model: t.options.Model, At: time.Now()})
+		reconnectedSock.markConnected()
 	}
 	if opened {
 		t.emitter.Send(tts.SynthesisStarted{
@@ -885,7 +934,7 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 		return nil, response, false, err
 	}
 
-	sock := &socket{conn: conn, key: key, ended: make(chan struct{})}
+	sock := &socket{conn: conn, key: key, ended: make(chan struct{}), connected: make(chan struct{})}
 	t.mu.Lock()
 	if t.state == connShutdown || t.conn != nil {
 		shutdown := t.state == connShutdown
@@ -910,6 +959,9 @@ func (t *TTS) connect(ctx context.Context, failState connState) (*socket, *http.
 // readLoop translates frames from one physical connection. A replaced reader cannot
 // change the state of the newer socket.
 func (t *TTS) readLoop(sock *socket) {
+	// Wait until Connected has been emitted for this socket so an immediate read error
+	// cannot emit Disconnected or Error ahead of Connected.
+	sock.waitConnected(t.sessionDone())
 	refused := false
 	for {
 		_, raw, err := sock.conn.ReadMessage()
@@ -1168,6 +1220,9 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Unlock()
 
 	for _, current := range outstanding {
+		if !current.waitAnnouncedWithin(wait) {
+			continue
+		}
 		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), wait)
 	}
 }

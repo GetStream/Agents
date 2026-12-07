@@ -689,11 +689,22 @@ func (s *BreezeSuite) TestSecondFinalForSameIDDoesNotHangReader() {
 		done, ok := event.(tts.SynthesisComplete)
 		return ok && done.SynthesisID == "u1"
 	})
-	var chunks int
+	var chunks, started int
 	for _, ev := range events {
-		if chunk, ok := ev.(tts.AudioChunk); ok && chunk.SynthesisID == "u1" {
-			chunks++
+		switch e := ev.(type) {
+		case tts.SynthesisStarted:
+			if e.SynthesisID == "u1" {
+				started++
+			}
+		case tts.AudioChunk:
+			if e.SynthesisID == "u1" {
+				chunks++
+			}
 		}
 	}
+	s.Equal(1, started, "second Final for the same ID must not emit a duplicate SynthesisStarted")
 	s.Equal(1, chunks)
+	provider.mu.Lock()
+	s.Empty(provider.order, "second Final for the same ID must not leave a duplicate queue entry")
+	provider.mu.Unlock()
 }

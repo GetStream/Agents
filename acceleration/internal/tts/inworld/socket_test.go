@@ -1592,3 +1592,50 @@ func (s *InworldSocketSuite) TestCloseDoesNotDeadlockBehindSynthesizeOnFullEvent
 		s.FailNow("Synthesize did not unblock when Close closed the emitter")
 	}
 }
+
+func (s *InworldSocketSuite) TestCloseNeverEmitsCompleteBeforeStarted() {
+	// Exercise concurrent Synthesize + Close while a healthy consumer drains Events:
+	// Close must wait for a racing Synthesize to emit SynthesisStarted before emitting
+	// SynthesisComplete(interrupted).
+	for range 20 {
+		fake := newFakeInworld()
+		provider, _ := s.connect(fake, Options{})
+
+		collected := make(chan []tts.Event, 1)
+		go func() {
+			var all []tts.Event
+			for ev := range provider.Events() {
+				all = append(all, ev)
+			}
+			collected <- all
+		}()
+
+		synthDone := make(chan struct{})
+		go func() {
+			defer close(synthDone)
+			_ = provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
+		}()
+		s.Require().NoError(provider.Close())
+		<-synthDone
+		fake.close()
+
+		events := <-collected
+		startedIdx, completedIdx := -1, -1
+		for i, ev := range events {
+			switch e := ev.(type) {
+			case tts.SynthesisStarted:
+				if e.SynthesisID == "u1" && startedIdx < 0 {
+					startedIdx = i
+				}
+			case tts.SynthesisComplete:
+				if e.SynthesisID == "u1" && completedIdx < 0 {
+					completedIdx = i
+				}
+			}
+		}
+		if completedIdx >= 0 {
+			s.Require().GreaterOrEqual(startedIdx, 0, "SynthesisComplete without SynthesisStarted")
+			s.Less(startedIdx, completedIdx, "SynthesisStarted must precede SynthesisComplete")
+		}
+	}
+}

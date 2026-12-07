@@ -1649,3 +1649,53 @@ func (s *ElevenLabsSuite) TestCloseDoesNotDeadlockWhenEmitterBufferIsFull() {
 		s.FailNow("Close deadlocked when the consumer stopped draining Events")
 	}
 }
+
+func (s *ElevenLabsSuite) TestConnectedPrecedesImmediateDisconnect() {
+	// Server upgrades and drops immediately; Connected must still precede Error/Disconnected.
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	for range 20 {
+		provider, err := New(Options{
+			APIKey:       "test-key",
+			VoiceID:      "v1",
+			BaseURL:      "ws://" + strings.TrimPrefix(server.URL, "http://"),
+			CloseTimeout: 50 * time.Millisecond,
+		})
+		s.Require().NoError(err)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.Require().NoError(provider.Start(ctx))
+		cancel()
+
+		events := s.collect(provider, func(ev tts.Event) bool {
+			_, isErr := ev.(tts.Error)
+			_, isDisc := ev.(tts.Disconnected)
+			return isErr || isDisc
+		})
+		s.Require().NoError(provider.Close())
+
+		connectedIdx, endedIdx := -1, -1
+		for i, ev := range events {
+			switch ev.(type) {
+			case tts.Connected:
+				if connectedIdx < 0 {
+					connectedIdx = i
+				}
+			case tts.Error, tts.Disconnected:
+				if endedIdx < 0 {
+					endedIdx = i
+				}
+			}
+		}
+		s.Require().GreaterOrEqual(connectedIdx, 0, "Connected must be emitted")
+		s.Require().GreaterOrEqual(endedIdx, 0, "disconnect or error must follow")
+		s.Less(connectedIdx, endedIdx, "Connected must precede readLoop disconnect/error events")
+	}
+}

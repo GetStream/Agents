@@ -216,6 +216,28 @@ func (u *utterance) waitAnnounced(done <-chan struct{}) {
 	}
 }
 
+// waitAnnouncedWithin waits up to wait for SynthesisStarted to be emitted so Close does
+// not deliver SynthesisComplete ahead of a racing Synthesize while remaining bounded when
+// the consumer stopped draining Events.
+func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
+	if u.announced == nil {
+		return true
+	}
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // TTS is a streaming Cartesia text-to-speech session.
 type TTS struct {
 	// call is the context of the call that Start got. The goroutines of the session start
@@ -1025,7 +1047,9 @@ func (t *TTS) settleOutstandingWithin(wait time.Duration) {
 	t.mu.Unlock()
 
 	for _, current := range outstanding {
-		current.waitAnnounced(t.done)
+		if !current.waitAnnouncedWithin(wait) {
+			continue
+		}
 		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), wait)
 	}
 }

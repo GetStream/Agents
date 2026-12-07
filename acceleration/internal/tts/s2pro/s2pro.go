@@ -128,6 +128,25 @@ func (u *utterance) waitAnnounced(done <-chan struct{}) {
 	}
 }
 
+func (u *utterance) waitAnnouncedWithin(wait time.Duration) bool {
+	if u.announced == nil {
+		return true
+	}
+	select {
+	case <-u.announced:
+		return true
+	default:
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-u.announced:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // TTS is a streaming S2 Pro text-to-speech session.
 type TTS struct {
 	options Options
@@ -320,26 +339,30 @@ func (t *TTS) Synthesize(request tts.Request) error {
 
 	// Gate reader audio/final frames behind announced so fast responses never overtake
 	// SynthesisStarted, while a failed flush write drops the utterance without emitting one.
-	t.flush(current)
+	alreadyFlushed := t.flush(current)
 	if err := t.writeFrame(t.flushFrame(current.tracker.ID, request)); err != nil {
-		t.forget(current.tracker.ID)
-		current.announce()
+		if !alreadyFlushed {
+			t.forget(current.tracker.ID)
+			current.announce()
+		}
 		t.requestMu.Unlock()
 		return stack.Wrap(fmt.Errorf("s2pro: flush: %w", err))
 	}
 	voice := t.voiceFor(request)
 	t.requestMu.Unlock()
 
-	// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
-	// consumer stopped draining a full Events buffer.
-	t.emitter.Send(tts.SynthesisStarted{
-		SynthesisID: current.tracker.ID,
-		Provider:    ProviderName,
-		Model:       t.options.Model,
-		Voice:       voice,
-		At:          time.Now(),
-	})
-	current.announce()
+	if !alreadyFlushed {
+		// Emit after releasing requestMu so Close cannot deadlock on requestMu if the
+		// consumer stopped draining a full Events buffer.
+		t.emitter.Send(tts.SynthesisStarted{
+			SynthesisID: current.tracker.ID,
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			Voice:       voice,
+			At:          time.Now(),
+		})
+		current.announce()
+	}
 	return nil
 }
 
@@ -456,6 +479,9 @@ func (t *TTS) Close() error {
 	// Whatever the deployment never finalled is still work the caller asked for, so it is
 	// settled as interrupted rather than left unaccounted for.
 	for _, current := range t.takeRemaining() {
+		if !current.waitAnnouncedWithin(sendWait) {
+			continue
+		}
 		_ = t.emitter.SendWithin(current.tracker.Complete(ProviderName, t.options.Model, true), sendWait)
 	}
 
@@ -591,13 +617,15 @@ func (t *TTS) track(request tts.Request) (*utterance, bool, error) {
 }
 
 // flush moves an utterance into the queue that incoming audio is attributed to.
-func (t *TTS) flush(current *utterance) {
+func (t *TTS) flush(current *utterance) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if current.announced == nil {
-		current.announced = make(chan struct{})
+	if current.announced != nil {
+		return true
 	}
+	current.announced = make(chan struct{})
 	t.order = append(t.order, current.tracker.ID)
+	return false
 }
 
 // forget drops an utterance that never made it to the deployment.
