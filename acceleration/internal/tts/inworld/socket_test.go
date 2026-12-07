@@ -1324,3 +1324,44 @@ func (s *InworldSocketSuite) TestServerStatusErrorForCancelledContextIsIgnored()
 	}
 	s.True(sawReusedErr, "errors on a freshly reopened context ID must still be reported")
 }
+
+func (s *InworldSocketSuite) TestMaxContextsStatusOnCancelledContextStillResetsConnection() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "interrupted", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(provider.Interrupt())
+	s.frames(conn, 1)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// "max contexts limit reached" on an interrupted context must suppress tts.Error
+	// yet still reset the socket so a fresh connection is dialed.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"result": map[string]any{
+			"contextId": "u1",
+			"status":    map[string]any{"code": 8, "message": "Max contexts limit reached"},
+		},
+	}))
+
+	second := fake.accept()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "fresh socket", Final: true}))
+	s.frames(second, 3)
+	s.Require().NoError(flushed(second, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "cancelled max-contexts status must not emit tts.Error")
+	}
+}

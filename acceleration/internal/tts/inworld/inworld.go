@@ -789,22 +789,20 @@ func (t *TTS) handleStatus(result *serverResult) {
 	if result.ContextID != "" && t.isCancelled(result.ContextID) {
 		t.logger.Debug("ignoring server status for cancelled context",
 			"context_id", result.ContextID, "code", result.Status.Code, "message", result.Status.Message)
-		t.complete(result.ContextID)
-		t.forget(result.ContextID, nil)
-		return
+	} else {
+		err := errors.New(result.Status.Message)
+		if result.Status.Message == "" {
+			err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
+		}
+		t.emitter.Send(tts.Error{
+			Provider:    ProviderName,
+			Model:       t.options.Model,
+			SynthesisID: result.ContextID,
+			Err:         providerfailure.Wrap(err),
+			Context:     "server",
+			Fatal:       false,
+		})
 	}
-	err := errors.New(result.Status.Message)
-	if result.Status.Message == "" {
-		err = fmt.Errorf("inworld rejected the request (status %d)", result.Status.Code)
-	}
-	t.emitter.Send(tts.Error{
-		Provider:    ProviderName,
-		Model:       t.options.Model,
-		SynthesisID: result.ContextID,
-		Err:         providerfailure.Wrap(err),
-		Context:     "server",
-		Fatal:       false,
-	})
 	if result.ContextID != "" {
 		t.complete(result.ContextID)
 		t.forget(result.ContextID, nil)
