@@ -6,8 +6,8 @@ All input validation inside router API must follow this patterns and rules
 - Error checking should be done automatically and not require hand-written checks inside controllers
 - Avoid manual input validation as much as possible, rely on struct fields annotations instead
 - A rule on one value that Huma has no tag for is a `validate:"..."` tag: `validate:"notblank"` refuses a text of only spaces ("HTTP API" in `AGENTS.md`)
-- Implement `huma.Resolver` to perform more complex input validation on request types
-- When input validation is done manually, use `huma.ErrorDetail` to return clear and structured error messages about input errors
+- For a rule across fields, or a value that must be parsed, give the request type a `Validate(ctx context.Context) error` method
+- `Validate` returns `field.Errors` for a 400 `validation_failed`, or an `apierr.APIError` when the refusal needs its own status or code
 - Input fields must be pointer types for optional fields and value type for required fields (eg. body)
 - Support server-side only field via struct-tag and return an error when they are provided by on a client-side request
 - Do not use `UnmarshalJSON` to perform input validation
@@ -60,19 +60,19 @@ type WidgetOverrides struct {
 	MaxTokens *int `json:"max_tokens,omitempty" minimum:"1" maximum:"128000" serverside:"true"`
 }
 
-// --- Custom validation with huma.ResolverWithPath ---
-// Runs automatically after Huma checks struct tags, before the handler.
-// Keep it free of DB/store lookups; return huma.ErrorDetail (via invalid) for
-// 400 validation_failed, or an APIError when a custom status/code is needed.
-func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
-	var windowErr, labelErr *huma.ErrorDetail
+// --- Custom validation with Validate ---
+// Runs after Huma checks struct tags, before the handler. Keep it free of DB/store
+// lookups; return field.Errors for a 400 validation_failed, or an apierr.APIError when
+// a custom status/code is needed.
+func (r *CreateWidgetRequest) Validate(_ context.Context) error {
+	var windowErr, labelErr *field.Error
 
 	// 1. Cross-field validation (e.g. end_at must be after start_at)
 	if r.StartAt != nil && r.EndAt != nil {
 		start, err1 := time.Parse(time.RFC3339, *r.StartAt)
 		end, err2 := time.Parse(time.RFC3339, *r.EndAt)
 		if err1 == nil && err2 == nil && !end.After(start) {
-			windowErr = invalid(prefix, "end_at", "must be after start_at", *r.EndAt)
+			windowErr = field.Invalid("end_at", "must be after start_at", *r.EndAt)
 		}
 	}
 
@@ -80,13 +80,13 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 	if r.Labels != nil {
 		for k := range *r.Labels {
 			if strings.HasPrefix(k, "internal_") {
-				labelErr = invalid(prefix, "labels."+k, "reserved prefix internal_", nil)
+				labelErr = field.Invalid("labels."+k, "reserved prefix internal_", nil)
 				break
 			}
 		}
 	}
 
-	return problems(windowErr, labelErr)
+	return field.List(windowErr, labelErr).Err()
 }
 
 // New operations are controllers registered through humabind.
