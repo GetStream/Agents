@@ -804,3 +804,50 @@ func (s *AgentSuite) TestAnnounceSkipsSpeakingWhenTurnWasAbandoned() {
 	s.agent.announce(u, time.Now(), 0)
 	s.Zero(countOf[Speaking](s.reported()), "abandoned utterance must not emit Speaking")
 }
+
+func TestCutShortAndReplyHeardRemainAccurateDuringPlayoutTailAfterSynthesisComplete(t *testing.T) {
+	reply := "Tomorrow in Lisbon it will be sunny and warm with clear skies."
+	pulled := time.Unix(2_000_000, 0)
+	a := &Agent{
+		heard:        map[string]*utterance{},
+		tailHeard:    map[string]*utterance{},
+		finished:     map[string]struct{}{},
+		speakingTurn: "turn-1",
+		voiced:       "turn-1",
+		voicedChars:  150,
+		voicedMs:     10_000, // 15 chars/s
+	}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-0",
+		text:        reply,
+		message:     MessageSpan{Start: 0, End: utf8.RuneCountInString(reply)},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(4_000_000) // 4 seconds queued on edge
+	u.pulledAt.Store(pulled.UnixNano())
+	a.heard[u.synthesisID] = u
+
+	// TTS SynthesisComplete removes the utterance from a.heard, but audio is still playing out.
+	require.Same(t, u, a.takeUtterance(u.synthesisID))
+
+	midPlayout := pulled.Add(1500 * time.Millisecond)
+	a.mu.Lock()
+	cut := a.cutShortLocked("turn-1", midPlayout)
+	heard, measured := a.replyHeardLocked(reply, midPlayout)
+	a.mu.Unlock()
+	require.Equal(t, "turn-1-0", cut.synthesisID, "edge-tail interruption must still report SynthesisID")
+	require.InDelta(t, 1500.0, cut.heardMs, 0.01)
+	require.Equal(t, &MessageSpan{Start: 0, End: utf8.RuneCountInString(reply)}, cut.message)
+	require.True(t, measured)
+	require.Equal(t, "Tomorrow in Lisbon it", heard, "mid-playout replyHeardLocked must not claim the full reply was heard")
+
+	// Once playout passes publishedUs, replyHeardLocked reports the full utterance.
+	afterPlayout := pulled.Add(4500 * time.Millisecond)
+	a.mu.Lock()
+	heard, measured = a.replyHeardLocked(reply, afterPlayout)
+	a.mu.Unlock()
+	require.True(t, measured)
+	require.Equal(t, reply, heard)
+}

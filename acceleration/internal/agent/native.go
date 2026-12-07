@@ -183,6 +183,9 @@ func (a *Agent) unbind(participant stt.Participant) {
 	defer a.mu.Unlock()
 	if a.bound.ID == participant.ID {
 		a.bound = stt.Participant{}
+		a.nativeListening = false
+		a.waitingSince = time.Time{}
+		a.heardText = ""
 	}
 	delete(a.arrivals, participant.ID)
 }
@@ -281,6 +284,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			// of the queue. A call already asked keeps the mark it arrived with.
 			a.mu.Lock()
 			a.nativeListening = true
+			a.nativeAwaiting = false
 			a.scheduled = false
 			if a.goodbye != nil {
 				a.goodbye.cancel()
@@ -803,6 +807,7 @@ func (a *Agent) replyStarted(started sts.ResponseStarted) {
 	a.mu.Lock()
 	a.nativeAwaiting = false
 	a.speakingTurn = started.ResponseID
+	a.clearTailHeardLocked()
 	a.generating = true
 	a.utterances++
 	participant := a.lastParticipant

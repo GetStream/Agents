@@ -69,7 +69,7 @@ func (a *Agent) withoutEcho(transcript stt.Transcript) (string, int) {
 	if last == "" {
 		last = a.opened
 	}
-	said := a.saying + " " + a.lastInterrupted + " " + last
+	said := last + " " + a.lastInterrupted + " " + a.saying
 	a.mu.Unlock()
 	if to.IsZero() && before[1].IsZero() {
 		return transcript.Text, 0
@@ -124,7 +124,7 @@ func (a *Agent) isShortEchoPrefix(transcript stt.Transcript, text string) bool {
 	if last == "" {
 		last = a.opened
 	}
-	said := a.saying + " " + a.lastInterrupted + " " + last
+	said := last + " " + a.lastInterrupted + " " + a.saying
 	a.mu.Unlock()
 	if to.IsZero() && before[1].IsZero() {
 		return false

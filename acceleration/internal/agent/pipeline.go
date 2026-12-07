@@ -389,11 +389,12 @@ func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 			a.mu.Unlock()
 			return stack.Wrap(ErrSpeechEnded)
 		}
-		if a.turnPhaseLocked() == turnIdle && len(a.streams) == 0 && len(a.generatingCancel) == 0 &&
+		if a.turnPhaseLocked() == turnIdle && !a.playoutPaused && !a.hasUnifiedSpeculationLocked() &&
+			len(a.streams) == 0 && len(a.generatingCancel) == 0 &&
 			(!toolsDone || len(a.toolsRunning) == 0 && len(a.nativeResponses) == 0) {
 			a.toolsChanging = toolsDone
 			a.switching.Store(true)
-			stale := a.takeSpeculationsLocked()
+			stale := a.takePrefetchesLocked()
 			a.mu.Unlock()
 			for _, spec := range stale {
 				spec.drop()
@@ -962,17 +963,23 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 				a.held.unsaid = unsaid
 			}
 		} else if !a.generating {
-			cut = a.speakingTurn
-			a.markAbandonedLocked(cut)
+			// What the edge already queued plays out, so losing an idle voice after TTS
+			// finished cleanly (or after a silent tool-only turn) cuts nothing off unless
+			// utterances were still unsaid or TTS itself terminated interrupted.
+			if len(unsaid) > 0 || a.cutByVoice {
+				cut = a.speakingTurn
+				a.markAbandonedLocked(cut)
+			}
 			a.speakingTurn = ""
 			a.saying = ""
+			a.cutByVoice = false
 		}
 	}
 	held, current := a.held, a.harness
 	a.mu.Unlock()
 	if greeted != "" {
 		a.converse.wentOnUnheard(greeter)
-		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard})
+		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard}, true)
 	}
 	if cut != "" {
 		a.resumePlayout()

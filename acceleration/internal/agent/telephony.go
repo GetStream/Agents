@@ -784,7 +784,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		said, err = a.generateImage(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if question := a.approvalQuestion(tool); question != "" {
-		parts, asked = a.askApproval(requested.Call, question), true
+		parts, asked = a.askApproval(requested.Call, question)
 	} else {
 		ran = true
 		parts, left, err = a.callTool(ctx, requested.Call)
@@ -904,6 +904,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// A tool that left the call did so before the caller's speech cancelled ctx, so the
 	// agent still goes.
 	if ctx.Err() != nil && !left {
+		a.respondQueued()
 		return
 	}
 	if !left {
@@ -913,6 +914,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if follows {
 			a.queueToolReply()
 		}
+		a.respondQueued()
 		return
 	}
 	// Closing waits for the goroutine this is running on, so the agent cannot end its own
@@ -1399,6 +1401,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 	turnID := handoffPrefix + turnStamp()
 	a.lockAfterAbandoningGenerating()
 	a.speakingTurn = turnID
+	a.clearTailHeardLocked()
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 

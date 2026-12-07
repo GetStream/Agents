@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
@@ -556,5 +559,456 @@ func (s *AgentSuite) TestAfterStopSecondOpinionUsesStoppedNoteWithoutUnifiedBias
 		s.True(hasText(harness.StoppedNote), "after-stop request must include StoppedNote")
 		s.False(hasText(harness.UnifiedNote), "after-stop request must not prepend UnifiedNote")
 		s.False(hasText(harness.UnifiedReminder), "after-stop request must not append UnifiedReminder")
+	})
+}
+
+func (s *AgentSuite) TestDropPrefetchesPreservesSoleRulerUnifiedSpeculation() {
+	// Optional prefetches (unified=false) may be discarded on preSpeculate, quiesce, or
+	// ActInterrupt, but sole-ruler unified speculations must not be orphaned.
+	s.join(true)
+	unifiedCtx, unifiedCancel := context.WithCancel(s.ctx)
+	defer unifiedCancel()
+	prefetchCtx, prefetchCancel := context.WithCancel(s.ctx)
+	defer prefetchCancel()
+
+	s.agent.mu.Lock()
+	s.agent.speculations["sole"] = &speculation{
+		id:      "spec-sole",
+		unified: true,
+		ctx:     unifiedCtx,
+		cancel:  unifiedCancel,
+		release: make(chan bool, 1),
+	}
+	s.agent.speculations["prefetch"] = &speculation{
+		id:      "spec-prefetch",
+		unified: false,
+		ctx:     prefetchCtx,
+		cancel:  prefetchCancel,
+		release: make(chan bool, 1),
+	}
+	s.agent.mu.Unlock()
+
+	s.agent.dropPrefetches()
+
+	s.NoError(unifiedCtx.Err(), "sole-ruler unified speculation must survive dropPrefetches")
+	s.Error(prefetchCtx.Err(), "optional prefetch must be cancelled by dropPrefetches")
+	s.agent.mu.Lock()
+	_, soleKept := s.agent.speculations["sole"]
+	_, prefetchKept := s.agent.speculations["prefetch"]
+	s.agent.mu.Unlock()
+	s.True(soleKept)
+	s.False(prefetchKept)
+}
+
+func (s *AgentSuite) TestSpeculationAdoptionMatchesPunctuationAndInvalidatesOnContextChange() {
+	s.onFakeClock(func() {
+		s.speculates = true
+		s.join(true)
+		alice := stt.Participant{ID: "alice"}
+
+		// Start an optional prefetch with unpunctuated text and matching aside note.
+		s.agent.converse.keepAside(alice.ID, "flight 42")
+		s.agent.preSpeculate(alice, "what time is it")
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "pre-speculation never started")
+
+		// Final transcript arrives with punctuation/casing difference and the same aside note:
+		// speculate() reuses the pre-speculated entry under ready.ID, then adoptSpeculation adopts it
+		// without firing a second LLM request.
+		ready := candidate{ID: "cand-1", Participant: alice, Text: "What time is it?"}
+		s.agent.mu.Lock()
+		h := s.agent.harness
+		s.agent.mu.Unlock()
+		s.False(s.agent.speculate(h, ready, false, false, noOpinion))
+		adopted, _ := s.agent.adoptSpeculation(ready, asideNote("flight 42"))
+		s.True(adopted, "punctuation/casing difference with matching asideNote must adopt pre-speculation")
+		s.eventually(func() bool { return countOf[Responded](s.reported()) == 1 }, "adopted reply never finished")
+		s.Len(s.model.requests(), 1, "adopted speculation must not fire a second LLM request")
+
+		// Start a second prefetch, then pin a document: contextVersion bumps and drops the stale prefetch.
+		s.agent.preSpeculate(alice, "read my contract")
+		s.eventually(func() bool { return len(s.model.requests()) == 2 }, "second pre-speculation never started")
+		s.agent.PinDocuments(Document{ID: "doc-1", Name: "contract.txt", Text: "Terms..."})
+		s.agent.mu.Lock()
+		remaining := len(s.agent.speculations)
+		s.agent.mu.Unlock()
+		s.Zero(remaining, "PinDocuments must drop stale optional prefetches")
+	})
+}
+
+func (s *AgentSuite) TestIdleAPIInterruptAndIdleVoiceLossDoNotEmitBogusInterrupted() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.replacement = newStubTTS(true)
+		alice := stt.Participant{ID: "alice"}
+		s.speak(alice)
+		s.says(alice, "hello there")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "reply never finished cleanly")
+		s.eventually(func() bool { return !s.agent.Busy() && !s.agent.speechPending() }, "agent never became idle")
+
+		// API Interrupt while idle must not emit a bogus Interrupted event.
+		s.agent.Interrupt()
+		s.Zero(countOf[Interrupted](s.reported()), "idle API Interrupt must not emit Interrupted")
+
+		// Fatal TTS disconnect while idle replaces the voice without emitting a bogus Interrupted.
+		s.refusesVoice()
+		s.eventually(func() bool { return countOf[Error](s.reported()) >= 1 }, "voice loss was not reported")
+		s.Zero(countOf[Interrupted](s.reported()), "idle voice loss after clean Spoke must not emit Interrupted")
+	})
+}
+
+func (s *AgentSuite) TestCancelledCancelsPolicyToolUnblocksQueuedCallerTurn() {
+	s.ownsTools("")
+	s.toolPolicy = func(string) ToolPolicy { return ToolPolicy{Cancels: true} }
+	s.join(true)
+	runner := &cancellationTool{began: make(chan struct{}), stopped: make(chan struct{})}
+	s.agent.options.ToolRunner = runner
+	s.model.reply = []string{"Let me check."}
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	alice := stt.Participant{ID: "alice"}
+	s.speak(alice)
+	s.says(alice, "where is my order")
+	select {
+	case <-runner.began:
+	case <-time.After(settleFor):
+		s.FailNow("tool did not start")
+	}
+
+	// Interrupting with a new request cancels the Cancels-policy tool and queues the new turn
+	// while the tool call is still open; once the cancelled tool settles, respondQueued must
+	// dispatch the queued caller turn.
+	s.model.mu.Lock()
+	s.model.reply = []string{"Checking your refund instead."}
+	s.model.mu.Unlock()
+	s.flow.then = []string{`{"disposition":"respond","floor":"stop"}`}
+	s.replyWentOut()
+	s.says(alice, "actually check my refund")
+	select {
+	case <-runner.stopped:
+	case <-time.After(settleFor):
+		s.FailNow("tool was not cancelled")
+	}
+	s.eventually(func() bool {
+		return slices.ContainsFunc(s.history(), func(m llm.Message) bool {
+			return m.Role == llm.Assistant && strings.Contains(m.Content, "Checking your refund instead.")
+		})
+	}, "queued caller turn was never answered after cancelled tool settled")
+}
+
+func (s *AgentSuite) TestDepartedParticipantExpiresOwnApprovalAndPreservesOtherSpeakerChorusState() {
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+
+		s.agent.setPausesAsked(alice.ID, true)
+		s.agent.setPausesAsked(bob.ID, true)
+		s.Require().True(s.agent.actsOnChorusASR())
+
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = alice
+		s.agent.mu.Unlock()
+		s.agent.askApproval(llm.ToolCall{ID: "call-alice", TurnID: "turn-1", Name: "lookup_order", Arguments: `{"order":"1"}`}, "Look up order 1?")
+
+		// Alice leaves: her approval lapses, while Bob's chorus-asr floor state stays active.
+		s.agent.attend(Attendance{Participant: alice, Joined: false})
+
+		s.True(s.agent.actsOnChorusASR(), "Bob's chorus-asr state must remain active after Alice leaves")
+		s.eventually(func() bool {
+			for _, ev := range s.reported() {
+				if decided, ok := ev.(ToolApprovalDecided); ok && decided.ID == "call-alice" && decided.Summary == "Participant left" {
+					return true
+				}
+			}
+			return false
+		}, "departing participant's pending approval must lapse")
+
+		// When Bob leaves too, actsOnChorusASR drops to false.
+		s.agent.attend(Attendance{Participant: bob, Joined: false})
+		s.False(s.agent.actsOnChorusASR())
+	})
+}
+
+func (s *AgentSuite) TestNativeUnbindAndSpeechStartedClearWedgedState() {
+	agent, err := New(Options{CustomerID: "acme", Edge: newLoopbackEdge(), STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	agent.ctx, agent.cancel = context.WithCancel(s.ctx)
+	s.T().Cleanup(func() { _ = agent.Close() })
+
+	alice := stt.Participant{ID: "alice"}
+	agent.mu.Lock()
+	agent.bound = alice
+	agent.nativeListening = true
+	agent.waitingSince = time.Now()
+	agent.heardText = "stale partial"
+	agent.mu.Unlock()
+
+	agent.unbind(alice)
+	agent.mu.Lock()
+	s.Empty(agent.bound.ID)
+	s.False(agent.nativeListening, "unbind must clear nativeListening so followNative is not wedged")
+	s.True(agent.waitingSince.IsZero(), "unbind must clear waitingSince")
+	s.Empty(agent.heardText, "unbind must clear heardText")
+	agent.nativeAwaiting = true
+	agent.mu.Unlock()
+
+	source := make(chan sts.Event, 4)
+	ordered := make(chan sts.Event, 4)
+	agent.pipe = newPipeline(agent.ctx, true)
+	agent.pipe.running.Add(1)
+	go agent.receiveSTS(agent.pipe, source, ordered)
+	source <- sts.SpeechStarted{Participant: alice, At: time.Now()}
+	select {
+	case <-ordered:
+	case <-time.After(settleFor):
+		s.FailNow("SpeechStarted was not forwarded")
+	}
+	close(source)
+	agent.pipe.running.Wait()
+
+	agent.mu.Lock()
+	s.False(agent.nativeAwaiting, "SpeechStarted must clear nativeAwaiting if caller speaks before ResponseStarted")
+	agent.mu.Unlock()
+}
+
+func (s *AgentSuite) TestExpectedSynthesesExcludesFailedSentence() {
+	s.join(false)
+	s.voice.mu.Lock()
+	s.voice.refuses = errors.New("stub: first sentence failed")
+	s.voice.mu.Unlock()
+	s.Error(s.agent.speakSentence("turn-1", "First sentence.", MessageSpan{Start: 0, End: 15}))
+
+	s.voice.mu.Lock()
+	s.voice.refuses = nil
+	s.voice.mu.Unlock()
+	s.NoError(s.agent.speakSentence("turn-1", "Second sentence.", MessageSpan{Start: 16, End: 32}))
+
+	s.Equal(1, s.agent.expectedSyntheses(), "failed sentence must not be counted in expectedSyntheses")
+}
+
+func (s *AgentSuite) TestLateToolResultWaitsBehindNewTurnSpeaking() {
+	s.onFakeClock(func() {
+		s.ownsTools("")
+		s.join(true)
+		s.voice.silent = true
+		alice := stt.Participant{ID: "alice"}
+
+		// Simulate Turn 2 actively synthesizing while Turn 1's late tool result is ready.
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = alice
+		s.agent.speakingTurn = "turn-2"
+		s.agent.owedTurn = "turn-1"
+		s.agent.utterances = 1
+		s.agent.toolReply = true
+		s.agent.history = []llm.Message{
+			{Role: llm.User, Content: "check order"},
+			{Role: llm.Assistant, Content: "Let me check.", ToolCalls: []llm.ToolCall{{ID: "c1", Name: "lookup_order"}}},
+			{Role: llm.ToolResult, ToolCallID: "c1", Content: "order 12 shipped"},
+		}
+		s.agent.mu.Unlock()
+
+		s.agent.queueToolReply()
+		s.agent.mu.Lock()
+		turnDuringSpeech := s.agent.speakingTurn
+		stillPending := s.agent.toolReply
+		s.agent.mu.Unlock()
+		s.Equal("turn-2", turnDuringSpeech, "late Turn-1 tool result must not clobber Turn-2 speakingTurn")
+		s.True(stillPending, "toolReply must remain pending until Turn 2 finishes speaking")
+
+		// Once Turn 2 finishes synthesizing, followUp delivers the pending tool reply.
+		s.agent.mu.Lock()
+		s.agent.utterances = 0
+		s.agent.mu.Unlock()
+		s.agent.followUp()
+		s.eventually(func() bool { return len(s.model.requests()) == 1 }, "pending tool reply was not delivered after Turn 2 finished")
+	})
+}
+
+type stalledCountedEdge struct {
+	*loopbackEdge
+	waiting time.Duration
+}
+
+func (e *stalledCountedEdge) PlayoutStats() PlayoutStats {
+	return PlayoutStats{Waiting: e.waiting}
+}
+
+func TestFinishUnblocksWhenCountedEdgePlayoutStalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		base := newLoopbackEdge()
+		base.holdSpeech(true)
+		edge := &stalledCountedEdge{loopbackEdge: base, waiting: 500 * time.Millisecond}
+		a := &Agent{
+			options: Options{Edge: edge},
+			logger:  slog.New(slog.DiscardHandler),
+		}
+		if err := a.Finish(t.Context()); err != nil {
+			t.Fatalf("Finish should unblock after playoutWaitCeiling on stalled edge, got %v", err)
+		}
+	})
+}
+
+func (s *AgentSuite) TestFloorConfirmedGreetingHoldReleasesImmediatelyWithoutCallerHoldDelay() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.agent.converse.cadence.endedBy = "chorus-asr"
+		turn := s.answering("two")
+
+		// Interim greeting holds the unheard reply and arms the callerHold (1.5s) timer.
+		s.mutters(nash, "Hello")
+		s.eventually(func() bool {
+			s.agent.mu.Lock()
+			defer s.agent.mu.Unlock()
+			return s.agent.held != nil && s.agent.held.greeting && s.agent.held.turnID == turn
+		}, "interim greeting never held the unheard reply")
+		s.model.writes(turn, "Hi there! How can I help?")
+		s.model.finishes(turn)
+
+		// Floor-confirmed final (Ended=true) settles: ActReleaseUnheard carries zero At,
+		// shortening the 1.5s hold timer so the reply speaks immediately instead of waiting callerHold.
+		started := time.Now()
+		s.ears.emitter.Send(stt.Transcript{
+			Participant: nash,
+			Mode:        stt.ModeFinal,
+			Provider:    "chorus-asr",
+			Utterance:   2,
+			Text:        "Hello?",
+			Language:    "en",
+			Confidence:  1,
+		})
+		s.eventually(func() bool { return s.spokenText("Hi there!") }, "held reply was not released immediately")
+		s.Less(time.Since(started), callerHold/2, "floor-confirmed greeting must not wait callerHold")
+	})
+}
+
+func (s *AgentSuite) TestIdleVoiceLossDuringPlayoutTailOrSilentTurnDoesNotEmitBogusInterrupted() {
+	s.onFakeClock(func() {
+		s.join(true)
+		s.replacement = newStubTTS(true)
+		s.edge.holdSpeech(true)
+		alice := stt.Participant{ID: "alice"}
+		s.speak(alice)
+		s.says(alice, "hello there")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "reply never finished synthesizing")
+		s.Require().True(s.agent.speechPending(), "audio should still be draining at edge")
+
+		// Idle TTS drops while the already-synthesized audio plays out on the edge:
+		// edge audio keeps playing so nothing was cut off and no bogus Interrupted fires.
+		s.refusesVoice()
+		s.eventually(func() bool { return countOf[Error](s.reported()) >= 1 }, "voice loss was not reported")
+		s.Zero(countOf[Interrupted](s.reported()), "voice loss during playout tail after clean Spoke must not emit Interrupted")
+		s.edge.holdSpeech(false)
+	})
+}
+
+func (s *AgentSuite) TestQuiesceWaitsForUnifiedSpeculationAndPlayoutPause() {
+	s.join(true)
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+
+	s.agent.mu.Lock()
+	s.agent.speculations["sole"] = &speculation{
+		id:      "spec-sole",
+		unified: true,
+		ctx:     ctx,
+		cancel:  cancel,
+		release: make(chan bool, 1),
+	}
+	s.agent.mu.Unlock()
+
+	shortCtx, shortCancel := context.WithTimeout(s.ctx, 40*time.Millisecond)
+	defer shortCancel()
+	s.Error(s.agent.quiesce(shortCtx, false), "quiesce must wait while a sole-ruler unified speculation is active")
+
+	s.agent.mu.Lock()
+	delete(s.agent.speculations, "sole")
+	s.agent.playoutPaused = true
+	s.agent.mu.Unlock()
+
+	shortCtx2, shortCancel2 := context.WithTimeout(s.ctx, 40*time.Millisecond)
+	defer shortCancel2()
+	s.Error(s.agent.quiesce(shortCtx2, false), "quiesce must wait while playout is soft-paused")
+
+	s.agent.mu.Lock()
+	s.agent.playoutPaused = false
+	s.agent.mu.Unlock()
+	s.NoError(s.agent.quiesce(s.ctx, false))
+	s.agent.endSwitching()
+}
+
+func (s *AgentSuite) TestNativeReplyStartedClearsPreviousTailHeard() {
+	agent, err := New(Options{CustomerID: "acme", Edge: newLoopbackEdge(), STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	agent.ctx, agent.cancel = context.WithCancel(s.ctx)
+	s.T().Cleanup(func() { _ = agent.Close() })
+
+	for i := range 3 {
+		id := "resp-" + string(rune('1'+i))
+		agent.replyStarted(sts.ResponseStarted{ResponseID: id})
+		agent.mu.Lock()
+		u := agent.heard[id]
+		agent.mu.Unlock()
+		s.Require().NotNil(u)
+		u.published.Store(true)
+		u.publishedUs.Store(500_000)
+		agent.replyComplete(sts.ResponseComplete{ResponseID: id, AudioDurationMs: 500})
+		agent.mu.Lock()
+		tailLen := len(agent.tailHeard)
+		agent.mu.Unlock()
+		s.Equal(1, tailLen, "tailHeard must only keep the latest completed turn, never grow unbounded")
+	}
+}
+
+func (s *AgentSuite) TestApprovalOwnershipTracksTurnParticipantAcrossMultiPartySpeechAndDeparture() {
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+
+		// Alice starts a turn, then Bob speaks last before Alice's tool asks for approval.
+		s.agent.turns.started("turn-alice", kindCaller)
+		s.agent.turns.begin("turn-alice", alice, time.Now(), time.Now(), 0)
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = bob
+		s.agent.mu.Unlock()
+
+		_, asked := s.agent.askApproval(llm.ToolCall{
+			ID: "call-alice", TurnID: "turn-alice", Name: "lookup_order", Arguments: `{"order":"1"}`,
+		}, "Look up order 1?")
+		s.Require().True(asked)
+
+		// Bob leaving must not lapse Alice's approval even though Bob was lastParticipant.
+		s.agent.attend(Attendance{Participant: bob, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateQueued, s.agent.approvals["call-alice"].state,
+			"another speaker leaving must not lapse Alice's pending approval")
+		s.agent.mu.Unlock()
+
+		// Alice leaving lapses her pending approval.
+		s.agent.attend(Attendance{Participant: alice, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateLapsed, s.agent.approvals["call-alice"].state,
+			"turn owner leaving must lapse their pending approval")
+		s.agent.mu.Unlock()
+
+		// A tool approval queued for a turn whose owner already departed lapses immediately.
+		parts, askedLate := s.agent.askApproval(llm.ToolCall{
+			ID: "call-alice-late", TurnID: "turn-alice", Name: "lookup_order", Arguments: `{"order":"2"}`,
+		}, "Look up order 2?")
+		s.False(askedLate, "approval for an already-departed turn owner must not be queued")
+		s.Contains(llm.TextOf(parts), "left before confirming")
+
+		// An unstamped approval (empty participant) lapses on departure rather than staying stuck.
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = stt.Participant{}
+		s.agent.mu.Unlock()
+		_, askedUnstamped := s.agent.askApproval(llm.ToolCall{
+			ID: "call-unstamped", TurnID: "turn-unknown", Name: "lookup_order", Arguments: `{"order":"3"}`,
+		}, "Look up order 3?")
+		s.Require().True(askedUnstamped)
+		s.agent.attend(Attendance{Participant: stt.Participant{ID: "carol"}, Joined: false})
+		s.agent.mu.Lock()
+		s.Equal(approvalStateLapsed, s.agent.approvals["call-unstamped"].state,
+			"unstamped pending approval must lapse on departure rather than hanging forever")
+		s.agent.mu.Unlock()
 	})
 }

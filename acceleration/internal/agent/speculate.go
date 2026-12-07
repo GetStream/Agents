@@ -38,9 +38,13 @@ type speculation struct {
 	harness *harness.Harness
 	// model is the reply model beside harness, which a failed request is reported against.
 	model *llmrouter.Session
-	// history is how long the conversation was when the reply was built on it. A turn that
-	// changed it in the meantime is not what the reply answers.
-	history   int
+	// history is how long the conversation was when the reply was built on it, and
+	// contextVersion tracks documents, deferred tools, and settled subagent notes. A turn
+	// that changed either in the meantime is not what the reply answers.
+	history        int
+	contextVersion uint64
+	// extraNote is the missedNote/asideNote already folded into turn.Note when speculated.
+	extraNote string
 	startedAt time.Time
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -140,13 +144,21 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 		return false
 	}
 
+	var aside string
+	if asking != overAgent && a.converse != nil {
+		aside = a.converse.peekAside(ready.Participant.ID)
+	}
 	a.mu.Lock()
 	if a.closed || a.harness != current || a.replies == nil || a.generating || a.switching.Load() || callsOpen(a.history) {
 		a.mu.Unlock()
 		a.cancelPreSpeculation(ready.Participant.ID)
 		return false
 	}
-	note := a.duplex.Note(ready.Confidence)
+	var extraNote string
+	if asking != overAgent {
+		extraNote = joinNotes(missedNote(a.missedLocked(ready.Participant)), asideNote(aside))
+	}
+	note := joinNotes(extraNote, a.duplex.Note(ready.Confidence))
 	if unified {
 		var parts []string
 		switch asking {
@@ -178,15 +190,16 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 		}
 		note = strings.Join(parts, "\n\n")
 	} else {
-		// Reuse a pre-EOT speculation already running for these exact words rather than
-		// starting a second reply request.
+		// Reuse a pre-EOT speculation already running for these words rather than starting
+		// a second reply request.
 		for id, existing := range a.speculations {
 			if existing.preEOT && existing.harness == current && existing.history == len(a.history) &&
+				existing.contextVersion == a.contextVersion &&
 				existing.ready.Participant.ID == ready.Participant.ID &&
-				existing.ready.Text == ready.Text && existing.ready.Said() == ready.Said() &&
+				sameWords(existing.ready.Text, ready.Text) && sameWords(existing.ready.Said(), ready.Said()) &&
 				existing.turn.Note == note {
 				delete(a.speculations, id)
-				stale := a.takeSpeculationsLocked()
+				stale := a.takePrefetchesLocked()
 				a.speculations[ready.ID] = existing
 				a.mu.Unlock()
 				for _, dropped := range stale {
@@ -196,7 +209,7 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 			}
 		}
 	}
-	stale := a.takeSpeculationsLocked()
+	stale := a.takePrefetchesLocked()
 	said := a.userTurnLocked(ready.Participant, ready.Said(), 0)
 	people := len(a.speakers)
 	if said.Speaker != "" && people == 1 {
@@ -212,11 +225,13 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 	}
 	a.speculated++
 	spec := &speculation{
-		id:      a.speculating,
-		ready:   ready,
-		harness: current,
-		model:   a.llm,
-		history: len(a.history),
+		id:             a.speculating,
+		ready:          ready,
+		harness:        current,
+		model:          a.llm,
+		history:        len(a.history),
+		contextVersion: a.contextVersion,
+		extraNote:      extraNote,
 		turn: harness.Turn{
 			ID:           ready.ID,
 			Instructions: instructions,
@@ -236,6 +251,9 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 		opinion:   asking,
 	}
 	spec.turn.Attributes = spec.attributes
+	if existing := a.speculations[ready.ID]; existing != nil {
+		stale = append(stale, existing)
+	}
 	a.speculations[ready.ID] = spec
 	a.pumps.Add(1)
 	a.mu.Unlock()
@@ -252,17 +270,52 @@ func (a *Agent) speculate(current *harness.Harness, ready candidate, speaking, a
 func (a *Agent) runSpeculation(spec *speculation) {
 	defer a.pumps.Done()
 
-	stream, err := spec.harness.Respond(spec.ctx, spec.turn)
+	turn := spec.turn
+	a.mu.Lock()
+	if adopted := spec.adoptedID; adopted != "" {
+		turn.ID = adopted
+	}
+	a.mu.Unlock()
+	origID := turn.ID
+	rekeyed := origID
+	stream, err := spec.harness.Respond(spec.ctx, turn)
+	a.mu.Lock()
+	adoptedAfter := spec.adoptedID
+	if adoptedAfter != "" && adoptedAfter != rekeyed {
+		// Rekey under a.mu before checking a.abandoned so abandonReply cannot slip between
+		// Rekey and ReleaseTalkedOver.
+		spec.harness.Rekey(rekeyed, adoptedAfter)
+		rekeyed = adoptedAfter
+	}
+	_, abandonedAfter := a.abandoned[adoptedAfter]
+	a.mu.Unlock()
+	if abandonedAfter {
+		spec.harness.ReleaseTalkedOver(adoptedAfter)
+	}
 	if spec.unified {
 		a.ruleFromLead(spec, stream, err)
 	}
 	if spec.opinion == overAgent {
-		// An over-agent second opinion is never spoken as a reply; cancel and close the
-		// stream immediately after reading the opening tag rather than waiting for drop.
-		spec.cancel()
+		// An over-agent second opinion is never spoken as a reply. If the model stopped
+		// right after its opening tag, drain the completion event so telemetry records
+		// success=true; cancel immediately on any extra output (text, reasoning, or tool call).
+		defer spec.cancel()
 		if stream != nil {
-			stream.Close()
+			defer stream.Close()
 			for stream.Next() {
+				switch ev := stream.Current().(type) {
+				case llm.OutputTextDelta:
+					if strings.TrimSpace(ev.Delta) == "" {
+						continue
+					}
+				case llm.ResponseCreated, llm.ResponseCompleted, llm.ResponseFailed:
+					continue
+				}
+				spec.cancel()
+				stream.Close()
+				for stream.Next() {
+				}
+				break
 			}
 		}
 		a.mu.Lock()
@@ -287,17 +340,19 @@ func (a *Agent) runSpeculation(spec *speculation) {
 			}
 		}
 		if !spec.turn.ReadOnly {
-			spec.harness.Forget(spec.turn.ID, spec.turn.Generation)
+			spec.harness.Forget(rekeyed, spec.turn.Generation)
 		}
 		return
 	}
 
+	a.mu.Lock()
 	turnID := spec.adoptedID
+	a.mu.Unlock()
 	if turnID == "" {
-		turnID = spec.turn.ID
+		turnID = origID
 	}
-	if turnID != spec.turn.ID {
-		spec.harness.Rekey(spec.turn.ID, turnID)
+	if turnID != rekeyed {
+		spec.harness.Rekey(rekeyed, turnID)
 	}
 	defer a.finishGenerate(turnID)
 	if err != nil {
@@ -328,12 +383,12 @@ func (a *Agent) runSpeculation(spec *speculation) {
 			if err := spec.ctx.Err(); err != nil {
 				return nil, err
 			}
-			turn := spec.turn
-			turn.ID = turnID
-			return spec.harness.Respond(spec.ctx, turn)
+			retryTurn := spec.turn
+			retryTurn.ID = turnID
+			return spec.harness.Respond(spec.ctx, retryTurn)
 		}
 	}
-	a.pumpAs(spec.turn.ID, turnID, stream, again)
+	a.pumpAs(origID, turnID, stream, again)
 }
 
 // adoptSpeculation answers a turn with the reply already started for it, and reports
@@ -359,8 +414,10 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		return false, speculated
 	}
 	delete(a.speculations, ready.ID)
-	usable := spec.opinion != overAgent && (note == "" || spec.unified && note == ambiguousNote) && !a.closed && !a.generating && !a.switching.Load() &&
-		a.harness == spec.harness && len(a.history) == spec.history && ready.Text == spec.ready.Text && ready.Said() == spec.ready.Said()
+	noteOK := note == spec.extraNote || (spec.unified && note == joinNotes(ambiguousNote, spec.extraNote))
+	usable := spec.opinion != overAgent && noteOK && !a.closed && !a.generating && !a.switching.Load() &&
+		a.harness == spec.harness && len(a.history) == spec.history && a.contextVersion == spec.contextVersion &&
+		sameWords(ready.Text, spec.ready.Text) && sameWords(ready.Said(), spec.ready.Said())
 	if !usable {
 		a.mu.Unlock()
 		spec.drop()
@@ -368,6 +425,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	}
 	a.heardLocked(drained)
 	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
+	spec.adoptedID = ready.ID
 	if spec.turn.ID != ready.ID {
 		// Rekey under a.mu before speakingTurn = ready.ID becomes visible, so an immediate
 		// abandonReply releases notes claimed by the pre-EOT request under ready.ID.
@@ -378,6 +436,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		}
 	}
 	a.speakingTurn = ready.ID
+	a.clearTailHeardLocked()
 	a.generating = true
 	a.toolRounds = 0
 	a.toolReply = false
@@ -399,7 +458,6 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 	a.emitter.Send(Responding{TurnID: ready.ID, Participant: ready.Participant, Prompt: ready.Said()})
 	a.logger.Debug("answering with a reply started before the ruling",
 		"turn", ready.ID, "head_start_ms", at.Sub(spec.startedAt).Milliseconds())
-	spec.adoptedID = ready.ID
 	spec.kept.Store(true)
 	spec.release <- true
 	return true, ""
@@ -415,21 +473,27 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 		text == "" || a.speechPending() {
 		return
 	}
+	var aside string
+	if a.converse != nil {
+		aside = a.converse.peekAside(participant.ID)
+	}
 	a.mu.Lock()
 	if a.closed || a.harness == nil || a.replies == nil || a.generating || a.switching.Load() || a.talkingLocked() || callsOpen(a.history) {
 		a.mu.Unlock()
 		return
 	}
 	current := a.harness
+	extraNote := joinNotes(missedNote(a.missedLocked(participant)), asideNote(aside))
 	for _, existing := range a.speculations {
 		if existing.preEOT && existing.harness == current && existing.history == len(a.history) &&
-			existing.ready.Participant.ID == participant.ID && existing.ready.Text == text {
+			existing.contextVersion == a.contextVersion && existing.extraNote == extraNote &&
+			existing.ready.Participant.ID == participant.ID && sameWords(existing.ready.Text, text) {
 			a.mu.Unlock()
 			return
 		}
 	}
 	ready := candidate{ID: uuid.NewString(), Participant: participant, Text: text}
-	stale := a.takeSpeculationsLocked()
+	stale := a.takePrefetchesLocked()
 	said := a.userTurnLocked(ready.Participant, ready.Said(), 0)
 	people := len(a.speakers)
 	if said.Speaker != "" && people == 1 {
@@ -443,18 +507,20 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 	}
 	a.speculated++
 	spec := &speculation{
-		id:      a.speculating,
-		ready:   ready,
-		harness: current,
-		model:   a.llm,
-		history: len(a.history),
+		id:             a.speculating,
+		ready:          ready,
+		harness:        current,
+		model:          a.llm,
+		history:        len(a.history),
+		contextVersion: a.contextVersion,
+		extraNote:      extraNote,
 		turn: harness.Turn{
 			ID:           ready.ID,
 			Instructions: instructions,
 			Tell:         tell,
 			History:      append(a.replayLocked(), named(said)),
 			Documents:    a.pinnedLocked(),
-			Note:         a.duplex.Note(0),
+			Note:         joinNotes(extraNote, a.duplex.Note(0)),
 			Generation:   a.speculated,
 		},
 		startedAt: time.Now(),
@@ -464,6 +530,9 @@ func (a *Agent) preSpeculate(participant stt.Participant, text string) {
 		preEOT:    true,
 	}
 	spec.turn.Attributes = spec.attributes
+	if existing := a.speculations[ready.ID]; existing != nil {
+		stale = append(stale, existing)
+	}
 	a.speculations[ready.ID] = spec
 	a.pumps.Add(1)
 	a.mu.Unlock()
@@ -534,8 +603,45 @@ func (a *Agent) dropSpeculations() {
 	}
 }
 
-// takeSpeculationsLocked empties the held replies and returns them for dropping. The
-// caller holds the lock.
+// dropPrefetches drops only optional speculative prefetches (!unified), leaving sole-ruler
+// requests (UnifiedReplies, secondOpinion, afterStop) intact so their candidates are never
+// orphaned without a Decided event.
+func (a *Agent) dropPrefetches() {
+	a.mu.Lock()
+	stale := a.takePrefetchesLocked()
+	a.mu.Unlock()
+	for _, spec := range stale {
+		spec.drop()
+	}
+}
+
+// takePrefetchesLocked empties only optional prefetches (!unified) and returns them for dropping.
+// The caller holds the lock.
+func (a *Agent) takePrefetchesLocked() []*speculation {
+	var stale []*speculation
+	for id, spec := range a.speculations {
+		if spec.unified {
+			continue
+		}
+		delete(a.speculations, id)
+		stale = append(stale, spec)
+	}
+	return stale
+}
+
+// hasUnifiedSpeculationLocked reports whether any sole-ruler request (UnifiedReplies,
+// secondOpinion, afterStop) is still in flight. The caller holds the lock.
+func (a *Agent) hasUnifiedSpeculationLocked() bool {
+	for _, spec := range a.speculations {
+		if spec.unified {
+			return true
+		}
+	}
+	return false
+}
+
+// takeSpeculationsLocked empties all held replies (for full teardown) and returns them for dropping.
+// The caller holds the lock.
 func (a *Agent) takeSpeculationsLocked() []*speculation {
 	stale := make([]*speculation, 0, len(a.speculations))
 	for id, spec := range a.speculations {
@@ -556,6 +662,18 @@ func (s *speculation) drop() {
 // its words. The tag is taken off the reply, which is then spoken or dropped exactly as a
 // speculative one is once a controller has ruled.
 func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
+	releaseOverAgent := func() {
+		if spec.opinion != overAgent {
+			return
+		}
+		// Unregister before delivering Decided so consumeHarness's dropSpeculation does
+		// not cancel spec.ctx mid-drain, and quiesce() is unblocked right away.
+		a.mu.Lock()
+		if a.speculations[spec.ready.ID] == spec {
+			delete(a.speculations, spec.ready.ID)
+		}
+		a.mu.Unlock()
+	}
 	if err != nil {
 		if spec.ctx.Err() == nil {
 			took := float64(time.Since(spec.startedAt).Microseconds()) / 1000
@@ -564,6 +682,7 @@ func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
 				// reply to background noise on a transient LLM error.
 				a.logger.Warn("second opinion failed, keeping chorus-asr ignore",
 					"candidate", spec.ready.ID, "took_ms", took)
+				releaseOverAgent()
 				spec.harness.Rule(harness.Decided{
 					CandidateID:   spec.ready.ID,
 					Disposition:   harness.Ignore,
@@ -607,6 +726,7 @@ func (a *Agent) ruleFromLead(spec *speculation, stream *llm.Stream, err error) {
 		if ruling.Disposition != harness.Ignore {
 			ruling.Floor = harness.Stop
 		}
+		releaseOverAgent()
 	}
 	// Agreeing with chorus-asr's ignore, the words are set aside as it had them: heard, and
 	// kept for the next reply to see.
