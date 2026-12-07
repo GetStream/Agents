@@ -519,6 +519,107 @@ import StreamAgentsVoice
         state.voice.hangUp()
         #expect(!state.voice.isActive)
     }
+
+    @Test func expiredAndFailedToolAuthorizationsSetCanRetryWhileDeclinedDoesNot() throws {
+        let expiredPayload = Data(
+            #"{"type":"ai_tool_call","v":1,"id":"tc-exp","status":"cancelled","name":"github_list_prs","summary":"The sign-in expired","authorization":{"title":"Connect GitHub","message":"Sign in to read PRs","url":"https://auth.example.com/github","status":"expired","connect_title":"Sign in with GitHub","decline_title":"Skip"}}"#
+                .utf8)
+        let failedPayload = Data(
+            #"{"type":"ai_tool_call","v":1,"id":"tc-fail","status":"failed","name":"linear_issues","summary":"The sign-in did not go through","authorization":{"provider_name":"Linear","status":"failed"}}"#
+                .utf8)
+        let declinedPayload = Data(
+            #"{"type":"ai_tool_call","v":1,"id":"tc-dec","status":"cancelled","name":"slack_post","summary":"Not connected","authorization":{"title":"Connect Slack","url":"https://auth.example.com/slack","status":"declined"}}"#
+                .utf8)
+
+        let message = Self.shown(
+            Self.reply(
+                text: "",
+                steps: [
+                    ("ai_tool_call", expiredPayload),
+                    ("ai_tool_call", failedPayload),
+                    ("ai_tool_call", declinedPayload),
+                ]))
+
+        let calls = message.parts.compactMap { part -> ToolCall? in
+            guard case .tool(let call) = part else { return nil }
+            return call
+        }
+        #expect(calls.count == 3)
+
+        let expiredAuth = try #require(calls[0].authorization)
+        #expect(expiredAuth.canRetry)
+        #expect(expiredAuth.failed)
+        #expect(expiredAuth.connectTitle == "Sign in with GitHub")
+        #expect(expiredAuth.declineTitle == "Skip")
+
+        let failedAuth = try #require(calls[1].authorization)
+        #expect(failedAuth.title == "Connect Linear")
+        #expect(failedAuth.providerName == "Linear")
+        #expect(failedAuth.connectTitle == nil)
+        #expect(failedAuth.declineTitle == nil)
+        #expect(failedAuth.canRetry)
+        #expect(failedAuth.failed)
+        #expect(failedAuth.url == nil)
+
+        let declinedAuth = try #require(calls[2].authorization)
+        #expect(!declinedAuth.canRetry)
+        #expect(!declinedAuth.failed)
+    }
+
+    @Test func retryToolAuthorizationSendsFollowUpWhenCanRetryIsTrue() {
+        let sent = Recorder()
+        let state = AgentSessionState.preview(messages: [], reply: nil, onSend: { sent.texts.append($0) })
+
+        let nonRetryable = ToolCall(
+            id: "tc-1", name: "slack_post", status: .cancelled,
+            authorization: ToolAuthorization(id: "tc-1", title: "Connect Slack", canRetry: false))
+        state.retryToolAuthorization(nonRetryable)
+        #expect(sent.texts.isEmpty)
+
+        let retryableFromTitle = ToolCall(
+            id: "tc-2", name: "github_list_prs", status: .cancelled,
+            authorization: ToolAuthorization(id: "tc-2", title: "Connect GitHub", failed: true, canRetry: true))
+        state.retryToolAuthorization(retryableFromTitle)
+
+        let retryableFromProvider = ToolCall(
+            id: "tc-3", name: "linear_list_issues", status: .cancelled,
+            authorization: ToolAuthorization(
+                id: "tc-3", title: "Sign in to Linear workspace", providerName: "Linear", failed: true, canRetry: true))
+        state.retryToolAuthorization(retryableFromProvider)
+
+        #expect(sent.texts == [
+            "Please try connecting GitHub again.",
+            "Please try connecting Linear again.",
+        ])
+    }
+
+    @Test func hasMessagesPublishesWhenConversationChangesAndCreateOpensLazily() async {
+        let state = AgentSessionState.preview(messages: [], reply: nil)
+        #expect(!state.hasMessages)
+
+        var observed: [Bool] = []
+        let sub = state.$hasMessages.sink { observed.append($0) }
+        defer { sub.cancel() }
+
+        state.createResponse("Hello")
+        #expect(state.hasMessages)
+        #expect(observed == [false, true])
+
+        let lazy = AgentSessionState.create(startsImmediately: false) {
+            throw AgentsError.configuration("not expected to run")
+        }
+        #expect(lazy.connection == .idle)
+        await lazy.close()
+    }
+
+    @Test func sessionConnectionStateFailedDetailsExposesFields() throws {
+        let failure = SessionConnectionState.failed(
+            message: "No network", cause: AgentsError.configuration("offline"), isOffline: true)
+        let details = try #require(failure.failedDetails)
+        #expect(details.message == "No network")
+        #expect(details.isOffline)
+        #expect(SessionConnectionState.ready.failedDetails == nil)
+    }
 }
 
 @MainActor

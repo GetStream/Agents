@@ -39,6 +39,19 @@ extension ThinkingStatus: Equatable {
 
 /// Where an `AgentSessionState` is with its session.
 public enum SessionConnectionState: Sendable {
+    /// Connection error details surfaced when opening a session fails, for ``SessionErrorState``.
+    public struct Failed: Sendable {
+        public var message: String
+        public var cause: AgentsError?
+        public var isOffline: Bool
+
+        public init(message: String, cause: AgentsError? = nil, isOffline: Bool = false) {
+            self.message = message
+            self.cause = cause
+            self.isOffline = isOffline
+        }
+    }
+
     /// Nothing is open yet: the first question, `open()` or the call opens the session.
     case idle
     /// The session is being opened.
@@ -48,6 +61,18 @@ public enum SessionConnectionState: Sendable {
     /// The session could not be opened. `message` is for a person, `isOffline` says the device
     /// could not reach the network, and `retry()` tries again.
     case failed(message: String, cause: AgentsError? = nil, isOffline: Bool = false)
+
+    /// Connection error details when the state is `.failed`, or nil otherwise.
+    public var failedDetails: Failed? {
+        guard case .failed(let message, let cause, let isOffline) = self else { return nil }
+        return Failed(message: message, cause: cause, isOffline: isOffline)
+    }
+}
+
+extension SessionConnectionState.Failed: Equatable {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.message == rhs.message && lhs.isOffline == rhs.isOffline
+    }
 }
 
 extension SessionConnectionState: Equatable {
@@ -171,32 +196,42 @@ public struct ToolApproval: Sendable, Hashable, Identifiable {
 }
 
 /// A sign-in a connector's call waits for, for a card that offers it. `isSending` is true while
-/// the sign-in or the decline is under way, and `failed` once it could not go through.
+/// the sign-in or the decline is under way, `failed` once it could not go through, and `canRetry`
+/// when an expired or failed sign-in can be retried via `retryToolAuthorization(_:)`.
 public struct ToolAuthorization: Sendable, Hashable, Identifiable {
     /// The call's id, which `connectTool` and `declineToolAuthorization` answer.
     public var id: String
     public var title: String
+    /// The connector's display name (such as `"GitHub"`), when supplied by the router.
+    public var providerName: String?
     public var message: String
     /// The page to sign in at, with the handoff token in its fragment, or nil when the reply
     /// shows none yet.
     public var url: URL?
-    public var connectTitle: String
-    public var declineTitle: String
+    /// Custom connect button label supplied by the router, or nil to use the localized default.
+    public var connectTitle: String?
+    /// Custom decline button label supplied by the router, or nil to use the localized default.
+    public var declineTitle: String?
     public var isSending: Bool
     public var failed: Bool
+    /// Whether the sign-in expired or failed and can be retried by starting a fresh sign-in flow.
+    public var canRetry: Bool
 
     public init(
-        id: String = "", title: String, message: String = "", url: URL? = nil, connectTitle: String = "Connect",
-        declineTitle: String = "Not now", isSending: Bool = false, failed: Bool = false
+        id: String = "", title: String, providerName: String? = nil, message: String = "", url: URL? = nil,
+        connectTitle: String? = nil, declineTitle: String? = nil, isSending: Bool = false, failed: Bool = false,
+        canRetry: Bool = false
     ) {
         self.id = id
         self.title = title
+        self.providerName = providerName
         self.message = message
         self.url = url
         self.connectTitle = connectTitle
         self.declineTitle = declineTitle
         self.isSending = isSending
         self.failed = failed
+        self.canRetry = canRetry
     }
 }
 
@@ -467,8 +502,17 @@ extension ToolCall {
                 approval = ToolApproval(id: call.id, title: title, message: summary ?? "")
             }
             if let signIn = call.authorization {
+                let authStatus = signIn.status?.lowercased()
+                let isRetryableFailure =
+                    (status == .cancelled || status == .failed)
+                    && (authStatus == "failed"
+                        || authStatus == "expired"
+                        || (authStatus == nil
+                            && (summary == "The sign-in did not go through" || summary == "The sign-in expired")))
                 authorization = ToolAuthorization(
-                    id: call.id, title: signIn.title, message: signIn.message ?? "", url: signIn.launchURL)
+                    id: call.id, title: signIn.title, providerName: signIn.providerName, message: signIn.message ?? "",
+                    url: signIn.launchURL, connectTitle: signIn.connectTitle, declineTitle: signIn.declineTitle,
+                    failed: isRetryableFailure, canRetry: isRetryableFailure)
             } else if status == .awaitingAuthorization {
                 authorization = ToolAuthorization(
                     id: call.id, title: displayTitle ?? "Connect account", message: summary ?? "")

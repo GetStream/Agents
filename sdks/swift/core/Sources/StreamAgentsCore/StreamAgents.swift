@@ -445,6 +445,13 @@ public struct Sessions: Sendable {
         return attached
     }
 
+    /// Resumes an existing session by `id`, returning a live ``AgentSession`` connected to it.
+    ///
+    /// Equivalent to ``attach(_:tools:start:)``.
+    public func resume(_ id: String, tools: [AgentTool] = [], start: Bool = true) async throws -> AgentSession {
+        try await attach(id, tools: tools, start: start)
+    }
+
     /// Stops a session, which is how the agent leaves. What it recorded and remembered is
     /// kept; `delete` takes it away.
     public func close(_ id: String) async throws {

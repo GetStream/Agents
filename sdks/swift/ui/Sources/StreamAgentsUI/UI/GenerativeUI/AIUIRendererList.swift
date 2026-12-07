@@ -97,7 +97,7 @@ public struct NoAIUIRenderers: AIUIRendererList {
 ///     A2UIRenderer()
 ///     OpenUIRenderer()
 /// } send: { action in
-///     try await chat.sendMessage(with: action.label, extraData: action.customData)
+///     state.createResponse(action.label, uiAction: action.json)
 /// }
 /// ```
 @available(iOS 15.0, macOS 12.0, *)

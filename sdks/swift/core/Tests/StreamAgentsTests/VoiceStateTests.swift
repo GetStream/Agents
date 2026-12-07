@@ -56,7 +56,7 @@ import Testing
 
     @Test func aReplyIsCaptionedAtThePaceOfItsVoiceAndFadesAfter() {
         let reply = Turn(id: "a-1", speaker: .agent, text: "Hello there my friend", at: Self.at)
-        var captions = VoiceCaptions()
+        var captions = VoiceCaptionTracker()
 
         let early = captions.update(turn: reply, agentIsAudible: true, agentIsAnswering: false, now: 0.5, elapsed: 0.5)
         #expect(early == VoiceCaption(text: "Hello", isUser: false), "seven characters said, whole words only")
@@ -70,7 +70,7 @@ import Testing
     }
 
     @Test func whatThePersonSaidIsCaptionedWhole() {
-        var captions = VoiceCaptions()
+        var captions = VoiceCaptionTracker()
         let heard = Turn(id: "u-1", speaker: .participant(nil), text: "Where is my order?", at: Self.at)
 
         #expect(
@@ -79,9 +79,9 @@ import Testing
     }
 
     @Test func aCaptionHoldsBackAWordUntilAllOfItIsSaid() {
-        #expect(VoiceCaptions.said("Hello world", 8) == "Hello")
-        #expect(VoiceCaptions.said("Hello world", 11) == "Hello world")
-        #expect(VoiceCaptions.said("Hello", 3) == "")
+        #expect(VoiceCaptionTracker.said("Hello world", 8) == "Hello")
+        #expect(VoiceCaptionTracker.said("Hello world", 11) == "Hello world")
+        #expect(VoiceCaptionTracker.said("Hello", 3) == "")
     }
 
     @Test func whatWasWrittenBeforeTheCallIsNotItsLiveTurn() {

@@ -9,8 +9,8 @@ import UIKit
 /// A message the person sent: its attachments, then its text in a bubble, at the trailing edge.
 /// Pressing the bubble offers to copy the text.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
-    var viewFactory: Factory
+public struct AIUserMessageView<Factory: SessionComponentFactory>: View {
+    var factory: Factory
     var text: String
     var attachments: [MessageAttachment]
 
@@ -20,15 +20,15 @@ public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     /// - Parameters:
-    ///   - viewFactory: The views of the attachments.
+    ///   - factory: The component factory rendering attachments.
     ///   - text: What the person wrote.
     ///   - attachments: What they sent with it, such as images and files.
     public init(
-        viewFactory: Factory = DefaultAIConversationViewFactory.shared,
+        factory: Factory = DefaultSessionComponentFactory.shared,
         text: String,
         attachments: [MessageAttachment] = []
     ) {
-        self.viewFactory = viewFactory
+        self.factory = factory
         self.text = text
         self.attachments = attachments
     }
@@ -36,8 +36,8 @@ public struct AIUserMessageView<Factory: AIConversationViewFactory>: View {
     public var body: some View {
         VStack(alignment: .trailing, spacing: layout.spacingXs) {
             ForEach(attachments.indices, id: \.self) { index in
-                viewFactory.makeAttachmentView(
-                    options: AIMessageAttachmentViewOptions(attachment: attachments[index], role: .user)
+                factory.makeAttachment(
+                    params: AttachmentParams(attachment: attachments[index], role: .user)
                 )
             }
             if !text.isEmpty {

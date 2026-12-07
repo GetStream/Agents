@@ -24,7 +24,16 @@ public final class AgentSessionState: ObservableObject {
     @Published public fileprivate(set) var connection: SessionConnectionState = .connecting
     /// The conversation, oldest first: the question being sent last, and each tool call's
     /// answer on its way, or failed, on its card.
-    @Published public fileprivate(set) var messages: [AIMessage] = []
+    @Published public fileprivate(set) var messages: [AIMessage] = [] {
+        didSet {
+            let any = !messages.isEmpty
+            if hasMessages != any {
+                hasMessages = any
+            }
+        }
+    }
+    /// Whether the conversation has any message.
+    @Published public fileprivate(set) var hasMessages = false
     @Published public fileprivate(set) var status: ThinkingStatus = .idle
     /// Whether the channel holds messages before the oldest one loaded: `loadOlderMessages()`.
     @Published public fileprivate(set) var hasOlderMessages = false
@@ -38,9 +47,6 @@ public final class AgentSessionState: ObservableObject {
     /// The conversation's voice once `StreamAgentsVoice` made it, and how `close()` leaves its
     /// call. The call itself is Stream Video's, which only that product links.
     package var voiceSlot: (voice: AnyObject, close: @MainActor () async -> Void)?
-
-    /// Whether the conversation has any message.
-    public var hasMessages: Bool { !messages.isEmpty }
 
     /// What answers the actions: the session, or for a preview, a script.
     fileprivate var driver: (any Driver)?
@@ -109,6 +115,34 @@ public final class AgentSessionState: ObservableObject {
     /// the agent is told the person did not connect.
     public func declineToolAuthorization(_ toolCallID: String) { driver?.declineToolAuthorization(toolCallID) }
 
+    /// Retries a connector sign-in that expired or failed.
+    ///
+    /// If the call is still waiting for authorization with a launch URL, re-opens that sign-in
+    /// flow; otherwise sends a follow-up asking the agent to start a fresh sign-in for the
+    /// connector.
+    public func retryToolAuthorization(_ call: ToolCall) {
+        if call.status == .awaitingAuthorization, let url = call.authorization?.url {
+            connectTool(call.id, url: url)
+            return
+        }
+        guard call.authorization?.canRetry == true else { return }
+        let target: String = {
+            if let provider = call.authorization?.providerName.nonBlank {
+                return provider
+            }
+            if let title = call.authorization?.title.nonBlank {
+                let prefix = "connect "
+                if title.lowercased().hasPrefix(prefix) {
+                    let stripped = String(title.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !stripped.isEmpty { return stripped }
+                }
+                return title
+            }
+            return call.title
+        }()
+        createResponse("Please try connecting \(target) again.")
+    }
+
     /// Stops following the conversation, leaves the call, and closes the session, or with
     /// `closeOnDispose` false detaches it, leaving it running for whoever else follows it.
     public func close() async { await driver?.close() }
@@ -118,13 +152,15 @@ public final class AgentSessionState: ObservableObject {
     /// - Parameters:
     ///   - closeOnDispose: Whether `close()` ends the session. False detaches it instead, for a
     ///     conversation the person comes back to.
+    ///   - startsImmediately: Whether the session opens immediately. False leaves `connection` in
+    ///     `.idle` until the first question, `open()`, or voice starts it.
     ///   - signIn: Opens a connector's sign-in page, such as in an `ASWebAuthenticationSession`
     ///     that comes back to the session's `SessionOptions.returnURL`, and says whether the
     ///     person signed in. Without it, a sign-in fails on its card.
-    ///   - createSession: Makes the session, such as with `sessions.create` or `sessions.attach`.
+    ///   - createSession: Makes the session, such as with `sessions.create` or `sessions.resume`.
     ///     It is called again by `retry()` when the session could not be opened or its socket
     ///     stopped.
-    public static func connect(
+    public static func create(
         closeOnDispose: Bool = true,
         startsImmediately: Bool = true,
         signIn: (@MainActor (URL) async throws -> Bool)? = nil,
@@ -142,6 +178,23 @@ public final class AgentSessionState: ObservableObject {
         return state
     }
 
+    /// Opens the session `createSession` makes, and follows its conversation.
+    ///
+    /// Equivalent to ``create(closeOnDispose:startsImmediately:signIn:createSession:)``.
+    public static func connect(
+        closeOnDispose: Bool = true,
+        startsImmediately: Bool = true,
+        signIn: (@MainActor (URL) async throws -> Bool)? = nil,
+        createSession: @escaping @MainActor () async throws -> AgentSession
+    ) -> AgentSessionState {
+        create(
+            closeOnDispose: closeOnDispose,
+            startsImmediately: startsImmediately,
+            signIn: signIn,
+            createSession: createSession
+        )
+    }
+
     /// Follows `session`, already open. With `closeOnDispose` false, `close()` detaches it,
     /// leaving it to whoever opened it.
     public static func fromSession(
@@ -149,7 +202,7 @@ public final class AgentSessionState: ObservableObject {
         closeOnDispose: Bool = false,
         signIn: (@MainActor (URL) async throws -> Bool)? = nil
     ) -> AgentSessionState {
-        connect(closeOnDispose: closeOnDispose, signIn: signIn) { session }
+        create(closeOnDispose: closeOnDispose, signIn: signIn) { session }
     }
 
     /// A state with no session behind it, for SwiftUI previews and UI tests.
@@ -278,9 +331,10 @@ private final class LiveChat: Driver {
                     }
                     return
                 }
-                let images = try await MessageFeed.images(attempt.attachments)
+                let encoded = try await MessageFeed.attachments(attempt.attachments)
                 try await session.responses.create(
-                    attempt.text, images: images, reasoningEffort: attempt.reasoningEffort, uiAction: attempt.uiAction)
+                    attempt.text, images: encoded.images, audio: encoded.audio,
+                    reasoningEffort: attempt.reasoningEffort, uiAction: attempt.uiAction)
             } catch {
                 guard let failure = AgentsError(reporting: error) else { return }
                 self?.chat.failed(attempt, failure)
@@ -621,7 +675,7 @@ package final class PreviewChat: Driver {
                 Keep an `AgentSessionState` in a `@StateObject`:
 
                 ```swift
-                @StateObject var state = AgentSessionState.connect { try await startSession() }
+                @StateObject var state = AgentSessionState.create { try await startSession() }
                 ```
                 """),
     ]
@@ -657,7 +711,11 @@ package final class PreviewChat: Driver {
         state.messages.append(
             AIMessage(
                 id: "preview-\(state.messages.count + 1)", role: .user, text: attempt.text,
-                attachments: attempt.attachments.map { .image($0, name: $0.lastPathComponent) }))
+                attachments: attempt.attachments.map { url in
+                    MessageFeed.isAudioFile(url)
+                        ? MessageAttachment(kind: .audio, url: url, name: url.lastPathComponent, mimeType: "audio/*")
+                        : .image(url, name: url.lastPathComponent)
+                }))
         onSend(attempt.text)
         answer(attempt.text.isEmpty ? "attachment" : attempt.text)
     }

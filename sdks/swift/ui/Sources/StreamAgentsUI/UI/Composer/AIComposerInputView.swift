@@ -29,6 +29,7 @@ public struct AIComposerInputView<TrailingView: View>: View {
 
     /// Shown inside the field while it is empty and nothing is generating.
     private let trailingView: TrailingView
+    private let placeholderText: String?
 
     var onMessageSend: (MessageData) -> Void
     var onStopGenerating: (() -> Void)?
@@ -39,12 +40,14 @@ public struct AIComposerInputView<TrailingView: View>: View {
         viewModel: AIComposerViewModel,
         speechHandler: SpeechHandler,
         trailingView: TrailingView,
+        placeholder: String? = nil,
         onMessageSend: @escaping (MessageData) -> Void,
         onStopGenerating: (() -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.speechHandler = speechHandler
         self.trailingView = trailingView
+        self.placeholderText = placeholder
         self.onMessageSend = onMessageSend
         self.onStopGenerating = onStopGenerating
     }
@@ -107,15 +110,16 @@ public struct AIComposerInputView<TrailingView: View>: View {
     // Before iOS 16 a text field can't grow as its text wraps, so it stays one line.
     @ViewBuilder
     private var textField: some View {
+        let label = placeholderText ?? L10n.Composer.placeholderAskAnything
         Group {
             if #available(iOS 16, *) {
                 TextField(text: $viewModel.text, prompt: placeholder, axis: .vertical) {
-                    Text(L10n.Composer.placeholderAskAnything)
+                    Text(label)
                 }
                 .lineLimit(1...5)
             } else {
                 TextField(text: $viewModel.text, prompt: placeholder) {
-                    Text(L10n.Composer.placeholderAskAnything)
+                    Text(label)
                 }
             }
         }
@@ -125,7 +129,7 @@ public struct AIComposerInputView<TrailingView: View>: View {
     }
 
     private var placeholder: Text {
-        Text(L10n.Composer.placeholderAskAnything)
+        Text(placeholderText ?? L10n.Composer.placeholderAskAnything)
             .foregroundColor(Color(colors.composerPlaceholder))
     }
 

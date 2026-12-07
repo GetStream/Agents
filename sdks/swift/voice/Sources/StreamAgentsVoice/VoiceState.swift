@@ -329,7 +329,7 @@ public final class VoiceState: ObservableObject {
             defer { metering.cancel() }
             let start = ProcessInfo.processInfo.systemUptime
             var phases = VoicePhases(now: start)
-            var captions = VoiceCaptions()
+            var captions = VoiceCaptionTracker()
             var last = start
             while !Task.isCancelled {
                 // Held only for the tick, so a state nobody holds any more is let go.
@@ -486,7 +486,7 @@ struct VoicePhases {
 /// What is being said on a call, as a caption: the agent's reply revealed at the pace of its
 /// voice, counting the time its audio is heard, rather than as it is written, and what the
 /// person said once it is transcribed, fading a moment after the talking stops.
-struct VoiceCaptions {
+struct VoiceCaptionTracker {
     private var caption: VoiceCaption?
     private var turnID: String?
     private var spoken: TimeInterval = 0

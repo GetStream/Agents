@@ -25,10 +25,18 @@ extension AIMessage {
         }.first
     }
 
+    /// The sources cited by the reply, in order.
+    var sources: [MessagePart.Source] {
+        parts.compactMap { part in
+            guard case .source(let source) = part else { return nil }
+            return source
+        }
+    }
+
     /// A reply the agent has started with no text, steps or attachments yet. Its generated UI can
     /// still show, when the conversation's host reads it.
     var hasEmptyContent: Bool {
-        role != .user && text.isEmpty && steps.isEmpty && attachments.isEmpty
+        role != .user && text.isEmpty && steps.isEmpty && sources.isEmpty && attachments.isEmpty
     }
 }
 

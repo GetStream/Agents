@@ -145,7 +145,7 @@ extension AIAppearance {
 
         // MARK: - Voice
 
-        /// The palette of `AIVoiceGlowView` and `AIVoiceWaveView` (StreamAgentsVoice), one to
+        /// The palette of `VoiceGlow` and `VoiceWave` (StreamAgentsVoice), one to
         /// five colors. Their full hue, saturation and brightness are kept, and colors past the
         /// fifth are ignored.
         public lazy var voiceVisualization: [UIColor] = [colors.accentPrimary]

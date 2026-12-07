@@ -5,11 +5,11 @@
 import StreamCore
 import SwiftUI
 
-// What a row of an ``AIConversationView`` shows, made by its view factory: a
+// What a row of a ``MessageList`` shows, made by its component factory: a
 // person's message, or a reply and the actions under it. A reply with generated UI shows it, in
 // its type, after its steps in place of its text.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: View {
+struct AIConversationRow<Factory: SessionComponentFactory, Generated: View>: View {
     let entry: AIConversationEntry
     let factory: Factory
     // The conversation the list shows, which answers tool calls' questions and offers what the
@@ -29,8 +29,8 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
     var body: some View {
         if let message = entry.message {
             if message.role == .user {
-                factory.makeUserMessageView(
-                    options: AIUserMessageViewOptions(
+                factory.makeUserMessage(
+                    params: UserMessageParams(
                         message: message,
                         text: message.text,
                         attachments: entry.sentAttachments.isEmpty ? message.attachments : entry.sentAttachments
@@ -38,12 +38,12 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
                 )
             } else {
                 VStack(alignment: .leading, spacing: layout.spacingXs) {
-                    factory.makeAssistantMessageView(
-                        options: AIAssistantMessageViewOptions(
+                    factory.makeAssistantMessage(
+                        params: AssistantMessageParams(
                             message: message,
                             text: generated == nil ? message.text : "",
                             isGenerating: message.isGenerating,
-                            parts: message.steps,
+                            parts: message.steps + message.sources.map(MessagePart.source),
                             attachments: message.attachments,
                             state: state
                         )
@@ -52,8 +52,8 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
                         generated
                     }
                     if showsActions(under: message) {
-                        factory.makeReplyActionsView(
-                            options: AIReplyActionsViewOptions(
+                        factory.makeReplyActions(
+                            params: ReplyActionsParams(
                                 message: message,
                                 text: message.text,
                                 isLatestReply: entry.isLatestReply,
@@ -71,8 +71,8 @@ struct AIConversationRow<Factory: AIConversationViewFactory, Generated: View>: V
                 }
             }
         } else if let pending = entry.pending {
-            factory.makeUserMessageView(
-                options: AIUserMessageViewOptions(message: nil, text: pending.text, attachments: pending.attachments)
+            factory.makeUserMessage(
+                params: UserMessageParams(message: nil, text: pending.text, attachments: pending.attachments)
             )
         }
     }

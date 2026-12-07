@@ -65,7 +65,12 @@ struct SessionChat: Sendable {
         if let pending {
             shown.append(
                 AIMessage(
-                    id: Self.pendingID, role: .user, text: pending.text, attachments: pending.attachments.map { .image($0) }))
+                    id: Self.pendingID, role: .user, text: pending.text,
+                    attachments: pending.attachments.map { url in
+                        MessageFeed.isAudioFile(url)
+                            ? MessageAttachment(kind: .audio, url: url, name: url.lastPathComponent, mimeType: "audio/*")
+                            : .image(url, name: url.lastPathComponent)
+                    }))
         }
         return shown
     }

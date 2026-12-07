@@ -16,11 +16,11 @@ import SwiftUI
 /// as wide as the shorter side, so give it a square frame.
 ///
 /// ```swift
-/// AIVoiceWaveView(state: .listening)
+/// VoiceWave(phase: .listening)
 ///     .frame(width: 320, height: 320)
 /// ```
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIVoiceWaveView: View {
+public struct VoiceWave: View {
     private let state: AIVoiceAgentState
     private let colors: [Color]?
     private let expressivity: Double
@@ -46,6 +46,16 @@ public struct AIVoiceWaveView: View {
         self.colors = colors
         self.expressivity = expressivity
         self.audioLevel = audioLevel
+    }
+
+    /// Creates a wave using `phase` parameter naming aligned with ``VoiceIndicator``.
+    public init(
+        phase: CallConnectionState,
+        audioLevel: Double? = nil,
+        colors: [Color]? = nil,
+        expressivity: Double = 1
+    ) {
+        self.init(state: phase, colors: colors, expressivity: expressivity, audioLevel: audioLevel)
     }
 
     public var body: some View {

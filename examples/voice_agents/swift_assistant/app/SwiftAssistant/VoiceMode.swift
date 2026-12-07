@@ -290,7 +290,7 @@ private struct AgentPresence: View {
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
-            AIVoiceGlowView(
+            VoiceGlow(
                 state: state,
                 colors: heard?.speaker == .person ? Self.personColors : nil,
                 audioLevel: heard?.level)
@@ -414,7 +414,7 @@ private struct ApprovalCard: View {
     @State private var failed = false
 
     var body: some View {
-        AIToolApprovalCard(
+        ToolApprovalCard(
             approval: ToolApproval(
                 id: request.id,
                 title: request.approval.title,

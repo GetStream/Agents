@@ -6,14 +6,14 @@ text conversation is kept in, and `AIAppearance`, the colors, fonts, icons and t
 here is drawn with. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
 `StreamCore` and `StreamCoreUI` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`,
 which joins the agent's call over Stream Video, and the views that show a voice agent
-(`AIVoiceGlowView`, `AIVoiceWaveView`). It is the only module that depends on
+(`VoiceView`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`, `VoiceGlow`, `VoiceWave`). It is the only module that depends on
 `stream-video-swift` (`StreamVideo`). `User` and `RawJSON` are StreamCore's, and
 `import StreamAgentsCore` brings them in.
 
 The views are `StreamAgentsUI` (`ui/`): Stream Chat's AI components on this SDK's own types,
 which render what the router writes into a conversation: the reply streaming in, each round of
 the model's reasoning, each tool call, and the question a tool asks before it runs.
-`AIConversationView(state:)` shows an `AgentSessionState`. A reply's generated UI is drawn by
+`AgentSessionView(state:)` and `MessageList(state:)` show an `AgentSessionState`. A reply's generated UI is drawn by
 `StreamAgentsOpenUI` and `StreamAgentsA2UI`, one product per format, so an app links only the
 ones its agent writes.
 
@@ -108,26 +108,38 @@ connect with the key.
 ```swift
 import StreamAgentsUI
 
-@StateObject var state = AgentSessionState.fromSession(session)
+@StateObject var state = AgentSessionState.create {
+    try await agents.agent("myagent").sessions.create()
+}
 
-AIConversationView(state: state)
-    .safeAreaInset(edge: .bottom) { AIComposerView(state: state) }
+AgentSessionView(
+    state: state,
+    suggestions: ["Summarize today's notes", "What can you help with?"]
+)
 ```
+
+For voice calls (with `StreamAgentsVoice`), use `VoiceView(state: state.voice)` or a standalone
+`VoiceState.create { try await VoiceSession.start(agents: agents, agent: "myagent") }`.
 
 A text session is kept in its channel, which the router writes: the person's message, then the
 reply, marked `ai_generated`, with `generating` true until it is done and its steps as
 attachments in the order they happened. `state.messages` are the channel's messages as
-`AIMessage`s: each reply with its steps, the whole of each round of its thinking, and, while it
-is written, the UI the session's socket streamed for it. `state.status` says what the agent is
-doing before the reply shows anything; `createResponse` asks with `session.responses.create`,
-the photos the person picked shrunk to 1280 pixels, and `interrupt()` stops the agent.
-`decideTool` answers a tool that asks first, reading the call from the agent's own reply, and a
-state made with `signIn` (`AIWebAuthentication.signIn(callbackURLScheme:)`) offers the sign-ins
-a connector waits for. `AgentSessionState.connect` opens the session itself, on the first
-message if it is made with `startsImmediately: false`.
+`AIMessage`s: each reply with its steps, the whole of each round of its thinking, cited sources
+(`MessagePart.Source`), and, while it is written, the UI the session's socket streamed for it.
+`state.status` says what the agent is doing before the reply shows anything; `createResponse` asks
+with `session.responses.create` (encoding attached photos at up to 1280 pixels and audio clips up
+to 8 MiB), and `interrupt()` stops the agent. `decideTool` answers a tool that asks first, reading
+the call from the agent's own reply, and a state made with `signIn`
+(`AIWebAuthentication.signIn(callbackURLScheme:)`) offers connector sign-ins (and
+`retryToolAuthorization(_:)` retries expired or failed ones). `AgentSessionState.create` opens the
+session itself, or on the first message when `startsImmediately: false`.
 
-Views of your own read `state.messages`, or go in the view factory's slots
-(`AIConversationViewFactory`). Ones that read the channel themselves do it the same way. A step keeps only the opening of its
+Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`, `AIMessageItem`,
+`MessageComposer`, `Suggestions`, `ToolCallsPanel`, `ToolAuthorizationCard`,
+`SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`ToolApprovalCard` and `AIAppearance` live
+in `StreamAgentsCore`; `VoiceView`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`,
+`VoiceGlow`, and `VoiceWave` live in `StreamAgentsVoice`). Customize message rendering with
+`SessionComponentFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers
@@ -244,9 +256,9 @@ let refund = AgentTool(
 }
 ```
 
-The call's step carries the question, and `AIConversationView(state:)` asks it for the session's
+The call's step carries the question, and `MessageList(state:)` asks it for the session's
 user and answers with their choice. On a call screen that does not show the conversation,
-`state.voice.pendingApproval` (`StreamAgentsVoice`) is the call waiting: show it with `AIToolApprovalCard` and answer
+`state.voice.pendingApproval` (`StreamAgentsVoice`) is the call waiting: show it with `ToolApprovalCard` and answer
 with `state.voice.decideTool(_:allowed:)`, or read `session.approvals` and answer with
 `session.decide(_:allowed:)` in views of your own.
 The router addresses a client tool's question to the install the message came from, which a

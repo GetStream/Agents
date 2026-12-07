@@ -280,4 +280,44 @@ private func event(_ json: String) throws -> AgentEvent {
         let sent = try #require(UIImage(data: jpeg))
         #expect(sent.size == CGSize(width: 1280, height: 853))
     }
+
+    @Test func audioAndImageAttachmentsEncodeTogetherAndRejectMultipleAudioFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let photo = folder.appendingPathComponent("pic.png")
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 100, height: 100), format: format).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+        }
+        try #require(image.pngData()).write(to: photo)
+
+        let audio1 = folder.appendingPathComponent("note.m4a")
+        let audioBytes = Data("fake-m4a-payload".utf8)
+        try audioBytes.write(to: audio1)
+
+        let audio2 = folder.appendingPathComponent("second.wav")
+        try Data("fake-wav".utf8).write(to: audio2)
+
+        let video = folder.appendingPathComponent("clip.mp4")
+        try Data("fake-mp4-video".utf8).write(to: video)
+
+        #expect(MessageFeed.isAudioFile(audio1))
+        #expect(!MessageFeed.isAudioFile(video))
+
+        let encoded = try await MessageFeed.attachments([photo, audio1])
+        #expect(encoded.images.count == 1)
+        let audio = try #require(encoded.audio)
+        #expect(audio.url == "data:audio/mp4;base64," + audioBytes.base64EncodedString())
+
+        await #expect(throws: AgentsError.self) {
+            _ = try await MessageFeed.attachments([audio1, audio2])
+        }
+        await #expect(throws: AgentsError.self) {
+            _ = try await MessageFeed.attachments([video])
+        }
+    }
 }

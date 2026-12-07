@@ -266,7 +266,7 @@ private struct ApprovalCard: View {
     @State private var failed = false
 
     var body: some View {
-        AIToolApprovalCard(
+        ToolApprovalCard(
             approval: ToolApproval(
                 id: request.id,
                 title: request.approval.title,
@@ -314,8 +314,8 @@ private struct VoiceStyleView: View {
 
     var body: some View {
         switch style {
-        case .orb: AIVoiceGlowView(state: state, colors: colors, audioLevel: audioLevel)
-        case .wave: AIVoiceWaveView(state: state, colors: colors, audioLevel: audioLevel)
+        case .orb: VoiceGlow(state: state, colors: colors, audioLevel: audioLevel)
+        case .wave: VoiceWave(state: state, colors: colors, audioLevel: audioLevel)
         }
     }
 }

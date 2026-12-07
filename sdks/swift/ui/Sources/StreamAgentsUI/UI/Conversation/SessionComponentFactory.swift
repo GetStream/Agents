@@ -1,0 +1,176 @@
+//
+// Copyright © 2026 Stream.io Inc. All rights reserved.
+//
+
+import SwiftUI
+
+/// Parameters passed to ``SessionComponentFactory/makeUserMessage(params:)``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct UserMessageParams {
+    public let message: AIMessage?
+    public let text: String
+    public let attachments: [MessageAttachment]
+
+    public init(message: AIMessage?, text: String, attachments: [MessageAttachment] = []) {
+        self.message = message
+        self.text = text
+        self.attachments = attachments
+    }
+
+    public init(message: AIMessage) {
+        self.init(message: message, text: message.text, attachments: message.attachments)
+    }
+}
+
+/// Parameters passed to ``SessionComponentFactory/makeAssistantMessage(params:)`` and
+/// ``AIMessageItem``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct AssistantMessageParams {
+    public let message: AIMessage
+    public let text: String
+    public let isGenerating: Bool
+    public let parts: [MessagePart]
+    public let attachments: [MessageAttachment]
+    public let state: AgentSessionState?
+    public let onDecideTool: @MainActor @Sendable (_ toolCallID: String, _ allowed: Bool) -> Void
+    public let onConnectTool: @MainActor @Sendable (_ toolCallID: String, _ url: URL) -> Void
+    public let onDeclineAuthorization: @MainActor @Sendable (_ toolCallID: String) -> Void
+    public let onRetryAuthorization: @MainActor @Sendable (_ call: ToolCall) -> Void
+
+    public init(
+        message: AIMessage,
+        text: String? = nil,
+        isGenerating: Bool? = nil,
+        parts: [MessagePart]? = nil,
+        attachments: [MessageAttachment]? = nil,
+        state: AgentSessionState? = nil,
+        onDecideTool: (@MainActor @Sendable (_ toolCallID: String, _ allowed: Bool) -> Void)? = nil,
+        onConnectTool: (@MainActor @Sendable (_ toolCallID: String, _ url: URL) -> Void)? = nil,
+        onDeclineAuthorization: (@MainActor @Sendable (_ toolCallID: String) -> Void)? = nil,
+        onRetryAuthorization: (@MainActor @Sendable (_ call: ToolCall) -> Void)? = nil
+    ) {
+        self.message = message
+        self.text = text ?? message.text
+        self.isGenerating = isGenerating ?? message.isGenerating
+        self.parts = parts ?? message.parts
+        self.attachments = attachments ?? message.attachments
+        self.state = state
+        self.onDecideTool = onDecideTool ?? { id, allowed in state?.decideTool(id, allowed: allowed) }
+        self.onConnectTool = onConnectTool ?? { id, url in state?.connectTool(id, url: url) }
+        self.onDeclineAuthorization = onDeclineAuthorization ?? { id in state?.declineToolAuthorization(id) }
+        self.onRetryAuthorization = onRetryAuthorization ?? { call in state?.retryToolAuthorization(call) }
+    }
+}
+
+/// Parameters passed to ``SessionComponentFactory/makeAttachment(params:)``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct AttachmentParams {
+    public let attachment: MessageAttachment
+    public let role: MessageRole
+
+    public init(attachment: MessageAttachment, role: MessageRole) {
+        self.attachment = attachment
+        self.role = role
+    }
+}
+
+/// Parameters passed to ``SessionComponentFactory/makeReplyActions(params:)``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct ReplyActionsParams {
+    public let message: AIMessage
+    public let text: String
+    public let isLatestReply: Bool
+    public let actions: AIReplyActions?
+
+    public init(message: AIMessage, text: String? = nil, isLatestReply: Bool = false, actions: AIReplyActions? = nil) {
+        self.message = message
+        self.text = text ?? message.text
+        self.isLatestReply = isLatestReply
+        self.actions = actions
+    }
+}
+
+/// Parameters passed to ``SessionComponentFactory/makeToolAuthorization(params:)``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct ToolAuthorizationParams {
+    public let call: ToolCall
+    public let authorization: ToolAuthorization
+    public let onConnect: @MainActor @Sendable () -> Void
+    public let onDecline: @MainActor @Sendable () -> Void
+
+    public init(
+        call: ToolCall,
+        authorization: ToolAuthorization,
+        onConnect: @escaping @MainActor @Sendable () -> Void,
+        onDecline: @escaping @MainActor @Sendable () -> Void
+    ) {
+        self.call = call
+        self.authorization = authorization
+        self.onConnect = onConnect
+        self.onDecline = onDecline
+    }
+}
+
+/// Customizes how ``AgentSessionView`` and ``MessageList`` render individual message components.
+///
+/// Every method has a default implementation so you only override the slots you want to customize.
+/// ``makeReplyActions(params:)`` returns nothing by default (matching Android's
+/// `SessionComponentFactory`); override it to render ``AIReplyActionsView`` or custom actions.
+@available(iOS 15.0, macOS 12.0, *)
+@MainActor
+public protocol SessionComponentFactory {
+    associatedtype UserMessageView: View
+    func makeUserMessage(params: UserMessageParams) -> UserMessageView
+
+    associatedtype AssistantMessageView: View
+    func makeAssistantMessage(params: AssistantMessageParams) -> AssistantMessageView
+
+    associatedtype AttachmentView: View
+    func makeAttachment(params: AttachmentParams) -> AttachmentView
+
+    associatedtype ReplyActionsView: View
+    func makeReplyActions(params: ReplyActionsParams) -> ReplyActionsView
+
+    associatedtype ToolAuthorizationView: View
+    func makeToolAuthorization(params: ToolAuthorizationParams) -> ToolAuthorizationView
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+public extension SessionComponentFactory {
+    func makeUserMessage(params: UserMessageParams) -> some View {
+        AIUserMessageView(
+            factory: self,
+            text: params.text,
+            attachments: params.attachments
+        )
+    }
+
+    func makeAssistantMessage(params: AssistantMessageParams) -> some View {
+        AIMessageItem(
+            params: params,
+            factory: self
+        )
+    }
+
+    func makeAttachment(params: AttachmentParams) -> some View {
+        AIMessageAttachmentView(attachment: params.attachment)
+    }
+
+    func makeReplyActions(params: ReplyActionsParams) -> some View {
+        EmptyView()
+    }
+
+    func makeToolAuthorization(params: ToolAuthorizationParams) -> some View {
+        ToolAuthorizationCard(
+            authorization: params.authorization,
+            onConnect: params.onConnect,
+            onDecline: params.onDecline
+        )
+    }
+}
+
+/// Default ``SessionComponentFactory`` used by ``AgentSessionView`` and ``MessageList``.
+@available(iOS 15.0, macOS 12.0, *)
+public final class DefaultSessionComponentFactory: SessionComponentFactory {
+    public static let shared = DefaultSessionComponentFactory()
+}

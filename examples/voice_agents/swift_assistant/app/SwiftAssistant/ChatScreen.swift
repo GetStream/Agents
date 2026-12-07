@@ -63,16 +63,16 @@ struct ChatScreen: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                AIConversationView(
+                MessageList(
                     state: state,
                     ui: chat.ui,
+                    emptyContent: {
+                        Welcome(isIncognito: isIncognito)
+                    },
                     footer: {
                         if case .thinking(let label?) = state.status {
                             AITypingIndicatorView(text: label)
                         }
-                    },
-                    emptyContent: {
-                        Welcome(isIncognito: isIncognito)
                     })
             }
         }
@@ -112,7 +112,7 @@ struct ChatScreen: View {
     private var composerBar: some View {
         VStack(spacing: 0) {
             if isWelcoming {
-                SuggestionsView(suggestions: Self.starters) { state.createResponse($0.text) }
+                Suggestions(suggestions: Self.starters) { state.createResponse($0) }
             }
             if let failure = failure ?? chat.failure ?? stateFailure ?? chat.sessionFailure {
                 HStack(spacing: 8) {
@@ -134,7 +134,7 @@ struct ChatScreen: View {
                 .modifier(Floating(shape: .capsule))
                 .padding(.horizontal)
             }
-            AIComposerView(state: state, viewModel: composer, viewFactory: Composer(onTalk: talk))
+            MessageComposer(state: state, viewModel: composer, viewFactory: Composer(onTalk: talk))
         }
     }
 

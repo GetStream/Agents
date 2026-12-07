@@ -55,13 +55,13 @@ public struct Responses: Sendable {
     /// model is told it after the text.
     @discardableResult
     public func create(
-        _ text: String, images: [ImageSource] = [], maxOutputTokens: Int? = nil,
+        _ text: String, images: [ImageSource] = [], audio: AudioInput? = nil, maxOutputTokens: Int? = nil,
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
     ) async throws -> Response {
         // Each body is a question under a request id of its own.
         let question: @Sendable () -> CreateResponseRequest = {
             Self.body(
-                text, images: images, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
+                text, images: images, audio: audio, maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort,
                 uiAction: uiAction)
         }
         let body = question()
@@ -98,11 +98,11 @@ public struct Responses: Sendable {
     }
 
     static func body(
-        _ text: String, images: [ImageSource], maxOutputTokens: Int? = nil,
+        _ text: String, images: [ImageSource], audio: AudioInput? = nil, maxOutputTokens: Int? = nil,
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
     ) -> CreateResponseRequest {
         .init(
-            images: images.isEmpty ? nil : images.map(\.schema), maxOutputTokens: maxOutputTokens,
+            audio: audio?.schema, images: images.isEmpty ? nil : images.map(\.schema), maxOutputTokens: maxOutputTokens,
             reasoningEffort: reasoningEffort, requestId: UUID().uuidString, text: text, uiAction: uiAction)
     }
 

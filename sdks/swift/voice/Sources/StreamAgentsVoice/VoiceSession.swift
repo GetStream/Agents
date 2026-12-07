@@ -123,6 +123,17 @@ public final class VoiceSession: ObservableObject {
         return VoiceSession(session, holding: .watching)
     }
 
+    /// Resumes an existing voice session by `sessionID`.
+    ///
+    /// Equivalent to ``attach(agents:sessionID:tools:)``.
+    public static func resume(
+        agents: StreamAgents,
+        sessionID: String,
+        tools: [AgentTool] = []
+    ) async throws -> VoiceSession {
+        try await attach(agents: agents, sessionID: sessionID, tools: tools)
+    }
+
     /// Joins the call of a session that already has voice on, on that session: a chat moved onto
     /// its call with `startVoice()`. There is no second socket: the chat's runs its tools and holds
     /// its approvals, and is resumed as a text session's is, since the conversation outlives the

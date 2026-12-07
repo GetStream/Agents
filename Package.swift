@@ -80,7 +80,7 @@ let package = Package(
         // fixtures the core tests define.
         .testTarget(
             name: "StreamAgentsTests",
-            dependencies: ["StreamAgentsCore", "StreamAgentsVoice"],
+            dependencies: ["StreamAgentsCore", "StreamAgentsVoice", "StreamAgentsUI"],
             path: "sdks/swift/core/Tests/StreamAgentsTests"
         ),
     ]

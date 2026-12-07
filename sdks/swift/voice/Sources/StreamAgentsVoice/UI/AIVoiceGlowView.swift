@@ -16,11 +16,11 @@ import SwiftUI
 /// as wide as the shorter side.
 ///
 /// ```swift
-/// AIVoiceGlowView(state: .speaking)
+/// VoiceGlow(phase: .speaking)
 ///     .frame(width: 320, height: 320)
 /// ```
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIVoiceGlowView: View {
+public struct VoiceGlow: View {
     private let state: AIVoiceAgentState
     private let colors: [Color]?
     private let expressivity: Double
@@ -46,6 +46,16 @@ public struct AIVoiceGlowView: View {
         self.colors = colors
         self.expressivity = expressivity
         self.audioLevel = audioLevel
+    }
+
+    /// Creates a glow using `phase` parameter naming aligned with ``VoiceIndicator``.
+    public init(
+        phase: CallConnectionState,
+        audioLevel: Double? = nil,
+        colors: [Color]? = nil,
+        expressivity: Double = 1
+    ) {
+        self.init(state: phase, colors: colors, expressivity: expressivity, audioLevel: audioLevel)
     }
 
     public var body: some View {

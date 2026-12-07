@@ -10,7 +10,7 @@ import SwiftUI
 // Rows are equal when what they show is, so a finished message is not laid out again each
 // time a reply streams a little more.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationEntryView<Factory: AIConversationViewFactory, Renderers: AIUIRendererList>: View, Equatable {
+struct AIConversationEntryView<Factory: SessionComponentFactory, Renderers: AIUIRendererList>: View, Equatable {
     let entry: AIConversationEntry
     let factory: Factory
     let host: AIUIHost<Renderers>?

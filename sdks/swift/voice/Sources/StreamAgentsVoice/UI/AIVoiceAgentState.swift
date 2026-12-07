@@ -5,7 +5,7 @@
 import Foundation
 import StreamAgentsCore
 
-// What a voice agent is doing as ``AIVoiceGlowView`` and ``AIVoiceWaveView`` show it, as
+// What a voice agent is doing as ``VoiceGlow`` and ``VoiceWave`` show it, as
 // motion.
 //
 // The states differ only in how a visualization moves, never in its colors, and changing the

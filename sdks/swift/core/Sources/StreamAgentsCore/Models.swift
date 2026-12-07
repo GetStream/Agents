@@ -367,6 +367,19 @@ public struct ImageSource: Sendable, Hashable {
     }
 }
 
+/// An audio clip to send with what is asked, by URL or as a base64 data URI.
+public struct AudioInput: Sendable, Hashable {
+    public var url: String
+
+    public init(url: String) {
+        self.url = url
+    }
+
+    var schema: AudioSource {
+        .init(url: url)
+    }
+}
+
 /// What to change about a conversation while continuing it as a new one.
 ///
 /// `nil` means the fork keeps what the parent had.

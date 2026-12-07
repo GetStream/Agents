@@ -129,9 +129,10 @@ final class MessageFeed {
         for message in messages.reversed() {
             guard let step = message.parts.lazy.compactMap(\.toolCall)
                 .first(where: { $0.id == id && $0.status == "awaiting_authorization" }),
-                message.asks(userID, about: step, agentID: agentID), let authorization = step.authorization
+                message.asks(userID, about: step, agentID: agentID),
+                let launchURL = step.authorization?.launchURL
             else { continue }
-            return authorization.launchURL
+            return launchURL
         }
         return nil
     }
@@ -140,6 +141,64 @@ final class MessageFeed {
     /// call, failed. That leaves nothing in the channel; only the session says so.
     static func couldNotAnswer(_ event: AgentEvent) -> Bool {
         ["llm", "sts"].contains(event.string("context"))
+    }
+
+    /// Maximum size accepted by the router for an inline audio attachment (8 MiB).
+    private nonisolated static let maxAudioBytes = 8 * 1024 * 1024
+
+    /// Known audio file extensions and their MIME types.
+    private nonisolated static let audioMimeTypes: [String: String] = [
+        "m4a": "audio/mp4",
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "aac": "audio/aac",
+        "ogg": "audio/ogg",
+        "oga": "audio/ogg",
+        "opus": "audio/opus",
+        "webm": "audio/webm",
+        "caf": "audio/x-caf",
+        "flac": "audio/flac",
+    ]
+
+    /// Whether `file` has a recognized audio file extension.
+    nonisolated static func isAudioFile(_ file: URL) -> Bool {
+        audioMimeTypes[file.pathExtension.lowercased()] != nil
+    }
+
+    /// Encodes local attachment URLs for `Responses.create`: images as JPEG data URIs (at most
+    /// 1280 pixels on their longest side) and at most one audio clip as a base64 data URI (up to
+    /// 8 MiB). Throws for an unsupported file or more than one audio attachment.
+    @concurrent nonisolated static func attachments(_ files: [URL]) async throws -> (
+        images: [ImageSource], audio: AudioInput?
+    ) {
+        var images: [ImageSource] = []
+        var audio: AudioInput?
+        for file in files {
+            if let mimeType = audioMimeTypes[file.pathExtension.lowercased()] {
+                guard audio == nil else {
+                    throw AgentsError.configuration("at most one audio clip can be attached per message")
+                }
+                let data: Data
+                do {
+                    data = try Data(contentsOf: file)
+                } catch {
+                    throw AgentsError.configuration("\(file.lastPathComponent) could not be read")
+                }
+                guard data.count <= maxAudioBytes else {
+                    throw AgentsError.configuration("\(file.lastPathComponent) exceeds the 8 MiB audio limit")
+                }
+                audio = AudioInput(url: "data:\(mimeType);base64," + data.base64EncodedString())
+            } else {
+                guard let image = UIImage(contentsOfFile: file.path),
+                    let jpeg = resized(image, longestSide: 1280).jpegData(compressionQuality: 0.7)
+                else {
+                    throw AgentsError.configuration(
+                        "\(file.lastPathComponent) is not a supported image or audio file")
+                }
+                images.append(ImageSource(url: "data:image/jpeg;base64," + jpeg.base64EncodedString()))
+            }
+        }
+        return (images, audio)
     }
 
     /// Each file as an image for the model, a JPEG data URI at most 1280 pixels on its longest

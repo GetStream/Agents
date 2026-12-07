@@ -8,10 +8,10 @@ import SwiftUI
 /// Asks for a tool call's sign-in, saying which provider it needs and what signing in means,
 /// with buttons to connect or to say not now, and whether the answer is on its way or failed.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIToolAuthorizationCard: View {
-    var authorization: ToolAuthorization
-    var connect: @MainActor @Sendable () -> Void
-    var decline: @MainActor @Sendable () -> Void
+public struct ToolAuthorizationCard: View {
+    public var authorization: ToolAuthorization
+    public var onConnect: @MainActor @Sendable () -> Void
+    public var onDecline: @MainActor @Sendable () -> Void
 
     @Injected(\.aiAppearance.colors) private var colors
     @Injected(\.aiAppearance.fonts) private var fonts
@@ -19,15 +19,19 @@ public struct AIToolAuthorizationCard: View {
 
     public init(
         authorization: ToolAuthorization,
-        connect: @escaping @MainActor @Sendable () -> Void,
-        decline: @escaping @MainActor @Sendable () -> Void
+        onConnect: @escaping @MainActor @Sendable () -> Void,
+        onDecline: @escaping @MainActor @Sendable () -> Void
     ) {
         self.authorization = authorization
-        self.connect = connect
-        self.decline = decline
+        self.onConnect = onConnect
+        self.onDecline = onDecline
     }
 
     public var body: some View {
+        let connectLabel = authorization.isSending
+            ? L10n.ToolAuthorization.connecting
+            : (authorization.connectTitle?.nonBlank ?? L10n.ToolAuthorization.connect)
+        let declineLabel = authorization.declineTitle?.nonBlank ?? L10n.ToolAuthorization.decline
         VStack(alignment: .leading, spacing: layout.spacingSm) {
             VStack(alignment: .leading, spacing: layout.spacingXxs) {
                 Text(authorization.title)
@@ -41,9 +45,9 @@ public struct AIToolAuthorizationCard: View {
                 }
             }
             HStack(spacing: layout.spacingXs) {
-                Button(authorization.isSending ? L10n.ToolAuthorization.connecting : L10n.ToolAuthorization.connect) { connect() }
+                Button(connectLabel) { onConnect() }
                     .buttonStyle(.borderedProminent)
-                Button(L10n.ToolAuthorization.decline) { decline() }
+                Button(declineLabel) { onDecline() }
                     .buttonStyle(.bordered)
                 if authorization.isSending {
                     ProgressView().controlSize(.small)
