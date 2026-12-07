@@ -473,15 +473,12 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
 	return deps.New(deps.Options{
-		Sessions:   s.sessions,
-		Store:      s.store,
-		Stream:     s.stream,
-		UserTeams:  s.userTeams,
-		Tasks:      s.tasks,
-		Logger:     s.logger,
-		Auth:       s.authenticator,
-		ManageAuth: s.manageAuth,
-		AuthMode:   s.authMode,
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
 	})
 }
 
