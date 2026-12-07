@@ -1014,6 +1014,13 @@ func Load(path string) (Config, string, error) {
 		return Config{}, "", fmt.Errorf("config: %s: auth.kek is no longer read: set ROUTER_DEV_KEK on a laptop "+
 			"or in CI, or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key on a hosted router", name)
 	}
+	// A deployment that still sets one of these would otherwise start with the management API or
+	// the proxy login it relied on turned off, and nothing would say so.
+	for _, retired := range retiredAuthSettings {
+		if os.Getenv(retired.env) != "" || k.Exists(retired.key) {
+			return Config{}, "", fmt.Errorf("config: %s: %s (%s) is no longer read: %s", name, retired.key, retired.env, retired.instead)
+		}
+	}
 	// A router that still reads it would open every other shard's database.
 	if os.Getenv("ROUTER_POSTGRES_SHARDS") != "" || k.Exists("postgres.shards") {
 		return Config{}, "", fmt.Errorf("config: %s: postgres.shards (ROUTER_POSTGRES_SHARDS) is no longer read, since no shard "+
@@ -1399,6 +1406,22 @@ func (a Async) validate() error {
 	}
 	return nil
 }
+
+// retiredAuthSettings are the auth settings the router no longer reads, each with what to set
+// instead. Load refuses one the deployment still sets, as it refuses auth.kek.
+var retiredAuthSettings = []struct{ key, env, instead string }{
+	{"auth.manage_key", "ROUTER_AUTH_MANAGE_KEY", managementKeysInstead},
+	{"auth.ops_key", "ROUTER_AUTH_OPS_KEY", managementKeysInstead},
+	{"auth.activity_key", "ROUTER_AUTH_ACTIVITY_KEY", managementKeysInstead},
+	{"auth.activity_key_previous", "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", managementKeysInstead},
+	{"auth.proxy_declares_kind", "ROUTER_AUTH_PROXY_DECLARES_KIND", "remove it. A proxy now signs a token that says each caller's " +
+		"kind, with a key from auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS), as kid:secret"},
+}
+
+// managementKeysInstead is what to set in place of a key header of the management API.
+const managementKeysInstead = "the management API takes a signed token, not a key header. Set auth.manage_keys " +
+	"(ROUTER_AUTH_MANAGE_KEYS) to kid:secret, with a secret of at least 32 bytes, and sign each token with that key, " +
+	"with the scope manage or activity:read"
 
 // validateAuth checks auth mode, DEVELOPMENT requirement for noauth, and signing/manage key sets.
 func (c Config) validateAuth() error {
