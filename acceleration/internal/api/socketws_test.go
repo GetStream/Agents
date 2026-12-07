@@ -290,13 +290,14 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAServerSideField() {
 	}
 }
 
-// A start frame naming a conversation another session holds open is told so, as createSession is.
+// A start frame naming a conversation of its user that another session holds open is told so,
+// as createSession is.
 func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
 
-	connection := s.serverClient.actingFor(s.data.createUser()).opens("/v1/agents/socket")
+	connection := s.serverClient.actingFor(alice).opens("/v1/agents/socket")
 	watching := alice.opens("/v1/agents/sessions/" + opened.Id + "/events")
 	defer func() { _ = watching.Close() }()
 	s.Require().NoError(connection.WriteJSON(map[string]any{

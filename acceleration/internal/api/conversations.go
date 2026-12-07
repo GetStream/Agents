@@ -28,6 +28,9 @@ func (s *Server) getConversationMessages(ctx context.Context, req *getConversati
 		return nil, invalidRequest(err.Error())
 	}
 	page, err := service.HistoryForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, value(req.Before.ptr()), CallerFrom(ctx).UserID)
+	if errors.Is(err, conversation.ErrNotYours) {
+		return nil, notFound("no such conversation")
+	}
 	if refused, ok := errors.AsType[conversation.RefusedRead](err); ok {
 		return nil, invalidRequest(refused.Error())
 	}

@@ -198,30 +198,29 @@ func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession
 	}
 }
 
-// Only the app's backend names an agent id, so one that names the wrong agent for its own user's
-// conversation is told so, whether or not a session holds the conversation.
-func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsToldSo() {
+// A backend that names the wrong agent for its own user's conversation gets the answer for a
+// conversation that does not exist, whether or not a session holds the conversation.
+func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	ended := alice.createSession(textSession(nil))
 	alice.stopSession(ended.Id)
 	backend := s.serverClient.actingFor(alice)
 
-	for name, opened := range map[string]Session{"running": running, "ended": ended} {
+	for _, opened := range []Session{running, ended} {
 		reopen := textSession(nil)
 		reopen.LegacyConversationId = opened.ConversationId
 		reopen.AgentId = pointerTo("another-agent")
 
-		status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen)
+		status, body := backend.call(http.MethodPost, "/v1/agents/sessions", reopen)
 
-		s.Equal(http.StatusBadRequest, status, "%s: %s", name, message)
-		s.Equal("conversation belongs to another customer or agent", message, name)
+		s.assertUnknownSession(status, body)
 	}
 }
 
-// The app's own backend acting for another user is told why it may not carry on a user's
-// conversation, since whether the conversation exists is no secret from it.
-func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsToldWhy() {
+// The app's own backend acting for another user gets the answer for a conversation that does
+// not exist, running or ended, as a device does: the answer does not show which conversations are open.
+func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	watching := alice.opens("/v1/agents/sessions/" + running.Id + "/events")
@@ -235,13 +234,34 @@ func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIs
 		return request
 	}
 
-	status, message := backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(running))
-	s.Equal(http.StatusConflict, status, message)
+	status, body := backend.call(http.MethodPost, "/v1/agents/sessions", reopen(running))
+	s.assertUnknownSession(status, body)
 	s.True(s.manager.Running(s.customerID(), running.Id), "alice's session is still running")
 
-	status, message = backend.failure(http.MethodPost, "/v1/agents/sessions", reopen(ended))
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal("conversation belongs to another user", message)
+	status, body = backend.call(http.MethodPost, "/v1/agents/sessions", reopen(ended))
+	s.assertUnknownSession(status, body)
+}
+
+func (s *SessionOwnershipSuite) TestABackendReadingAnotherUsersConversationIsToldItDoesNotExist() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	status, failure := s.serverClient.actingFor(s.data.createUser()).failureDetail(http.MethodGet, messagesOf(opened), nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("not_found", failure.Code)
+}
+
+func (s *SessionOwnershipSuite) TestABackendOfAnotherAppReadingAConversationIsToldItDoesNotExist() {
+	alice := s.data.createUser()
+	opened := alice.createSession(textSession(nil))
+	s.Require().NotNil(opened.ConversationId)
+
+	status, failure := s.data.backendOfAnotherApp().failureDetail(http.MethodGet, messagesOf(opened), nil)
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal("not_found", failure.Code)
 }
 
 // The owner is still told that another session holds the conversation open, since they are
@@ -1526,8 +1546,8 @@ func (s *SessionOwnershipSuite) assertSharedAgentKeepsGuestsApart(guest *testCli
 		CreateResponseRequest{Text: "What did they ask?", RequestId: pointerTo(s.utils.uuid())}, nil), "a turn in it")
 	s.Equal(http.StatusForbidden, guest.do(http.MethodGet, messagesOf(another), nil, nil), "its messages")
 	status, body := s.backendFor(guest.userID).call(http.MethodGet, messagesOf(another), nil)
-	s.Equal(http.StatusBadRequest, status, "its messages, read by the backend for the guest: %s", body)
-	s.Contains(string(body), "another user")
+	s.Equal(http.StatusNotFound, status, "its messages, read by the backend for the guest: %s", body)
+	s.NotContains(string(body), "another user")
 	s.Equal(http.StatusOK, s.backendFor(guest.userID).do(http.MethodGet, messagesOf(own), nil, nil), "its own messages")
 }
 
