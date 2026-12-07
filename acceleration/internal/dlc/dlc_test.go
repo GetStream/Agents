@@ -1,6 +1,7 @@
 package dlc
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -49,4 +50,20 @@ func (s *DLCSuite) TestOnlyAUseCaseTheVendorDoesNotHoldMayBeEditedOrDeleted() {
 	s.False(Editable(Submitted))
 	s.False(Deletable(VendorPending))
 	s.True(Deletable(Rejected))
+}
+
+func (s *DLCSuite) TestTheFieldsAProfileAndAUseCaseMissAreBothNamed() {
+	fields := InvalidFields(errors.Join(ValidateProfile(store.BusinessProfile{}), ValidateUseCase(store.UseCase{})))
+
+	s.Equal("Enter a value.", fields["legal_business_name"])
+	s.Equal("Enter a value.", fields["use_case_type"])
+	s.Equal("Use at least 40 characters.", fields["description"])
+	s.Equal("Send two or more samples of at least 20 characters.", fields["message_samples"])
+}
+
+func (s *DLCSuite) TestASoleProprietorWithoutANameIsToldAtBothNameFields() {
+	fields := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactFirstName: "Ann"}))
+
+	s.Equal("Enter a value.", fields["authorized_contact_first_name"])
+	s.Equal("Enter a value.", fields["authorized_contact_last_name"])
 }

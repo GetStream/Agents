@@ -794,7 +794,7 @@ func sipTrunkFailure(err error) error {
 	case errors.Is(err, store.ErrSIPTrunkInUse), errors.Is(err, store.ErrNumberHeld):
 		return conflict(err.Error())
 	case errors.Is(err, phone.ErrInvalidSIPTrunk):
-		return invalidRequest(err.Error())
+		return invalidRequest(err.Error()).WithExceptionFields(phone.InvalidFields(err))
 	default:
 		// Anything else is this deployment's failure, not the caller's: Huma answers it 500.
 		return err

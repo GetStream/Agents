@@ -496,6 +496,31 @@ func (s *PriceListsSuite) TestARenamedModelKeepsItsSKUThroughTheAPI() {
 	s.Equal(sku, quote.SKU)
 }
 
+func (s *PriceListsSuite) TestAnEntryInTheChangeTwiceIsRefusedAtThatEntry() {
+	a, b := entry("m"+s.token(), 1), entry("m"+s.token(), 1)
+
+	status, failure := s.staff.with(idempotencyHeader, s.utils.uuid()).failureDetail(http.MethodPost, "/v1/manage/price-lists/changes", s.change(a, b, b))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"entries.2": failure.Message}, failure.ExceptionFields)
+}
+
+// The change's writes hold a BYOK twin after each entry, so the entry a SKU refusal is about is
+// found by its item, not by its place among the writes.
+func (s *PriceListsSuite) TestASKUAnotherItemHoldsIsRefusedAtThatEntrysSKU() {
+	held := entry("m"+s.token(), 1)
+	s.created(s.change(held))
+	taker := entry("m"+s.token(), 1)
+	taker.SKU = "llm-t1c-" + held.Model + "-us"
+
+	status, failure := s.staff.with(idempotencyHeader, s.utils.uuid()).failureDetail(http.MethodPost, "/v1/manage/price-lists/changes",
+		s.change(entry("m"+s.token(), 1), taker))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeSKUInUse, failure.Code)
+	s.Equal(map[string]string{"entries.1.sku": failure.Message}, failure.ExceptionFields)
+}
+
 func (s *PriceListsSuite) TestAnItemInForceKeepsItsSKUThroughTheAPI() {
 	priced := entry("m"+s.token(), 1)
 	s.created(s.change(priced))

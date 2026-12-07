@@ -70,17 +70,36 @@ func invalidPrice(message string) APIError {
 	return APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidPrice, Message: message}
 }
 
-// refusedSKU is the 400 a change whose SKUs AssignSKUs refused answers, or nil for any other
-// error.
-func refusedSKU(err error) error {
-	message := func() string { return strings.TrimPrefix(err.Error(), "store: ") }
+// refusedSKU is the 400 a change whose SKUs AssignSKUs refused answers, naming the sku of the
+// entry it is about, or nil for any other error. A BYOK twin that withTwins added is the entry
+// it was made from.
+func refusedSKU(err error, entries []PriceEntryInput) error {
+	var code string
 	switch {
 	case errors.Is(err, store.ErrSKUInUse):
-		return APIError{Type: ErrorTypeInvalidRequest, Code: codeSKUInUse, Message: message()}
+		code = codeSKUInUse
 	case errors.Is(err, store.ErrSKUChanged):
-		return APIError{Type: ErrorTypeInvalidRequest, Code: codeSKUChanged, Message: message()}
+		code = codeSKUChanged
+	default:
+		return nil
 	}
-	return nil
+	message := strings.TrimPrefix(err.Error(), "store: ")
+	failure := APIError{Type: ErrorTypeInvalidRequest, Code: code, Message: message}
+	item, _ := store.SKUItem(err)
+	index := map[string]int{}
+	for i, entry := range entries {
+		for _, written := range pricing.WithBYOK([]pricing.Entry{pricingEntryOf(entry)}) {
+			index[prices.Name(written)] = i
+		}
+	}
+	// A twin the change writes itself is its own entry.
+	for i, entry := range entries {
+		index[prices.Name(pricingEntryOf(entry))] = i
+	}
+	if i, ok := index[item]; ok {
+		failure = failure.WithExceptionFields(map[string]string{fmt.Sprintf("entries.%d.sku", i): message})
+	}
+	return failure
 }
 
 // checkIdempotencyKey refuses a key the usage service would refuse too: 1 to 255 characters of
@@ -457,7 +476,7 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 		return nil, err
 	}
 	writes, err = before.Assign(withTwins(before, writes))
-	if refused := refusedSKU(err); refused != nil {
+	if refused := refusedSKU(err, input.Entries); refused != nil {
 		return nil, refused
 	}
 	if err != nil {
@@ -499,7 +518,7 @@ func (s *Server) createPriceChange(ctx context.Context, request *createPriceChan
 		}
 		return nil
 	})
-	if refused := refusedSKU(err); refused != nil {
+	if refused := refusedSKU(err, input.Entries); refused != nil {
 		return nil, refused
 	}
 	switch {
@@ -602,29 +621,37 @@ func priceEntryWrites(input PriceChangeInput) ([]store.PriceEntryWrite, error) {
 	}
 	writes := make([]store.PriceEntryWrite, 0, len(input.Entries))
 	seen := map[string]bool{}
-	for _, entry := range input.Entries {
+	for i, entry := range input.Entries {
 		written := toPricingEntry(entry)
 		name := prices.Name(written)
 		priced := len(entry.Rates) > 0 || len(entry.Tiers) > 0 || len(entry.Prices) > 0 || len(entry.PriceTiers) > 0
+		// at is failure about the entry's field, or the entry as a whole for no field.
+		at := func(field string, failure APIError) APIError {
+			path := fmt.Sprintf("entries.%d", i)
+			if field != "" {
+				path += "." + field
+			}
+			return failure.WithExceptionFields(map[string]string{path: failure.Message})
+		}
 		switch {
 		case entry.Local:
-			return nil, invalidPrice(name + " sets local: a model is local when the routing config says so")
+			return nil, at("local", invalidPrice(name+" sets local: a model is local when the routing config says so"))
 		case entry.Version != "":
-			return nil, invalidPrice(name + " sets a version: an entry's version is the change that writes it")
+			return nil, at("version", invalidPrice(name+" sets a version: an entry's version is the change that writes it"))
 		case seen[name]:
-			return nil, invalidPrice(name + " is in the change twice")
+			return nil, at("", invalidPrice(name+" is in the change twice"))
 		case entry.Withdrawn && (entry.Free || priced || entry.SKU != ""):
-			return nil, invalidPrice(name + " is withdrawn and priced at once: a withdrawal carries no rate, price or SKU")
+			return nil, at("withdrawn", invalidPrice(name+" is withdrawn and priced at once: a withdrawal carries no rate, price or SKU"))
 		case entry.Free && (len(entry.Prices) > 0 || len(entry.PriceTiers) > 0):
-			return nil, invalidPrice(name + " is free and has a price: a free entry carries none")
+			return nil, at("free", invalidPrice(name+" is free and has a price: a free entry carries none"))
 		case !entry.Free && !entry.Withdrawn && len(entry.Rates) == 0:
-			return nil, invalidPrice(name + " has no rates: an entry that is not free sets the vendor's cost in rates and its price in prices")
+			return nil, at("rates", invalidPrice(name+" has no rates: an entry that is not free sets the vendor's cost in rates and its price in prices"))
 		}
 		if !entry.Free && !entry.Withdrawn {
 			if err := pricing.Validate(written); errors.Is(err, pricing.ErrPriceMeters) {
-				return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codePriceMetersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
+				return nil, at("prices", APIError{Type: ErrorTypeInvalidRequest, Code: codePriceMetersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")})
 			} else if errors.Is(err, pricing.ErrPriceTiers) {
-				return nil, APIError{Type: ErrorTypeInvalidRequest, Code: codePriceTiersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")}
+				return nil, at("price_tiers", APIError{Type: ErrorTypeInvalidRequest, Code: codePriceTiersMismatch, Message: strings.TrimPrefix(err.Error(), "pricing: ")})
 			}
 		}
 		seen[name] = true

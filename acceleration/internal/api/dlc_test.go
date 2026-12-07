@@ -1469,6 +1469,17 @@ func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNotSubmitted() {
 	s.Contains(failure, "message_samples")
 }
 
+func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNamedAtEachField() {
+	var created UseCase
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "bare"}, &created))
+	s.completeProfile()
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/use-cases/"+created.Id+"/submit", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("Enter a value.", failure.ExceptionFields["use_case_type"])
+}
+
 func (s *DLCSuite) TestOnlyABackendManagesUseCases() {
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		return as.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "posture"}, nil)

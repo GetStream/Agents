@@ -28,7 +28,7 @@ const maxReportBytes = 64 << 10
 func dlcError(err error) error {
 	switch {
 	case errors.Is(err, dlc.ErrInvalid):
-		return invalidRequest(err.Error())
+		return invalidRequest(err.Error()).WithExceptionFields(dlc.InvalidFields(err))
 	case errors.Is(err, dlc.ErrLocked), errors.Is(err, store.ErrUseCaseMoved):
 		return conflict(err.Error())
 	case errors.Is(err, store.ErrUnknownUseCase), errors.Is(err, store.ErrNoBusinessProfile),

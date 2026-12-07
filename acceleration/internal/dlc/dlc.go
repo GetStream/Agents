@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -141,6 +142,7 @@ type Campaign struct {
 // ValidateProfile reports what a profile is missing before a use case may be submitted on it.
 func ValidateProfile(profile store.BusinessProfile) error {
 	var missing []string
+	fields := map[string]string{}
 	for name, value := range map[string]string{
 		"legal_business_name":           profile.LegalBusinessName,
 		"legal_entity_type":             profile.LegalEntityType,
@@ -156,50 +158,95 @@ func ValidateProfile(profile store.BusinessProfile) error {
 	} {
 		if strings.TrimSpace(value) == "" {
 			missing = append(missing, name)
+			fields[name] = enterAValue
 		}
 	}
 	if profile.LegalEntityType != "sole_proprietor" && profile.TaxID == "" {
 		missing = append(missing, "tax_id")
+		fields["tax_id"] = enterAValue
 	}
 	if profile.LegalEntityType == "sole_proprietor" && (profile.ContactFirstName == "" || profile.ContactLastName == "") {
 		missing = append(missing, "authorized_contact_first_name and last_name")
+		fields["authorized_contact_first_name"] = enterAValue
+		fields["authorized_contact_last_name"] = enterAValue
 	}
 	if profile.OrganizationType == "public" && profile.StockSymbol == "" {
 		missing = append(missing, "stock_symbol")
+		fields["stock_symbol"] = enterAValue
 	}
-	return missingFields("business profile", missing)
+	return missingFields("business profile", missing, fields)
 }
 
 // ValidateUseCase reports what a use case is missing before it may be submitted.
 func ValidateUseCase(useCase store.UseCase) error {
 	var missing []string
+	fields := map[string]string{}
 	if useCase.UseCaseType == "" {
 		missing = append(missing, "use_case_type")
+		fields["use_case_type"] = enterAValue
 	}
 	if len(strings.TrimSpace(useCase.Description)) < 40 {
 		missing = append(missing, "description of at least 40 characters")
+		fields["description"] = "Use at least 40 characters."
 	}
 	if len(strings.TrimSpace(useCase.MessageFlow)) < 40 {
 		missing = append(missing, "message_flow of at least 40 characters")
+		fields["message_flow"] = "Use at least 40 characters."
 	}
 	if len(useCase.MessageSamples) < 2 || slices.ContainsFunc(useCase.MessageSamples, func(sample string) bool {
 		return len(strings.TrimSpace(sample)) < 20
 	}) {
 		missing = append(missing, "two or more message_samples of at least 20 characters")
+		fields["message_samples"] = "Send two or more samples of at least 20 characters."
 	}
 	if useCase.HelpMessage == "" {
 		missing = append(missing, "help_message")
+		fields["help_message"] = enterAValue
 	}
 	if useCase.OptOutMessage == "" {
 		missing = append(missing, "opt_out_message")
+		fields["opt_out_message"] = enterAValue
 	}
-	return missingFields("use case", missing)
+	return missingFields("use case", missing, fields)
 }
 
-func missingFields(what string, missing []string) error {
+// enterAValue is what a person is told at a field left empty.
+const enterAValue = "Enter a value."
+
+// invalidFields is an ErrInvalid that holds the field of each problem it names, with a sentence
+// for a person to read at that field.
+type invalidFields struct {
+	error
+	fields map[string]string
+}
+
+func (e invalidFields) Unwrap() error { return e.error }
+
+func missingFields(what string, missing []string, fields map[string]string) error {
 	if len(missing) == 0 {
 		return nil
 	}
 	slices.Sort(missing)
-	return stack.Wrap(fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")))
+	return stack.Wrap(invalidFields{fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")), fields})
+}
+
+// InvalidFields is the field of each problem that the ErrInvalid refusals in err name, with a
+// sentence for a person, from every error that err joins.
+func InvalidFields(err error) map[string]string {
+	fields := map[string]string{}
+	var walk func(error)
+	walk = func(err error) {
+		switch e := err.(type) {
+		case invalidFields:
+			maps.Copy(fields, e.fields)
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		case interface{ Unwrap() error }:
+			walk(e.Unwrap())
+		}
+	}
+	walk(err)
+	return fields
 }
