@@ -87,9 +87,9 @@ For a Huma operation, the check in front of the handler reads the mark from the 
 not from a list kept beside it. So what a generated SDK documents and what the server
 refuses cannot drift apart. For a hand-written route, the `auth.ServerOnly` group in
 `internal/api/routes/api.go` refuses a device. The mark of that route only documents it.
-The default is that way round because the two mistakes do not cost the same:
-an operation nobody thought about is refused to a browser, which arrives as a bug report,
-where the other way round it is served to one, which arrives as a breach.
+The default is refusal because the two mistakes cost different amounts. If nobody thought about
+an operation, the server refuses it to a browser, and the result is a bug report. With the
+opposite default, the server serves it to a browser, and the result is a breach.
 
 A caller says it is server-side twice. `Stream-Auth-Type: server` is the declaration and a
 token carrying `server: true` with no `user_id` is the proof. Both are required because

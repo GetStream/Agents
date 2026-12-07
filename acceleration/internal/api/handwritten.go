@@ -11,10 +11,12 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// documentHandWritten declares the routes served by hand rather than by Huma: the four
-// sockets, which an operation cannot express past the upgrade, the logs, exports and imports,
-// which stream, and the consent flow's browser routes, which a browser arrives at. They
-// are in the spec so a reader and a client generator know they exist.
+// documentHandWritten declares the hand-written routes. Huma does not serve them. They are:
+//   - the four sockets, which an operation cannot express past the upgrade
+//   - the logs, exports and imports, which stream
+//   - the consent flow's browser routes, which a browser arrives at
+//
+// The spec lists them, so a reader and a client generator know they exist.
 //
 // The x-client-accessible mark of these routes decides nothing. A hand-written route is
 // server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite

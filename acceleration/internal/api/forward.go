@@ -46,8 +46,8 @@ const unreachableNode = "the node running this session could not be reached"
 // This runs inside wrapAppHTTP, after it has authenticated the caller. So this node finds a
 // session by the caller's customer and its id. Two customers may each have a session of one id.
 // The node that answers authenticates the caller again, as it does for every request it serves.
-// That node alone logs the request and counts it against a quota. One case differs: when this
-// node could not read the body, this node refuses the request and logs it.
+// That node alone logs the request and counts it against a quota. One case differs. When this
+// node cannot read the body, this node refuses the request and logs it.
 func (s *Server) onOwningNode(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.inPolicyShard(w, r) {

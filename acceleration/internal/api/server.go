@@ -1080,11 +1080,12 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 // the server-side check, so a refusal is a logged 403, not a request that appears not to have
 // arrived. The server-side check is auth.RequireApp for an operation and auth.ServerOnly for a
 // hand-written route.
-// It is inside withCORS, which means a preflight goes unlogged: it carries nothing worth routing
-// and doubling the volume to record that a browser asked permission is a poor trade.
+// It is inside withCORS, so it does not log a preflight. A preflight carries nothing worth
+// routing. A log line for each one would double the volume and record only that a browser
+// asked permission.
 // wrapAppHTTP refuses a request for a level or for usage categories it does not accept.
-// refuseLogged logs that refusal all the same. wrapAppHTTP may not be able to check a credential.
-// Then refuseUnchecked logs the refusal where it makes it.
+// refuseLogged logs that refusal too. Sometimes wrapAppHTTP cannot check a credential. Then
+// refuseUnchecked logs the refusal where it makes it.
 //
 // The path is logged without the query, because a socket names its customer there and a
 // vendor names a token, and an access log is the last place either should end up.
@@ -1227,9 +1228,9 @@ const maxLoggedValue = 256
 // operation_type is the name the operation's handler gave itself (nameOperation), so a request
 // no handler took has none: an unknown path, a method its route does not take, a caller withQuota
 // refused. The server-side check does name what it refuses. auth.RequireApp records the
-// operation. A hand-written route has its name from the route. user_id is the end user's:
-// a backend's request is its own, whichever user it says it acts for. request_size is the
-// declared Content-Length, so a chunked body names none.
+// operation. A hand-written route gets its name from its declaration in routes/api.go. user_id
+// is the end user's. A backend's request is its own, whichever user it says it acts for.
+// request_size is the declared Content-Length, so a chunked body names none.
 func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operation string) []any {
 	var fields []any
 	if span := trace.SpanContextFromContext(r.Context()); span.IsValid() && span.IsSampled() {
