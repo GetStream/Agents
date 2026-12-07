@@ -215,6 +215,15 @@ func (s *SessionOwnershipSuite) TestADeviceSendingTheDefaultAgentIdentityIsRefus
 	}
 }
 
+// A backend may send the default user_id and user_name, and the agent then joins as the default user.
+func (s *SessionOwnershipSuite) TestABackendSendingTheDefaultAgentIdentityOpensASession() {
+	opened := s.serverClient.createSession(CreateSessionRequest{
+		UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName)})
+
+	s.Equal("vision-agent", opened.UserId)
+	s.Equal("Vision Agent", s.agentNameOf(opened))
+}
+
 // The config decides only what the request leaves to it: a backend's own identity wins. The
 // defaults name nobody, so a backend that sends them gets the config's identity.
 func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsIdentity() {

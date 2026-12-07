@@ -62,8 +62,8 @@ func TestADeviceNamingTheAgentInSeveralFieldsIsToldOfEachField(t *testing.T) {
 		deviceRefusal("user_name").Message, failure.Message)
 }
 
-// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session, so these values get a test of
-// their own. A device is refused for them as for any other value.
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. A device is refused for these
+// values as for any other.
 func TestADeviceSendingTheDefaultAgentIdentityIsRefused(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
 		ctx := deviceAsking(kind, "alice")
