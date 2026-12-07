@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -56,12 +57,40 @@ const movedLabel = memory.MovedFromLabel
 // addSucceeded is the status of an add mem0 has stored.
 const addSucceeded = "SUCCEEDED"
 
+// addFailed is the status of an add mem0 gave up on, which writes nothing.
+const addFailed = "FAILED"
+
+// settleWithin bounds how long forgetting a run waits for its queued adds to be extracted. A
+// deletion is an API call whose caller and forwarder give it 30 s, and closing the session takes
+// some of that first. An extraction usually ends within seconds.
+const settleWithin = 15 * time.Second
+
+// settlePoll is how often a queued add's event is read while forgetting waits for it.
+const settlePoll = time.Second
+
+// ErrStillExtracting is a run forgotten while mem0 was still extracting an exchange of it, which
+// would be written after the deletion: nothing is deleted, and forgetting it again later does.
+var ErrStillExtracting = errors.New("mem0: an exchange of the session is still being extracted")
+
+// Pending keeps the adds of each run that mem0 queued and has not said it extracted, where every
+// router reads them: the router that ran a session made its adds, and the deletion of the
+// session may reach another.
+type Pending interface {
+	// Queued notes an add of a run queued under its event.
+	Queued(ctx context.Context, appID, runID, eventID string) error
+	// Of are the events of a run's adds still noted.
+	Of(ctx context.Context, appID, runID string) ([]string, error)
+	// Settled forgets the events of a run's adds that mem0 finished.
+	Settled(ctx context.Context, appID, runID string, eventIDs []string) error
+}
+
 // The calls this store makes, as its metrics, spans and log name them.
 const (
 	opSearch = "search"
 	opAdd    = "add"
 	opList   = "list"
 	opDelete = "delete"
+	opEvent  = "event"
 )
 
 // How a call ended, as its metrics name it.
@@ -89,6 +118,9 @@ type Options struct {
 	// HTTPClient replaces the one built from Timeout.
 	HTTPClient *http.Client
 	Logger     *slog.Logger
+	// Pending notes each add mem0 queued, so forgetting its run waits for its extraction. Left
+	// out, a run is forgotten at once, and what mem0 extracts of it afterwards is kept.
+	Pending Pending
 }
 
 // Store is a mem0 memory store. It satisfies memory.Backend: mem0 bills by request, so every
@@ -98,6 +130,9 @@ type Store struct {
 	baseURL string
 	client  *http.Client
 	logger  *slog.Logger
+	pending Pending
+	// settleWithin and settlePoll are the constants, shortened by tests.
+	settleWithin, settlePoll time.Duration
 }
 
 // New validates the options and returns a Store.
@@ -126,6 +161,10 @@ func New(options Options) (*Store, error) {
 		baseURL: strings.TrimSuffix(options.BaseURL, "/"),
 		client:  options.HTTPClient,
 		logger:  options.Logger,
+		pending: options.Pending,
+
+		settleWithin: settleWithin,
+		settlePoll:   settlePoll,
 	}, nil
 }
 
@@ -204,6 +243,14 @@ func (s *Store) Remember(ctx context.Context, scope memory.Scope, messages []llm
 	// The run names the session whose exchange the event holds: mem0 may start an event long
 	// after queueing it, and the event is how to ask it what became of the exchange.
 	s.logger.Debug("queued a conversation to remember", "event", response.EventID, "status", response.Status, "run_id", scope.RunID)
+	if s.pending != nil && response.EventID != "" && response.Status != addSucceeded && response.Status != addFailed {
+		// The add is queued and billed whatever happens here, so a failure to note it is not
+		// the add's: a deletion of the session right after it may then keep what it extracts.
+		if err := s.pending.Queued(ctx, scope.AppID, scope.RunID, response.EventID); err != nil {
+			s.logger.Warn("could not note a queued add; deleting its session while it is extracted keeps what it extracts",
+				"event", response.EventID, "run_id", scope.RunID, "error", err)
+		}
+	}
 	return memory.Billed{Requests: 1}, nil
 }
 
@@ -219,13 +266,78 @@ func (s *Store) Truncate(ctx context.Context, appID, userID string) (memory.Bill
 		map[string]any{"app_id": appID, "user_id": userID})
 }
 
-// ForgetRun deletes what one session of one app taught mem0.
+// ForgetRun deletes what one session of one app taught mem0. It first waits for the adds of the
+// session that mem0 is still extracting (settle): one written after the deletion listed the
+// session's memories would be kept, and recalled by the user's next session.
 func (s *Store) ForgetRun(ctx context.Context, appID, runID string) (memory.Billed, error) {
 	if appID == "" || runID == "" {
 		return memory.Billed{}, stack.Wrap(errors.New("mem0: forgetting a session needs an app id and a run id"))
 	}
-	return s.deleteMatching(ctx, memory.Scope{AppID: appID, RunID: runID},
-		map[string]any{"app_id": appID, "run_id": runID})
+	who := memory.Scope{AppID: appID, RunID: runID}
+	settling, err := s.settle(ctx, who)
+	if err != nil {
+		return settling, err
+	}
+	deleting, err := s.deleteMatching(ctx, who, map[string]any{"app_id": appID, "run_id": runID})
+	return memory.Billed{Requests: settling.Requests + deleting.Requests}, err
+}
+
+// settle waits, within settleWithin, until mem0 has finished every add of who's run that Pending
+// notes, reading each one's event every settlePoll, and forgets those it finished. An event that
+// succeeded, failed or that mem0 no longer knows (404) writes nothing more. One still pending or
+// running when the wait ends, or that mem0 did not answer for, is ErrStillExtracting: a read that
+// failed is read again, as mem0 may answer the next. Each answered read is billed.
+func (s *Store) settle(ctx context.Context, who memory.Scope) (memory.Billed, error) {
+	var billed memory.Billed
+	if s.pending == nil {
+		return billed, nil
+	}
+	waiting, err := s.pending.Of(ctx, who.AppID, who.RunID)
+	if err != nil || len(waiting) == 0 {
+		return billed, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.settleWithin)
+	defer cancel()
+	poll := time.NewTicker(s.settlePoll)
+	defer poll.Stop()
+	var unanswered error
+	for {
+		var settled []string
+		for _, id := range waiting {
+			var event eventResponse
+			err := s.call(ctx, opEvent, who, http.MethodGet, "/v1/event/"+url.PathEscape(id)+"/", nil, &event)
+			var refused *statusError
+			switch {
+			case errors.As(err, &refused) && refused.status == http.StatusNotFound:
+				settled = append(settled, id)
+			case err != nil:
+				unanswered = err
+			default:
+				billed.Requests++
+				if event.Status == addSucceeded || event.Status == addFailed {
+					settled = append(settled, id)
+				}
+			}
+		}
+		if len(settled) > 0 {
+			if err := s.pending.Settled(ctx, who.AppID, who.RunID, settled); err != nil {
+				return billed, err
+			}
+			waiting = slices.DeleteFunc(waiting, func(id string) bool { return slices.Contains(settled, id) })
+		}
+		if len(waiting) == 0 {
+			return billed, nil
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			still := fmt.Errorf("%w: %d of its adds", ErrStillExtracting, len(waiting))
+			if unanswered != nil {
+				return billed, stack.Wrap(fmt.Errorf("%w, the last read failing: %w", still, unanswered))
+			}
+			return billed, stack.Wrap(still)
+		}
+	}
 }
 
 // ForgetTurns deletes what some turns of one session of one app taught mem0. The session's
@@ -506,9 +618,13 @@ func (s *Store) Close() error { return nil }
 // failure is not logged here: every caller logs the error returned, which carries what mem0
 // answered.
 func (s *Store) call(ctx context.Context, op string, who memory.Scope, method, path string, body, into any) error {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("mem0: encode %s: %w", path, err))
+	// A read sends no body.
+	var encoded []byte
+	if body != nil {
+		var err error
+		if encoded, err = json.Marshal(body); err != nil {
+			return stack.Wrap(fmt.Errorf("mem0: encode %s: %w", path, err))
+		}
 	}
 
 	ctx, span := tracer.Start(ctx, "mem0."+op, trace.WithAttributes(attribute.String("mem0.op", op)))
@@ -575,8 +691,8 @@ func (s *Store) send(ctx context.Context, method, path string, encoded []byte, i
 		if response.StatusCode == http.StatusTooManyRequests {
 			limited = " (mem0 quota or rate limit)"
 		}
-		return response.StatusCode, outcomeHTTPError, stack.Wrap(fmt.Errorf("mem0: %s: %s%s: %s",
-			path, response.Status, limited, strings.TrimSpace(string(detail))))
+		return response.StatusCode, outcomeHTTPError, stack.Wrap(&statusError{status: response.StatusCode,
+			err: fmt.Errorf("mem0: %s: %s%s: %s", path, response.Status, limited, strings.TrimSpace(string(detail)))})
 	}
 
 	if err := json.NewDecoder(response.Body).Decode(into); err != nil {
@@ -584,6 +700,15 @@ func (s *Store) send(ctx context.Context, method, path string, encoded []byte, i
 	}
 	return response.StatusCode, outcomeOK, nil
 }
+
+// statusError is mem0 answering with a status other than 2xx, for a caller that tells one
+// status from another.
+type statusError struct {
+	status int
+	err    error
+}
+
+func (e *statusError) Error() string { return e.err.Error() }
 
 // resultCount is how many memories a search or a list answered with. Other answers hold
 // none, and say so.
@@ -647,6 +772,11 @@ type addRequest struct {
 	AgentID  string            `json:"agent_id"`
 	RunID    string            `json:"run_id"`
 	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+// eventResponse is what mem0 says of an add it queued: PENDING, RUNNING, SUCCEEDED or FAILED.
+type eventResponse struct {
+	Status string `json:"status"`
 }
 
 type addResponse struct {

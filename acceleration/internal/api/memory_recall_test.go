@@ -76,7 +76,8 @@ func (s *MemorySuite) SetupSuite() {
 	s.extractionBy = time.Now().Add(extractionBudget)
 	s.mem0Log = &lockedLog{}
 	memories, err := mem0.New(mem0.Options{
-		Logger: slog.New(slog.NewJSONHandler(s.mem0Log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Logger:  slog.New(slog.NewJSONHandler(s.mem0Log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Pending: suiteExtractions{&s.RouterSuite},
 	})
 	s.Require().NoError(err)
 	s.memoryStore = memories
@@ -186,6 +187,19 @@ func (s *MemorySuite) TestDeletingASessionForgetsWhatItLearnedAndNothingElse() {
 	s.Contains(recalled, "rex")
 }
 
+// AI-4845: a session deleted the moment its exchange was handed over kept what mem0 extracted of
+// it afterwards, and the user's next session recalled it. The deletion waits for the extraction.
+func (s *MemorySuite) TestASessionDeletedRightAfterItsExchangeIsForgotten() {
+	owner := s.data.createUser()
+	told := s.tell(owner, s.remembering(nil), "I am allergic to peanuts.")
+
+	owner.deleteSession(told)
+
+	s.extracted()
+	s.Zero(s.listed(owner.userID), "nothing the session taught is left")
+	s.NotContains(s.recalled(owner, s.remembering(nil)), "peanut")
+}
+
 func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 	guest := s.data.createGuest()
 	s.Require().NoError(s.store.Users.InsertGuest(context.Background(),
@@ -209,6 +223,22 @@ func (s *MemorySuite) TestAClaimedGuestsMemoriesMoveToTheUserWhoClaimedThem() {
 
 	s.learns(account, s.remembering(nil), "peanut")
 	s.Zero(s.listed(guest.userID), "nothing is left under the guest")
+}
+
+// suiteExtractions is the suite's store's MemoryExtractions, read once the router's store exists:
+// the mem0 client sessions use is built before it.
+type suiteExtractions struct{ suite *RouterSuite }
+
+func (e suiteExtractions) Queued(ctx context.Context, appID, runID, eventID string) error {
+	return e.suite.store.MemoryExtractions.Queued(ctx, appID, runID, eventID)
+}
+
+func (e suiteExtractions) Of(ctx context.Context, appID, runID string) ([]string, error) {
+	return e.suite.store.MemoryExtractions.Of(ctx, appID, runID)
+}
+
+func (e suiteExtractions) Settled(ctx context.Context, appID, runID string, eventIDs []string) error {
+	return e.suite.store.MemoryExtractions.Settled(ctx, appID, runID, eventIDs)
 }
 
 // listed is how many memories mem0 lists under a user of the suite's app, by listing rather than
