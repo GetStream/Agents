@@ -1668,6 +1668,88 @@ func (s *FloorSuite) TestCutOnResumeSettlesEndedTurnBeforeNextUtteranceWordsArri
 	s.Equal("Just one sentence.", second.Text)
 }
 
+func (s *FloorSuite) TestRejectedStandingStopIsDroppedWhenSpeechResumes() {
+	// If Overheard rejects an early partial ("Start.") and the caller then resumes speaking
+	// (resetting the pause epoch), the stale rejected stop must be dropped and reported
+	// Acted=false rather than retried against later unrelated words.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool { return r.Words == "Start." }
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return len(s.transcriber.stopping) > 0
+	}, 2*time.Second, 10*time.Millisecond, "rejected early partial should park the standing stop")
+
+	// Caller resumes speaking; pause epoch advances and stale rejected stop must be cleared.
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+	s.server.mu.Unlock()
+	s.say(100, true)
+
+	s.transcriber.mu.Lock()
+	s.Empty(s.transcriber.stopping, "resuming speech must drop previously rejected standing stop")
+	s.Empty(s.transcriber.stoppingTried)
+	s.transcriber.mu.Unlock()
+
+	// Later unrelated words must not trigger the stale rejected stop ruling.
+	s.writes(1, stt.ModeReplacement, "Start. actually never mind")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.overheard, "later words after resume must not be judged by a stale rejected stop")
+	s.agent.mu.Unlock()
+
+	checkedMu.Lock()
+	s.Require().Len(checked, 1)
+	s.False(checked[0].Acted, "dropped rejected stop must report Acted=false once")
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestCutOnResumeWithDelayedWordsPreservesWordsForNextUtterance() {
+	// If slow external STT has not emitted any words yet when cutOnResume settles utterance 1,
+	// utterance 1 closes empty without setting w.spent, so delayed words attach intact to
+	// utterance 2 instead of being dropped.
+	s.settles = false
+	s.say(300, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Caller resumes speaking before STT has written anything.
+	s.say(int(resumedCutFrames*20), true)
+
+	// Wait until utterance 1 finishes empty and the resumed frames carry into utterance 2.
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state != pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	s.writes(1, stt.ModeFinal, "delayed words plus follow up")
+	s.say(260, false)
+	got := s.final()
+	s.Equal("delayed words plus follow up", got.Text)
+}
+
 func TestPastWords(t *testing.T) {
 	cases := []struct{ text, said, want string }{
 		{"A table for two.", "a table for two", ""},

@@ -161,6 +161,16 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 					delete(t.stoppingTried, epoch)
 				}
 			}
+			if bestEpoch >= 0 && t.stoppingTried[bestEpoch] != "" && bestEpoch != t.pause.epoch {
+				// A rejected stop from an earlier pause epoch is stale once the pause reset.
+				if checked, ok := t.stoppingChecked[bestEpoch]; ok {
+					t.droppedStops = append(t.droppedStops, checked)
+				}
+				delete(t.stopping, bestEpoch)
+				delete(t.stoppingChecked, bestEpoch)
+				delete(t.stoppingTried, bestEpoch)
+				bestEpoch = -1
+			}
 			if bestEpoch >= 0 && t.stoppingTried[bestEpoch] != text {
 				if t.stoppingTried == nil {
 					t.stoppingTried = make(map[int64]string)
@@ -175,10 +185,10 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 			}
 		}
 	}
+	hasDropped := len(t.droppedStops) > 0
 	t.mu.Unlock()
 	if dropDeferred {
 		t.resumePlayout()
-		t.reportDroppedStops()
 	}
 	if deferredStop != nil && stopAsker != nil {
 		if stopAsker.Overheard(transcript.Participant, *deferredStop) {
@@ -193,6 +203,8 @@ func (t *Transcriber) Heard(transcript stt.Transcript) bool {
 				stopAsker.Hearer().report(checked)
 			}
 		}
+	}
+	if hasDropped {
 		t.reportDroppedStops()
 	}
 	if force {

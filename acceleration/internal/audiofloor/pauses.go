@@ -429,6 +429,7 @@ func (t *Transcriber) resumed(heard int64) {
 	t.mu.Lock()
 	p := &t.pause
 	var cancelPre bool
+	var reportDropped bool
 	var participant stt.Participant
 	var asker Asker
 	switch p.state {
@@ -477,9 +478,27 @@ func (t *Transcriber) resumed(heard int64) {
 		if p.preSpeculated {
 			cancelPre, participant, asker = true, p.participant, t.asker
 		}
+		// A stop ruling that Overheard already rejected on an earlier partial belongs to
+		// that pause alone: once the caller resumes speaking, later words must be judged
+		// by fresh checks rather than retried under the stale ruling.
+		for epoch, tried := range t.stoppingTried {
+			if tried == "" {
+				continue
+			}
+			if checked, ok := t.stoppingChecked[epoch]; ok {
+				t.droppedStops = append(t.droppedStops, checked)
+				reportDropped = true
+			}
+			delete(t.stopping, epoch)
+			delete(t.stoppingChecked, epoch)
+			delete(t.stoppingTried, epoch)
+		}
 		t.pause = pause{epoch: p.epoch + 1}
 	}
 	t.mu.Unlock()
+	if reportDropped {
+		t.reportDroppedStops()
+	}
 	if cancelPre {
 		if pre, ok := asker.(PreSpeculator); ok {
 			pre.CancelPreSpeculate(participant)
