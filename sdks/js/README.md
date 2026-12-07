@@ -78,11 +78,11 @@ A page there names its user with `setUser`, and is then that user rather than th
 backend: it lists only their conversations, and `serverSide` is false. A server that passes
 `userId` instead stays the backend, acting for that user.
 
-It is a switch rather than an extra header or two because the two spellings contradict each
-other: a router reached directly needs `Stream-Auth-Type: server` before it admits a
-backend, and that is the one thing the proxy refuses. Opt in rather than let the presence of
-a credential decide, because a Stream key and secret are in the environment for plenty of
-reasons that have nothing to do with this router.
+`authenticate` is a switch rather than something the presence of a credential decides,
+because a Stream key and secret are in the environment for plenty of reasons that have nothing
+to do with this router. Off, a router reached by customer id is told the app in an unsigned
+token. On, every request carries `?api_key=` and a token signed with the secret, or the user's
+own token.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
 acted as with `api.setUser(guest)`, which takes the token it was minted with. The router stops
@@ -220,7 +220,7 @@ An agent whose `agent.yaml` has `tags: team: finance` counts its sessions under 
 neither the caller's token nor the session names one.
 
 A client built with `team` (and `usageCategories`) signs them into every token it mints, and
-sends them in `X-Stream-Usage-Categories` to a router with no proxy in front of it. A device's
+the router reads them from the token. A device's
 token carries its own, from `api.createUserToken("user-42", { team: "finance" })`, so neither can
 be passed beside a token; a session naming a team other than its token's is refused with a 400,
 and a device naming one at all with a 403. What the router answers is in micros too:
@@ -247,8 +247,8 @@ await api.connections.list({ userId: "alice" }); // or one connector's: { connec
 await api.connections.delete(connection.id, { userId: "alice" });
 ```
 
-`userId` is named on each call, and the SDK sends it as the owner and as `X-Stream-User-Id`, so
-the two never differ. Without it a call is about the app's own connections, which any of its
+`userId` is named on each call, and the SDK sends it as the owner and signs it into the token
+as the user the call acts for, so the two never differ. Without it a call is about the app's own connections, which any of its
 agents may be bound to. Another user's connection is not found, the same as one that does not
 exist; the app's are reached whatever `userId` a call names, but `list({ userId })` lists only
 that user's. Only a server holding the API secret may name a user: a device or page gets a
@@ -1367,9 +1367,7 @@ for await (const message of socket.messages()) {
 A page's credentials go in the query string, because a browser WebSocket carries no headers of
 its own. A backend holding the secret sends its credential as headers instead, so its token, which
 speaks for the whole app, is never written into an access log with the URL; `Socket.open` adds
-them. A socket never says it is a backend: `Stream-Auth-Type: server` has no query
-counterpart on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is how
-it reads a user's token.
+them.
 
 ## Logging
 

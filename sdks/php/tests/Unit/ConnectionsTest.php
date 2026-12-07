@@ -37,7 +37,7 @@ final class ConnectionsTest extends TestCase
         $this->router->stop();
     }
 
-    // Catches a user's connection whose owner and X-Stream-User-Id differ, or that names no user
+    // Catches a user's connection whose owner and acting user differ, or that names no user
     // in one of them: the router refuses either.
     public function testAUsersConnectionNamesThemAsOwnerAndActingUser(): void
     {
@@ -63,7 +63,7 @@ final class ConnectionsTest extends TestCase
     }
 
     // Catches an app connection sent with an owner.user_id, or with the user the client otherwise
-    // acts for in X-Stream-User-Id, which would make each call depend on who the client was built for.
+    // acts for in its token, which would make each call depend on who the client was built for.
     #[DataProvider('noUser')]
     public function testAnAppConnectionNamesNoUser(?string $userId): void
     {
@@ -122,7 +122,7 @@ final class ConnectionsTest extends TestCase
 
     // Catches a user named behind the proxy by signing a token for them: the router reads a user
     // token as a device, which is refused every connection call.
-    public function testBehindTheProxyTheUserIsAHeaderBesideTheServersToken(): void
+    public function testBehindTheProxyTheUserIsInTheServersToken(): void
     {
         $this->router->answer('GET', '/v1/agents/connections/con_1', 200, self::usersConnection('con_1', 'anya'));
         $backend = new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', authenticate: true);
@@ -140,7 +140,7 @@ final class ConnectionsTest extends TestCase
     }
 
     // Catches the customer header lost when a user is named on a router with nothing in front of it.
-    public function testWithNoProxyTheCustomerHeaderStaysBesideTheUser(): void
+    public function testWithNoProxyTheAppStaysInTheTokenBesideTheUser(): void
     {
         $this->router->answer('GET', '/v1/agents/connections/con_1', 200, self::usersConnection('con_1', 'anya'));
 
@@ -226,7 +226,7 @@ final class ConnectionsTest extends TestCase
     }
 
     // Catches an authorization that reads the return URL as the user: the URL would go out as
-    // X-Stream-User-Id.
+    // the acting user.
     public function testAnAppAuthorizationWithAReturnUrlSendsNoUser(): void
     {
         $this->router->answer('POST', '/v1/agents/connections/con_1/authorizations', 201, self::authorization());

@@ -27,6 +27,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 
 /**
@@ -125,13 +127,16 @@ public class Backend(
 
         internal fun unsignedToken(appId: String, userId: String?): String {
             val header = base64Url("""{"typ":"JWT"}""".encodeToByteArray())
-            val escapedApp = appId.replace("\\", "\\\\").replace("\"", "\\\"")
-            val payloadJson = if (!userId.isNullOrEmpty()) {
-                val escapedUser = userId.replace("\\", "\\\\").replace("\"", "\\\"")
-                """{"kind":"authenticated","app_id":"$escapedApp","user_id":"$escapedUser"}"""
-            } else {
-                """{"kind":"anonymous","app_id":"$escapedApp"}"""
-            }
+            val payloadJson = buildJsonObject {
+                if (!userId.isNullOrEmpty()) {
+                    put("kind", "authenticated")
+                    put("app_id", appId)
+                    put("user_id", userId)
+                } else {
+                    put("kind", "anonymous")
+                    put("app_id", appId)
+                }
+            }.toString()
             return "$header.${base64Url(payloadJson.encodeToByteArray())}."
         }
 
@@ -559,7 +564,7 @@ public class Backend(
 
     /**
      * Whether this device holds the app's key and nobody to act for yet, or acts for a guest it
-     * has a store for, which is how a guest is asked for: `Stream-Auth-Type: anonymous` and no
+     * has a store for, which is how a guest is asked for: the key alone, with no
      * token. A guest's own token is not sent, since renewing it is what the request is for once
      * it has expired, and the refresh secret is the proof.
      */

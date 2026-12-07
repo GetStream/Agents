@@ -326,37 +326,20 @@ describe("a token function", () => {
     assert.ok(expiry * 1000 - Date.now() > 60 * 60 * 1000 - 5_000, "the new one runs for a fresh hour");
   });
 
-  it("is not shared with a copy acting for another user", async () => {
-    let release: (token: string) => void = () => {};
-    let asked = 0;
+  it("refuses to act for another user with a token it holds", async () => {
     const backend = new Backend({ url: router.url, apiKey: "vak_live_x", authenticate: true });
-    await backend.setUser("jlahey", () => {
-      asked += 1;
-      return asked === 1 ? new Promise<string>((resolve) => (release = resolve)) : `token-${asked}`;
-    });
+    await backend.setUser("jlahey", () => "token-1");
 
-    const pending = backend.headers();
-    const acting = backend.actingFor("ana");
-    release("token-1");
-    await pending;
-
-    // The copy asks for its own rather than holding the original's fetch forever.
-    assert.equal((await acting.headers())["Authorization"], "Bearer token-2");
-    assert.equal(acting.expireToken("token-2"), true);
-    assert.equal((await acting.headers())["Authorization"], "Bearer token-3");
+    assert.throws(() => backend.actingFor("ana"), /cannot act for another user/);
   });
 
-  it("does not carry the original's fetched token or user to a copy acting for another user", async () => {
-    let asked = 0;
-    const backend = new Backend({ url: router.url, apiKey: "vak_live_x", authenticate: true });
-    await backend.setUser({ id: "jlahey", name: "J" }, () => `token-${(asked += 1)}`);
-    assert.equal((await backend.headers())["Authorization"], "Bearer token-1");
+  it("acts for another user with the secret, as a server naming them", async () => {
+    const backend = new Backend({ url: router.url, apiKey: "vak_live_x", apiSecret: "shh", authenticate: true });
 
-    const acting = backend.actingFor("ana");
+    const claims = claimsOf(((await backend.actingFor("ana").headers())["Authorization"] ?? "").replace("Bearer ", ""));
 
-    assert.equal(acting.identity, undefined);
-    assert.equal((await acting.headers())["Authorization"], "Bearer token-2");
-    assert.equal(backend.identity?.id, "jlahey");
+    assert.equal(claims["kind"], "server");
+    assert.equal(claims["user_id"], "ana");
   });
 
   it("hands Stream's clients the fetch already under way rather than starting another", async () => {

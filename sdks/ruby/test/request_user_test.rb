@@ -98,8 +98,8 @@ class TestRequestUser < LocalRouterTest
     customer: [{}, { "kind" => "server", "app_id" => "acme" }],
     server: [{}, { "kind" => "server" }],
     proxy: [{}, { "kind" => "server" }],
-    server_user: [{}, { "kind" => "server", "user_id" => "bob" }],
-    proxy_user: [{}, { "kind" => "server", "user_id" => "bob" }],
+    server_user: [{}, { "kind" => "authenticated", "user_id" => "bob" }],
+    proxy_user: [{}, { "kind" => "authenticated", "user_id" => "bob" }],
     acting: [{}, { "kind" => "server", "user_id" => "ada" }]
   }.freeze
   EXTRA = {

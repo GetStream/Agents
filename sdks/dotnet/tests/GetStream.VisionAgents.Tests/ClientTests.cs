@@ -79,7 +79,7 @@ public sealed class ClientTests
         var seen = router.Only("GET", "/v1/agents/configs");
         Assert.Equal("key", seen.Query["api_key"]);
         Assert.False(seen.Headers.ContainsKey("stream-auth-type"));
-        Assert.Equal("server", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
+        Assert.Equal("authenticated", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
         Assert.Equal("ada", Fixtures.Claims(seen.Headers["Authorization"]).Text("user_id"));
     }
 

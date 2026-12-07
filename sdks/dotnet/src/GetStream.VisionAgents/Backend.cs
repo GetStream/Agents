@@ -71,8 +71,7 @@ public sealed record VisionAgentsOptions
     /// limits, such as <c>finance</c>: 1 to 59 characters of A-Z, a-z, 0-9, <c>_ . -</c>.
     /// </summary>
     /// <remarks>
-    /// It and <see cref="UsageCategories"/> are signed into every token this client mints, and
-    /// sent as <c>X-Stream-Usage-Categories</c> to a router with no proxy in front of it. A
+    /// It and <see cref="UsageCategories"/> are signed into every token this client mints. A
     /// <see cref="Token"/> handed in carries whatever it was signed with, so neither can be set
     /// beside one.
     /// </remarks>
@@ -102,9 +101,8 @@ public sealed record VisionAgentsOptions
 internal static class UsageCategories
 {
     /// <summary>
-    /// Where a caller the proxy is not in front of names its categories, its team among them as
-    /// <c>team:&lt;name&gt;</c>, joined with commas. Behind the proxy they are claims on the token
-    /// instead, and the proxy deletes the header.
+    /// The header older SDKs named usage categories in. No request sends it now, because the
+    /// categories and the team are claims on the token; tests use the name to check that.
     /// </summary>
     public const string Header = "X-Stream-Usage-Categories";
 
@@ -289,18 +287,10 @@ internal sealed class Backend
     /// <summary>The JWT sent in <c>Authorization: Bearer &lt;jwt&gt;</c> (HTTP) and <c>Sec-WebSocket-Protocol</c> (WS).</summary>
     public string RequestToken()
     {
-        var effectiveUser = ActingFor != "" ? ActingFor : UserId;
         if (ApiKey == "")
         {
-            var claims = new Dictionary<string, object>
-            {
-                ["kind"] = "server",
-                ["app_id"] = CustomerId,
-            };
-            if (effectiveUser != "")
-            {
-                claims["user_id"] = effectiveUser;
-            }
+            var claims = UserClaims();
+            claims["app_id"] = CustomerId;
             return UnsignedToken(Claims(claims));
         }
 
@@ -309,15 +299,27 @@ internal sealed class Backend
             return Token;
         }
 
-        var serverClaims = new Dictionary<string, object>
+        return SignToken(Claims(UserClaims()), ApiSecret);
+    }
+
+    /// <summary>
+    /// The kind and user a request is made as: the app acting for a user is a server naming the
+    /// user, a backend built for a user is that user, and neither is the app. The router hands an
+    /// end user's message to the app's dispatch worker and answers a server's with the model.
+    /// </summary>
+    private Dictionary<string, object> UserClaims()
+    {
+        if (ActingFor != "")
         {
-            ["kind"] = "server",
-        };
-        if (effectiveUser != "")
-        {
-            serverClaims["user_id"] = effectiveUser;
+            return new() { ["kind"] = "server", ["user_id"] = ActingFor };
         }
-        return SignToken(Claims(serverClaims), ApiSecret);
+
+        if (UserId != "")
+        {
+            return new() { ["kind"] = "authenticated", ["user_id"] = UserId };
+        }
+
+        return new() { ["kind"] = "server" };
     }
 
     /// <summary>Builds an unsigned noauth JWT with <c>alg</c> unset and an empty signature.</summary>

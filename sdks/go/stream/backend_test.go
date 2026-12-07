@@ -832,3 +832,78 @@ func TestTheVersionIsAReleaseNumber(t *testing.T) {
 		t.Errorf("Version %q is not X.Y.Z", Version)
 	}
 }
+
+func TestATokenHandedInCannotActForAnotherUser(t *testing.T) {
+	backend := Backend{URL: DefaultURL, APIKey: "ntv9", Token: "minted.elsewhere", ActingFor: "anya"}
+	_, err := backend.Resolve()
+	if err == nil || !strings.Contains(err.Error(), "cannot act for another user") {
+		t.Errorf("a token handed in beside ActingFor resolved with %v, want it refused", err)
+	}
+	backend.ActingFor = ""
+	if _, err := backend.Resolve(); err != nil {
+		t.Errorf("a token handed in alone is refused: %v", err)
+	}
+}
+
+// noauthPayload is the header and claims of the unsigned token a noauth backend sends, with the
+// signature that must be empty.
+func noauthPayload(t *testing.T, backend Backend) (header string, claims map[string]any) {
+	t.Helper()
+	credentials, err := backend.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(strings.TrimPrefix(credentials.Get(AuthorizationHeader), "Bearer "), ".")
+	if len(parts) != 3 || parts[2] != "" {
+		t.Fatalf("a noauth token is three parts with an empty signature, got %q", parts)
+	}
+	decoded := func(part string) []byte {
+		raw, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if err := json.Unmarshal(decoded(parts[1]), &claims); err != nil {
+		t.Fatal(err)
+	}
+	return string(decoded(parts[0])), claims
+}
+
+func TestANoauthTokenHasNoAlgAndNamesTheAppAndOrganization(t *testing.T) {
+	header, claims := noauthPayload(t, Backend{CustomerID: "acme", OrganizationID: "org-1"})
+
+	if header != `{"typ":"JWT"}` {
+		t.Errorf("the header is %s, want one with no alg", header)
+	}
+	if claims["app_id"] != "acme" || claims["organization_id"] != "org-1" || claims["kind"] != "server" {
+		t.Errorf("the claims are %v", claims)
+	}
+}
+
+func TestTheAppAndOrganizationOfANoauthTokenComeFromTheEnvironment(t *testing.T) {
+	t.Setenv(AppEnv, "acme")
+	t.Setenv(OrganizationEnv, "org-9")
+	resolved, err := Backend{URL: "http://localhost:8080"}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, claims := noauthPayload(t, resolved)
+
+	if claims["app_id"] != "acme" || claims["organization_id"] != "org-9" {
+		t.Errorf("the claims are %v", claims)
+	}
+}
+
+func TestABackendBuiltForAUserIsThatUserAndActingForOneIsAServer(t *testing.T) {
+	_, built := noauthPayload(t, Backend{CustomerID: "acme", UserID: "jean"})
+	_, acting := noauthPayload(t, Backend{CustomerID: "acme", UserID: "jean", ActingFor: "anya"})
+
+	if built["kind"] != "authenticated" || built["user_id"] != "jean" {
+		t.Errorf("a backend built for a user sent %v", built)
+	}
+	if acting["kind"] != "server" || acting["user_id"] != "anya" {
+		t.Errorf("a backend acting for a user sent %v", acting)
+	}
+}

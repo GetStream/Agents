@@ -273,7 +273,7 @@ class TestBackend < Minitest::Test
     expected = VA::Backend.encode(OpenSSL::HMAC.digest("SHA256", "secret", "#{header}.#{payload}"))
     assert_equal expected, signature
     claims = JSON.parse(payload.tr("-_", "+/").unpack1("m"))
-    assert_equal "server", claims["kind"]
+    assert_equal "authenticated", claims["kind"]
     assert_equal "ada", claims["user_id"]
   end
 
@@ -284,11 +284,11 @@ class TestBackend < Minitest::Test
     refute headers.key?("stream-auth-type")
     payload = headers["Authorization"].split(".")[1]
     claims = JSON.parse(payload.tr("-_", "+/").unpack1("m"))
-    assert_equal "server", claims["kind"]
+    assert_equal "authenticated", claims["kind"]
     assert_equal "ada", claims["user_id"]
   end
 
-  def test_acting_for_a_user_keeps_the_customer_header
+  def test_acting_for_a_user_keeps_the_app_in_the_token
     headers = VA::Backend.new(url: "http://router", customer_id: "acme").acting_for("ada").headers
 
     refute headers.key?("X-Customer-Id")

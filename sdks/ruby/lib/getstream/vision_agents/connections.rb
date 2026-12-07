@@ -7,7 +7,7 @@ module GetStream
     # token, and a client holding one is refused naming a user before anything is sent.
     #
     # Every method takes the user as user_id:, named once per call. It goes to the router as
-    # the owner and in X-Stream-User-Id alike, so the two never differ, whoever the client acts
+    # the owner and in the token alike, so the two never differ, whoever the client acts
     # for otherwise. A user's connection is reached only naming that user: another user's is
     # not found, the same as one that does not exist. The app's are reached by every call, one
     # naming a user included. No user_id is the app's own connection.

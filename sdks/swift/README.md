@@ -392,9 +392,10 @@ What that leaves out, and where it went instead:
 [`examples/voice_agents/swift_demo`](../../examples/voice_agents/swift_demo) shows both halves:
 `configure/` writes the agent and `backend/` signs the user's Stream token.
 
-Every request and socket handshake sends `Stream-Auth-Type: jwt`, which is what declares this
-caller a device. It is sent even against a local router with no proxy in front, where the
-router would otherwise assume a caller is a backend.
+Every request and socket handshake sends `Authorization: Bearer <jwt>`: the user's own token, or,
+against a local router with no proxy in front, an unsigned token naming the app and the user
+(kind `authenticated`, or `anonymous` with no user). A socket also offers the token as a
+subprotocol.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
 only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a

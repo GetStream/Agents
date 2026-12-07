@@ -167,6 +167,38 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `a device on a router with nothing in front is its user, or anonymous without one`() {
+        val named = unsignedParts(Backend.unsignedToken("acme", "jlahey"))
+        assertEquals("""{"typ":"JWT"}""", named.header)
+        assertEquals("", named.signature)
+        assertEquals(
+            buildJsonObject { put("kind", "authenticated"); put("app_id", "acme"); put("user_id", "jlahey") },
+            named.claims,
+        )
+
+        val nobody = unsignedParts(Backend.unsignedToken("acme", null)).claims
+        assertEquals(buildJsonObject { put("kind", "anonymous"); put("app_id", "acme") }, nobody)
+    }
+
+    @Test
+    fun `a control character or a quote in a user id still makes a token the router can read`() {
+        val awkward = "ja\"n\\e\u0001\n"
+
+        val claims = unsignedParts(Backend.unsignedToken("a\tcme", awkward)).claims
+
+        assertEquals(awkward, claims.getValue("user_id").jsonPrimitive.content)
+        assertEquals("a\tcme", claims.getValue("app_id").jsonPrimitive.content)
+    }
+
+    private class Unsigned(val header: String, val claims: kotlinx.serialization.json.JsonObject, val signature: String)
+
+    private fun unsignedParts(token: String): Unsigned {
+        val parts = token.split(".", limit = 3)
+        fun decoded(part: String) = String(java.util.Base64.getUrlDecoder().decode(part))
+        return Unsigned(decoded(parts[0]), Json.parseToJsonElement(decoded(parts[1])).jsonObject, parts[2])
+    }
+
+    @Test
     fun `the client names the SDK first, then the OS and the device, as Stream's Android SDKs do`() {
         assertEquals(
             "stream-agents-kotlin-v${SDK_VERSION}|os=Android 16|api_version=36|device_model=Google Pixel 9",

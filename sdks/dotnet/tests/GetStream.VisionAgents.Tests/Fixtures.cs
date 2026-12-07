@@ -64,6 +64,11 @@ internal static class Fixtures
             var signature = HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes($"{parts[0]}.{parts[1]}"));
             Assert.Equal(Base64Url(signature), parts[2]);
         }
+        else
+        {
+            // Only a noauth token goes unsigned, and its header names no algorithm.
+            Assert.Equal("""{"typ":"JWT"}""", Encoding.UTF8.GetString(FromBase64Url(parts[0])));
+        }
         return JsonNode.Parse(FromBase64Url(parts[1]))!.AsObject();
     }
 

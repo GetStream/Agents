@@ -455,8 +455,7 @@ and a session is counted under one team at most:
 3. The agent's tag: `tags: team: finance` in its `agent.yaml` counts that agent's sessions
    under the team. A tag that is no team name is refused when the agent is synced.
 
-A client built with a `team` (and `usageCategories`) signs them into every token it mints, and
-sends them in `X-Stream-Usage-Categories` to a router with no proxy in front of it; a token
+A client built with a `team` (and `usageCategories`) signs them into every token it mints; a token
 handed in already carries its own, so neither can be passed beside one. What the router answers
 is in micros too: `(string) Usd::micros($limit->limitMicros)` is `$20000.00`. Work a limit
 refuses is a `RouterException` of 402 `spend_limit_reached`, or 429 `user_limit_reached` for one
@@ -483,8 +482,8 @@ $connections->delete($connection->id, userId: 'ada');
 
 Each call takes the user as `userId`: a parameter of `get` and `delete`, a field of `NewConnection`,
 `AuthorizeOptions` and `ConnectionFilter` for the calls with more options, so a user id never takes the
-place of a label, return URL or connector. The SDK sends it as the owner and as
-`X-Stream-User-Id`, so the two never differ. Another user's connection is not found, the same as
+place of a label, return URL or connector. The SDK sends it as the owner and signs it into
+the token as the user the call acts for, so the two never differ. Another user's connection is not found, the same as
 one that does not exist. An app's connection is reached by every call of a backend, one naming a
 user included, but `list` with a user lists only that user's. Leave the user out for the
 app's own connection, which any of its agents may be bound to; `new ConnectionFilter(connectorId: 'linear')`

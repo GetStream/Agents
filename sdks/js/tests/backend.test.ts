@@ -464,7 +464,7 @@ describe("Backend", () => {
 
     assert.equal(backend.serverSide, true);
     const claims = bearerClaimsOf(await backend.headers());
-    assert.equal(claims["kind"], "server");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "ana");
   });
 
@@ -476,6 +476,32 @@ describe("Backend", () => {
     assert.equal(bearerClaimsOf(headers)["app_id"], "local");
     assert.equal(bearerClaimsOf(headers)["kind"], "server");
     assert.equal(backend.serverSide, true);
+  });
+
+  it("signs nothing in a noauth JWT: its header has no alg and its signature is empty", async () => {
+    const backend = new Backend({ url: router.url, customerId: "local", organizationId: "org-1" });
+
+    const token = ((await backend.headers())["Authorization"] ?? "").replace("Bearer ", "");
+
+    const [header, , signature] = token.split(".");
+    assert.deepEqual(JSON.parse(Buffer.from(header ?? "", "base64url").toString()), { typ: "JWT" });
+    assert.equal(signature, "");
+    assert.equal(claimsOf(token)["organization_id"], "org-1");
+  });
+
+  it("reads the app and the organization of a noauth JWT from the environment", async () => {
+    process.env["STREAM_ACCELERATION_APP_ID"] = "acme";
+    process.env["STREAM_ACCELERATION_ORGANIZATION_ID"] = "org-9";
+    try {
+      const backend = new Backend({ url: router.url });
+
+      const claims = bearerClaimsOf(await backend.headers());
+      assert.equal(claims["app_id"], "acme");
+      assert.equal(claims["organization_id"], "org-9");
+    } finally {
+      delete process.env["STREAM_ACCELERATION_APP_ID"];
+      delete process.env["STREAM_ACCELERATION_ORGANIZATION_ID"];
+    }
   });
 
   it("presents a server token for a process the customer runs", async () => {
@@ -507,7 +533,7 @@ describe("Backend", () => {
     const headers = await backend.headers();
     assert.equal(headers["X-Stream-User-Id"], undefined);
     const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
-    assert.equal(claims["kind"], "server");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "ana");
   });
 
@@ -554,7 +580,7 @@ describe("Backend", () => {
 
     const headers = await backend.headers();
     const claims = claimsOf((headers["Authorization"] ?? "").replace("Bearer ", ""));
-    assert.equal(claims["kind"], "server");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "u_42");
   });
 
@@ -676,7 +702,7 @@ describe("Backend", () => {
     const headers = await backend.socketHeaders();
     assert.equal(headers?.["X-Api-Key"], undefined);
     const claims = claimsOf((headers?.["Authorization"] ?? "").replace("Bearer ", ""));
-    assert.equal(claims["kind"], "server");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "ana");
   });
 
