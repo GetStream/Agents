@@ -178,7 +178,7 @@ func (s *Server) registerLimitGrants(appAPI, manageAPI huma.API) {
 	}
 	manage := func(operation huma.Operation) huma.Operation {
 		operation.OperationID = "manage" + strings.ToUpper(operation.OperationID[:1]) + operation.OperationID[1:]
-		operation.Path = "/v1/manage" + strings.TrimPrefix(operation.Path, "/v1")
+		operation.Path = strings.TrimPrefix(operation.Path, "/v1")
 		operation.Description = strings.TrimSuffix(operation.Description, serverSide) + staff
 		operation.Tags, operation.Security = []string{staffTag}, manageSecurity
 		return operation

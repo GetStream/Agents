@@ -1080,7 +1080,7 @@ func (s *Server) registerManageDLC(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "listUseCasesForReview",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/use-cases",
+		Path:        "/use-cases",
 		Summary:     "List use cases waiting on Stream",
 		Description: "Every app's use cases in one status, longest waiting first, with the profile " +
 			"each was submitted on.\n\nStream staff only: requires a management JWT with scope `manage`.",
@@ -1092,7 +1092,7 @@ func (s *Server) registerManageDLC(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "getUseCaseForReview",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/use-cases/{id}",
+		Path:        "/use-cases/{id}",
 		Summary:     "Get a use case to review",
 		Description: "A use case with its app, profile and history.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
@@ -1103,7 +1103,7 @@ func (s *Server) registerManageDLC(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "reviewUseCase",
 		Method:      http.MethodPost,
-		Path:        "/v1/manage/use-cases/{id}/review",
+		Path:        "/use-cases/{id}/review",
 		Summary:     "Review a submitted use case",
 		Description: "Approves, rejects or hands back a submitted use case. Approving registers the " +
 			"brand and the campaign with the vendor, which approves it in turn.\n\nStream staff " +

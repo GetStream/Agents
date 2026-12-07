@@ -239,7 +239,7 @@ func (s *Server) registerAccount(appAPI, manageAPI huma.API) {
 		}
 		return s.listTeams(ctx, organization, s.billedOrganization(ctx), request.AppId)
 	})
-	list.OperationID, list.Path = "manageListTeams", "/v1/manage/teams"
+	list.OperationID, list.Path = "manageListTeams", "/teams"
 	list.Description = strings.TrimSuffix(list.Description, serverSide) + " The organization is the one named." +
 		"\n\nStream staff only, for support: requires a management JWT with scope `manage`."
 	list.Tags, list.Security = []string{staffTag}, manageSecurity

@@ -13,6 +13,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -511,12 +512,10 @@ func conversationChannel(cid string) string {
 	return id
 }
 
-// registerCreateGuest declares POST /v1/agents/guests (allows unauthenticated callers).
-func (s *Server) registerCreateGuest(api huma.API) {
-	register(api, huma.Operation{
+// createGuestController declares POST /v1/agents/guests (allows unauthenticated callers).
+func (s *Server) createGuestController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests",
 		Summary:     "Mint a guest so somebody can talk to an agent before signing up",
 		Description: "Returns a user id and a Stream token with role guest, which is what the chat and video " +
 			"SDKs connect with, and a refresh_secret to come back with once it has expired. From the " +

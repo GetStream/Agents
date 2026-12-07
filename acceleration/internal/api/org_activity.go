@@ -288,7 +288,7 @@ func (s *Server) registerOrganizationActivity(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "getOrganizationActivity",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/orgs/{org_id}/activity",
+		Path:        "/orgs/{org_id}/activity",
 		Summary:     "Get an organization's Agents activity",
 		Description: "Whether an organization tried Agents, how far it got and how much it used: what " +
 			"its apps did in each area of the API, from each client, and what their work came to by " +

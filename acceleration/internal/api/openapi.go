@@ -19,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
@@ -241,9 +242,9 @@ func errorResponse(description string) *huma.Response {
 	return humabind.ErrorResponse(description)
 }
 
-// newAPI registers every operation declared in Go on router, and returns the API whose
-// OpenAPI document describes them.
-func (s *Server) newAPI(router chi.Router) huma.API {
+// openAPIConfig builds the Huma/OpenAPI configuration shared by every Router
+// serving this API.
+func (s *Server) openAPIConfig() huma.Config {
 	responses := make(map[string]*huma.Response, len(responseDescriptions))
 	for name, description := range responseDescriptions {
 		responses[name] = &huma.Response{
@@ -279,119 +280,187 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 	// The generated operations ignore a field they do not know, and a client written
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
+	return config
+}
 
-	api := humabind.New(humachi.New(router, config), validators...)
-	appAuth := s.appAuthMiddleware()
-	manageAuth := s.manageAuthMiddleware()
-	wrapLog := func(next http.Handler) http.Handler {
-		return s.withRequestLog(s.mux, next)
+// RouteDeps builds the route-level dependency container from this Server's
+// config-wired dependencies and auth middleware. Route files in internal/api/routes
+// attach auth and logging middleware from the returned *routes.Deps.
+func (s *Server) RouteDeps() *routes.Deps {
+	d := &routes.Deps{
+		Container:     s.deps(),
+		AppAuth:       s.appAuthMiddleware(),
+		ManageAuth:    s.manageAuthMiddleware(),
+		RequestLog:    apirouting.MiddlewareFunc(func(next http.Handler) http.Handler { return s.withRequestLog(s.mux, next) }),
+		NameOperation: nameHumaOperation,
+		Sessions:      s.sessionDeps(),
+		Simulations:   s.simulationDeps(),
+		Health:        s.healthController(),
+		CreateGuest:   s.createGuestController(),
+
+		WatchSession:        s.watchSession,
+		OpenSocketSession:   s.openSocketSession,
+		ListAgentLogs:       s.listAgentLogs,
+		StreamAgentLogs:     s.streamAgentLogs,
+		GetAgentLog:         s.getAgentLog,
+		UploadKnowledgeFile: s.uploadKnowledgeFile,
+		ExportData:          s.exportData,
+		ImportData:          s.importData,
+		ListDataChanges:     s.listDataChanges,
+		StreamModality:      s.streamModality,
+		DispatchCalls:       s.dispatchCalls,
+
+		RegisterLegacyApp: func(app *apirouting.Router) {
+			api := app.LegacyAPI()
+			s.registerPolicies(api)
+			s.registerPrices(api)
+			s.registerSettings(api)
+			s.registerSessionQuery(api)
+			s.registerSessionUpdate(api)
+			s.registerSessionStop(api)
+			s.registerSessionVoice(api)
+			s.registerSessionDelete(api)
+			s.registerMemories(api)
+			s.registerUserPhones(api)
+			s.registerSessionTools(api)
+			s.registerConfigs(api)
+			s.registerServer(api)
+			s.registerRouterconfigs(api)
+			s.registerVoices(api)
+			s.registerCustomModels(api)
+			s.registerProviderKeys(api)
+			s.registerScheduledTasks(api)
+			s.registerKnowledge(api)
+			s.registerKnowledgeurls(api)
+			s.registerPhone(api)
+			s.registerConversations(api)
+			s.registerCampaigns(api)
+			s.registerCampaignContacts(api)
+			s.registerCalls(api)
+			s.registerReviews(api)
+			s.registerRuns(api)
+			s.registerClaimGuest(api)
+			s.registerSessions(api)
+			s.registerResponses(api)
+			s.registerBranches(api)
+			s.registerSearch(api)
+			s.registerClassify(api)
+			s.registerRecordings(api)
+			s.registerImages(api)
+			s.registerDetection(api)
+			s.registerOCR(api)
+			s.registerConfigPatch(api)
+			s.registerSync(api)
+			s.registerAudit(api)
+			s.registerConnectors(api)
+			s.registerOAuthClients(api)
+			s.registerConnectorProviderApps(api)
+			s.registerEventDestinations(api)
+			s.registerConnections(api)
+			s.registerAuthorizations(api)
+			s.registerConnectionTools(api)
+			s.registerConnectionRecords(api)
+			s.registerChannels(api)
+			s.registerDLC(api)
+			s.registerUserPolicies(api, nil)
+			s.registerLimitGrants(api, nil)
+			s.registerLimits(api, nil)
+			s.registerAccount(api, nil)
+		},
+
+		RegisterLegacyActivity: func(act *apirouting.Router) {
+			api := act.LegacyAPI()
+			s.registerOrganizationActivity(api)
+			s.registerActivity(api)
+		},
+
+		RegisterLegacyAdmin: func(admin *apirouting.Router) {
+			api := admin.LegacyAPI()
+			s.registerManage(api)
+			s.registerPriceLists(api)
+			s.registerSuspensions(api)
+			s.registerManageConnectorProviderApps(api)
+			s.registerManageDLC(api)
+			s.registerManageRollup(api)
+			s.registerUserPolicies(nil, api)
+			s.registerLimitGrants(nil, api)
+			s.registerLimits(nil, api)
+			s.registerAccount(nil, api)
+		},
+
+		Webhooks: routes.WebhookHandlers{
+			AnswerPhoneCall:            s.inTokenShard("", s.answerPhoneCall),
+			ReceiveCallStatus:          s.inTokenShard("status", s.receiveCallStatus),
+			ReceiveCallMachine:         s.inTokenShard("machine report", s.receiveCallMachine),
+			ReceiveCallEvent:           s.receiveCallEvent,
+			ReceiveTelnyxCall:          s.receiveTelnyxCall,
+			ReceiveTelnyxEvent:         s.receiveTelnyxEvent,
+			ReceiveTwilioCall:          s.receiveTwilioCall,
+			ReceiveTwilioEvent:         s.receiveTwilioEvent,
+			ReceiveDLCReport:           s.receiveDLCReport,
+			ReceiveMessageEvent:        s.receiveMessageEvent,
+			ReceiveChatInbound:         s.receiveChatInbound,
+			ReceiveConnectorEvent:      s.receiveConnectorEvent,
+			ReceiveProviderAppEvent:    s.receiveProviderAppEvent,
+			AnswerProviderAppHandshake: s.answerProviderAppHandshake,
+			ReceiveConnectionEvent:     s.receiveConnectionEvent,
+			ReceiveChannelMessage:      s.receiveChannelMessage,
+		},
+
+		Consent: routes.ConsentHandlers{
+			ServeLaunch:         s.serveConnectorLaunch,
+			HandOffLaunch:       s.handOffConnectorLaunch,
+			FinishConsent:       s.finishConnectorConsent,
+			ServeClientMetadata: s.serveConnectorClientMetadata,
+		},
+
+		Peers: routes.PeerHandlers{
+			DeliverScheduled:  s.deliverScheduledForPeer,
+			AnswerChatInbound: s.answerChatInboundForPeer,
+			AcceptTask:        s.acceptTaskForPeer,
+			AnswerThreadTurn:  s.answerThreadTurnForPeer,
+			EndUnanswered:     s.endUnansweredForPeer,
+			TellMachine:       s.tellMachineForPeer,
+		},
 	}
+	if s.connectorTransports != nil {
+		d.ProxyConnection = s.proxyConnection
+	}
+	return d
+}
 
-	routes.MountPublic(api, routes.PublicHandlers{
-		WrapHTTP: wrapLog,
-		Register: func(pub *humabind.API) {
-			pub.UseMiddleware(nameHumaOperation)
-			s.registerHealth(pub)
-		},
-	})
-
-	var appGroup, manageAdminGroup *humabind.API
-	routes.MountRouterAPI(api, router, appAuth, routes.RouterAPIHandlers{
-		RegisterGuests: func(guests *humabind.API) {
-			s.registerCreateGuest(guests)
-		},
-		RegisterApp: func(app *humabind.API) {
-			appGroup = app
-			s.registerPolicies(app)
-			s.registerPrices(app)
-			s.registerSettings(app)
-			s.registerSessionQuery(app)
-			s.registerSessionUpdate(app)
-			s.registerSessionStop(app)
-			s.registerSessionVoice(app)
-			s.registerSessionDelete(app)
-			s.registerMemories(app)
-			s.registerUserPhones(app)
-			s.registerSessionTools(app)
-			s.registerConfigs(app)
-			s.registerServer(app)
-			s.registerRouterconfigs(app)
-			s.registerVoices(app)
-			s.registerCustomModels(app)
-			s.registerProviderKeys(app)
-			s.registerScheduledTasks(app)
-			s.registerKnowledge(app)
-			s.registerKnowledgeurls(app)
-			s.registerPhone(app)
-			s.registerConversations(app)
-			s.registerCampaigns(app)
-			s.registerCampaignContacts(app)
-			simulations.Register(app, s.simulationDeps())
-			s.registerCalls(app)
-			s.registerReviews(app)
-			sessions.Register(app, s.sessionDeps())
-			s.registerRuns(app)
-			s.registerClaimGuest(app)
-			s.registerSessions(app)
-			s.registerResponses(app)
-			s.registerBranches(app)
-			s.registerSearch(app)
-			s.registerClassify(app)
-			s.registerRecordings(app)
-			s.registerImages(app)
-			s.registerDetection(app)
-			s.registerOCR(app)
-			s.registerConfigPatch(app)
-			s.registerSync(app)
-			s.registerAudit(app)
-			s.registerConnectors(app)
-			s.registerOAuthClients(app)
-			s.registerConnectorProviderApps(app)
-			s.registerEventDestinations(app)
-			s.registerConnections(app)
-			s.registerAuthorizations(app)
-			s.registerConnectionTools(app)
-			s.registerConnectionRecords(app)
-			s.registerChannels(app)
-			s.registerDLC(app)
-		},
-	})
-
-	routes.MountManageAPI(api, manageAuth, routes.ManageAPIHandlers{
-		RegisterActivity: func(act *humabind.API) {
-			s.registerOrganizationActivity(act)
-			s.registerActivity(act)
-		},
-		RegisterAdmin: func(admin *humabind.API) {
-			manageAdminGroup = admin
-			s.registerManage(admin)
-			s.registerPriceLists(admin)
-			s.registerSuspensions(admin)
-			s.registerManageConnectorProviderApps(admin)
-			s.registerManageDLC(admin)
-			s.registerManageRollup(admin)
-		},
-	})
-
-	// Shared customer + management registration helpers register each side on its own group.
-	s.registerUserPolicies(appGroup, manageAdminGroup)
-	s.registerLimitGrants(appGroup, manageAdminGroup)
-	s.registerLimits(appGroup, manageAdminGroup)
-	s.registerAccount(appGroup, manageAdminGroup)
-
-	documentHandWritten(api)
-	return api
+// newAPI registers every operation declared in Go on router, and returns the API whose
+// OpenAPI document describes them.
+func (s *Server) newAPI(router chi.Router) huma.API {
+	var mux *chi.Mux
+	if m, ok := router.(*chi.Mux); ok {
+		mux = m
+	}
+	humaAPI := humabind.New(humachi.New(router, s.openAPIConfig()), validators...)
+	rt := apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithAPI(humaAPI),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			documentHandWritten(r.HumaAPI())
+		}),
+	)
+	routes.All(rt, s.RouteDeps())
+	rt.Mount()
+	return humaAPI
 }
 
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
 	return deps.New(deps.Options{
-		Sessions:  s.sessions,
-		Store:     s.store,
-		Stream:    s.stream,
-		UserTeams: s.userTeams,
-		Tasks:     s.tasks,
-		Logger:    s.logger,
+		Sessions:   s.sessions,
+		Store:      s.store,
+		Stream:     s.stream,
+		UserTeams:  s.userTeams,
+		Tasks:      s.tasks,
+		Logger:     s.logger,
+		Auth:       s.authenticator,
+		ManageAuth: s.manageAuth,
+		AuthMode:   s.authMode,
 	})
 }
 

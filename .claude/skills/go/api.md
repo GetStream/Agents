@@ -92,10 +92,10 @@ func (r *CreateWidgetRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) [
 	return problems(nameErr, windowErr, labelErr)
 }
 
-// New operations are controllers registered through humabind.
-// See acceleration/internal/api/AGENTS.md for the full contract.
-func Register(api *humabind.API, d deps.Container) {
-	humabind.Post(api, "/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
+// New operations are controllers registered on *routing.Router.
+// See .claude/skills/go/routes.md and acceleration/internal/api/AGENTS.md.
+func Register(route *routing.Router, d deps.Container) {
+	route.Post("/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
 }
 ```
 

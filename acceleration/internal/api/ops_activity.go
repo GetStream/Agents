@@ -207,7 +207,7 @@ func (s *Server) registerActivity(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "listActivity",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/activity",
+		Path:        "/activity",
 		Summary:     "List every organization's Agents activity by day",
 		Description: "What every organization's apps did in each area of the API, from each client, on each UTC " +
 			"day from from to to, one item per organization, day, app, area and client, with how far each " +

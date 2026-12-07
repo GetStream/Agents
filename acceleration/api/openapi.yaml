@@ -23915,21 +23915,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Limit'
           description: The limit was created
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
@@ -23942,8 +23931,6 @@ paths:
           description: Conflict
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
         - ManageAuth:
             - manage
@@ -23967,29 +23954,16 @@ paths:
       responses:
         "204":
           description: The limit was deleted
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
         - ManageAuth:
             - manage
@@ -24188,21 +24162,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/LimitGrant'
           description: The grant was made
-          headers:
-            X-Stream-Balance-Micros:
-              $ref: '#/components/headers/X-Stream-Balance-Micros'
-            X-Stream-Balance-Warning:
-              $ref: '#/components/headers/X-Stream-Balance-Warning'
-            X-Stream-Cost-Estimated:
-              $ref: '#/components/headers/X-Stream-Cost-Estimated'
-            X-Stream-Cost-Micros:
-              $ref: '#/components/headers/X-Stream-Cost-Micros'
         "400":
           $ref: '#/components/responses/BadRequest'
         "401":
           $ref: '#/components/responses/Unauthorized'
-        "402":
-          $ref: '#/components/responses/PaymentRequired'
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
@@ -24215,8 +24178,6 @@ paths:
           description: Conflict
         "500":
           $ref: '#/components/responses/InternalError'
-        "503":
-          $ref: '#/components/responses/Unavailable'
       security:
         - ManageAuth:
             - manage

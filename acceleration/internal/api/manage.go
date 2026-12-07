@@ -304,7 +304,7 @@ func (s *Server) registerManage(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "getManageStatus",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/status",
+		Path:        "/status",
 		Summary:     "Check a management call gets through",
 		Description: "Answers who the call is from, as verified from the management JWT's claims, and changes nothing. " +
 			"On a deployment with no manage keys configured, every management operation answers 400 `not_configured`.\n\n" +
@@ -317,7 +317,7 @@ func (s *Server) registerManage(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "upsertOrganization",
 		Method:      http.MethodPut,
-		Path:        "/v1/manage/organizations/{organization_id}",
+		Path:        "/organizations/{organization_id}",
 		Summary:     "Create or update an organization",
 		Description: "Upserts an organization's name and billing tier in the router's store and invalidates cached tier policy.\n\n" +
 			"Stream staff only: requires a management JWT with scope `manage`.",
@@ -329,7 +329,7 @@ func (s *Server) registerManage(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "upsertApp",
 		Method:      http.MethodPut,
-		Path:        "/v1/manage/apps/{app_id}",
+		Path:        "/apps/{app_id}",
 		Summary:     "Create or update an app",
 		Description: "Upserts an app's organization ownership and name in the router's store.\n\n" +
 			"Stream staff only: requires a management JWT with scope `manage`.",

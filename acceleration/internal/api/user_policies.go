@@ -194,10 +194,11 @@ func (s *Server) registerUserPolicies(appAPI, manageAPI huma.API) {
 		"An app or a user of an app that is not the organization's answers 404, as does an organization id " +
 		"that is not the one in the path."
 	manageErrs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	managePolicyPath := strings.TrimPrefix(customerPolicyPath, "/v1/manage")
 	register(manageAPI, huma.Operation{
 		OperationID: "getCustomerPolicy",
 		Method:      http.MethodGet,
-		Path:        customerPolicyPath,
+		Path:        managePolicyPath,
 		Summary:     "Read a customer's policy",
 		Description: "An organization's, an app's or one end user's policy, as the customer's own read answers it." + staff,
 		Tags:        []string{staffTag},
@@ -208,7 +209,7 @@ func (s *Server) registerUserPolicies(appAPI, manageAPI huma.API) {
 	register(manageAPI, huma.Operation{
 		OperationID: "updateCustomerPolicy",
 		Method:      http.MethodPut,
-		Path:        customerPolicyPath,
+		Path:        managePolicyPath,
 		Summary:     "Replace a customer's policy",
 		Description: "Held to the customer's own rules: a user's policy holds a quota only, a budget is a 400 " +
 			"budget_moved (spend limits are /v1/manage/spend/limits), and an organization's " +

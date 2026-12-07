@@ -391,7 +391,7 @@ func (s *Server) registerLimits(appAPI, manageAPI huma.API) {
 	}
 	manage := func(operation huma.Operation) huma.Operation {
 		operation.OperationID = "manage" + strings.ToUpper(operation.OperationID[:1]) + operation.OperationID[1:]
-		operation.Path = "/v1/manage" + strings.TrimPrefix(operation.Path, "/v1")
+		operation.Path = strings.TrimPrefix(operation.Path, "/v1")
 		operation.Description = strings.ReplaceAll(strings.TrimSuffix(operation.Description, serverSide),
 			"the caller's organization", "the organization named, or any organization's by id") + staff
 		operation.Tags, operation.Security = []string{staffTag}, manageSecurity

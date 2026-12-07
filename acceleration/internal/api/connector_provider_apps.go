@@ -204,7 +204,7 @@ func (s *Server) registerManageConnectorProviderApps(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "setOperatorProviderApp",
 		Method:      http.MethodPut,
-		Path:        "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+		Path:        "/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:     "Make Stream's own app a customer's provider app",
 		Description: "Records this deployment's own app for a built-in connector, as its environment " +
 			"holds it (<client.env>_MCP_APP_ID, _MCP_CLIENT_ID, _MCP_CLIENT_SECRET and " +
@@ -224,7 +224,7 @@ func (s *Server) registerManageConnectorProviderApps(api huma.API) {
 	register(api, huma.Operation{
 		OperationID:   "deleteOperatorProviderApp",
 		Method:        http.MethodDelete,
-		Path:          "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+		Path:          "/apps/{app_id}/connectors/{id}/provider-app",
 		Summary:       "Stop Stream's own app being a customer's provider app",
 		DefaultStatus: http.StatusNoContent,
 		Description:   "Removes the record setOperatorProviderApp made. The app itself is Stream's and stays.\n\nStream staff only: requires a management JWT with scope `manage`.",

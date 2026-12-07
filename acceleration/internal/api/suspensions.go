@@ -108,7 +108,7 @@ func telephonySuspension(suspension store.TelephonySuspension) TelephonySuspensi
 // registerSuspensions declares Stream staff's suspension of an app's telephony.
 func (s *Server) registerSuspensions(api huma.API) {
 	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	path := "/v1/manage/apps/{app_id}/telephony-suspension"
+	path := "/apps/{app_id}/telephony-suspension"
 	register(api, huma.Operation{
 		OperationID: "getTelephonySuspension",
 		Method:      http.MethodGet,

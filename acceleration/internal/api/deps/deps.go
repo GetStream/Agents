@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -17,35 +18,44 @@ import (
 
 // Options wires the core process-wide layers into a Container.
 type Options struct {
-	Sessions  *session.Manager
-	Store     *store.Store
-	Stream    *streamapp.Clients
-	UserTeams *userteams.Resolver
-	Tasks     tasks.Manager
-	Logger    *slog.Logger
+	Sessions   *session.Manager
+	Store      *store.Store
+	Stream     *streamapp.Clients
+	UserTeams  *userteams.Resolver
+	Tasks      tasks.Manager
+	Logger     *slog.Logger
+	Auth       auth.Authenticator
+	ManageAuth auth.ManageAuthenticator
+	AuthMode   auth.Mode
 }
 
 // Container is what one process runs on. Fields are unexported so callers always go through the getters and facades.
 //
 // A layer may be nil when Container is built, because openapi.yaml is rendered from a server that has none of them.
 type Container struct {
-	sessions  *session.Manager
-	store     *store.Store
-	stream    *streamapp.Clients
-	userTeams *userteams.Resolver
-	tasks     tasks.Manager
-	logger    *slog.Logger
+	sessions   *session.Manager
+	store      *store.Store
+	stream     *streamapp.Clients
+	userTeams  *userteams.Resolver
+	tasks      tasks.Manager
+	logger     *slog.Logger
+	auth       auth.Authenticator
+	manageAuth auth.ManageAuthenticator
+	authMode   auth.Mode
 }
 
 // New builds a Container from the wired process layers.
 func New(opts Options) Container {
 	return Container{
-		sessions:  opts.Sessions,
-		store:     opts.Store,
-		stream:    opts.Stream,
-		userTeams: opts.UserTeams,
-		tasks:     opts.Tasks,
-		logger:    opts.Logger,
+		sessions:   opts.Sessions,
+		store:      opts.Store,
+		stream:     opts.Stream,
+		userTeams:  opts.UserTeams,
+		tasks:      opts.Tasks,
+		logger:     opts.Logger,
+		auth:       opts.Auth,
+		manageAuth: opts.ManageAuth,
+		authMode:   opts.AuthMode,
 	}
 }
 
@@ -89,4 +99,19 @@ func (c Container) Logger() *slog.Logger {
 		return slog.Default()
 	}
 	return c.logger
+}
+
+// Auth is the Router API authenticator built from config, or nil when none was wired.
+func (c Container) Auth() auth.Authenticator {
+	return c.auth
+}
+
+// ManageAuth is the Management API authenticator built from config, or nil when management is off.
+func (c Container) ManageAuth() auth.ManageAuthenticator {
+	return c.manageAuth
+}
+
+// AuthMode is the active Router API authentication mode (api_key, proxy, or noauth).
+func (c Container) AuthMode() auth.Mode {
+	return c.authMode
 }

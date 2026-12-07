@@ -43,12 +43,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chat"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/concurrency"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
@@ -831,22 +831,15 @@ func methodNotAllowed(w http.ResponseWriter, r *http.Request) {
 	writeError(w, newAPIError(ErrorTypeMethodNotAllowed, r.Method+" is not served on this route"))
 }
 
-// Handler returns the HTTP handler for the whole API.
-//
-// The routes served by hand are registered first, on the router the Huma operations are then
-// added to. The sockets are written by hand because an operation returns a response and an
-// upgrade returns a connection, and the logs, exports and imports because they stream;
-// documentHandWritten declares them in the spec. The answer host serves a vendor's XML rather
-// than this API's JSON, and the call and message hooks are reached by somebody other than a
-// customer, a telephony vendor and Stream, so those three are not in the spec at all.
-func (s *Server) Handler() http.Handler {
+// NewRouter creates a *routing.Router configured with this Server's OpenAPI
+// schema, validators, 404/405 handlers, operation naming, and post-mount hooks.
+// Callers (such as cmd/router) mount route groups from internal/api/routes onto
+// it and call router.Bind(srv, server.WrapHTTP(router), ...) to attach it to an
+// *http.Server.
+func (s *Server) NewRouter() *apirouting.Router {
 	mux := chi.NewRouter()
 	s.mux = mux
-	s.handOpNames = map[string]string{}
-	recordHandle := func(r chi.Router, pattern, name string, handler http.HandlerFunc) {
-		s.handOpNames[pattern] = name
-		handle(r, pattern, name, handler)
-	}
+
 	notFoundHandler := s.withRequestLog(mux, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, notFound("no such route"))
 	}))
@@ -855,103 +848,59 @@ func (s *Server) Handler() http.Handler {
 		writeError(w, notFound("no such route"))
 	}))
 	forwardMethodNotAllowed := s.wrapAppHTTP(false, http.HandlerFunc(methodNotAllowed))
-	mux.NotFound(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
-			forwardNotFound.ServeHTTP(w, r)
-			return
-		}
-		notFoundHandler.ServeHTTP(w, r)
-	})
-	mux.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
-			forwardMethodNotAllowed.ServeHTTP(w, r)
-			return
-		}
-		methodNotAllowedHandler.ServeHTTP(w, r)
-	})
 
-	wrapLog := func(next http.Handler) http.Handler {
-		return s.withRequestLog(mux, next)
-	}
-	appAuth := s.appAuthMiddleware()
-
-	routes.MountRouterAPI(nil, mux, appAuth, routes.RouterAPIHandlers{
-		RegisterClientSockets: func(r chi.Router) {
-			recordHandle(r, "GET /v1/agents/sessions/{id}/events", "WatchSession", s.watchSession)
-			recordHandle(r, "GET /v1/agents/socket", "OpenSocketSession", s.openSocketSession)
-		},
-		RegisterServerStreams: func(r chi.Router) {
-			recordHandle(r, "GET /v1/agents/logs", "ListAgentLogs", s.listAgentLogs)
-			recordHandle(r, "GET /v1/agents/logs/stream", "StreamAgentLogs", s.streamAgentLogs)
-			recordHandle(r, "GET /v1/agents/logs/{id}", "GetAgentLog", s.getAgentLog)
-			recordHandle(r, "GET /v1/data/export", "ExportData", s.exportData)
-			recordHandle(r, "POST /v1/data/import", "ImportData", s.importData)
-			recordHandle(r, "POST "+knowledgeFilesPath, "UploadKnowledgeFile", s.uploadKnowledgeFile)
-			recordHandle(r, "GET /v1/data/changes", "ListDataChanges", s.listDataChanges)
-			recordHandle(r, "GET /v1/{modality}/stream", "StreamModality", s.streamModality)
-			recordHandle(r, "GET /v1/dispatch", "DispatchCalls", s.dispatchCalls)
-			// With connectors off (no transports) the proxy is no route at all, as before it existed.
-			if s.connectorTransports != nil {
-				for _, method := range proxyMethods {
-					recordHandle(r, method+" "+connectionProxyPath+"*", "ProxyConnection"+method[:1]+strings.ToLower(method[1:]), s.proxyConnection)
+	return apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithOpenAPI(s.openAPIConfig(), validators...),
+		apirouting.WithOperationNamer(nameOperation),
+		apirouting.WithNotFound(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardNotFound.ServeHTTP(w, r)
+				return
+			}
+			notFoundHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithMethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
+			if _, ok := sessionInPath(r.URL.Path); ok && s.directory != nil {
+				forwardMethodNotAllowed.ServeHTTP(w, r)
+				return
+			}
+			methodNotAllowedHandler.ServeHTTP(w, r)
+		}),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			s.handOpNames = r.OperationNames()
+			if humaAPI := r.HumaAPI(); humaAPI != nil {
+				documentHandWritten(humaAPI)
+				s.operations = map[string]operationSummary{}
+				for _, operation := range specifiedOperations(humaAPI.OpenAPI()) {
+					s.operations[operation.method+" "+operation.path] = operation
 				}
 			}
-		},
-	})
+		}),
+	)
+}
 
-	routes.MountPeers(mux, wrapLog, func(r chi.Router) {
-		handle(r, "POST "+scheduledPeerPath, "ScheduledTaskDeliver", s.deliverScheduledForPeer)
-		handle(r, "POST "+chatInboundPeerPath, "ChatInboundAnswer", s.answerChatInboundForPeer)
-		handle(r, "POST "+shardroute.TaskEnqueuePath, "InternalTaskEnqueue", s.acceptTaskForPeer)
-		handle(r, "POST "+shardroute.EventDispatchPath, "InternalEventDispatch", s.acceptTaskForPeer)
-		handle(r, "POST "+threadTurnPeerPath, "ThreadTurnAnswer", s.answerThreadTurnForPeer)
-		handle(r, "POST "+unansweredPeerPath, "PhoneEndUnanswered", s.endUnansweredForPeer)
-		handle(r, "POST "+machinePeerPath, "PhoneMachine", s.tellMachineForPeer)
-	})
-
-	routes.MountWebhooks(mux, wrapLog, func(r chi.Router) {
-		handle(r, "GET /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-		handle(r, "POST /v1/phone/answer/{token}", "PhoneAnswer", s.inTokenShard("", s.answerPhoneCall))
-		handle(r, "POST /v1/phone/status/{token}", "ReceiveCallStatus", s.inTokenShard("status", s.receiveCallStatus))
-		handle(r, "POST /v1/phone/machine/{token}", "ReceiveCallMachine", s.inTokenShard("machine report", s.receiveCallMachine))
-		handle(r, "POST "+phone.CallHookPath, "PhoneHook", s.receiveCallEvent)
-		handle(r, "POST "+phone.CallHookPath+"/{app}", "PhoneHook", s.receiveCallEvent)
-		handle(r, "POST "+telnyxCallHookPath, "ReceiveTelnyxCall", s.receiveTelnyxCall)
-		handle(r, "POST "+telnyxEventsHookPath, "ReceiveTelnyxEvent", s.receiveTelnyxEvent)
-		handle(r, "POST "+twilioCallHookPath, "ReceiveTwilioCall", s.receiveTwilioCall)
-		handle(r, "POST "+twilioEventsHookPath, "ReceiveTwilioEvent", s.receiveTwilioEvent)
-		handle(r, "POST "+chat.MessageHookPath, "ChatHook", s.receiveMessageEvent)
-		handle(r, "POST "+chat.MessageHookPath+"/{app}", "ChatHook", s.receiveMessageEvent)
-		handle(r, "POST "+chatInboundPath, "ReceiveChatDelivery", s.receiveChatInbound)
-		handle(r, "POST "+connectorEventsPath+"{connector_id}", "ReceiveConnectorEvent", s.receiveConnectorEvent)
-		handle(r, "POST "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "ReceiveProviderAppEvent", s.receiveProviderAppEvent)
-		handle(r, "GET "+providerAppEventsPath+"{connector_id}/{provider_app_id}", "AnswerProviderAppHandshake", s.answerProviderAppHandshake)
-		handle(r, "POST "+mcpevents.Path+"{token}", "ReceiveConnectionEvent", s.receiveConnectionEvent)
-		handle(r, "GET "+channels.HookPath+"{token}", "VerifyChannelHook", s.receiveChannelMessage)
-		handle(r, "POST "+channels.HookPath+"{token}", "ReceiveChannelMessage", s.receiveChannelMessage)
-		handle(r, "POST "+dlc.HookPath, "ReceiveDLCReport", s.receiveDLCReport)
-	})
-
-	routes.MountConsent(mux, wrapLog, func(r chi.Router) {
-		handle(r, "GET "+connectorLaunchPath+"{id}", "GetConnectorLaunchPage", s.serveConnectorLaunch)
-		handle(r, "POST "+connectorLaunchPath+"{id}", "HandOffConnectorLaunch", s.handOffConnectorLaunch)
-		handle(r, "GET "+ConnectorCallbackPath, "FinishConnectorConsent", s.finishConnectorConsent)
-		handle(r, "GET "+ConnectorClientMetadataPath, "GetConnectorClientMetadata", s.serveConnectorClientMetadata)
-	})
-
-	s.operations = map[string]operationSummary{}
-	for _, operation := range specifiedOperations(s.newAPI(mux).OpenAPI()) {
-		s.operations[operation.method+" "+operation.path] = operation
+// WrapHTTP returns the server-level HTTP middleware chain (CORS, timing,
+// metrics, tracing, request ID, Sentry, and peer transport auth) for router.
+func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Handler {
+	return func(handler http.Handler) http.Handler {
+		mux := router.Mux()
+		served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
+		if s.directory == nil {
+			return served
+		}
+		// Peers reach this node on the same port its callers do, so what they forward is
+		// served beside everything else rather than on a listener of its own.
+		return node.Serve(served, s.peerCredentials)
 	}
+}
 
-	var handler http.Handler = mux
-	served := withSentry(mux, withRequestID(withTrace(mux, withMetrics(mux, withTiming(withCORS(s.authMode, handler))))))
-	if s.directory == nil {
-		return served
-	}
-	// Peers reach this node on the same port its callers do, so what they forward is
-	// served beside everything else rather than on a listener of its own.
-	return node.Serve(served, s.peerCredentials)
+// Handler returns the HTTP handler for the whole API with all route surfaces
+// mounted.
+func (s *Server) Handler() http.Handler {
+	router := s.NewRouter()
+	routes.All(router, s.RouteDeps())
+	return router.Handler(s.WrapHTTP(router))
 }
 
 // withSentry reports what goes wrong serving a request to Sentry.
@@ -1356,16 +1305,6 @@ func (l *loggedResponse) Unwrap() http.ResponseWriter {
 	return l.ResponseWriter
 }
 
-// handle registers handler for pattern on mux, naming its operation for the access line as a
-// huma operation is named (nameHumaOperation): with the id the spec declares for it, its first
-// letter upper-cased, or, for a route the spec leaves out, a name of its own.
-func handle(mux chi.Router, pattern, name string, handler http.HandlerFunc) {
-	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		nameOperation(r.Context(), name)
-		handler(w, r)
-	})
-}
-
 // pascalCase is id with its first letter upper-cased, the way the Stream platform's access logs
 // name a handler: getSession is GetSession.
 func pascalCase(id string) string {
@@ -1749,11 +1688,10 @@ type healthResponse struct {
 	Body   HealthStatus
 }
 
-func (s *Server) registerHealth(api huma.API) {
-	register(api, huma.Operation{
+// healthController declares GET /health via LegacyHumaController.
+func (s *Server) healthController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getHealth",
-		Method:      http.MethodGet,
-		Path:        healthPath,
 		Summary:     "Liveness and dependency check",
 		Security:    []map[string][]string{},
 		Responses: map[string]*huma.Response{
@@ -2688,7 +2626,7 @@ func (s *Server) registerManageRollup(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "runRollup",
 		Method:      http.MethodPost,
-		Path:        "/v1/manage/stats/rollup",
+		Path:        "/stats/rollup",
 		Summary:     "Aggregate request rows into a rollup table",
 		Description: "Covers every modality and customer in the window, widened to whole buckets. " +
 			"Idempotent: re-running it over the same window recomputes those buckets, so a missed run " +

@@ -1027,7 +1027,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "getActivePriceList",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/active",
+		Path:        "/price-lists/active",
 		Summary:     "Read the price list in force",
 		Description: "Every entry in force at `at` (default now): its item, `region` and `byok`, its SKU, which " +
 			"every row it prices records, the vendor's cost (`rates`, `tiers`) kept for reference, the price " +
@@ -1043,7 +1043,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "listPriceChanges",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/changes",
+		Path:        "/price-lists/changes",
 		Summary:     "List the price changes",
 		Description: "Every write to the price list, newest first: the first load, each release's new items, and " +
 			"every change made through this API, cancelled ones included." + priceListNote,
@@ -1055,7 +1055,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "getPriceChange",
 		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/changes/{name}",
+		Path:        "/price-lists/changes/{name}",
 		Summary:     "Read a price change",
 		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
@@ -1066,7 +1066,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "previewPriceChange",
 		Method:      http.MethodPost,
-		Path:        "/v1/manage/price-lists/changes/preview",
+		Path:        "/price-lists/changes/preview",
 		Summary:     "Preview a price change",
 		Description: "What `createPriceChange` would do with the same body, writing nothing: for every item it " +
 			"moves, its SKU, vendor cost and price before and after, the factor each price moves by, and " +
@@ -1085,7 +1085,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID:   "createPriceChange",
 		Method:        http.MethodPost,
-		Path:          "/v1/manage/price-lists/changes",
+		Path:          "/price-lists/changes",
 		Summary:       "Change the price list",
 		DefaultStatus: http.StatusCreated,
 		Description: "Writes a change, its entries and an audit row in one transaction. Each entry replaces its " +
@@ -1136,7 +1136,7 @@ func (s *Server) registerPriceLists(api huma.API) {
 	register(api, huma.Operation{
 		OperationID: "cancelPriceChange",
 		Method:      http.MethodPost,
-		Path:        "/v1/manage/price-lists/changes/{name}/cancel",
+		Path:        "/price-lists/changes/{name}/cancel",
 		Summary:     "Cancel a scheduled price change",
 		Description: "Calls off a change made through this API that is not yet in force, with an audit row, and " +
 			"every router stops scheduling it as `createPriceChange` says. A change in force, or one a router's " +
