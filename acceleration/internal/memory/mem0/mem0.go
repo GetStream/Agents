@@ -96,7 +96,7 @@ const addingPrefix = "adding:"
 
 // ErrStillExtracting is a deletion while mem0 was still extracting an exchange it covers, which
 // would be written after the deletion. ForgetRun and Truncate delete nothing then, and asking
-// again later does; ForgetTurns deletes what it found.
+// again later does. ForgetTurns deletes what it found and does not return it.
 var ErrStillExtracting = errors.New("mem0: an exchange of the session is still being extracted")
 
 // Pending keeps the adds that mem0 has not said it extracted, where every router reads them: the
@@ -416,6 +416,10 @@ func (s *Store) settle(ctx context.Context, who memory.Scope, of string) (memory
 	var unanswered error
 	for {
 		notes, err := s.notesUnder(ctx, who, of)
+		if err != nil && ctx.Err() != nil {
+			// The deletion has run out of time too, and fails on its own: not forgetting at once.
+			return billed, stack.Wrap(err)
+		}
 		if err != nil {
 			// Why: the notes are a shared Redis, and one that is down would otherwise refuse
 			// every deletion of a session with memories. Forgetting at once is what deleting
@@ -527,7 +531,8 @@ func (s *Store) readEvents(ctx context.Context, who memory.Scope, events []strin
 // rather than by a metadata filter per turn: one listing whatever the number of turns, and a
 // memory is deleted only when it names one of them, whatever mem0 makes of a filter. A batch
 // that fails does not stop the others; their errors are joined. It first waits for the session's
-// adds mem0 is still extracting, as ForgetRun does, and an ErrStillExtracting is joined too.
+// adds mem0 is still extracting, as ForgetRun does, but forgets the turns whether or not the
+// wait ends.
 func (s *Store) ForgetTurns(ctx context.Context, appID, runID string, turnIDs []string) (memory.Billed, error) {
 	if appID == "" || runID == "" {
 		return memory.Billed{}, stack.Wrap(errors.New("mem0: forgetting turns needs an app id and a run id"))
@@ -546,6 +551,13 @@ func (s *Store) ForgetTurns(ctx context.Context, appID, runID string, turnIDs []
 	// asks again soon (internal/agent's second pass is minutes later), and while the session
 	// runs its newer exchanges may keep the wait from ending.
 	billed, settling := s.settle(ctx, who, notesOfRun(runID))
+	if errors.Is(settling, ErrStillExtracting) {
+		// Routine in a live session, and not a failure: what it extracts later is the second
+		// pass's.
+		s.logger.Info("forgetting turns while an exchange of their session is still extracted",
+			"run_id", runID, "turns", len(forgetting), "error", settling)
+		settling = nil
+	}
 	var taught []batchMemory
 	for page := 1; ; page++ {
 		var listed listResponse

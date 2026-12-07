@@ -494,7 +494,8 @@ func (s *ForgetRunSuite) TestTurnsForgottenWhileTheirExchangeIsExtractedKeepNoth
 }
 
 // AI-4859: unlike a session's deletion, nothing asks to forget the turns again soon, so a wait
-// that runs out still forgets what it finds, and reports the extraction it could not wait for.
+// that runs out still forgets what it finds. That is routine in a live session, so it is not an
+// error the agent logs as a failure.
 func (s *ForgetRunSuite) TestTurnsAreForgottenEvenWhenTheWaitRunsOut() {
 	s.scope.TurnID = "turn-1"
 	s.remember()
@@ -508,7 +509,7 @@ func (s *ForgetRunSuite) TestTurnsAreForgottenEvenWhenTheWaitRunsOut() {
 
 	_, err := s.store.ForgetTurns(s.ctx, "acme", "session-1", []string{"turn-1"})
 
-	s.Require().ErrorIs(err, ErrStillExtracting)
+	s.Require().NoError(err)
 	s.platform.mu.Lock()
 	defer s.platform.mu.Unlock()
 	s.NotContains(s.platform.memories, "memory-of-event-1", "the turn's memory found is forgotten")
@@ -558,4 +559,21 @@ func (s *ForgetRunSuite) TestADeadlineShorterThanTheReserveStillReadsTheEvents()
 
 	s.Require().NoError(err, "the finished event is read and the session deleted")
 	s.Zero(s.platform.kept("session-1"))
+}
+
+// Fable's review of #3116: notes unreadable because the deletion's own context ended are not
+// reported as Redis being down, with a warning that the deletion forgets at once; the deletion
+// fails, as it would on its own.
+func (s *ForgetRunSuite) TestADeletionOutOfTimeDoesNotForgetAtOnce() {
+	s.remember()
+	s.pending.slow = true
+	ctx, cancel := context.WithCancel(s.ctx)
+	cancel()
+	var logged strings.Builder
+	s.store.logger = slog.New(slog.NewTextHandler(&logged, nil))
+
+	_, err := s.store.ForgetRun(ctx, "acme", "session-1")
+
+	s.Require().ErrorIs(err, context.Canceled)
+	s.NotContains(logged.String(), "forgetting at once")
 }
