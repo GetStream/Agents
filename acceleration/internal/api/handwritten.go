@@ -16,11 +16,12 @@ import (
 // which stream, and the consent flow's browser routes, which a browser arrives at. They
 // are in the spec so a reader and a client generator know they exist.
 //
-// The x-client-accessible mark of these routes decides nothing: a route served by hand is
+// The x-client-accessible mark of these routes decides nothing. A hand-written route is
 // server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite
-// walks the spec and asks every route that takes an app credential as a device, so a route
-// that answers a device differently from its mark fails there. A route that is not declared
-// here is not asked at all.
+// walks the spec and asks every route that takes an app credential as a device. A route that
+// answers a device differently from its mark fails there. PostureSuite does not ask a route
+// that this file does not declare.
+//
 // Handler registers what serves them.
 func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()

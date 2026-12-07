@@ -50,12 +50,13 @@ func (s *PostureSuite) TestTheCommittedSpecIsRenderedFromTheOperations() {
 }
 
 func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice() {
-	// The spec lists every operation, the routes served by hand included, so this reaches
-	// each one that takes an app credential rather than only those a test named. It catches a
-	// route that a device can reach although the spec does not mark it x-client-accessible.
-	// It does not catch a route that lacks a mark it should have, and it skips the routes with
-	// Security: [], which take no app credential. A hand-written handler that refuses a device
-	// itself, as ExportData does, passes even when its route is outside the ServerOnly group.
+	// The spec lists every operation, the hand-written routes included. So this test reaches
+	// each one that takes an app credential, not only those a test named. It catches a route
+	// that a device can reach although the spec does not mark it x-client-accessible.
+	// It does not catch a route that lacks a mark it should have.
+	// It skips the routes with Security: [], which take no app credential.
+	// A hand-written handler can refuse a device itself, as ExportData does. Such a route
+	// passes even when it is outside the ServerOnly group.
 	devices, refused := s.devices(), 0
 	for _, operation := range s.operations() {
 		if operation.public || operation.open {
@@ -93,9 +94,9 @@ func (s *PostureSuite) TestEveryOperationTheSpecOpensIsReachableByEveryDevice() 
 }
 
 func (s *PostureSuite) TestEveryOperationTellsACallerWithoutBothCredentialsToAuthenticateFirst() {
-	// Opened operations and the routes served by hand, sockets among them, as well as the
-	// server-side ones: the server-side check refuses only a caller it knows, so this one is
-	// answered 401 before it.
+	// This covers opened operations, hand-written routes with their sockets, and server-side
+	// operations. The server-side check refuses only a caller it knows. So a caller without
+	// both credentials gets a 401 before that check.
 	tokenOnly := *s.serverClient
 	tokenOnly.apiKey = ""
 	keyOnly := s.serverClient.without("Authorization")
@@ -253,8 +254,8 @@ func (c *testClient) without(header string) *testClient {
 	return &less
 }
 
-// operations are the ones the spec describes. The routes served by hand are among them, so
-// the tests below ask them too, although the spec's mark decides nothing for those.
+// operations are the ones the spec describes. They include the hand-written routes. So the
+// tests below ask those routes too. For those routes, the mark in the spec decides nothing.
 func (s *PostureSuite) operations() []operationSummary {
 	return specifiedOperations((&Server{}).newAPI(chi.NewRouter()).OpenAPI())
 }

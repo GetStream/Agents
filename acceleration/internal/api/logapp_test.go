@@ -83,7 +83,7 @@ func (s *LogAppSuite) TestTheAccessLineNamesTheOperationItServedRatherThanThePat
 	s.Equal("/v1/agents/sessions/"+id, s.field(line, "path"))
 }
 
-// Defect: a refusal before the route (the server-side check) logged without its operation.
+// Defect: the server-side check refused a request before its route, and the log line named no operation.
 func (s *LogAppSuite) TestTheAccessLineOfARequestRefusedBeforeItsRouteNamesTheOperation() {
 	line := s.sent(s.client, http.MethodGet, "/v1/usage/events", nil)
 
@@ -232,8 +232,8 @@ func (s *LogAppSuite) TestEveryRefusalOfEveryRouteNamesItsCodeOnTheAccessLine() 
 	s.Greater(refusals, 100)
 }
 
-// Defect: a refusal wrapAppHTTP makes itself, before withRequestLog, written with no access
-// line at all, or with one that does not name the app whose key the request was made with.
+// Defect: wrapAppHTTP refuses a request itself, before withRequestLog. Then the log has no access
+// line at all, or one that does not name the app whose key the request used.
 func (s *LogAppSuite) TestARequestNamingUsageCategoriesThatBreakTheRuleHasAnAccessLineWithItsCode() {
 	id := s.utils.uuid()
 

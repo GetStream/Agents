@@ -3472,8 +3472,8 @@ connector consent's launch page, handoff and callback, which a browser reaches. 
 `dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`, and the Python side of the sockets in `plugins/stream/.../_socket.py`. Each is
 still declared, with its `101` or streamed response, in `internal/api/handwritten.go`, so a
 reader and a client generator know it exists. Its `x-client-accessible` mark only documents
-it: the route is server-side only when `internal/api/routes/api.go` mounts it in the
-`auth.ServerOnly` group, and `PostureSuite` asks each declared route that takes an app
+it. The route is server-side only when `internal/api/routes/api.go` mounts it in the
+`auth.ServerOnly` group. `PostureSuite` asks each declared route that takes an app
 credential as a device.
 
 What one node asks another is not part of this API and is not in the spec. It is the

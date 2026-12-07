@@ -93,10 +93,10 @@ import (
 var tracer = tracing.Tracer("api")
 
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
-// may reach with. Everything else is server-side only. For a Huma operation the check reads the
-// mark from the operation itself rather than from a list kept here, so what a generated SDK
-// documents and what the server refuses cannot drift apart. A route served by hand is refused by
-// the ServerOnly group in routes/api.go, and its mark only documents it.
+// may reach with. Everything else is server-side only. For a Huma operation, the check reads the
+// mark from the operation itself, not from a list kept here. So what a generated SDK
+// documents and what the server refuses cannot drift apart. For a hand-written route, the
+// ServerOnly group in routes/api.go refuses a device. The mark of that route only documents it.
 //
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
@@ -1076,14 +1076,15 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 
 // withRequestLog records one line per request served.
 //
-// It sits inside wrapAppHTTP's authentication so it can name the caller, and outside the
-// server-side check (auth.RequireApp for an operation, auth.ServerOnly for a route served by
-// hand) so a refusal is a logged 403 rather than a request that appears not to have arrived.
+// It sits inside the authentication of wrapAppHTTP, so it can name the caller. It sits outside
+// the server-side check, so a refusal is a logged 403, not a request that appears not to have
+// arrived. The server-side check is auth.RequireApp for an operation and auth.ServerOnly for a
+// hand-written route.
 // It is inside withCORS, which means a preflight goes unlogged: it carries nothing worth routing
-// and doubling the volume to record that a browser asked permission is a poor trade. What
-// wrapAppHTTP refuses for a level or for usage categories it does not accept is logged through it
-// all the same (refuseLogged). A credential it could not check is logged where it is refused
-// (refuseUnchecked).
+// and doubling the volume to record that a browser asked permission is a poor trade.
+// wrapAppHTTP refuses a request for a level or for usage categories it does not accept.
+// refuseLogged logs that refusal all the same. wrapAppHTTP may not be able to check a credential.
+// Then refuseUnchecked logs the refusal where it makes it.
 //
 // The path is logged without the query, because a socket names its customer there and a
 // vendor names a token, and an access log is the last place either should end up.
@@ -1225,8 +1226,8 @@ const maxLoggedValue = 256
 // its id would name a trace nobody can open.
 // operation_type is the name the operation's handler gave itself (nameOperation), so a request
 // no handler took has none: an unknown path, a method its route does not take, a caller withQuota
-// refused. The server-side check does name what it refuses: auth.RequireApp records the
-// operation, and a route served by hand has its name from the route. user_id is the end user's:
+// refused. The server-side check does name what it refuses. auth.RequireApp records the
+// operation. A hand-written route has its name from the route. user_id is the end user's:
 // a backend's request is its own, whichever user it says it acts for. request_size is the
 // declared Content-Length, so a chunked body names none.
 func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operation string) []any {
