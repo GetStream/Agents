@@ -5,6 +5,7 @@ package valuerule
 import (
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -19,13 +20,28 @@ const Tag = "validate"
 // it adds, so a refusal comes in the same 400 validation_failed as Huma's own tags.
 var rules = map[string]func(*huma.Schema){
 	// minLength:"1" lets "   " through, so a text that must say something needs a character
-	// that is not a space. Go's \s knows only ASCII spaces, so the class adds the rest of what
-	// strings.TrimSpace removes (the vertical tab, U+0085 and every Unicode space), which is
-	// what the store trims a text to.
+	// that is not a space. The class lists the characters strings.TrimSpace removes, which is
+	// what the store trims a text to. \s and \p{Z} would be shorter, but ECMAScript and Python
+	// read them differently from Go, so the class names every character.
 	"notblank": func(s *huma.Schema) {
-		s.Pattern = `[^\s\v\x85\p{Z}]`
+		s.Pattern = notBlankPattern
 		s.PatternDescription = "not blank"
 	},
+}
+
+// notBlankPattern matches a text that has a character strings.TrimSpace would keep. Go reads
+// \x{HHHH} for a character above U+00FF, and the spec says it as \uHHHH (see published).
+const notBlankPattern = `[^\t\n\v\f\r \x85\xa0\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]`
+
+// bigCharacter is Go's escape for a character above U+00FF.
+var bigCharacter = regexp.MustCompile(`\\x\{([0-9a-f]{4})\}`)
+
+// published is a pattern as the spec says it. A pattern in the spec is ECMAScript, which has
+// no \x{HHHH}, and a character written as itself would break the YAML of a generator (the line
+// separators U+2028 and U+2029). \uHHHH is what ECMAScript (with and without the u flag),
+// Python and .NET read, so the spec has that and Huma checks the Go form.
+func published(pattern string) string {
+	return bigCharacter.ReplaceAllString(pattern, `\u$1`)
 }
 
 // Check returns an error when a validate tag names a rule this package does not have.
@@ -111,6 +127,7 @@ func applyFields(t reflect.Type, s *huma.Schema) {
 			rules[rule](property)
 		}
 		property.PrecomputeMessages()
+		property.Pattern = published(property.Pattern)
 	}
 }
 

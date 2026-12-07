@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/humatest"
@@ -195,8 +197,35 @@ func TestTheRuleIsWrittenIntoTheSpec(t *testing.T) {
 	api := serve[probeBody](t)
 
 	name := api.OpenAPI().Components.Schemas.Map()["ProbeBody"].Properties["name"]
-	require.Equal(t, `[^\s\v\x85\p{Z}]`, name.Pattern)
+	require.Equal(t, published(notBlankPattern), name.Pattern)
 	require.Equal(t, "not blank", name.PatternDescription)
+}
+
+func TestThePatternRefusesExactlyTheTextsTrimSpaceEmpties(t *testing.T) {
+	pattern := regexp.MustCompile(notBlankPattern)
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if r >= 0xd800 && r <= 0xdfff {
+			continue
+		}
+		text := string(r)
+		require.Equal(t, strings.TrimSpace(text) != "", pattern.MatchString(text), "U+%04X", r)
+	}
+}
+
+// ECMAScript reads \s, \p{Z} and \x{HHHH} differently from Go, and Python has no \p, so the
+// published pattern names each character, with escapes ECMAScript (with and without the u flag),
+// Python and .NET read alike. A character written as itself would break a generator's YAML.
+func TestThePublishedPatternMeansTheSameInGoEcmaScriptAndPython(t *testing.T) {
+	spec := published(notBlankPattern)
+	for _, escape := range []string{`\s`, `\S`, `\p`, `\P`, `\x{`, `\d`, `\w`} {
+		require.NotContains(t, spec, escape)
+	}
+	for _, character := range spec {
+		require.Less(t, character, rune(0x80), "write %q as an escape", character)
+	}
+	require.Contains(t, spec, `\u2028\u2029`)
+	_, err := regexp.Compile(spec)
+	require.Error(t, err, "the spec's pattern is not Go's, so Huma checks the Go form")
 }
 
 func TestTheSchemaOfARegistryOutsideAnyOperationGetsTheRule(t *testing.T) {
