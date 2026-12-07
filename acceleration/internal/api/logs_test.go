@@ -168,6 +168,31 @@ func (s *LogsSuite) TestADecisionModelRequestIsNamedForWhatItDidAndItsRowKeepsIt
 	s.Equal("typesafe", stored.Details["provider"])
 }
 
+func (s *LogsSuite) TestAFailedDecisionModelRequestDoesNotSayWhatItsProviderSaid() {
+	said := "typesafe: the API returned 503: jev-latest is overloaded"
+	_, err := s.store.Requests.InsertMany(context.Background(), []store.Request{
+		{UsageID: uuid.New(), Modality: "decision_model", CustomerID: s.customerID(), AgentID: "agent-1",
+			Provider: "typesafe", Model: "jev-latest", StartedAt: time.Now().UTC(), Success: false,
+			ErrorCode: "classify_failed", ErrorMessage: said},
+	})
+	s.Require().NoError(err)
+	page := s.page("?limit=1")
+	s.Require().Len(page.Items, 1)
+
+	var failed store.AgentLog
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/logs/"+page.Items[0].Id, nil, &failed))
+
+	s.Equal("decision_model request failed", failed.Message)
+	s.Equal("classify_failed", failed.Details["error_code"])
+	s.Equal(checksFailed, failed.Details["error_message"])
+	s.NotContains(failed.Details["error_message"], "typesafe")
+	s.NotContains(failed.Details["error_message"], "jev")
+
+	stored, err := s.store.AgentLogs.Get(context.Background(), s.customerID(), failed.ID)
+	s.Require().NoError(err)
+	s.Equal(said, stored.Details["error_message"], "support still reads what the provider said")
+}
+
 // record writes one line as an agent of the suite's app would.
 func (s *LogsSuite) record(severity, message string) {
 	s.Require().NoError(s.store.AgentLogs.Insert(context.Background(), &store.AgentLog{

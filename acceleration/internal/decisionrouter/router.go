@@ -109,6 +109,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		Region:      request.Region,
 		Tags:        request.Tags,
 		Target:      target,
+		Purpose:     request.Purpose,
 	}
 	provider, config, err := r.Select(ctx, core)
 	if err != nil {
