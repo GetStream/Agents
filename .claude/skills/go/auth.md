@@ -8,7 +8,7 @@ High-level index and patterns for authentication and authorization in `accelerat
 | --- | --- |
 | `internal/auth/` | Core authenticators (`api_key`, `proxy`, `noauth`, `ManageAuth`), `Principal`, `Kind`, `Scope*`, `ParseKeySet` |
 | `internal/api/auth/` | `routing.Middleware` (+ `routing.HumaMiddleware`) structs: `RequireApp`, `AllowAnonymous`, `ServerOnly`, `RequireManage` |
-| `internal/api/deps/` | `deps.Container` carries `Auth()`, `ManageAuth()`, `AuthMode()`, and `Identity(ctx)` |
+| `internal/api/deps/` | `deps.Container` carries `Identity(ctx)` |
 | `internal/api/routes/deps.go` | `routes.Deps` middleware helpers: `RequireApp()`, `AllowAnonymous()`, `ServerOnly()`, `RequireManage(scopes...)` |
 | `internal/api/reqctx/` | Request context identity (`IdentityFrom`, `CustomerFrom`, `OrganizationFrom`, `ServerSideFrom`) |
 
