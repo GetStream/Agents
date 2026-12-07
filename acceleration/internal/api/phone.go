@@ -648,9 +648,9 @@ var (
 		Message: "This number needs a verified address, which is not supported. Choose a number in the US or Canada, or contact support."}
 	errTrunkKeyUnavailable = unavailable("The router could not read the password of your number's trunk because " +
 		"the key that protects it is unavailable. Try again in a few minutes.")
-	errNoKeyring = notConfigured("phone_keyring", "Numbers from this vendor cannot be attached on this deployment: " +
+	errNoKeyring = notConfigured("phone_keyring", "Numbers from this vendor cannot be attached on this deployment: "+
 		"it has no key encryption key to seal their trunk passwords with.")
-	errCallNoKeyring = notConfigured("phone_keyring", "Calls from numbers of this vendor cannot be placed on this deployment: " +
+	errCallNoKeyring = notConfigured("phone_keyring", "Calls from numbers of this vendor cannot be placed on this deployment: "+
 		"it has no key encryption key to seal the trunk password the vendor fetches on answer.")
 	errPhoneVendorFailed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
 		Message: "The phone vendor could not complete the request. Try again, or contact support if it keeps failing."}

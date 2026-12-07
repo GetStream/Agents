@@ -75,7 +75,6 @@ func (s *SIPTrunksSuite) TestEveryProblemWithATrunkIsNamedAtOnce() {
 		`transport "sctp" must be udp, tcp or tls; codec "OPUS" is not supported, use PCMU, PCMA or G722`, failure)
 }
 
-
 func (s *SIPTrunksSuite) TestATrunkWithoutAHostIsRefusedAtHost() {
 	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/trunks", map[string]any{
 		"name": "main", "username": "agent", "password": "s3cret",

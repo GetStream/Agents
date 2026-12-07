@@ -29,7 +29,7 @@ func (s *APIErrSuite) TestAFailureWithoutContextSendsNoContextFields() {
 	}
 }
 
-// errors.Is compares an APIError target with ==, which a map field would make panic.
+// errors.Is matches an APIError target with == only while APIError is comparable, which a map field would stop.
 func (s *APIErrSuite) TestASharedFailureWithExceptionFieldsIsStillFoundByErrorsIs() {
 	shared := Conflict("x").WithExceptionFields(map[string]string{"name": "x"})
 

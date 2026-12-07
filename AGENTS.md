@@ -164,11 +164,12 @@ is never edited by hand.
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
   `notConfigured(...)` for a feature the deployment lacks), returned as is: one code, one status,
   everywhere. Every failure is the `{"error": {"message", "type", "code",
-  "doc_url"}}` envelope, in the shape of the error of Stream Chat; any other error an operation
+  "doc_url"}}` envelope; any other error an operation
   returns is a 500 saying only "something went wrong", logged with its stack. A request that fails
   validation is a 400 `validation_failed`, and `exception_fields` names each field. A refusal about
   one field sets `exception_fields` too. The context of one code is a top-level field of the
-  envelope (`limit`, `feature`, `uses`), and `not_configured` names its `feature`.
+  envelope (`limit`, `feature`, `uses`), and `not_configured` names its `feature`. These fields
+  copy Stream Chat; the envelope itself does not, so do not change it to Chat's shape.
   Write the message and select the code as "Messages for a caller" in
   `.claude/skills/go/errors.md` tells. In short: a code tells the caller what to do, and one code
   has one status. An existing error keeps its code and status unless the task says to change them.

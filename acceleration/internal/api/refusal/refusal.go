@@ -170,7 +170,7 @@ func wrapRefusal(err, kind error) error {
 // ErrUnkept is the answer for a session that is not incognito, on a deployment whose Stream app
 // is missing or refuses its keys. The keys are the operator's, so the caller is not told which
 // of the two it is, and the router logs which.
-var ErrUnkept = apierr.NotConfigured("incognito", "a session that is not incognito cannot be opened on this deployment: " +
+var ErrUnkept = apierr.NotConfigured("incognito", "a session that is not incognito cannot be opened on this deployment: "+
 	"open the session with incognito: true")
 
 // ErrSessionNotConfigured is the answer for session.ErrNotConfigured, whose text names a
@@ -223,6 +223,6 @@ func RefusalFor(serverSide bool, err error) error {
 
 // ErrNoAgentCallType refuses a call in a Stream app of the customer's own that has no agent
 // call type, which Stream would refuse the agent's call for.
-var ErrNoAgentCallType = apierr.NotConfigured("agent_call_type", "this app's Stream app has no " + streamapp.AgentCallType +
-	" call type, so the agent has no call to join: create it with " +
-	`getstream api CreateCallType --request '{"name":"` + streamapp.AgentCallType + `"}'`)
+var ErrNoAgentCallType = apierr.NotConfigured("agent_call_type", "this app's Stream app has no "+streamapp.AgentCallType+
+	" call type, so the agent has no call to join: create it with "+
+	`getstream api CreateCallType --request '{"name":"`+streamapp.AgentCallType+`"}'`)

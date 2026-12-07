@@ -136,7 +136,8 @@ A feature that the deployment does not have is a 400 `not_configured`, and it na
 (`apierr.NotConfigured("telephony", message)`). A wrong state is a 409:
 `conflict`, or a code of its own when the caller must act first. A refusal about one field sets
 `exception_fields` with `WithExceptionFields`. The context of one code is a top-level field of
-`ErrorDetail` (`limit`, `feature`, `uses`) whose description names the code.
+`ErrorDetail` (`limit`, `feature`, `uses`) whose description names the code. These fields copy
+Stream Chat; the envelope itself does not, so do not change it to Chat's shape.
 Declare a new code in `internal/errcode`, and give it a short alias name in `apierror.go`.
 `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInErrcode` in `apierr` check these rules.
 An ID in the request body that refers to nothing is a 400 `validation_failed`.
