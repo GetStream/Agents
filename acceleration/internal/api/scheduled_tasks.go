@@ -446,7 +446,7 @@ func (s *Server) updateScheduledTask(ctx context.Context, request *updateSchedul
 // to the agent on, and a call.
 var scheduledTaskChannels = []string{"conversation", "sms", "whatsapp", "imessage", "phone"}
 
-// deliverToOf reads a written deliver_to, in the order written, each
+// parseDeliverTo reads a written deliver_to, in the order written, each
 // channel once. Left out or empty is the conversation alone, as every task
 // before channels was. A name nothing carries is refused here rather than
 // at three in the morning.
@@ -467,7 +467,7 @@ func parseDeliverTo(written []string) ([]string, error) {
 	return where, nil
 }
 
-// quietHoursOf reads a written quiet_hours, or nil for no hold: both
+// parseQuietHours reads a written quiet_hours, or nil for no hold: both
 // boundaries left empty is the hold cleared, which is also what an update
 // that clears one sends.
 func parseQuietHours(written *ScheduledTaskQuietHours) (*store.ScheduledTaskQuietHours, error) {
@@ -798,7 +798,7 @@ func (s *Server) listScheduledTaskRuns(ctx context.Context, request *listSchedul
 	return &listScheduledTaskRunsResponse{Body: listed}, nil
 }
 
-// scheduledTaskOf renders one task, as scheduledTasksOf does. It answers a
+// renderScheduledTask renders one task, as renderScheduledTasks does. It answers a
 // change already saved, so a failed read of when the task last ran leaves
 // last_run_at out rather than failing a change that stands, which a client
 // retrying a create would make twice.
@@ -811,7 +811,7 @@ func (s *Server) renderScheduledTask(ctx context.Context, task store.ScheduledTa
 	return scheduledTaskRendered(task, last[task.ID])
 }
 
-// scheduledTasksOf renders tasks, reading when each last ran in one query.
+// renderScheduledTasks renders tasks, reading when each last ran in one query.
 func (s *Server) renderScheduledTasks(ctx context.Context, customerID string, tasks []store.ScheduledTask) ([]ScheduledTask, error) {
 	ids := make([]string, 0, len(tasks))
 	for _, task := range tasks {
@@ -879,7 +879,7 @@ func scheduledTaskRendered(task store.ScheduledTask, lastRunAt time.Time) Schedu
 	return rendered
 }
 
-// scheduledTaskRunOf renders a run, its due time in its task's zone.
+// toScheduledTaskRun renders a run, its due time in its task's zone.
 func toScheduledTaskRun(task store.ScheduledTask, run store.ScheduledTaskRun) ScheduledTaskRun {
 	loc, err := scheduling.LoadZone(task.Timezone)
 	if err != nil {

@@ -188,7 +188,7 @@ func (s *Server) workerShards(ctx context.Context, customerID string) ([]string,
 	return s.shards.Allowed(policy), nil
 }
 
-// registrationOf reads what a worker says about itself off its query string, returning why
+// parseDispatchRegistration reads what a worker says about itself off its query string, returning why
 // it cannot be registered if anything in there is not something a worker can be.
 //
 // Saying `active` at all, even as zero, is what says the worker reports each piece of work

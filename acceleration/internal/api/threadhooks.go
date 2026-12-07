@@ -286,7 +286,7 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
-// hostOf is the host of the URL raw, or nothing for one that does not parse.
+// parseHost is the host of the URL raw, or nothing for one that does not parse.
 func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host

@@ -523,7 +523,7 @@ func (s *Server) endCallEpisodes(r *http.Request, origin hookOrigin, event callE
 	}
 }
 
-// callerOf reads the calling number off the SIP participant the routing rule named.
+// extractCallEventCaller reads the calling number off the SIP participant the routing rule named.
 //
 // It is empty when the caller has not been added to the session yet, which is normal: the
 // call is dispatched the moment it starts, and the agent joining it will see the participant
@@ -532,7 +532,7 @@ func extractCallEventCaller(event callEvent) string {
 	return extractPhoneCaller(event).number
 }
 
-// phoneNumberOf is phone.CallerNumber in E.164, as every other number in the API is, when the
+// parsePhoneNumber is phone.CallerNumber in E.164, as every other number in the API is, when the
 // carrier wrote it with 00 for the plus. One that does not say it is international is kept as
 // it came, since its country cannot be told.
 func parsePhoneNumber(participantID string) (string, bool) {
@@ -549,7 +549,7 @@ type phoneCaller struct {
 	UserSessionID string
 }
 
-// phoneCallerOf is the first phone among the participants an event lists, or nobody.
+// extractPhoneCaller is the first phone among the participants an event lists, or nobody.
 func extractPhoneCaller(event callEvent) phoneCaller {
 	if event.Call.Session == nil {
 		return phoneCaller{}
@@ -600,7 +600,7 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	return true
 }
 
-// customOf narrows the call's custom data to the strings a worker can read.
+// extractCustomFields narrows the call's custom data to the strings a worker can read.
 //
 // Stream takes arbitrary JSON there, but everything this service puts on a call is a string,
 // and passing nested objects through the socket would make the field's type depend on who

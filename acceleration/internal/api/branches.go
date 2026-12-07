@@ -272,7 +272,7 @@ type branchPosition struct {
 	ID string    `json:"id"`
 }
 
-// branchMessageOf renders a copy of a hidden message as Chat would show it.
+// toBranchMessage renders a copy of a hidden message as Chat would show it.
 func toBranchMessage(row store.AgentBranchMessage) BranchMessage {
 	rendered := BranchMessage{Id: row.OriginalMessageID, CreatedAt: row.ChatCreatedAt, UserId: row.AuthorID,
 		Attachments: []map[string]any{}, Custom: map[string]any{}}

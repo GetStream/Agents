@@ -570,7 +570,8 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 }
 
 // sharedID reports whether an app a request names no organization for has the id of an
-// organization it is not in: one with Members, the app not among them.
+// organization it is not in: one with Members, the app not among them. It reads Postgres, so an
+// organization counts as soon as an app of it is recorded.
 func (s *Server) sharedID(ctx context.Context, app string) (bool, error) {
 	members, err := s.store.Apps.Members(ctx, app)
 	return len(members) > 0 && !slices.Contains(members, app), err
@@ -582,7 +583,9 @@ func (s *Server) billedOrganization(ctx context.Context) bool { return Organizat
 
 // checkLimitApps answers errNoSuchApp for a subject in an app the organization does not hold,
 // so no caller reads another organization's spend or writes a limit, a reset or a grant on its
-// apps.
+// apps. The caller's own app is its organization's whatever is recorded. An app in no organization
+// (billed false) holds only itself: an organization whose id is the same as the app's is another
+// customer's. The apps a read names, up to maxUsageSubjects, are looked up together.
 func (s *Server) checkLimitApps(ctx context.Context, organization string, billed bool, refs ...usage.SubjectRef) error {
 	own, _ := CustomerFrom(ctx)
 	var named []string
@@ -775,7 +778,7 @@ func effective(limits []store.Limit, row store.Limit) int64 {
 	return lowest
 }
 
-// limitOf is a stored row as the API reads it: a team's category back as its team.
+// toLimit is a stored row as the API reads it: a team's category back as its team.
 func toLimit(row store.Limit, limits []store.Limit) Limit {
 	subject, team, category := apiSubject(row.Subject, row.Category)
 	return Limit{

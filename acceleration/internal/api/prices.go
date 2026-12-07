@@ -108,7 +108,7 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 	return &pricesResponse{Body: answer}, nil
 }
 
-// priceOf is an entry at the price a customer is charged: never the vendor's cost.
+// toPrice is an entry at the price a customer is charged: never the vendor's cost.
 func toPrice(entry pricing.Entry, effectiveAt time.Time) Price {
 	price := Price{
 		PriceItem: priceItemOfEntry(entry), SKU: entry.SKU, Free: entry.Free, Local: entry.Local,

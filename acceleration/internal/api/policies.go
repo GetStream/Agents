@@ -88,7 +88,7 @@ func (*PolicyDataPolicy) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// policyDataPolicyOf and policyDataPolicyFor move a policy's data policy between the two shapes.
+// toStorePolicyDataPolicy and policyDataPolicyFor move a policy's data policy between the two shapes.
 func toStorePolicyDataPolicy(sent *PolicyDataPolicy) store.PolicyDataPolicy {
 	if sent == nil {
 		return store.PolicyDataPolicy{}
@@ -308,7 +308,7 @@ func (s *Server) savePolicy(ctx context.Context, scope store.PolicyScope, id str
 	return s.loadPolicy(ctx, scope, id)
 }
 
-// policyOf reads a scope's policy.
+// loadPolicy reads a scope's policy.
 func (s *Server) loadPolicy(ctx context.Context, scope store.PolicyScope, id string) (Policy, error) {
 	document, err := s.store.Policies.Get(ctx, scope, id)
 	if err != nil {
@@ -349,7 +349,7 @@ func toolOutputRetentionComplaint(field string, retention options.Retention) (st
 	return "", true
 }
 
-// quotaOf is a sent quota as it is stored. One that sets neither number is no opinion.
+// toStoreQuota is a sent quota as it is stored. One that sets neither number is no opinion.
 func toStoreQuota(sent *Quota) *store.Quota {
 	if sent == nil || sent.MessagesPerUserPerDay == nil && sent.TokensPerUserPerDay == nil {
 		return nil

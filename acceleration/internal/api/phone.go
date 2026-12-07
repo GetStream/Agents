@@ -1062,6 +1062,8 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 			"on how a search can be narrowed, so one whose API cannot express a filter is reported " +
 			"in `skipped` rather than asked without it, which would answer a search for one place " +
 			"with numbers from another.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 10}},
 		},
@@ -1073,6 +1075,8 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 	route.Get("/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPhoneNumbers",
 		Summary:     "The numbers the calling customer holds",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "include_released", In: "query", Description: "Include numbers that have been given back. A released number keeps its row, because what it cost while it was held is still part of that month's bill.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 		},

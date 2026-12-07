@@ -101,7 +101,7 @@ var areaPrefixes = []struct {
 // or routes a model: use of the area, not a read of it.
 var socketRoutes = []string{"/v1/agents/sessions/{id}/events", "/v1/agents/socket", "/v1/dispatch", "/v1/{modality}/stream"}
 
-// areaOf is the area of the API a request to the route pattern served is counted under. A read
+// classifyArea is the area of the API a request to the route pattern served is counted under. A read
 // of an area that is a step (activity.Steps) is the dashboard's: it shows what an organization
 // set up or held, and is no sign of the organization doing it, so a page opened in the
 // dashboard does not move how far the organization got. A sync, an edit or a call does.

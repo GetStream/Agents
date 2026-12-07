@@ -178,7 +178,7 @@ func (s *Server) indexKnowledgeUrl(ctx context.Context, request *indexKnowledgeU
 	return &indexKnowledgeUrlResponse{Body: toKnowledgeURL(page)}, nil
 }
 
-// knowledgeURLOf is the stored row as the API describes it.
+// toKnowledgeURL is the stored row as the API describes it.
 func toKnowledgeURL(page store.KnowledgeURL) KnowledgeUrl {
 	described := KnowledgeUrl{
 		Id:            page.ID,

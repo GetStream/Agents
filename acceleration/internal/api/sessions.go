@@ -456,7 +456,7 @@ func (s *Server) interruptSessionCommand(ctx context.Context, request *interrupt
 	return &interruptSessionCommandResponse{Body: toCommandReceipt(receipt)}, nil
 }
 
-// receiptOf renders a durable command receipt for the wire.
+// toCommandReceipt renders a durable command receipt for the wire.
 func toCommandReceipt(receipt conversation.CommandReceipt) CommandReceipt {
 	return CommandReceipt{
 		RequestId:          receipt.CommandID,
@@ -952,7 +952,7 @@ func (s *Server) unreadForkRecall(ctx context.Context, fork string, err error) {
 	}
 }
 
-// selectionsOf are the connections a stored session's caller chose for its session bindings.
+// toConnectorSelections are the connections a stored session's caller chose for its session bindings.
 func toConnectorSelections(row store.AgentSession) []session.ConnectorSelection {
 	var chosen []session.ConnectorSelection
 	for _, selection := range row.ConnectorSelections {
@@ -1005,7 +1005,7 @@ func (s *Server) latestCall(ctx context.Context, row store.AgentSession) (store.
 	return calls[row.ID], err
 }
 
-// sessionsOf renders a query's results, taking the live half where there is one: a session
+// renderSessions renders a query's results, taking the live half where there is one: a session
 // in flight knows what routing resolved its models to, which the row does not carry. calls
 // is the latest call of each session found only as a row.
 func renderSessions(ctx context.Context, found []session.Found, calls map[string]store.Call) []Session {
@@ -1044,7 +1044,7 @@ func renderSession(ctx context.Context, found *session.Session) Session {
 	return controller.RenderSession(ServerSideFrom(ctx), found)
 }
 
-// storedSessionOf renders a session that ended, from the row that outlived it and its latest
+// renderStoredSession renders a session that ended, from the row that outlived it and its latest
 // call.
 //
 // The resolved models are absent rather than guessed. The row carries what the session was

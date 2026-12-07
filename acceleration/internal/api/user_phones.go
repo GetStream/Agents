@@ -132,7 +132,7 @@ func (s *Server) userApp(ctx context.Context, customerID string) (int64, error) 
 	return s.stream.Pin(ctx, customerID)
 }
 
-// phoneHistoryOf is how much of the number's past a PUT gives the user, nil for no word on it.
+// parsePhoneHistory is how much of the number's past a PUT gives the user, nil for no word on it.
 func parsePhoneHistory(request AgentUserRequest) (*store.PhoneHistory, error) {
 	include, since := request.IncludePhoneHistory, request.PhoneHistorySince
 	if request.Phone == nil && (include != nil || since != nil) {

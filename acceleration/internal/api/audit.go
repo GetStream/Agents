@@ -481,7 +481,7 @@ func auditValue(raw json.RawMessage) any {
 	return held
 }
 
-// auditFieldsOf is which fields a diff touched, for a caller deciding whether two changes
+// toAuditFields is which fields a diff touched, for a caller deciding whether two changes
 // are about the same thing.
 func toAuditFields(changes []store.AuditChange) []string {
 	fields := make([]string, 0, len(changes))

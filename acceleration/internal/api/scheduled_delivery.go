@@ -795,7 +795,7 @@ func (s *Server) withOccurrence(ctx context.Context, claimed store.ClaimedSchedu
 	return claimed
 }
 
-// occurrenceOf is the one-shot with its next run at the scheduled run, newest
+// nextOccurrence is the one-shot with its next run at the scheduled run, newest
 // first, whose time reads as the start; the task as it is when none does.
 func nextOccurrence(task store.ScheduledTask, runs []store.ScheduledTaskRun) store.ScheduledTask {
 	for _, run := range runs {

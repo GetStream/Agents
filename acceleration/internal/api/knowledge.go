@@ -461,7 +461,7 @@ func (s *Server) failKnowledge(ctx context.Context, documents []postedDocument) 
 	}
 }
 
-// auditedKnowledgeOf is a document as a change records it: the text, because that is what
+// toAuditedKnowledge is a document as a change records it: the text, because that is what
 // somebody edited, and the namespace it was filed under. The passage count is left out,
 // since it is the router's arithmetic rather than anybody's edit.
 func toAuditedKnowledge(document store.KnowledgeDocument) map[string]any {
@@ -605,7 +605,7 @@ func (s *Server) knowledgeFor(ctx context.Context, customerID, region string) me
 	return s.knowledge.For(routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Region: region})
 }
 
-// indexedKnowledgeDocumentOf is the stored row as the API describes it.
+// toIndexedKnowledgeDocument is the stored row as the API describes it.
 func toIndexedKnowledgeDocument(document store.KnowledgeDocument) IndexedKnowledgeDocument {
 	state := KnowledgeDocumentState(document.State)
 	if state == "" {

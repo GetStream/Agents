@@ -172,7 +172,7 @@ func (s *Server) livePinnedAt(ctx context.Context, live *session.Session) *time.
 	return row.PinnedAt
 }
 
-// settingsOf reads the models and voice an update asks for, and reports whether it asks
+// toSessionSettings reads the models and voice an update asks for, and reports whether it asks
 // for any.
 func toSessionSettings(body UpdateSessionRequest) (session.Settings, bool) {
 	settings := session.Settings{

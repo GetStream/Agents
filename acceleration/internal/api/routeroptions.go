@@ -301,7 +301,7 @@ func list[T any](items []T) *[]T {
 	return &items
 }
 
-// dataPolicyOf and dataPolicyFor move a policy between the two shapes. Both modalities
+// toDataPolicy and dataPolicyFor move a policy between the two shapes. Both modalities
 // that can be asked for one say it the same way, so they read it the same way too.
 func toDataPolicy(sent *DataPolicy) options.DataPolicy {
 	if sent == nil {
@@ -325,7 +325,7 @@ func dataPolicyFor(held options.DataPolicy) *DataPolicy {
 	}
 }
 
-// overwritesOf carries an overwrite as text rather than as a decoded object because
+// toProviderOverwrites carries an overwrite as text rather than as a decoded object because
 // nothing here reads inside it: it is handed to whichever provider it names, which is the
 // only thing that knows what its own settings are called.
 func toProviderOverwrites(sent *map[string]any) map[string]json.RawMessage {

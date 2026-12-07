@@ -271,7 +271,7 @@ func (s *Server) registerLimitGrants(app, manage *apirouting.Router) {
 	}))
 }
 
-// grantOf is a stored grant as the API reads it at now.
+// toLimitGrant is a stored grant as the API reads it at now.
 func toLimitGrant(grant store.LimitGrant, now time.Time) LimitGrant {
 	used := grant.UsedMicros
 	subject, team, category := apiSubject(grant.Subject, grant.Category)

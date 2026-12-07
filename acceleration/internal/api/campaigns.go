@@ -220,7 +220,7 @@ func (s *Server) configAndSequence(ctx context.Context, customerID string, body 
 	return config, raw, nil
 }
 
-// sequenceOf reads a sequence sent on the wire as a draft may hold it.
+// parseCampaignSequence reads a sequence sent on the wire as a draft may hold it.
 func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	raw, err := json.Marshal(sent)
 	if err != nil {
@@ -236,7 +236,7 @@ func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	return sequence, nil
 }
 
-// callingHoursOf reads calling hours sent on the wire, nil when none were.
+// parseCallingHours reads calling hours sent on the wire, nil when none were.
 func parseCallingHours(sent *CallingHours) (json.RawMessage, error) {
 	if sent == nil {
 		return nil, nil
@@ -268,7 +268,7 @@ func (s *Server) campaignAnswer(ctx context.Context, found store.Campaign) (*cam
 	return &campaignResponse{Body: rendered[0]}, nil
 }
 
-// campaignsOf renders campaigns for the wire, counting the contacts of all of them at once.
+// loadCampaigns renders campaigns for the wire, counting the contacts of all of them at once.
 func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
 	ids := make([]string, 0, len(campaigns))
 	for _, one := range campaigns {
@@ -294,7 +294,7 @@ func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) 
 	return rendered, nil
 }
 
-// campaignOf renders a campaign with its contacts counted by stage.
+// toCampaign renders a campaign with its contacts counted by stage.
 func toCampaign(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
 	rendered := Campaign{
 		Id:             found.ID,

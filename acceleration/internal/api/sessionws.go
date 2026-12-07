@@ -215,7 +215,7 @@ func parseResuming(r *http.Request) resuming {
 // ending is the close code and reason a socket is sent once its session's events stop.
 type ending func() (int, string)
 
-// endingOf says a session ended, except to a resumable watcher whose session this router
+// resolveEnding says a session ended, except to a resumable watcher whose session this router
 // stopped on its way down: that one is told the router is restarting, which is its cue to
 // reconnect, where every other watcher is told what it always was.
 func resolveEnding(asked resuming, halted func() bool) ending {
@@ -227,7 +227,7 @@ func resolveEnding(asked resuming, halted func() bool) ending {
 	}
 }
 
-// seatOf is the watcher a request attaches as: its caller, and the tools it says it runs
+// buildSeat is the watcher a request attaches as: its caller, and the tools it says it runs
 // in tools, a comma-separated list that may be empty. Without tools it runs what its side
 // of the session declared.
 func buildSeat(r *http.Request, owner session.Owner) session.Seat {
@@ -708,7 +708,7 @@ func resolveTool(found *session.Session, callID, commandID, turnID string, parts
 	return found.ResolveToolParts(callID, parts, failure)
 }
 
-// frameOf renders one event for the wire, reporting false for anything with no
+// toSessionFrame renders one event for the wire, reporting false for anything with no
 // representation.
 //
 // The mapping is written out rather than reflected because the wire format is a contract
@@ -1342,7 +1342,7 @@ func errorFrame(failure APIError, fields frame) frame {
 	return failed
 }
 
-// filesOf is what a settled task handed back, as a frame lists it: always a list, so a
+// cloneAttachments is what a settled task handed back, as a frame lists it: always a list, so a
 // client reading it need not tell an absent one from an empty one.
 func cloneAttachments(files []sandbox.Attachment) []sandbox.Attachment {
 	if files == nil {

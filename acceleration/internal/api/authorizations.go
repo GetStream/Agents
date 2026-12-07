@@ -1230,7 +1230,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 	return row, opened, nil
 }
 
-// attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
+// newAuthAttemptRecord returns the appkeys.Record of an attempt, as the counters and the log lines name it.
 func newAuthAttemptRecord(customerID, connectionID, id string) appkeys.Record {
 	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
@@ -1270,7 +1270,7 @@ func authorizeState(authorizeURL string) (string, error) {
 	return state[0], nil
 }
 
-// originOf is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
+// parseOrigin is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
 func parseOrigin(raw string) (string, error) {

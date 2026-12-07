@@ -382,7 +382,7 @@ func storedRouterConfig(request RouterConfigRequest, customerID string) store.Ro
 	return config
 }
 
-// routerConfigOf renders a config for the wire.
+// toRouterConfig renders a config for the wire.
 func toRouterConfig(config store.RouterConfig) RouterConfig {
 	rendered := RouterConfig{
 		Id:        config.ID,

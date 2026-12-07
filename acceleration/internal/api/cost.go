@@ -128,7 +128,7 @@ type unitCost struct {
 	told  int64
 }
 
-// unitCostOf is the socket's unitCost, nil when its caller is told nothing of money.
+// unitCostFrom is the socket's unitCost, nil when its caller is told nothing of money.
 func unitCostFrom(ctx context.Context) *unitCost {
 	if _, ok := ctx.Value(costedKey{}).(*costed); !ok {
 		return nil

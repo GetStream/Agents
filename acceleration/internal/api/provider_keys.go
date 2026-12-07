@@ -183,7 +183,7 @@ func auditedProviderKey(key store.ProviderKey) map[string]string {
 	return map[string]string{"provider": key.Provider, "region": key.Region, "api_key": maskedKey(key.KeyHint)}
 }
 
-// providerKeyOf renders a key for the wire. The key itself never goes back out.
+// toProviderKey renders a key for the wire. The key itself never goes back out.
 func toProviderKey(key store.ProviderKey) ProviderKey {
 	return ProviderKey{
 		Provider:  key.Provider,
