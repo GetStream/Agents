@@ -201,7 +201,7 @@ type attempt struct {
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
 func (s *Server) registerAuthorizations(route *apirouting.Router) {
-	route.Post("/v1/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createAuthorization",
 		Summary:       "Start a consent",
 		DefaultStatus: http.StatusCreated,

@@ -114,7 +114,7 @@ func toDetectionResult(found detectionrouter.Found, failure error) DetectionResu
 
 // registerDetection declares the operations served in detection.go.
 func (s *Server) registerDetection(route *apirouting.Router) {
-	route.Post("/v1/detection", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/detection", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "detect",
 		Summary:     "Find objects in one image, and return their boxes",
 		Description: "Routed like image generation: a target or a priority list picks the model, failover and " +

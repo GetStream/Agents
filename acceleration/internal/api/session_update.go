@@ -48,7 +48,7 @@ type sessionResponse struct {
 }
 
 func (s *Server) registerSessionUpdate(route *apirouting.Router) {
-	route.Patch("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSession",
 		Summary:     "Change a session",
 		Description: "Renames a session, relabels it or moves it onto other models, for this session " +

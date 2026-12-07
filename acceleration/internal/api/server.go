@@ -2474,7 +2474,7 @@ func unknownModality(modality Modality) APIError {
 
 // registerServer declares the operations served in server.go.
 func (s *Server) registerServer(route *apirouting.Router) {
-	route.Get("/v1/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
 		Summary:     "List the providers configured for a modality and their live health",
 		Responses: map[string]*huma.Response{
@@ -2482,7 +2482,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviders))
-	route.Get("/v1/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
 		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
 		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
@@ -2493,7 +2493,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRoutes))
-	route.Get("/v1/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
 		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
 		Responses: map[string]*huma.Response{
@@ -2501,7 +2501,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget))
-	route.Get("/v1/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
 		Summary:     "Aggregated usage for the calling customer",
 		Responses: map[string]*huma.Response{
@@ -2509,7 +2509,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getStats))
-	route.Get("/v1/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
 		Summary:     "Aggregated usage broken down by the values of one cost label",
 		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
@@ -2519,7 +2519,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getTagStats))
-	route.Get("/v1/turns/stats", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
 		Summary:     "Conversational latency for the calling customer",
 		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
@@ -2531,7 +2531,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTurnStats))
-	route.Get("/v1/stats/spend", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
 		Summary:     "What the calling customer spent, grouped",
 		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
@@ -2560,7 +2560,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getSpend))
-	route.Get("/v1/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
 		Summary:     "Which cost labels the calling customer's spend carries",
 		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
@@ -2574,7 +2574,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTagKeys))
-	route.Get("/v1/stats/activity", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
 		Summary:     "Who used the calling customer's agents, and how much",
 		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
@@ -2588,7 +2588,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getActivity))
-	route.Get("/v1/stats/agents", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
 		Summary:     "How the calling customer's agents ran, across all of them",
 		Description: "The most agents that were running at once, and which tools they called: how often, " +

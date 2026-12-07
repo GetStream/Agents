@@ -101,7 +101,7 @@ func toOCRResult(reading ocrrouter.Reading, failure error) OcrResult {
 
 // registerOCR declares the operations served in ocr.go.
 func (s *Server) registerOCR(route *apirouting.Router) {
-	route.Post("/v1/ocr", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/ocr", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "readPage",
 		Summary:     "Read the text of one page, and return it as Markdown",
 		Description: "Routed like detection: a target or a priority list picks the model, failover and billing " +

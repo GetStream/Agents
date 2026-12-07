@@ -56,7 +56,7 @@ type putUserResponse struct {
 }
 
 func (s *Server) registerUserPhones(route *apirouting.Router) {
-	route.Put("/v1/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUser",
 		Summary:     "Link a user to a phone number",
 		Description: "Says that a user of the app and a phone number are one person, so the person's " +
@@ -77,7 +77,7 @@ func (s *Server) registerUserPhones(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.putUser))
-	route.Get("/v1/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUser",
 		Summary:     "Get a user's phone link",
 		Description: "The number linked to a user of the app, and how much of what it said before the link " +

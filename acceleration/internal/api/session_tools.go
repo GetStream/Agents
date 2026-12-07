@@ -87,7 +87,7 @@ func (*OfferedTool) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 }
 
 func (s *Server) registerSessionTools(route *apirouting.Router) {
-	route.Get("/v1/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSessionTools",
 		Summary:     "List the tools a session's model is offered",
 		Description: "The tools the conversation model is offered on every request, with the description " +
@@ -99,7 +99,7 @@ func (s *Server) registerSessionTools(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.listSessionTools))
-	route.Post("/v1/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "addSessionTools",
 		Summary:       "Give a running session more of the caller's tools",
 		DefaultStatus: http.StatusNoContent,
@@ -125,7 +125,7 @@ func (s *Server) registerSessionTools(route *apirouting.Router) {
 			http.StatusNotFound, http.StatusConflict},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.addSessionTools))
-	route.Delete("/v1/agents/sessions/{id}/tools/{name}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/sessions/{id}/tools/{name}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "removeSessionTool",
 		Summary:       "Withdraw one of the caller's tools from a running session",
 		DefaultStatus: http.StatusNoContent,

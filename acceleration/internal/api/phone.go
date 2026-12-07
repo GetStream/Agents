@@ -1044,7 +1044,7 @@ func (s *Server) anotherCustomersSession(ctx context.Context, customerID, id str
 
 // registerPhone declares the operations served in phone.go.
 func (s *Server) registerPhone(route *apirouting.Router) {
-	route.Get("/v1/phone/vendors", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/vendors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPhoneVendors",
 		Summary:     "List the telephony vendors and whether they can be used",
 		Description: "Every vendor this service knows about. A vendor that is declared but not implemented is " +
@@ -1054,7 +1054,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listPhoneVendors))
-	route.Get("/v1/phone/numbers/available", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/numbers/available", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "searchPhoneNumbers",
 		Summary:     "Search for numbers to buy, at one vendor or all of them",
 		Description: "Naming a vendor searches only that one. Leaving it out asks every vendor that has its " +
@@ -1070,7 +1070,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.searchPhoneNumbers))
-	route.Get("/v1/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPhoneNumbers",
 		Summary:     "The numbers the calling customer holds",
 		Parameters: []*huma.Param{
@@ -1081,7 +1081,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listPhoneNumbers))
-	route.Post("/v1/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "buyPhoneNumber",
 		Summary:       "Buy a number, which starts its monthly charge",
 		Description:   "Numbers are sold only in the US and Canada. A number in any other country is refused, whatever `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.",
@@ -1091,7 +1091,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.buyPhoneNumber))
-	route.Delete("/v1/phone/numbers/{e164}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/numbers/{e164}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "releasePhoneNumber",
 		Summary:     "Give a number back, which stops its monthly charge",
 		Description: "A vendor still setting up a number bought in the last minute may refuse to give it " +
@@ -1104,7 +1104,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.releasePhoneNumber))
-	route.Post("/v1/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "attachPhoneNumber",
 		Summary:     "Point a number at a Stream call",
 		Description: "Creates the SIP inbound trunk and routing rule and tells the vendor to send calls " +
@@ -1115,7 +1115,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.attachPhoneNumber))
-	route.Delete("/v1/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "detachPhoneNumber",
 		Summary:     "Stop a number taking calls, keeping it",
 		Description: "Callers stop reaching the agent. The number is kept and still charged, and it keeps " +
@@ -1127,7 +1127,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.detachPhoneNumber))
-	route.Put("/v1/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setPhoneNumberAgent",
 		Summary:     "Have an agent answer a number's calls",
 		Description: "Each caller gets a session of their own with the agent config, and no call is " +
@@ -1138,7 +1138,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.setPhoneNumberAgent))
-	route.Delete("/v1/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "removePhoneNumberAgent",
 		Summary:     "Send a number's calls back to dispatch",
 		Description: "The number's calls are dispatched to a worker again. Removing the agent of a " +
@@ -1149,7 +1149,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.removePhoneNumberAgent))
-	route.Post("/v1/phone/calls", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "placePhoneCall",
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
@@ -1160,7 +1160,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.placePhoneCall))
-	route.Post("/v1/phone/calls/transfer", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/calls/transfer", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "transferPhoneCall",
 		Summary:     "Bring a human onto a call that is already happening",
 		Description: "Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the " +
@@ -1173,7 +1173,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.transferPhoneCall))
-	route.Post("/v1/phone/calls/{vendor_call_id}/digits", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/calls/{vendor_call_id}/digits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pressPhoneDigits",
 		Summary:     "Press digits on a call placed from here",
 		Description: "For getting past a menu on an outbound call. The call is named by the id its vendor " +
@@ -1187,7 +1187,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 	}, s.pressPhoneDigits))
 	sipTrunkErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusConflict}
-	route.Get("/v1/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSipTrunks",
 		Summary:     "The calling customer's own SIP trunks",
 		Description: "Trunks outbound calls from the customer's own numbers are dialled through. " +
@@ -1195,27 +1195,27 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The customer's trunks, newest first"}},
 		Errors:    sipTrunkErrors,
 	}, s.listSipTrunks))
-	route.Post("/v1/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createSipTrunk",
 		Summary:       "Add one of the customer's own SIP trunks",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The trunk is stored, its password sealed"}},
 		Errors:        sipTrunkErrors,
 	}, s.createSipTrunk))
-	route.Get("/v1/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSipTrunk",
 		Summary:     "One of the customer's own SIP trunks",
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk"}},
 		Errors:      sipTrunkErrors,
 	}, s.getSipTrunk))
-	route.Patch("/v1/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSipTrunk",
 		Summary:     "Change a SIP trunk",
 		Description: "Fields left out keep what the trunk has. Leaving out the password keeps the stored one.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk as it now is"}},
 		Errors:      sipTrunkErrors,
 	}, s.updateSipTrunk))
-	route.Delete("/v1/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSipTrunk",
 		Summary:       "Remove a SIP trunk with no numbers on it",
 		Description:   "Answers 409 while numbers are on the trunk. Release them first.",
@@ -1223,7 +1223,7 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"204": {Description: "The trunk was removed"}},
 		Errors:        sipTrunkErrors,
 	}, s.deleteSipTrunk))
-	route.Post("/v1/phone/trunks/{id}/numbers", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/trunks/{id}/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addTrunkNumber",
 		Summary:     "Add a number that is on this SIP trunk",
 		Description: "Nothing is bought. The number is recorded with vendor sip_trunk, and calls from it " +

@@ -59,7 +59,7 @@ type getPricesRequest struct {
 type pricesResponse struct{ Body Prices }
 
 func (s *Server) registerPrices(route *apirouting.Router) {
-	route.Get("/v1/prices", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/prices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPrices",
 		Summary:     "Read the price list",
 		Description: "Every item this router prices, at the rates a customer is charged, which are what every " +

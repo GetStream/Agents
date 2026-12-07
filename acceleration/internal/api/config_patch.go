@@ -149,7 +149,7 @@ type agentConfigResponse struct {
 }
 
 func (s *Server) registerConfigPatch(route *apirouting.Router) {
-	route.Patch("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "patchAgentConfig",
 		Summary:     "Change some of an agent config",
 		Description: "Writes only the fields sent, so a guardrail can be set without restating " +

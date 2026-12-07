@@ -659,7 +659,7 @@ type querySessionsResponse struct {
 }
 
 func (s *Server) registerSessionQuery(route *apirouting.Router) {
-	route.Post("/v1/agents/sessions/query", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "querySessions",
 		Summary:     "List or search the caller's sessions",
 		Description: "Lists the caller's sessions, the ones still running and the ones that ended, " +

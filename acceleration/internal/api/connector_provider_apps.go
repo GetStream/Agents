@@ -156,7 +156,7 @@ func ConnectorOperatorApps(getenv func(string) string) OperatorAppLookup {
 // app the router creates and deletes in the customer's workspace (managed, server-side only),
 // and Stream's own app set for one customer by Stream staff (operator).
 func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
-	route.Put("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorProviderApp",
 		Summary:     "Create or update the app the router keeps at the connector's provider",
 		Description: "Creates the customer's own Slack app in its workspace with Slack's " +
@@ -180,7 +180,7 @@ func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.setConnectorProviderApp))
-	route.Delete("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorProviderApp",
 		Summary:       "Delete the app the router keeps at the connector's provider",
 		DefaultStatus: http.StatusNoContent,

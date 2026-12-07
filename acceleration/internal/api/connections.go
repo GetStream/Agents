@@ -218,7 +218,7 @@ type connectionResponse struct {
 // end user's device only ever sees the consent that backend sends it to (architecture doc,
 // one-way door 7: owner identity comes only from the trusted principal).
 func (s *Server) registerConnections(route *apirouting.Router) {
-	route.Post("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createConnection",
 		Summary:       "Create a connection",
 		DefaultStatus: http.StatusCreated,
@@ -232,7 +232,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"201": {Description: "The pending connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnection))
-	route.Get("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnections",
 		Summary:     "List connections",
 		Description: "Connections, newest first: the app's own, those of the user the backend " +
@@ -242,7 +242,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connections"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnections))
-	route.Get("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnection",
 		Summary:     "Read a connection",
 		Description: "An app-owned connection, or a user-owned one of the user the backend " +
@@ -252,7 +252,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnection))
-	route.Post("/v1/agents/connections/{id}/token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "exportConnectionToken",
 		Summary:     "Export a connection's access token",
 		Description: "The connection's current access credential, for the app's backend to call the " +
@@ -270,7 +270,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.exportConnectionToken))
-	route.Delete("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnection",
 		Summary:       "Delete a connection",
 		DefaultStatus: http.StatusNoContent,

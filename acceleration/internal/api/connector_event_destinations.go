@@ -130,7 +130,7 @@ type listEventDestinationsResponse struct {
 // four are server-side only: a destination's secret is the app's backend's to hold, as every
 // connector operation is (registerConnectors).
 func (s *Server) registerEventDestinations(route *apirouting.Router) {
-	route.Post("/v1/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createConnectorEventDestination",
 		Summary:       "Forward a connector's provider events to a URL",
 		DefaultStatus: http.StatusCreated,
@@ -154,7 +154,7 @@ func (s *Server) registerEventDestinations(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createEventDestination))
-	route.Get("/v1/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectorEventDestinations",
 		Summary:     "List a connector's event destinations",
 		Description: "The connector's event destinations, newest first, without their secrets.\n\n" +
@@ -163,7 +163,7 @@ func (s *Server) registerEventDestinations(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of destinations"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listEventDestinations))
-	route.Delete("/v1/agents/connectors/{id}/event-destinations/{destination_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}/event-destinations/{destination_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorEventDestination",
 		Summary:       "Stop forwarding to an event destination",
 		DefaultStatus: http.StatusNoContent,
@@ -173,7 +173,7 @@ func (s *Server) registerEventDestinations(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"204": {Description: "The destination is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteEventDestination))
-	route.Post("/v1/agents/connectors/{id}/event-destinations/{destination_id}/rotate-secret", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connectors/{id}/event-destinations/{destination_id}/rotate-secret", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "rotateConnectorEventDestinationSecret",
 		Summary:     "Rotate an event destination's signing secret",
 		Description: "Makes a new signing secret for the destination and returns it, once. For the " +

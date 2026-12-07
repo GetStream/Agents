@@ -216,7 +216,7 @@ type connectionToolsResponse struct {
 // server-side only, like every connection operation: credentials are secret, and a user's
 // connection is the backend's to manage for the user it acts for.
 func (s *Server) registerConnectionTools(route *apirouting.Router) {
-	route.Put("/v1/agents/connections/{id}/credentials", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/connections/{id}/credentials", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putConnectionCredentials",
 		Summary:     "Set a connection's credentials",
 		Description: "Stores the credentials a connection's scheme takes, sealed, and connects it: an " +
@@ -235,7 +235,7 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.putConnectionCredentials))
-	route.Post("/v1/agents/connections/{id}/validate", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/validate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "validateConnection",
 		Summary:     "Validate a connection",
 		Description: "Gets the connection's credential, renewing it when it must, and asks the " +
@@ -254,7 +254,7 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "What the validate found"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.validateConnection))
-	route.Get("/v1/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionTools",
 		Summary:     "List a connection's tools",
 		Description: "The tools the connection offered when it was last validated, each with the " +

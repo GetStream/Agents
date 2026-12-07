@@ -315,7 +315,7 @@ type connectorResponse struct {
 // they set connectors up, and an end user is sent to a consent by that backend rather
 // than picking a connector themselves.
 func (s *Server) registerConnectors(route *apirouting.Router) {
-	route.Get("/v1/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectors",
 		Summary:     "List or search connectors",
 		Description: "The built-ins first, then the app's own, each by id and at its newest " +
@@ -325,7 +325,7 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connectors"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnectors))
-	route.Get("/v1/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnector",
 		Summary:     "Read a connector",
 		Description: "A built-in or one of the app's own, at its newest revision. Another " +
@@ -335,7 +335,7 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connector"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnector))
-	route.Post("/v1/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connectors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createConnector",
 		Summary:     "Add a custom connector",
 		Description: "Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an " +
@@ -347,7 +347,7 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connector as stored"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnector))
-	route.Delete("/v1/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnector",
 		Summary:       "Delete a custom connector",
 		DefaultStatus: http.StatusNoContent,

@@ -1859,7 +1859,7 @@ func optional(text string) *string {
 
 // registerConfigs declares the operations served in configs.go.
 func (s *Server) registerConfigs(route *apirouting.Router) {
-	route.Get("/v1/agents/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listAgentConfigs",
 		Summary:     "The agent configs the calling customer holds",
 		Description: "With a name this is how a name becomes a config, which is what lets a backend say " +
@@ -1873,7 +1873,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listAgentConfigs))
-	route.Post("/v1/agents/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createAgentConfig",
 		Summary:     "Store a named configuration a session can be created from",
 		Description: "A config holds what a caller would otherwise repeat on every call: the models, the " +
@@ -1889,7 +1889,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createAgentConfig))
-	route.Get("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentConfig",
 		Summary:     "One agent config",
 		Responses: map[string]*huma.Response{
@@ -1897,7 +1897,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentConfig))
-	route.Put("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAgentConfig",
 		Summary:     "Replace an agent config",
 		Description: "Every field is written, so the body is what the config now is rather than what changed " +
@@ -1910,7 +1910,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateAgentConfig))
-	route.Delete("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteAgentConfig",
 		Summary:     "Delete an agent config",
 		Description: "Calls that already ran under it keep naming it, so the config stops being usable rather " +
@@ -1925,7 +1925,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteAgentConfig))
-	route.Get("/v1/agents/skills", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSkills",
 		Summary:     "The skills the calling customer has defined",
 		Responses: map[string]*huma.Response{
@@ -1933,7 +1933,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSkills))
-	route.Post("/v1/agents/skills", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createSkill",
 		Summary:     "Define a kind of work worth handing to the slower model",
 		Description: "A skill belongs to one agent config. Two agents that both need the same kind of work " +
@@ -1949,7 +1949,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createSkill))
-	route.Get("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSkill",
 		Summary:     "One skill",
 		Responses: map[string]*huma.Response{
@@ -1957,7 +1957,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSkill))
-	route.Put("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSkill",
 		Summary:     "Replace a skill",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -1968,7 +1968,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateSkill))
-	route.Delete("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteSkill",
 		Summary:     "Delete a skill",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +

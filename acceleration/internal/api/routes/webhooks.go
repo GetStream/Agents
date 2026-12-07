@@ -31,7 +31,7 @@ type WebhookHandlers struct {
 // API JWT auth; each handler verifies its own vendor signature or path token.
 func Webhooks(route *routing.Router, d *Deps) {
 	h := d.Webhooks
-	route.Prefix("/v1").Middleware(d.RequestLog).Group(func(route *routing.Router) {
+	route.Middleware(d.RequestLog).Group(func(route *routing.Router) {
 		route.Prefix("/phone").Group(func(route *routing.Router) {
 			route.Match([]string{http.MethodGet, http.MethodPost}, "/answer/{token}", routing.HTTP(h.AnswerPhoneCall)).Name("PhoneAnswer")
 			route.Post("/status/{token}", routing.HTTP(h.ReceiveCallStatus)).Name("ReceiveCallStatus")

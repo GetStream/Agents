@@ -88,12 +88,15 @@ func (d *Deps) RequireManage(scopes ...string) routing.Middleware {
 }
 
 // All registers every route surface (Public, API, Manage, Webhooks, Consent,
-// Peers) onto route.
+// Peers) onto route. API, Manage and Webhooks register paths without a version, and
+// All puts them under /v1. A v2 is a second group here, with only the routes that changed.
 func All(route *routing.Router, d *Deps) {
 	Public(route, d)
-	API(route, d)
-	Manage(route, d)
-	Webhooks(route, d)
 	Consent(route, d)
 	Peers(route, d)
+
+	v1 := route.Prefix("/v1")
+	API(v1, d)
+	Manage(v1, d)
+	Webhooks(v1, d)
 }

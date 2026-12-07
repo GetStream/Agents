@@ -195,7 +195,7 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 		"It gives the same answer for an app in no organization. A suspended organization can also use " +
 		"this operation."
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
-	app.Get("/v1/account", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/account", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAccount",
 		Summary:     "Read the organization's account",
 		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
@@ -205,13 +205,13 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount))
-	app.Get("/v1/account/credits", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/account/credits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCredits",
 		Summary:     "List the organization's credit entries",
 		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
 	}, s.listCredits))
-	app.Get("/v1/usage/events", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/usage/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUsageEvents",
 		Summary:     "List the usage events",
 		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
@@ -233,7 +233,7 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	app.Get("/v1/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	app.Get("/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err

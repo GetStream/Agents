@@ -196,7 +196,7 @@ func toProviderKey(key store.ProviderKey) ProviderKey {
 
 // registerProviderKeys declares the operations served in provider_keys.go.
 func (s *Server) registerProviderKeys(route *apirouting.Router) {
-	route.Get("/v1/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviderKeys",
 		Summary:     "The keys the calling customer keeps for their own accounts at the vendors",
 		Description: "Each key's provider, region, last four characters and when it was put. A key itself is " +
@@ -207,7 +207,7 @@ func (s *Server) registerProviderKeys(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviderKeys))
-	route.Put("/v1/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putProviderKey",
 		Summary:     "Keep a key for the customer's own account at a vendor",
 		Description: "Bring your own key (BYOK). The key replaces the one kept for the provider in the region, " +
@@ -226,7 +226,7 @@ func (s *Server) registerProviderKeys(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.putProviderKey))
-	route.Delete("/v1/agents/provider-keys/{provider}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/provider-keys/{provider}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteProviderKey",
 		Summary:     "Forget a key the customer keeps for a vendor",
 		Description: "Work is routed on the deployment's own keys from the next request. A knowledge base kept " +

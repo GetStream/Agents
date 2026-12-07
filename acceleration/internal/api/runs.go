@@ -332,7 +332,7 @@ func runInput(input any) string {
 
 // registerRuns declares the operations served in runs.go.
 func (s *Server) registerRuns(route *apirouting.Router) {
-	route.Post("/v1/agents/runs", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/runs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createRun",
 		Summary:     "Run an agent on one input and wait for its answer",
 		Description: "Runs an agent config as a headless text session on one input, waits until the agent " +

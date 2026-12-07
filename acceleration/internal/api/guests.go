@@ -544,7 +544,7 @@ func (s *Server) createGuestController() apirouting.Handler {
 
 // registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
 func (s *Server) registerClaimGuest(route *apirouting.Router) {
-	route.Post("/v1/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "claimGuestUser",
 		Summary:     "Move a guest's conversations onto the account they turned out to be",
 		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +

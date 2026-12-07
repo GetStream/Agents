@@ -209,7 +209,7 @@ type syncAgentResponse struct {
 }
 
 func (s *Server) registerSync(route *apirouting.Router) {
-	route.Post("/v1/agents/sync", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sync", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "syncAgent",
 		Summary:     "Store an agent directory's instructions, skills, knowledge, simulations and settings",
 		Description: "Reads as \"this is what the agent is\", from a directory of agent.yaml, " +

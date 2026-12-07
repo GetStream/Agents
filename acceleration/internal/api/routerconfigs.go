@@ -470,7 +470,7 @@ func recordedTarget(languages []string) string {
 
 // registerRouterconfigs declares the operations served in routerconfigs.go.
 func (s *Server) registerRouterconfigs(route *apirouting.Router) {
-	route.Get("/v1/router/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRouterConfigs",
 		Summary:     "The router configs the calling customer holds",
 		Description: "A router config is what an agent config is for a session, for a caller that routes one " +
@@ -482,7 +482,7 @@ func (s *Server) registerRouterconfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRouterConfigs))
-	route.Post("/v1/router/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/router/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createRouterConfig",
 		Summary:     "Store a named set of per-modality routing options",
 		Description: "A modality block that names no target falls back to what a session falls back to, so a " +
@@ -496,7 +496,7 @@ func (s *Server) registerRouterconfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createRouterConfig))
-	route.Get("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getRouterConfig",
 		Summary:     "One router config",
 		Responses: map[string]*huma.Response{
@@ -504,7 +504,7 @@ func (s *Server) registerRouterconfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getRouterConfig))
-	route.Put("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateRouterConfig",
 		Summary:     "Replace a router config",
 		Description: "Every field is written, so the body is what the config now is rather than what changed " +
@@ -517,7 +517,7 @@ func (s *Server) registerRouterconfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateRouterConfig))
-	route.Delete("/v1/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/router/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteRouterConfig",
 		Summary:     "Delete a router config",
 		Description: "The requests that ran under it still name it, so the config stops being usable rather " +

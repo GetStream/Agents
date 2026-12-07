@@ -216,7 +216,7 @@ func toKnowledgeURL(page store.KnowledgeURL) KnowledgeUrl {
 
 // registerKnowledgeurls declares the operations served in knowledgeurls.go.
 func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
-	route.Get("/v1/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrls",
 		Summary:     "The pages a knowledge base is kept filled from",
 		Responses: map[string]*huma.Response{
@@ -224,7 +224,7 @@ func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listKnowledgeUrls))
-	route.Post("/v1/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addKnowledgeUrl",
 		Summary:     "Keep a knowledge base filled from a page",
 		Description: "Posting a document is a thing that happens once; a url is a subscription, because the " +
@@ -247,7 +247,7 @@ func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.addKnowledgeUrl))
-	route.Get("/v1/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getKnowledgeUrl",
 		Summary:     "One page, and when it was last read",
 		Responses: map[string]*huma.Response{
@@ -255,7 +255,7 @@ func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getKnowledgeUrl))
-	route.Delete("/v1/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledgeUrl",
 		Summary:     "Stop filling a knowledge base from a page",
 		Description: "The passages the page wrote are removed too. Leaving them would have the agent go on " +
@@ -269,7 +269,7 @@ func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.deleteKnowledgeUrl))
-	route.Get("/v1/agents/knowledge/urls/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/urls/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrlPassages",
 		Summary:     "What a page was last read into, in order",
 		Description: "Empty until the page has been read.\n" +
@@ -280,7 +280,7 @@ func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listKnowledgeUrlPassages))
-	route.Post("/v1/agents/knowledge/urls/{id}/index", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/knowledge/urls/{id}/index", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "indexKnowledgeUrl",
 		Summary:     "Read a page again",
 		Description: "Nothing re-reads a page on its own, so this is what a caller with its own schedule " +

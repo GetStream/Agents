@@ -296,7 +296,7 @@ func toBranchMessage(row store.AgentBranchMessage) BranchMessage {
 
 // registerBranches declares the operations served in branches.go.
 func (s *Server) registerBranches(route *apirouting.Router) {
-	route.Get("/v1/agents/sessions/{id}/responses/{response_id}/siblings", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/responses/{response_id}/siblings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseSiblings",
 		Summary:     "The alternatives to one response: its regenerations, or the edits of its question",
 		Description: "What a ‹ i/n › control pages through. of=reply lists every answer to the response's " +
@@ -312,7 +312,7 @@ func (s *Server) registerBranches(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponseSiblings))
-	route.Get("/v1/agents/sessions/{id}/responses/{response_id}/branch", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/responses/{response_id}/branch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getResponseBranch",
 		Summary:     "The messages of a hidden branch, to show in place of the conversation's",
 		Description: "A regenerate or an edit hides the conversation from that point on in Stream Chat " +
@@ -330,7 +330,7 @@ func (s *Server) registerBranches(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getResponseBranch))
-	route.Post("/v1/agents/sessions/{id}/responses/{response_id}/activate", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/responses/{response_id}/activate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "activateResponse",
 		Summary:     "Make a hidden branch the conversation again",
 		Description: "The conversation from where the branch leaves it is hidden in Stream Chat and kept as " +

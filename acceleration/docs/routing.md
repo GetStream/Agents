@@ -36,12 +36,12 @@ Every distinct routing surface has its own file under `acceleration/internal/api
 | --- | --- | --- | --- |
 | `routes/public.go` | `routes.Public(route, d)` | `d.RequestLog` (no auth) | Unauthenticated liveness routes (`GET /health`) |
 | `routes/api.go` | `routes.API(route, d)` | `d.AllowAnonymous()`, `d.RequireApp()`, `d.ServerOnly()` | Customer-facing Router API: Huma operations, client WebSockets, server-only streams, connector proxy |
-| `routes/manage.go` | `routes.Manage(route, d)` | `/v1/manage` + `d.RequireManage(...)` | Stream staff Management API (`manage` and `activity:read` scopes) |
-| `routes/webhooks.go` | `routes.Webhooks(route, d)` | `/v1` + `d.RequestLog` (no JWT middleware) | Inbound vendor/platform webhooks (Stream, Twilio, Telnyx, channels, connectors, MCP events, 10DLC) |
+| `routes/manage.go` | `routes.Manage(route, d)` | `/manage` + `d.RequireManage(...)` | Stream staff Management API (`manage` and `activity:read` scopes) |
+| `routes/webhooks.go` | `routes.Webhooks(route, d)` | `d.RequestLog` (no JWT middleware) | Inbound vendor/platform webhooks (Stream, Twilio, Telnyx, channels, connectors, MCP events, 10DLC) |
 | `routes/consent.go` | `routes.Consent(route, d)` | `d.RequestLog` (no JWT middleware) | Browser-facing OAuth consent launch, callback, and `/.well-known/oauth-client-metadata` |
 | `routes/peers.go` | `routes.Peers(route, d)` | `/internal` + `d.RequestLog` | Node-to-node peer forwarding routes (authenticated at the transport layer by `node.Serve`) |
 
-`routes.All(route, d)` mounts all six surfaces onto one router. Because `api.Spec()` (`go run ./cmd/openapi`) runs the exact same `routes.All(router, s.RouteDeps())` wiring, OpenAPI documentation and runtime routing cannot drift apart.
+`routes.All(route, d)` mounts all six surfaces onto one router. It puts `API`, `Manage` and `Webhooks` under `/v1`, so their files and the operations in `package api` register paths without a version. `Public` and `Peers` have no version. `Consent` keeps `/v1` in its own path, because the OAuth callback is a redirect URI each provider has on file. Because `api.Spec()` (`go run ./cmd/openapi`) runs the exact same `routes.All(router, s.RouteDeps())` wiring, OpenAPI documentation and runtime routing cannot drift apart.
 
 ---
 
@@ -143,11 +143,11 @@ Builder methods on `*routing.Router`—`Prefix`, `Middleware`, `Without`, `Name`
 
 ```go
 // Variable form
-manage := route.Prefix("/v1/manage")
+manage := route.Prefix("/manage")
 manage.Middleware(d.RequireManage(auth.ScopeManage)).Group(...)
 
 // Group form
-route.Prefix("/v1/data").Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
+route.Prefix("/data").Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
 	route.Get("/export", routing.HTTP(d.ExportData)).Name("ExportData")
 	route.Post("/import", routing.HTTP(d.ImportData)).Name("ImportData")
 	route.Get("/changes", routing.HTTP(d.ListDataChanges)).Name("ListDataChanges")
@@ -156,7 +156,7 @@ route.Prefix("/v1/data").Middleware(d.ServerOnly()).Group(func(route *routing.Ro
 
 ### Prefixes
 
-`Prefix` prepends a path segment to every route in the group (both HTTP routes and Huma operations). Leading and trailing slashes are normalized so `route.Prefix("/v1/agents/logs").Get("/", ...)` answers `/v1/agents/logs` (no trailing slash).
+`Prefix` prepends a path segment to every route in the group (both HTTP routes and Huma operations). Leading and trailing slashes are normalized so `route.Prefix("/agents/logs").Get("/", ...)` answers `/agents/logs` (no trailing slash).
 
 ### Middleware
 
@@ -169,11 +169,24 @@ A middleware attached to a group automatically applies to **both** raw HTTP rout
 Define reusable middleware as a struct type so a subgroup or individual route can opt out with `.Without(...)`—matching by concrete type regardless of field values:
 
 ```go
-admin := route.Prefix("/v1/agents").Middleware(d.RequireApp(), d.ServerOnly())
+admin := route.Prefix("/agents").Middleware(d.RequireApp(), d.ServerOnly())
 
 admin.Get("/logs", routing.HTTP(d.ListAgentLogs))                                  // app + server-side
 admin.Get("/socket", routing.HTTP(d.OpenSocketSession)).Without(apiauth.ServerOnly{}) // app only
 ```
+
+### Versions
+
+The version is the first path segment, and `routes.All` is the only place that sets it. To change an operation in a way that breaks its callers, write a new controller with its own `Spec.Name` (`createSessionV2`) and register it in a `/v2` group there. Repeat the middleware of the group the `/v1` operation is in, since auth belongs to the group:
+
+```go
+v2 := route.Prefix("/v2")
+v2.Middleware(d.RequireApp()).Prefix("/agents").Group(func(route *routing.Router) {
+	sessions.RegisterV2(route, d.Sessions)
+})
+```
+
+The `/v1` operation stays as it is until its callers have moved. Webhooks and the OAuth callback never move to a new version: vendors and providers have those URLs on file.
 
 ### Route name prefixes
 
@@ -196,7 +209,7 @@ Example from `internal/api/routes/manage.go`:
 
 ```go
 func Manage(route *routing.Router, d *Deps) {
-	manage := route.Prefix("/v1/manage")
+	manage := route.Prefix("/manage")
 
 	manage.Middleware(d.RequireManage(auth.ScopeManage, auth.ScopeActivityRead)).Group(func(route *routing.Router) {
 		if d.RegisterLegacyActivity != nil {
@@ -223,12 +236,7 @@ In `cmd/router/main.go`, `main` constructs each `*http.Server`, mounts the route
 ```go
 routeDeps := server.RouteDeps()
 apiRouter := server.NewRouter()
-routes.Public(apiRouter, routeDeps)
-routes.API(apiRouter, routeDeps)
-routes.Manage(apiRouter, routeDeps)
-routes.Webhooks(apiRouter, routeDeps)
-routes.Consent(apiRouter, routeDeps)
-routes.Peers(apiRouter, routeDeps)
+routes.All(apiRouter, routeDeps)
 
 httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)

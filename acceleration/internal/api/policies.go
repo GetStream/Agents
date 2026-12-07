@@ -138,7 +138,7 @@ type policyResponse struct {
 
 func (s *Server) registerPolicies(route *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
-	route.Get("/v1/policies/app", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppPolicy",
 		Summary:     "The calling app's policy",
 		Description: "What the app itself decided. Its organization's policy applies as well, " +
@@ -150,7 +150,7 @@ func (s *Server) registerPolicies(route *apirouting.Router) {
 		},
 		Errors: errs,
 	}, s.getAppPolicy))
-	route.Put("/v1/policies/app", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/policies/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppPolicy",
 		Summary:     "Replace the calling app's policy",
 		Description: "A field left out is no opinion, so the organization's setting shows " +
@@ -159,7 +159,7 @@ func (s *Server) registerPolicies(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The policy was stored"}},
 		Errors:    errs,
 	}, s.updateAppPolicy))
-	route.Get("/v1/policies/organization", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getOrganizationPolicy",
 		Summary:     "The calling app's organization's policy",
 		Description: "Applies to every app the router has seen the organization name. A " +
@@ -169,7 +169,7 @@ func (s *Server) registerPolicies(route *apirouting.Router) {
 		},
 		Errors: errs,
 	}, s.getOrganizationPolicy))
-	route.Put("/v1/policies/organization", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/policies/organization", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateOrganizationPolicy",
 		Summary:     "Replace the calling app's organization's policy",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached " +

@@ -13,7 +13,7 @@ type deleteSessionRequest struct {
 }
 
 func (s *Server) registerSessionDelete(route *apirouting.Router) {
-	route.Delete("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSession",
 		Summary:       "Delete a session",
 		DefaultStatus: http.StatusNoContent,

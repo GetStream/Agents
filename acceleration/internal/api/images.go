@@ -141,7 +141,7 @@ func toImageGeneration(generation imagerouter.Generation, failure error) ImageGe
 
 // registerImages declares the operations served in images.go.
 func (s *Server) registerImages(route *apirouting.Router) {
-	route.Post("/v1/image/generations", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/image/generations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "generateImage",
 		Summary:     "Draw pictures from a prompt, and return them",
 		Description: "Routed like search: a target or a priority list picks the model, failover and billing " +

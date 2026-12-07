@@ -22,13 +22,13 @@ var proxyMethods = []string{
 func API(route *routing.Router, d *Deps) {
 	// Anonymous-allowed routes (credentials verified when present; guest minting allowed without).
 	route.Middleware(d.AllowAnonymous()).Group(func(route *routing.Router) {
-		route.Post("/v1/agents/guests", d.CreateGuest)
+		route.Post("/agents/guests", d.CreateGuest)
 	})
 
 	// Authenticated Router API routes.
 	route.Middleware(d.RequireApp()).Group(func(route *routing.Router) {
 		// Client-accessible WebSockets and controller-based agent resources.
-		route.Prefix("/v1/agents").Group(func(route *routing.Router) {
+		route.Prefix("/agents").Group(func(route *routing.Router) {
 			route.Get("/sessions/{id}/events", routing.HTTP(d.WatchSession)).Name("WatchSession")
 			route.Get("/socket", routing.HTTP(d.OpenSocketSession)).Name("OpenSocketSession")
 
@@ -37,7 +37,7 @@ func API(route *routing.Router, d *Deps) {
 		})
 
 		// Server-only streaming HTTP and WebSocket routes.
-		route.Prefix("/v1").Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
+		route.Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
 			route.Prefix("/agents/logs").Group(func(route *routing.Router) {
 				route.Get("/", routing.HTTP(d.ListAgentLogs)).Name("ListAgentLogs")
 				route.Get("/stream", routing.HTTP(d.StreamAgentLogs)).Name("StreamAgentLogs")

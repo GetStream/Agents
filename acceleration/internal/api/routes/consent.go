@@ -19,6 +19,8 @@ type ConsentHandlers struct {
 func Consent(route *routing.Router, d *Deps) {
 	h := d.Consent
 	route.Middleware(d.RequestLog).Group(func(route *routing.Router) {
+		// The callback is the redirect URI each OAuth provider has on file, so its path
+		// keeps /v1 whatever version the API is on.
 		route.Prefix("/v1/agents/connectors/oauth").Group(func(route *routing.Router) {
 			route.Get("/launch/{id}", routing.HTTP(h.ServeLaunch)).Name("GetConnectorLaunchPage")
 			route.Post("/launch/{id}", routing.HTTP(h.HandOffLaunch)).Name("HandOffConnectorLaunch")

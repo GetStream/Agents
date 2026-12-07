@@ -902,7 +902,7 @@ func toScheduledTaskRun(task store.ScheduledTask, run store.ScheduledTaskRun) Sc
 
 // registerScheduledTasks declares the operations served in scheduled_tasks.go.
 func (s *Server) registerScheduledTasks(route *apirouting.Router) {
-	route.Get("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTasks",
 		Summary:     "The scheduled tasks of the user, or of the customer",
 		Description: "Newest first, cursor-paged. A device lists its own user's tasks, including the ones " +
@@ -914,7 +914,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotImplemented},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.listScheduledTasks))
-	route.Post("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createScheduledTask",
 		Summary:     "Schedule a task for a user",
 		Description: "Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without " +
@@ -933,7 +933,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.createScheduledTask))
-	route.Get("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getScheduledTask",
 		Summary:     "One scheduled task",
 		Description: "A task that is not the caller's to reach is answered as not there.",
@@ -941,7 +941,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:  map[string]any{clientAccessibleExtension: true},
 	}, s.getScheduledTask))
-	route.Patch("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateScheduledTask",
 		Summary:     "Change a scheduled task",
 		Description: "A field left out is kept. A schedule given replaces the whole schedule, except a " +
@@ -956,7 +956,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.updateScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseScheduledTask",
 		Summary:     "Pause a scheduled task",
 		Description: "Nothing comes due while a task is paused; what it slept through is never replayed.",
@@ -967,7 +967,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.pauseScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeScheduledTask",
 		Summary:     "Resume a scheduled task",
 		Description: "The next occurrence is counted from now, so missed occurrences are never replayed, " +
@@ -984,7 +984,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.resumeScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/run", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/run", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runScheduledTask",
 		Summary:     "Run a scheduled task now",
 		Description: "Server-side only. Sets one occurrence going by hand and answers with its run while it " +
@@ -995,7 +995,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.runScheduledTask))
-	route.Delete("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteScheduledTask",
 		Summary:       "Delete a scheduled task",
 		Description:   "This is cancel: the task and its runs are gone, and there is no cancelled state to clutter lists.",
@@ -1004,7 +1004,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:    map[string]any{clientAccessibleExtension: true},
 	}, s.deleteScheduledTask))
-	route.Get("/v1/agents/scheduled-tasks/{id}/runs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks/{id}/runs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTaskRuns",
 		Summary:     "A scheduled task's runs",
 		Description: "Newest first, cursor-paged. Only occurrences that came due, or were run by hand, " +

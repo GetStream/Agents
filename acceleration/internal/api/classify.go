@@ -155,7 +155,7 @@ func toClassifyAnswer(asked decisionmodel.QuestionType, answer decisionmodel.Ans
 
 // registerClassify declares the operations served in classify.go.
 func (s *Server) registerClassify(route *apirouting.Router) {
-	route.Post("/v1/classify", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/classify", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "classify",
 		Summary:     "Ask a classifier typed questions about a piece of text",
 		Description: "The decision_model modality, reachable on its own rather than only inside a guardrail. Every " +

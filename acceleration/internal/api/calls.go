@@ -1133,7 +1133,7 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 
 // registerCalls declares the operations served in calls.go.
 func (s *Server) registerCalls(route *apirouting.Router) {
-	route.Get("/v1/agents/calls", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCalls",
 		Summary:     "The calls the calling customer has run",
 		Description: "A session lives in memory and is gone when the process is, so a call is recorded as it " +
@@ -1148,7 +1148,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCalls))
-	route.Get("/v1/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCall",
 		Summary:     "One call, with whatever was made of it afterwards",
 		Responses: map[string]*huma.Response{
@@ -1156,7 +1156,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCall))
-	route.Get("/v1/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
 		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
@@ -1168,7 +1168,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTokens))
-	route.Get("/v1/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTranscript",
 		Summary:     "What was said on a call",
 		Description: "Read back from the chat channel the conversation was written to as it happened, rather " +
@@ -1178,7 +1178,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTranscript))
-	route.Get("/v1/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTimeline",
 		Summary:     "The call as it unfolded, said and measured together",
 		Description: "Each exchange with what was said in it and what it cost the caller in waiting: how long " +
@@ -1189,7 +1189,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTimeline))
-	route.Get("/v1/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallEvents",
 		Summary:     "What the conversation decided, and why",
 		Description: "A timeline says what a call cost the caller in waiting. This says why the call went the " +
@@ -1206,7 +1206,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallEvents))
-	route.Post("/v1/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCallToken",
 		Summary:     "What a browser needs to join this call",
 		Description: "Mints a Stream token so a person can join the call from a browser and talk to the " +
@@ -1217,7 +1217,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createCallToken))
-	route.Post("/v1/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createChatToken",
 		Summary:     "What a browser needs to read an agent's conversation",
 		Description: "An agent writes what was said into the Stream Chat channel agent:{agent_id}, so a " +

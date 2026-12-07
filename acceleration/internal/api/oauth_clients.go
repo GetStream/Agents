@@ -164,7 +164,7 @@ type getOAuthClientResponse struct {
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
 func (s *Server) registerOAuthClients(route *apirouting.Router) {
-	route.Put("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorOAuthClient",
 		Summary:     "Set the app's own OAuth client for a connector",
 		Description: "Stores the OAuth client the app registered with the connector's provider, " +
@@ -189,7 +189,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.setConnectorOAuthClient))
-	route.Get("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnectorOAuthClient",
 		Summary:     "Read the OAuth client the router keeps for the app and a connector",
 		Description: "Says which OAuth client and provider app the app's connections to the " +
@@ -202,7 +202,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnectorOAuthClient))
-	route.Delete("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
 		Summary:       "Remove the app's own OAuth client for a connector",
 		DefaultStatus: http.StatusNoContent,

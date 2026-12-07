@@ -36,7 +36,7 @@ Auth is built from config in `cmd/router/main.go`, loaded into `deps`, and attac
 
 ```go
 // routes/manage.go
-manage := route.Prefix("/v1/manage")
+manage := route.Prefix("/manage") // under /v1, set by routes.All
 manage.Middleware(d.RequireManage(auth.ScopeManage, auth.ScopeActivityRead)).Group(...)
 manage.Middleware(d.RequireManage(auth.ScopeManage)).Group(...)
 
