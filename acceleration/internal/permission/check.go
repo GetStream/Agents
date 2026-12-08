@@ -7,34 +7,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
-// Features are what a session has that a permission guards.
-type Features struct {
-	Voice, Video, Incognito, Navigate, Memory, Tools, Connectors, Search, Scheduling bool
-}
-
-// Uses lists the permissions of the features that are on.
-func (f Features) Uses() []Name {
-	var used []Name
-	for _, feature := range []struct {
-		on   bool
-		name Name
-	}{
-		{f.Voice, SessionVoice},
-		{f.Video, SessionVideo},
-		{f.Incognito, SessionIncognito},
-		{f.Navigate, SessionNavigate},
-		{f.Memory, SessionMemory},
-		{f.Tools, SessionTools},
-		{f.Connectors, SessionConnectors},
-		{f.Search, SearchRun},
-		{f.Scheduling, TaskManage},
-	} {
-		if feature.on {
-			used = append(used, feature.name)
-		}
-	}
-	return used
-}
+// Features lists the permissions of the features a session has on, one name per feature.
+type Features []Name
 
 // SessionResult is what check 2 decided for a session an end user's device opened.
 type SessionResult struct {
@@ -76,12 +50,12 @@ func decideSession(mode config.PermissionsMode, set Set, asked, configured Featu
 		return !set.Can(name) && !slices.Contains(inherited, name)
 	}
 	var missing, dropped []Name
-	for _, name := range asked.Uses() {
+	for _, name := range asked {
 		if lacks(name) {
 			missing = append(missing, name)
 		}
 	}
-	for _, name := range configured.Uses() {
+	for _, name := range configured {
 		if lacks(name) && !slices.Contains(missing, name) {
 			dropped = append(dropped, name)
 		}

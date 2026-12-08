@@ -30,8 +30,8 @@ func (s *CheckSuite) SetupTest() {
 	s.guest = For(auth.KindGuest, routing.Caller{})
 	s.user = For(auth.KindAuthenticated, routing.Caller{})
 	s.every = Features{
-		Voice: true, Video: true, Incognito: true, Navigate: true, Memory: true, Tools: true,
-		Connectors: true, Search: true, Scheduling: true,
+		SessionVoice, SessionVideo, SessionIncognito, SessionNavigate, SessionMemory, SessionTools,
+		SessionConnectors, SearchRun, TaskManage,
 	}
 }
 
@@ -70,8 +70,8 @@ func (s *CheckSuite) TestEnforceDropsEachFeatureOfTheConfigSorted() {
 // Catches a feature both the request and the config turn on being taken out: the device asked for
 // it, so it is refused, and only once.
 func (s *CheckSuite) TestAFeatureTheDeviceAlsoAskedForIsRefusedAndNotDropped() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{Video: true},
-		Features{Video: true, Search: true}, nil)
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{SessionVideo},
+		Features{SessionVideo, SearchRun}, nil)
 
 	s.Equal([]Name{SessionVideo}, result.Missing)
 	s.Equal([]Name{SearchRun}, result.Dropped)
@@ -79,7 +79,7 @@ func (s *CheckSuite) TestAFeatureTheDeviceAlsoAskedForIsRefusedAndNotDropped() {
 
 // Catches a feature that is off being dropped or refused anyway.
 func (s *CheckSuite) TestAFeatureThatIsOffIsNeitherDroppedNorRefused() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{}, Features{Scheduling: true}, nil)
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{}, Features{TaskManage}, nil)
 
 	s.Equal([]Name{TaskManage}, result.Drop())
 	s.Nil(result.Missing)
@@ -88,8 +88,8 @@ func (s *CheckSuite) TestAFeatureThatIsOffIsNeitherDroppedNorRefused() {
 // Catches a carry-on asked again for what the session it carries on already used, asked for or
 // turned on by the config.
 func (s *CheckSuite) TestInheritedPermissionsAreNotAskedForAgain() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{Voice: true, Tools: true},
-		Features{Search: true, Video: true}, []Name{SessionVoice, SearchRun})
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{SessionVoice, SessionTools},
+		Features{SearchRun, SessionVideo}, []Name{SessionVoice, SearchRun})
 
 	s.Equal([]Name{SessionTools}, result.Missing)
 	s.Equal([]Name{SessionVideo}, result.Drop())
@@ -117,8 +117,8 @@ func (s *CheckSuite) TestOffChecksNothing() {
 func (s *CheckSuite) TestShadowRefusesAndDropsNothingButCountsIt() {
 	voice, search := s.counted("session", string(SessionVoice)), s.counted("session", string(SearchRun))
 
-	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{Voice: true},
-		Features{Search: true}, nil, "app", "session")
+	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{SessionVoice},
+		Features{SearchRun}, nil, "app", "session")
 
 	s.NoError(result.Err())
 	s.Nil(result.Drop())
@@ -137,12 +137,6 @@ func (s *CheckSuite) TestShadowCountsNoFeatureThatIsOff() {
 
 	s.False(result.Shadow)
 	s.Equal(search, s.counted("session", string(SearchRun)))
-}
-
-// Catches Uses forgetting a dropped feature, so a carry-on would be asked for it again.
-func (s *CheckSuite) TestUsesNamesRefusedAndDroppedFeatures() {
-	s.Equal([]Name{SessionVoice, SearchRun}, Features{Voice: true, Search: true}.Uses())
-	s.Nil(Features{}.Uses())
 }
 
 // Catches enforce admitting an operation the guest may not call.
@@ -224,12 +218,12 @@ func (s *CheckSuite) TestAnAppInEnforceIsRefusedInShadow() {
 	before := s.counted("operation", "search")
 
 	s.True(checker.Operation(s.T().Context(), s.guest, "search", "listed").Refuse)
-	s.Error(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "listed", "s1").Err())
+	s.Error(checker.Session(s.T().Context(), s.guest, Features{SessionVoice}, Features{}, nil, "listed", "s1").Err())
 	other := checker.Operation(s.T().Context(), s.guest, "search", "other")
 
 	s.False(other.Refuse)
 	s.True(other.Shadow)
-	s.NoError(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "other", "s2").Err())
+	s.NoError(checker.Session(s.T().Context(), s.guest, Features{SessionVoice}, Features{}, nil, "other", "s2").Err())
 	s.Equal(1.0, s.counted("operation", "search")-before, "only the other app is counted")
 }
 
@@ -243,8 +237,8 @@ func (s *CheckSuite) TestShadowLogsOnceAMinutePerAppAndOperation() {
 	checker.Operation(s.T().Context(), s.guest, "search", "a")
 	checker.Operation(s.T().Context(), s.guest, "search", "b")
 	checker.Operation(s.T().Context(), s.guest, "deleteAgent", "a")
-	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "a", "s1")
-	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "a", "s2")
+	checker.Session(s.T().Context(), s.guest, Features{SessionVoice}, Features{}, nil, "a", "s1")
+	checker.Session(s.T().Context(), s.guest, Features{SessionVoice}, Features{}, nil, "a", "s2")
 
 	s.Equal(3, strings.Count(logs.String(), "would refuse a device an operation"))
 	s.Equal(1, strings.Count(logs.String(), "would refuse a device a session feature"))

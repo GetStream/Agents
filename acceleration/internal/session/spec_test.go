@@ -565,7 +565,7 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	s.Require().Equal([]permission.Name{permission.SearchRun, permission.SessionConnectors, permission.SessionVideo,
 		permission.TaskManage}, dropped)
 
-	spec.drop(dropped)
+	s.Require().NoError(spec.drop(dropped))
 
 	asked, configured = spec.features()
 	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
@@ -585,19 +585,19 @@ func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOp
 	backends.Forked(true)
 
 	asked, configured := devices.features()
-	s.Equal([]permission.Name{permission.SessionVideo, permission.SessionIncognito, permission.SessionMemory,
-		permission.SessionConnectors}, asked.Uses())
-	s.Empty(configured.Uses())
+	s.Equal(permission.Features{permission.SessionVideo, permission.SessionIncognito, permission.SessionMemory,
+		permission.SessionConnectors}, asked)
+	s.Empty(configured)
 
 	asked, configured = backends.features()
-	s.Equal([]permission.Name{permission.SessionIncognito}, asked.Uses())
-	s.Equal([]permission.Name{permission.SessionVideo, permission.SessionMemory, permission.SessionConnectors},
-		configured.Uses())
+	s.Equal(permission.Features{permission.SessionIncognito}, asked)
+	s.Equal(permission.Features{permission.SessionVideo, permission.SessionMemory, permission.SessionConnectors},
+		configured)
 
 	bound := Spec{Text: true, SearchTarget: noSearch, ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}
 	bound.Forked(true)
 	_, configured = bound.features()
-	s.True(configured.Connectors, "the config's bindings of a fork with no chosen connection")
+	s.Contains(configured, permission.SessionConnectors, "the config's bindings of a fork with no chosen connection")
 }
 
 // A guest's fork that shadow let keep the backend's memory is the guest's own session after the
@@ -607,13 +607,13 @@ func (s *SpecSuite) TestTheCheckForgetsThatTheBackendChoseAForksFeatures() {
 		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.DiscardHandler)),
 	}}
 	spec := Spec{Text: true, SearchTarget: noSearch, Memory: MemorySpec{UserID: "u"}, Caller: routing.Caller{UserID: "u"},
-		CallerKind: auth.KindGuest, OpenedByRequest: true}
+		CallerKind: auth.KindGuest}
 	spec.Forked(true)
 
 	s.Require().NoError(shadow.checkPermissions(s.T().Context(), &spec))
 
 	asked, _ := spec.features()
-	s.True(asked.Memory)
+	s.Contains(asked, permission.SessionMemory)
 }
 
 // A fork of the backend's session copies features no config turns on. A permission check that
@@ -628,10 +628,10 @@ func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
 	s.Require().Equal([]permission.Name{permission.SessionConnectors, permission.SessionMemory,
 		permission.SessionVideo}, dropped)
 
-	spec.drop(dropped)
+	s.Require().NoError(spec.drop(dropped))
 
 	asked, configured = spec.features()
-	s.Empty(slices.Concat(asked.Uses(), configured.Uses()))
+	s.Empty(slices.Concat(asked, configured))
 }
 
 // The video source of the config is the app's, but a different one is what the device asked for:
@@ -639,17 +639,17 @@ func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
 func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave() {
 	spec := FromConfig(store.AgentConfig{Video: store.AgentVideo{Source: "camera"}})
 	asked, configured := spec.features()
-	s.False(asked.Video)
-	s.True(configured.Video)
+	s.NotContains(asked, permission.SessionVideo)
+	s.Contains(configured, permission.SessionVideo)
 
 	spec.VideoSource = "screen"
 	asked, configured = spec.features()
-	s.True(asked.Video)
-	s.False(configured.Video)
+	s.Contains(asked, permission.SessionVideo)
+	s.NotContains(configured, permission.SessionVideo)
 
 	asked, configured = Spec{VideoSource: "camera"}.features()
-	s.True(asked.Video, "a spec with no config asked for its video")
-	s.False(configured.Video)
+	s.Contains(asked, permission.SessionVideo, "a spec with no config asked for its video")
+	s.NotContains(configured, permission.SessionVideo)
 }
 
 // Connector bindings come only from the config, and a chosen connection only from a request:
@@ -657,22 +657,22 @@ func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave
 // session without the connection it chose instead of a refusal.
 func (s *SpecSuite) TestBindingsAreTheConfigsAndChosenConnectionsAreAsked() {
 	asked, configured := Spec{ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}.features()
-	s.False(asked.Connectors)
-	s.True(configured.Connectors)
+	s.NotContains(asked, permission.SessionConnectors)
+	s.Contains(configured, permission.SessionConnectors)
 
 	asked, configured = Spec{ConnectorSelections: []ConnectorSelection{{Name: "crm"}}}.features()
-	s.True(asked.Connectors)
-	s.False(configured.Connectors)
+	s.Contains(asked, permission.SessionConnectors)
+	s.NotContains(configured, permission.SessionConnectors)
 }
 
 // A field that features does not see stays in a guest's session with no permission asked.
 func (s *SpecSuite) TestFeaturesSeeNavigatingAndAnEmptySpecHasOnlyVoiceAndSearch() {
 	asked, _ := Spec{Navigating: true}.features()
-	s.True(asked.Navigate)
+	s.Contains(asked, permission.SessionNavigate)
 
 	asked, configured := Spec{}.features()
-	s.Equal(permission.Features{Voice: true}, asked)
-	s.Equal(permission.Features{Search: true}, configured, "search is on until the agent config names none")
+	s.Equal(permission.Features{permission.SessionVoice}, asked)
+	s.Equal(permission.Features{permission.SearchRun}, configured, "search is on until the agent config names none")
 }
 
 // A carry-on is checked in full unless the spec says the backend opened the session: a path that
@@ -685,8 +685,73 @@ func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession(
 	backends := Spec{Text: true, Incognito: true, BackendOpened: true}
 	backends.CarriedOn(guest, auth.KindGuest)
 
-	s.Empty(unsaid.Inherited)
-	s.Contains(backends.Inherited, permission.SessionIncognito)
+	s.Empty(unsaid.inheritedPermissions)
+	s.Contains(backends.inheritedPermissions, permission.SessionIncognito)
+}
+
+// A row the config or a fork can turn on but with no drop would be counted as dropped and stay on.
+// A row with a drop that nothing turns on is a drop no test reaches.
+func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigOrAForkCanTurnItOn() {
+	for _, feature := range guardedFeatures {
+		s.Equal(feature.configured != nil || feature.forkCopies, feature.drop != nil, feature.name)
+	}
+}
+
+// Each row's drop must take out the feature it names and leave the others. The spec turns on every
+// feature that can be dropped, so a new row fails here until it is added to the spec.
+func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
+	full := FromConfig(store.AgentConfig{
+		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+		Scheduling: store.AgentScheduling{Enabled: true},
+	})
+	full.Memory = MemorySpec{UserID: "u"}
+	full.Forked(true)
+	var droppable []permission.Name
+	for _, feature := range guardedFeatures {
+		if feature.drop != nil {
+			droppable = append(droppable, feature.name)
+		}
+	}
+	_, configured := full.features()
+	s.Require().ElementsMatch(droppable, configured, "the spec must turn on every feature a row can drop")
+
+	for _, name := range droppable {
+		spec := full
+		s.Require().NoError(spec.drop([]permission.Name{name}))
+
+		_, left := spec.features()
+		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), func(n permission.Name) bool { return n == name }),
+			left, name)
+	}
+}
+
+// A name no row can drop must fail the session: ignored, the check would say it dropped a feature
+// that stays on.
+func (s *SpecSuite) TestDropFailsOnANameNoRowCanDrop() {
+	spec := Spec{Text: true}
+
+	s.EqualError(spec.drop([]permission.Name{"image.create"}),
+		`session: cannot drop the feature of permission "image.create"`)
+	s.EqualError(spec.drop([]permission.Name{permission.SessionVoice}),
+		`session: cannot drop the feature of permission "session.voice"`)
+}
+
+// A permission that no operation and no feature needs refuses nothing, so an app that reads the
+// list would think a guest is kept from something it is not.
+func (s *SpecSuite) TestEveryPermissionIsNeededByAnOperationOrAFeature() {
+	var needed []permission.Name
+	for _, feature := range guardedFeatures {
+		needed = append(needed, feature.name)
+	}
+	for _, need := range permission.Operations {
+		needed = append(needed, need...)
+	}
+	for _, need := range permission.Variants {
+		needed = append(needed, need...)
+	}
+	for _, name := range permission.All {
+		s.Contains(needed, name, "nothing needs %s", name)
+	}
 }
 
 // testPermissions is the Checker of a Manager a test builds, in enforce as the tests run.

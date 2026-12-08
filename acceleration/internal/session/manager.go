@@ -192,7 +192,7 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
-	// Permissions decides the features of a session a device opened (Spec.OpenedByRequest).
+	// Permissions decides the features of a session an end user's device opened.
 	Permissions *permission.Checker
 }
 
@@ -3086,15 +3086,19 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
 	asked, configured := spec.features()
-	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
-	if !spec.OpenedByRequest || !endUserKind(*spec) {
+	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
+	if !endUserKind(*spec) {
 		return nil
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
 	// The agent config can turn search on only when this deployment routes search.
-	configured.Search = m.searching(*spec)
+	if !m.searching(*spec) {
+		configured = slices.DeleteFunc(configured, func(name permission.Name) bool { return name == permission.SearchRun })
+	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
-	spec.drop(result.Drop())
+	if err := spec.drop(result.Drop()); err != nil {
+		return stack.Wrap(err)
+	}
 	return stack.Wrap(result.Err())
 }
 

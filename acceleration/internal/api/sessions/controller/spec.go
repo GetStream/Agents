@@ -174,7 +174,6 @@ func NewSessionSpec(
 	// recorded because the name is only worth what the kind says it is.
 	spec.Caller = identity.Caller
 	spec.CallerKind = identity.Kind
-	spec.OpenedByRequest = true
 	spec.NameProject(request.ProjectId, identity.Kind)
 
 	// A device may not send memory.user_id: its memories belong to the verified user in its
