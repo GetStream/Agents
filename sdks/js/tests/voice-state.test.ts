@@ -164,7 +164,11 @@ describe("VoiceState", () => {
     assert.deepEqual([value().phase.kind, value().isCallJoined, value().call], ["idle", false, undefined]);
     await until(() => router.requestsTo("DELETE", VOICE).length === 1, "the agent was never taken off the call");
     assert.ok(log.includes("leave"));
-    assert.equal(state.state.getLatestValue().session?.state.getLatestValue().isOnCall, false);
+    // The session says so once the router's answer is read, which can come after the request.
+    await until(
+      () => state.state.getLatestValue().session?.state.getLatestValue().isOnCall === false,
+      "the session never said the agent left the call",
+    );
   });
 
   it("turns the camera on and off on the call", async () => {
