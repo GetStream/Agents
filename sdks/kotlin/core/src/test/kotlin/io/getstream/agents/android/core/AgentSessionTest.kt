@@ -26,7 +26,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.Duration.Companion.microseconds
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -479,6 +481,29 @@ class AgentSessionTest {
         assertEquals(setOf("text", "request_id", "max_output_tokens", "reasoning_effort"), body.keys)
         assertEquals(JsonPrimitive(512), body["max_output_tokens"])
         assertEquals(JsonPrimitive("high"), body["reasoning_effort"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's own timeout is declared in milliseconds, and one without leaves it to the session`() = runBlocking {
+        val refund = AgentTool("issue_refund", "Refund an order.", timeout = 5.minutes) { "Refunded." }
+        val ping = AgentTool("ping", "Check the line.", timeout = 400.microseconds) { "pong" }
+        val lookup = AgentTool.typed<WeatherLookup>("weather_lookup", "Look up the weather.", timeout = 90.seconds) { "Sunny." }
+        val plain = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(refund, ping, lookup, plain)))
+
+        val declared = Json.parseToJsonElement(router.requests.single().body).jsonObject["tools"]!!.jsonArray
+            .associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["timeout_ms"] }
+        assertEquals(
+            mapOf(
+                "issue_refund" to JsonPrimitive(300_000),
+                // Under a millisecond is still a time of its own, not the router's default of 0.
+                "ping" to JsonPrimitive(1),
+                "weather_lookup" to JsonPrimitive(90_000),
+                "lookup_order" to null,
+            ),
+            declared,
+        )
         chat.close()
     }
 
