@@ -156,7 +156,7 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	refuse := func(message string) APIError { return bodyFieldRefusal("routing_policy", message, sent) }
 	if sent != nil && effective != shardmap.Policy(config.RoutingPolicy) {
 		return refuse(fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
-			"leave routing_policy out or set it to %s", app, app)), true, nil
+			"set routing_policy to %s, or to empty to follow the app", app, app)), true, nil
 	}
 
 	named, fix := "routing_policy "+string(effective), "choose another routing_policy"

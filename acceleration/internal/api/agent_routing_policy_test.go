@@ -85,10 +85,30 @@ func (s *ConfigsSuite) TestAnAgentPolicyOtherThanItsAppsStrictOneIsRefusedOnEver
 	for _, sent := range []string{"closest", "us_east", "us_only"} {
 		for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": sent, "region": "eu"}) {
 			message := s.refusedAt("routing_policy", answer)
-			s.Contains(message, "leave routing_policy out or set it to eu_only", answer.write)
+			s.Contains(message, "set routing_policy to eu_only, or to empty to follow the app", answer.write)
 		}
 	}
 	s.storedPolicy(stored.Id, "")
+}
+
+// Catches check (a) telling a stored agent to leave routing_policy out: an update, a patch and a
+// sync that leave it out keep the stored policy, so the caller must set it.
+func (s *ConfigsSuite) TestAStoredAgentWhosePolicyLoosensItsAppsIsToldWhatToSetItTo() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "loose-" + s.utils.uuid(), Mode: store.AgentModeVoice,
+		Region: "eu", RoutingPolicy: string(shardmap.PolicyClosest)}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	s.setAppPolicy(shardmap.PolicyEUOnly)
+
+	for _, answer := range s.everyWrite(s.serverClient, AgentConfig{Id: config.ID, Name: config.Name}, map[string]any{"region": "eu"}) {
+		if answer.write == "create" {
+			continue
+		}
+		message := s.refusedAt("routing_policy", answer)
+		s.Contains(message, "set routing_policy to eu_only, or to empty to follow the app", answer.write)
+	}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+config.ID,
+		map[string]any{"routing_policy": ""}, nil))
+	s.storedPolicy(config.ID, "")
 }
 
 // An agent may repeat its app's strict policy, and may narrow an app that keeps work anywhere.
