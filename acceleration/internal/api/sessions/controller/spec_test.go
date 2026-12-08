@@ -59,7 +59,7 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		Voicemail:   &session.VoicemailPlan{Message: "call back"},
 		VideoSource: "camera", VideoMaxFrames: 2,
 		Tools:      []harness.Tool{{Name: "lookup"}},
-		CallerKind: auth.KindServer, OpenedByRequest: true,
+		CallerKind: auth.KindServer,
 	}, NewSessionSpec(payload.CreateSessionRequest{
 		Id: new("id"), Call: &payload.SessionCall{Type: "default", Id: "call"}, StartVoice: new(true), Team: new("sales"),
 		LegacyConversationId: new("agent:held"), Incognito: new(true), Instructions: new("be brief"), Ui: new(false),
@@ -97,7 +97,6 @@ func (s *SpecSuite) TestARequestThatSaysNothingLeavesTheConfigAsItIs() {
 	want := session.FromConfig(config)
 	want.CustomerID, want.Text, want.PersistConversation, want.CallerKind = "app", true, true, auth.KindServer
 	want.AgentID, want.AgentIDName, want.UserID, want.UserName = "support", "Support", "support-bot", "Support"
-	want.OpenedByRequest = true
 	s.Equal(want, NewSessionSpec(payload.CreateSessionRequest{Instructions: new(""), Ui: new(true)}, backendIdentity("app"), &config))
 }
 

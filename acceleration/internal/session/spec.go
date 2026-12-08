@@ -141,17 +141,13 @@ type Spec struct {
 	// anonymous caller may go by any name, so the name alone cannot be what one person's
 	// conversation is kept from another by. The API fills it in from the credential.
 	CallerKind auth.Kind
-	// OpenedByRequest is true for a session that a request opened or carried on. The router checks
-	// such a session when an end-user device made the request, and a session a scheduled run opens
-	// for a device's task. Other router sessions take their features from the agent config.
-	OpenedByRequest bool
 	// BackendOpened is true when the session was first opened by a kind that is not an end user's.
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
 	BackendOpened bool
-	// Inherited holds the permissions that the carried-on session already used. Create clears it
-	// after the check.
-	Inherited []permission.Name
+	// inheritedPermissions are the permissions the ended session used, which a carry-on does not
+	// check again.
+	inheritedPermissions []permission.Name
 	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
 	// caller is of the same kind, and inherited() compares them with the current tools.
 	inheritedTools []harness.Tool
@@ -1018,55 +1014,115 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features splits a spec into asked (what the caller chose) and configured (what the agent config
-// turned on). A fork of a backend's session and a scheduled run for a device count video, memory
-// and connections as configured. A run counts the client tools as configured too.
+// guardedFeature is one feature of a session that a permission guards. A new guarded feature is
+// one more row of guardedFeatures.
+type guardedFeature struct {
+	name permission.Name
+	// asked reports whether the device asked for the feature. The check refuses the request when
+	// the device lacks the permission. Nil means a device cannot ask for it.
+	asked func(Spec) bool
+	// configured reports whether the agent config turned the feature on. The device did not choose
+	// it, so the check drops it and does not refuse the request. Nil means the config cannot turn it on.
+	configured func(Spec) bool
+	// drop takes the feature out. A feature the config or a fork can turn on needs one.
+	drop func(*Spec)
+	// forkCopies is true for a feature a fork copies from its parent. In a fork of a backend's
+	// session, the backend chose it, so it counts as configured.
+	forkCopies bool
+	// runCopies is true for a feature that only a scheduled run for a device's task counts as
+	// configured: the run carries it on from the session it continues, and it needs a drop.
+	runCopies bool
+}
+
+// guardedFeatures lists every guarded feature, in the order a refusal names them.
+var guardedFeatures = []guardedFeature{
+	{name: permission.SessionVoice, asked: func(s Spec) bool { return !s.Text }},
+	{
+		name:       permission.SessionVideo,
+		asked:      func(s Spec) bool { return s.VideoSource != "" && s.VideoSource != s.configVideo },
+		configured: func(s Spec) bool { return s.VideoSource != "" && s.VideoSource == s.configVideo },
+		drop:       func(s *Spec) { s.VideoSource = "" },
+		forkCopies: true,
+	},
+	// Manager.Run sets runIncognito itself, so only a device's request counts.
+	{name: permission.SessionIncognito, asked: func(s Spec) bool { return s.Incognito && !s.runIncognito }},
+	{name: permission.SessionNavigate, asked: func(s Spec) bool { return s.Navigating }},
+	{
+		name:       permission.SessionMemory,
+		asked:      func(s Spec) bool { return s.Memory.UserID != "" },
+		drop:       func(s *Spec) { s.Memory = MemorySpec{} },
+		forkCopies: true,
+	},
+	{
+		name:      permission.SessionTools,
+		asked:     func(s Spec) bool { return len(s.Tools) > 0 },
+		drop:      func(s *Spec) { s.Tools = nil },
+		runCopies: true,
+	},
+	{
+		name:       permission.SessionConnectors,
+		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
+		configured: func(s Spec) bool { return len(s.ConnectorBindings) > 0 },
+		drop:       func(s *Spec) { s.ConnectorBindings, s.ConnectorSelections = nil, nil },
+		forkCopies: true,
+	},
+	{
+		// An empty SearchTarget means the default search, so it counts as on.
+		name:       permission.SearchRun,
+		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
+		drop:       func(s *Spec) { s.SearchTarget = noSearch },
+	},
+	{
+		name:       permission.TaskManage,
+		configured: func(s Spec) bool { return s.Scheduling.Enabled },
+		drop:       func(s *Spec) { s.Scheduling.Enabled = false },
+	},
+}
+
+// on reports whether side turns the feature on. A nil side never does.
+func on(side func(Spec) bool, s Spec) bool {
+	return side != nil && side(s)
+}
+
+// features lists the guarded features the device asked for and those the agent config turned on.
+// In a fork of a backend's session, what the fork copied counts as configured. A scheduled run
+// for a device's task counts the same features, and the client tools, as configured.
 func (s Spec) features() (asked, configured permission.Features) {
-	video := s.VideoSource != ""
-	asked = permission.Features{
-		Voice:      !s.Text,
-		Video:      video && s.VideoSource != s.configVideo,
-		Incognito:  s.Incognito && !s.runIncognito,
-		Navigate:   s.Navigating,
-		Memory:     s.Memory.UserID != "",
-		Tools:      len(s.Tools) > 0,
-		Connectors: len(s.ConnectorSelections) > 0,
-	}
-	configured = permission.Features{
-		Video:      video && s.VideoSource == s.configVideo,
-		Connectors: len(s.ConnectorBindings) > 0,
-		Search:     s.SearchTarget != noSearch,
-		Scheduling: s.Scheduling.Enabled,
-	}
-	if s.backendChose || s.runForDevice() {
-		configured.Video, configured.Memory = video, asked.Memory
-		configured.Connectors = configured.Connectors || asked.Connectors
-		asked.Video, asked.Memory, asked.Connectors = false, false, false
-	}
-	if s.runForDevice() {
-		configured.Tools, asked.Tools = asked.Tools, false
+	return s.featuresIn(guardedFeatures)
+}
+
+func (s Spec) featuresIn(table []guardedFeature) (asked, configured permission.Features) {
+	for _, feature := range table {
+		isAsked, isConfigured := on(feature.asked, s), on(feature.configured, s)
+		run := s.runForDevice()
+		if (s.backendChose || run) && feature.forkCopies || run && feature.runCopies {
+			isAsked, isConfigured = false, isAsked || isConfigured
+		}
+		if isAsked {
+			asked = append(asked, feature.name)
+		}
+		if isConfigured {
+			configured = append(configured, feature.name)
+		}
 	}
 	return asked, configured
 }
 
-// drop takes features out of the session, by the permission each needs.
-func (s *Spec) drop(names []permission.Name) {
+// drop turns off each feature by the name of its permission. It returns an error for a name with
+// no drop, because that feature would stay on.
+func (s *Spec) drop(names []permission.Name) error {
+	return s.dropIn(guardedFeatures, names)
+}
+
+func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
 	for _, name := range names {
-		switch name {
-		case permission.SessionVideo:
-			s.VideoSource = ""
-		case permission.SessionMemory:
-			s.Memory = MemorySpec{}
-		case permission.SessionTools:
-			s.Tools = nil
-		case permission.SessionConnectors:
-			s.ConnectorBindings, s.ConnectorSelections = nil, nil
-		case permission.SearchRun:
-			s.SearchTarget = noSearch
-		case permission.TaskManage:
-			s.Scheduling.Enabled = false
+		i := slices.IndexFunc(table, func(feature guardedFeature) bool { return feature.name == name })
+		if i < 0 || table[i].drop == nil {
+			return fmt.Errorf("session: cannot drop the feature of permission %q", name)
 		}
+		table[i].drop(s)
 	}
+	return nil
 }
 
 // Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and
@@ -1082,23 +1138,20 @@ func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {
 		asked, configured := s.features()
-		s.Inherited = slices.Concat(asked.Uses(), configured.Uses())
+		s.inheritedPermissions = slices.Concat(asked, configured)
 		if s.CallerKind == kind {
 			s.inheritedTools = s.Tools
 		}
 	}
-	s.Caller, s.CallerKind, s.OpenedByRequest = caller, kind, true
+	s.Caller, s.CallerKind = caller, kind
 }
 
-// inherited returns the Inherited permissions that the carry-on did not change. Tools are the only
-// feature a carry-on can change: a resume replaces them, and a caller of another kind answers them
-// in place of the one that declared them. Then they count as tools this caller adds, so
-// session.tools is checked again.
+// inherited returns inheritedPermissions without session.tools when the carry-on changed the tools, so the new tools are checked.
 func (s Spec) inherited() []permission.Name {
 	if reflect.DeepEqual(s.Tools, s.inheritedTools) {
-		return s.Inherited
+		return s.inheritedPermissions
 	}
-	return slices.DeleteFunc(slices.Clone(s.Inherited), func(name permission.Name) bool {
+	return slices.DeleteFunc(slices.Clone(s.inheritedPermissions), func(name permission.Name) bool {
 		return name == permission.SessionTools
 	})
 }

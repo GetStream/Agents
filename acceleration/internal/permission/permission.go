@@ -34,7 +34,8 @@ const (
 	SearchRun         Name = "search.run"
 )
 
-// All is every permission, in the order they are declared.
+// All lists every permission, in the order they are declared. Signed-in kinds do not read it,
+// so a name missing here does not affect them.
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
@@ -42,14 +43,19 @@ var All = []Name{
 	TaskRead, TaskManage, SearchRun,
 }
 
-type permissions map[Name]bool
+// permissions is what one caller kind may do.
+type permissions struct {
+	// all gives every permission, so a permission added later needs no list to reach the kind.
+	all   bool
+	names map[Name]bool
+}
 
 func of(names ...Name) permissions {
-	set := make(permissions, len(names))
+	set := make(map[Name]bool, len(names))
 	for _, name := range names {
 		set[name] = true
 	}
-	return set
+	return permissions{names: set}
 }
 
 var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
@@ -57,8 +63,8 @@ var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, 
 // permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
 // gets nothing.
 var permissionsByCallerKind = map[auth.Kind]permissions{
-	auth.KindServer:        of(All...),
-	auth.KindAuthenticated: of(All...),
+	auth.KindServer:        {all: true},
+	auth.KindAuthenticated: {all: true},
 	auth.KindGuest:         guestPermissions,
 	// The app chose to let anonymous devices in, so they get the guest permissions.
 	auth.KindAnonymous: guestPermissions,
@@ -95,7 +101,7 @@ func (s Set) CallerKind() auth.Kind {
 
 // Can reports whether the caller has the permission.
 func (s Set) Can(name Name) bool {
-	return s.permissions[name]
+	return s.permissions.all || s.permissions.names[name]
 }
 
 // Missing returns the permissions of need that the caller does not have, or nil.

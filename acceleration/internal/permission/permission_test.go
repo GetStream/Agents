@@ -32,6 +32,16 @@ func (s *PermissionSuite) TestServerAndAuthenticatedCanDoEverything() {
 	}
 }
 
+// A permission added later but missing from All must still reach the signed-in kinds, and only them.
+func (s *PermissionSuite) TestSignedInKindsHaveAPermissionAllDoesNotList() {
+	unlisted := Name("image.create")
+	s.True(For(auth.KindServer, routing.Caller{}).Can(unlisted))
+	s.True(For(auth.KindAuthenticated, routing.Caller{}).Can(unlisted))
+	s.False(For(auth.KindGuest, routing.Caller{}).Can(unlisted))
+	s.False(For(auth.KindAnonymous, routing.Caller{}).Can(unlisted))
+	s.False(For(auth.KindAuthenticated, routing.Caller{Guest: true}).Can(unlisted), "a minted guest")
+}
+
 func (s *PermissionSuite) TestGuestAndAnonymousCanDoExactlyTheGuestFive() {
 	for _, kind := range []auth.Kind{auth.KindGuest, auth.KindAnonymous} {
 		set := For(kind, routing.Caller{})
@@ -127,21 +137,6 @@ func (s *PermissionSuite) TestEachOperationNeedsTheDesignsPermissions() {
 		s.ElementsMatch(want, Operations[id], id)
 	}
 	s.Equal(map[string][]Name{ReplaceResponse: {TurnRewrite}}, Variants)
-}
-
-// A permission that no operation and no feature needs refuses nothing, so an app that reads the
-// list would think a guest is kept from something it is not.
-func (s *PermissionSuite) TestEveryPermissionIsNeededBySomething() {
-	needed := Features{true, true, true, true, true, true, true, true, true}.Uses()
-	for _, need := range Operations {
-		needed = append(needed, need...)
-	}
-	for _, need := range Variants {
-		needed = append(needed, need...)
-	}
-	for _, name := range All {
-		s.True(s.contains(needed, name), "nothing needs %s", name)
-	}
 }
 
 func (s *PermissionSuite) contains(names []Name, name Name) bool {

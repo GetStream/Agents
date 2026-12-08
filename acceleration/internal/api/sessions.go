@@ -170,7 +170,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 		spec.Tools = nil
 	}
 	spec.CallerKind = KindFrom(ctx)
-	spec.OpenedByRequest = true
 	if body.Messages == nil || *body.Messages {
 		spec.Documents = s.forkedDocuments(ctx, parent, value(body.ResponseId), spec.Caller.UserID)
 	}

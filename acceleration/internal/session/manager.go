@@ -192,8 +192,8 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
-	// Permissions decides the features of a session a device opened (Spec.OpenedByRequest), and of
-	// one a scheduled run opened for a device's task.
+	// Permissions decides the features of a session an end user's device opened, and of one a
+	// scheduled run opened for a device's task.
 	Permissions *permission.Checker
 }
 
@@ -3083,13 +3083,19 @@ func threadShaped(folded string) bool {
 // A feature that only the agent config turned on is taken out of the session instead. In shadow
 // mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
+	return m.checkFeatures(ctx, spec, guardedFeatures)
+}
+
+// checkFeatures is checkPermissions on a given table, so a test can give it a table that the
+// production rows never make.
+func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guardedFeature) error {
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	asked, configured := spec.features()
-	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
+	asked, configured := spec.featuresIn(table)
+	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
 	caller, run := spec.Caller, spec.runForDevice()
-	if !run && (!spec.OpenedByRequest || !endUserKind(*spec)) {
+	if !run && !endUserKind(*spec) {
 		return nil
 	}
 	if run {
@@ -3099,9 +3105,15 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	}
 	set := permission.For(spec.CallerKind, caller)
 	// The agent config can turn search on only when this deployment routes search.
-	configured.Search = m.searching(*spec)
+	if !m.searching(*spec) {
+		configured = slices.DeleteFunc(configured, func(name permission.Name) bool {
+			return name == permission.SearchRun
+		})
+	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
-	spec.drop(result.Drop())
+	if err := spec.dropIn(table, result.Drop()); err != nil {
+		return stack.Wrap(err)
+	}
 	return stack.Wrap(result.Err())
 }
 

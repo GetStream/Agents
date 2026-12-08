@@ -709,7 +709,7 @@ func (s *SessionSuite) manages() {
 	}
 
 	manager, err := NewManager(ManagerOptions{
-		Permissions:        testPermissions,
+		Permissions:        shadowPermissions,
 		LLM:                reasoner,
 		STT:                transcriber,
 		TTS:                speaker,

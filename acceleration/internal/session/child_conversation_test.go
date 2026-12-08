@@ -236,10 +236,10 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 	parents := map[string]func(*Spec){
 		"guest": asGuest,
 		"anonymous device": func(spec *Spec) {
-			spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "anon-1"}, auth.KindAnonymous, true
+			spec.Caller, spec.CallerKind = routing.Caller{UserID: "anon-1"}, auth.KindAnonymous
 		},
 		"minted guest": func(spec *Spec) {
-			spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated, true
+			spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated
 		},
 	}
 	for name, shape := range parents {
@@ -273,7 +273,7 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConfigBinds() {
 	s.useAppBoundChild()
 
-	asked := s.handsOff(func(spec *Spec) { spec.OpenedByRequest = true })
+	asked := s.handsOff(func(*Spec) {})
 
 	s.Contains(asked.tools, "crm__whoami")
 }
@@ -284,7 +284,19 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
-		spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1", ServerSide: true}, auth.KindServer, true
+		spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true}, auth.KindServer
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
+// TestAChildOfASessionTheRouterOpensKeepsItsConnector is the control for a session the router
+// opens on its own, such as one for a chat message: it names no caller kind, so it is not checked.
+func (s *ChildConversationSuite) TestAChildOfASessionTheRouterOpensKeepsItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(func(spec *Spec) {
+		spec.Caller, spec.CallerKind = routing.Caller{}, ""
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
@@ -309,7 +321,9 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 	asked := s.handsOff(func(spec *Spec) {
 		asGuest(spec)
 		s.reopens(spec)
-		spec.Inherited = []permission.Name{permission.SessionConnectors, permission.SearchRun, permission.TaskManage}
+		spec.inheritedPermissions = []permission.Name{
+			permission.SessionConnectors, permission.SearchRun, permission.TaskManage,
+		}
 	})
 
 	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
@@ -407,20 +421,6 @@ func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsC
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind = routing.Caller{UserID: "alice", ServerSide: true}, auth.KindAuthenticated
-	})
-
-	s.Contains(asked.tools, "crm__whoami")
-}
-
-// TestAChildOfARouterOpenedSessionForAGuestKeepsItsConnector is the control for a session the
-// router opens on its own, such as one for a guest's chat message: it takes its features from the
-// config, and so does its child.
-func (s *ChildConversationSuite) TestAChildOfARouterOpenedSessionForAGuestKeepsItsConnector() {
-	s.useAppBoundChild()
-
-	asked := s.handsOff(func(spec *Spec) {
-		asGuest(spec)
-		spec.OpenedByRequest = false
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
@@ -533,5 +533,5 @@ func (s *ChildConversationSuite) useAppBoundChild() {
 
 // asGuest makes the parent's session one that a guest's device opened.
 func asGuest(spec *Spec) {
-	spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1"}, auth.KindGuest, true
+	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1"}, auth.KindGuest
 }
