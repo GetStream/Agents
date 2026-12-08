@@ -783,15 +783,33 @@ func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigAForkOrARunCa
 // Each row's drop must take out the feature it names and leave the others. The spec turns on every
 // feature that can be dropped, so a new row fails here until it is added to the spec.
 func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
+	full := fullSpec()
+	full.Forked(true)
+	s.eachDropTurnsOffItsOwnFeature(full, func(feature guardedFeature) bool { return !feature.runCopies })
+}
+
+// A scheduled run for a device's task also counts the client tools as configured, so its drops
+// cover every row.
+func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureInARunForADevice() {
+	full := fullSpec()
+	full.Caller, full.CallerKind = routing.Caller{UserID: "g", ServerSide: true}, auth.KindGuest
+	s.eachDropTurnsOffItsOwnFeature(full, func(guardedFeature) bool { return true })
+}
+
+func fullSpec() Spec {
 	full := FromConfig(store.AgentConfig{
 		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
 		Scheduling: store.AgentScheduling{Enabled: true},
 	})
 	full.Memory = MemorySpec{UserID: "u"}
-	full.Forked(true)
+	full.Tools = []harness.Tool{{Name: "t"}}
+	return full
+}
+
+func (s *SpecSuite) eachDropTurnsOffItsOwnFeature(full Spec, counted func(guardedFeature) bool) {
 	var droppable []permission.Name
 	for _, feature := range guardedFeatures {
-		if feature.drop != nil {
+		if feature.drop != nil && counted(feature) {
 			droppable = append(droppable, feature.name)
 		}
 	}
