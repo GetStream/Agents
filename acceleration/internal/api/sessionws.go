@@ -598,7 +598,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// in with session.read alone. Its owner says the kind and its sender says a guest, on a
 		// relayed socket too, whose request is on the other node.
 		set := permission.For(owner.Kind, sender)
-		if refusal, refused := s.permissionRefusal(ctx, set, "answerConversationToolApproval", owner.CustomerID); refused {
+		if refusal, refused := s.permissionRefusal(ctx, set, permission.AnswerConversationToolApproval, owner.CustomerID); refused {
 			found.Report(refusal, "tool")
 			return true
 		}

@@ -103,6 +103,47 @@ func (s *PermissionSuite) TestEveryOperationNeedsOnlyKnownPermissions() {
 	}
 }
 
+// The posture test reads the map it checks, so only this table catches a row of Operations that
+// gives a device more, or less, than the design says.
+func (s *PermissionSuite) TestEachOperationNeedsTheDesignsPermissions() {
+	design := map[string][]Name{
+		"createSession": {SessionCreate}, "openSocketSession": {SessionCreate, SessionVoice},
+		"forkSession": {SessionCreate, SessionRead}, "resumeSession": {SessionRead, TurnCreate},
+		"getSession": {SessionRead}, "watchSession": {SessionRead}, "querySessions": {SessionList},
+		"updateSession": {SessionUpdate}, "stopSession": {SessionStop}, "deleteSession": {SessionDelete},
+		"startSessionVoice": {SessionUpdate, SessionVoice}, "stopSessionVoice": {SessionUpdate},
+		"addSessionTools": {SessionTools}, "removeSessionTool": {SessionTools},
+		"answerConversationToolApproval": {ToolApprove}, "createResponse": {TurnCreate},
+		"activateResponse": {TurnRewrite}, "rewindSession": {TurnRewrite},
+		"listResponses": {SessionRead}, "getResponseBranch": {SessionRead},
+		"listResponseSiblings": {SessionRead}, "listResponseItems": {SessionRead},
+		"listScheduledTasks": {TaskRead}, "getScheduledTask": {TaskRead}, "listScheduledTaskRuns": {TaskRead},
+		"updateScheduledTask": {TaskManage}, "deleteScheduledTask": {TaskManage},
+		"pauseScheduledTask": {TaskManage}, "resumeScheduledTask": {TaskManage},
+		"createGuestUser": {}, "getPrices": {}, "search": {SearchRun},
+	}
+	s.Len(Operations, len(design))
+	for id, want := range design {
+		s.ElementsMatch(want, Operations[id], id)
+	}
+	s.Equal(map[string][]Name{ReplaceResponse: {TurnRewrite}}, Variants)
+}
+
+// A permission that no operation and no feature needs refuses nothing, so an app that reads the
+// list would think a guest is kept from something it is not.
+func (s *PermissionSuite) TestEveryPermissionIsNeededBySomething() {
+	needed := Features{true, true, true, true, true, true, true, true, true}.Uses()
+	for _, need := range Operations {
+		needed = append(needed, need...)
+	}
+	for _, need := range Variants {
+		needed = append(needed, need...)
+	}
+	for _, name := range All {
+		s.True(s.contains(needed, name), "nothing needs %s", name)
+	}
+}
+
 func (s *PermissionSuite) contains(names []Name, name Name) bool {
 	for _, n := range names {
 		if n == name {
