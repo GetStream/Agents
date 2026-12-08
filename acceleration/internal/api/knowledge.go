@@ -525,61 +525,67 @@ func (s *Server) forgetKnowledge(
 	return removed, nil
 }
 
-// knowledgeFilesToUpload are the sources of the files a sync declared that its knowledge base
-// does not hold with the declared content: never uploaded, uploaded with other content, or
-// posted as text.
-func (s *Server) knowledgeFilesToUpload(
-	ctx context.Context, customerID, namespace string, files []KnowledgeFileDigest,
-) ([]string, error) {
-	missing := []string{}
-	if len(files) == 0 {
-		return missing, nil
-	}
-	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
-	if err != nil {
-		return nil, err
-	}
-	held := make(map[string]string, len(stored))
-	for _, document := range stored {
-		// A file that could not be read is asked for again, in case it was the upload that broke.
-		if document.State != store.KnowledgeDocumentFailed {
-			held[document.Source] = document.Sha256
-		}
-	}
-	for _, file := range files {
-		source := strings.TrimSpace(file.Source)
-		if held[source] != file.Sha256 {
-			missing = append(missing, source)
-		}
-	}
-	slices.Sort(missing)
-	return slices.Compact(missing), nil
+// declaredFiles is how a knowledge base stands against the files a sync declared.
+type declaredFiles struct {
+	// missing are the sources to upload: never uploaded, uploaded with other content, posted
+	// as text, or failed for a reason that may pass.
+	missing []string
+	// unreadable are warnings for the files held with the declared content that failed for a
+	// reason of their own, such as a password or no text: uploaded again they fail again, so
+	// they are not asked for until their content changes.
+	unreadable []string
+	// stray is whether an uploaded file is there that no declared file names.
+	stray bool
 }
 
-// knowledgeFilesDrifted reports whether the knowledge base no longer matches the files a sync
-// declares: one of them is missing, failed or holds other content, or an uploaded file is
-// there that none of them names.
-func (s *Server) knowledgeFilesDrifted(
+// drifted reports whether the base no longer matches what was declared.
+func (d declaredFiles) drifted() bool { return len(d.missing) > 0 || d.stray }
+
+// compareDeclaredFiles compares the files a sync declared with its knowledge base.
+func (s *Server) compareDeclaredFiles(
 	ctx context.Context, customerID, namespace string, files []KnowledgeFileDigest,
-) (bool, error) {
-	missing, err := s.knowledgeFilesToUpload(ctx, customerID, namespace, files)
-	if err != nil || len(missing) > 0 {
-		return len(missing) > 0, err
+) (declaredFiles, error) {
+	result := declaredFiles{missing: []string{}}
+	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
+	if err != nil {
+		return result, err
+	}
+	held := make(map[string]store.KnowledgeDocument, len(stored))
+	for _, document := range stored {
+		held[document.Source] = document
 	}
 	declared := make(map[string]struct{}, len(files))
 	for _, file := range files {
-		declared[strings.TrimSpace(file.Source)] = struct{}{}
-	}
-	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
-	if err != nil {
-		return false, err
+		source := strings.TrimSpace(file.Source)
+		if _, seen := declared[source]; seen {
+			continue
+		}
+		declared[source] = struct{}{}
+		document, ok := held[source]
+		switch {
+		case !ok || document.Sha256 != file.Sha256:
+			result.missing = append(result.missing, source)
+		case document.State != store.KnowledgeDocumentFailed:
+		case unreadableFile(document):
+			result.unreadable = append(result.unreadable, "knowledge file "+source+" cannot be read: "+document.Error)
+		default:
+			result.missing = append(result.missing, source)
+		}
 	}
 	for _, document := range stored {
 		if _, ok := declared[document.Source]; !ok && uploadedDocument(document) {
-			return true, nil
+			result.stray = true
 		}
 	}
-	return false, nil
+	slices.Sort(result.missing)
+	slices.Sort(result.unreadable)
+	return result, nil
+}
+
+// unreadableFile reports whether a document failed for a reason of its file's own, which the
+// same file uploaded again meets again.
+func unreadableFile(document store.KnowledgeDocument) bool {
+	return document.ErrorCode == errcode.DocumentUnreadable || document.ErrorCode == errcode.DocumentTooLarge
 }
 
 // uploadedDocument reports whether a document came from an uploaded file rather than posted

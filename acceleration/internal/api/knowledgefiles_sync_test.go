@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // The tests below sync an agent named after the suite's namespace, so its knowledge base is
@@ -156,7 +158,9 @@ func (s *KnowledgeFilesSuite) TestAnUnchangedHashStillRemovesAFileNoLongerDeclar
 	s.Empty(s.listed())
 }
 
-func (s *KnowledgeFilesSuite) TestAFileThatFailedToBeReadIsAskedForAgain() {
+// A file that cannot be read, such as a damaged one, fails the same way whenever it is uploaded,
+// so it is not asked for again until its content changes; each sync says it cannot be read.
+func (s *KnowledgeFilesSuite) TestAnUnreadableFileIsNotAskedForAgainAndIsWarnedOf() {
 	broken := extractFixture(s.T(), "corrupt.pdf")
 	s.syncFiles("v1", s.declared("manual.pdf", broken))
 	_, sent, _ := s.upload("corrupt.pdf", broken, "manual.pdf")
@@ -164,8 +168,29 @@ func (s *KnowledgeFilesSuite) TestAFileThatFailedToBeReadIsAskedForAgain() {
 
 	synced := s.syncFiles("v1", s.declared("manual.pdf", broken))
 
+	s.Empty(*synced.KnowledgeFilesToUpload)
+	s.Require().Len(synced.Warnings, 1)
+	s.Contains(synced.Warnings[0], "knowledge file manual.pdf cannot be read: ")
+	again := s.syncFiles("v1", s.declared("manual.pdf", broken))
+	s.True(again.Unchanged, "no upload left, so the sync is done")
+	s.Equal(synced.Warnings, again.Warnings)
+	s.Equal([]string{"manual.pdf"}, *s.syncFiles("v2", s.declared("manual.pdf", extractFixture(s.T(), "manual.pdf"))).KnowledgeFilesToUpload)
+}
+
+func (s *KnowledgeFilesSuite) TestAFileThatFailedForAPassingReasonIsAskedForAgain() {
+	broken := extractFixture(s.T(), "corrupt.pdf")
+	s.syncFiles("v1", s.declared("manual.pdf", broken))
+	_, sent, _ := s.upload("corrupt.pdf", broken, "manual.pdf")
+	s.settled(sent.Id)
+	// As a read that ran out of tries on an outage leaves it.
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE knowledge_documents SET error_code = ? WHERE id = ?`, errcode.Unavailable, sent.Id).Exec(s.T().Context())
+	s.Require().NoError(err)
+
+	synced := s.syncFiles("v1", s.declared("manual.pdf", broken))
+
 	s.False(synced.Unchanged)
 	s.Equal([]string{"manual.pdf"}, *synced.KnowledgeFilesToUpload)
+	s.Empty(synced.Warnings)
 }
 
 // A folder whose knowledge is only a file uploaded by hand, synced by a client that declares

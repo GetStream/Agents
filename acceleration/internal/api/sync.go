@@ -296,15 +296,18 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		}
 		// The hash does not cover the files a sync declares, which a router that does not read
 		// them stores all the same, so whether the base holds them is asked here.
+		var held declaredFiles
 		if !drifted && body.KnowledgeFiles != nil {
-			if drifted, err = s.knowledgeFilesDrifted(ctx, customerID, name, *body.KnowledgeFiles); err != nil {
+			if held, err = s.compareDeclaredFiles(ctx, customerID, name, *body.KnowledgeFiles); err != nil {
 				return nil, err
 			}
+			drifted = held.drifted()
 		}
 		if !drifted {
 			unchanged := SyncAgentResult{Unchanged: true, Config: toAgentConfig(existing), Changes: []SyncChange{}}
 			if body.KnowledgeFiles != nil {
 				unchanged.KnowledgeFilesToUpload = &[]string{}
+				unchanged.Warnings = held.unreadable
 			}
 			return &syncAgentResponse{Body: unchanged}, nil
 		}
@@ -553,11 +556,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	var toUpload *[]string
 	if body.KnowledgeFiles != nil {
-		missing, err := s.knowledgeFilesToUpload(ctx, customerID, name, files)
+		held, err := s.compareDeclaredFiles(ctx, customerID, name, files)
 		if err != nil {
 			return nil, err
 		}
-		toUpload = &missing
+		toUpload = &held.missing
+		warnings = append(warnings, held.unreadable...)
 	}
 
 	config.Instructions = value(body.Instructions)
