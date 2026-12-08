@@ -1,8 +1,8 @@
 package io.getstream.agents.androidassistant.components
 
 import android.content.Context
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponent
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponentDefinition
+import io.getstream.agents.android.ui.AIUIComponent
+import io.getstream.agents.android.ui.AIUIComponentDefinition
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
