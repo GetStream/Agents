@@ -48,6 +48,9 @@ import kotlin.coroutines.cancellation.CancellationException
  * @param linkSchemes The kinds of link a reply's UI may open: web and email links by default
  * (`http`, `https` and `mailto`). The agent writes every link, so add another scheme only when the
  * app wants it.
+ * @param open Opens a link from a reply's UI that [linkSchemes] lets open, such as to show it inside
+ * the app. By default, the link opens with the `UriHandler` the UI is given, such as
+ * `LocalUriHandler.current`.
  * @param send Sends what the person did to the agent, as their next message.
  */
 public class AIUIHost(
@@ -56,6 +59,7 @@ public class AIUIHost(
     tools: List<AgentTool> = emptyList(),
     readOnlyTools: Set<String> = emptySet(),
     linkSchemes: Set<String> = DefaultLinkSchemes,
+    open: ((url: String) -> Unit)? = null,
     private val send: (AIUIAction) -> Unit,
 ) {
     /** The renderer of each format the agent writes, the first one listed asked first. */
@@ -78,6 +82,7 @@ public class AIUIHost(
             )
         }
         .sortedBy { it.name }
+    private val openLink: ((url: String) -> Unit)? = open
     private val linkSchemes: Set<String> = linkSchemes.mapTo(mutableSetOf()) { it.lowercase(Locale.ROOT) }
     private val engines = mutableMapOf<Int, AIUIEngine>()
     private val states = mutableMapOf<String, Any?>()
@@ -178,14 +183,19 @@ public class AIUIHost(
     public fun canOpen(url: String): Boolean = isOpenableLink(url, linkSchemes)
 
     /**
-     * Opens a link from a reply's UI with [uriHandler], when [canOpen] lets it.
+     * Opens a link from a reply's UI, when [canOpen] lets it: with the host's `open` when it has
+     * one, otherwise with [uriHandler].
      *
      * @param url The link the agent wrote.
-     * @param uriHandler What opens it, such as `LocalUriHandler.current`.
+     * @param uriHandler What opens it when the host has no `open`, such as `LocalUriHandler.current`.
      * @return Whether the link was opened.
      */
     public fun open(url: String, uriHandler: UriHandler): Boolean {
         if (!canOpen(url)) return false
+        openLink?.let { openLink ->
+            openLink(url)
+            return true
+        }
         return try {
             uriHandler.openUri(url)
             true

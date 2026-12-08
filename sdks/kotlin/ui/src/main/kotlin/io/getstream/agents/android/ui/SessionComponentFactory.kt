@@ -97,12 +97,16 @@ public data class SuggestionsParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.MessageList]. */
+/**
+ * Parameters passed to [SessionComponentFactory.MessageList]. [ui] is the screen's generated UI
+ * host, which a reply's UI is drawn with; a `null` [ui] uses the one [MessageList] is given around it.
+ */
 @Stable
 public data class MessageListParams(
     public val state: AgentSessionState,
     public val showToolCalls: Boolean,
     public val modifier: Modifier = Modifier,
+    public val ui: AIUIHost? = null,
 )
 
 /** Parameters passed to [SessionComponentFactory.MessageComposer]. */
@@ -210,6 +214,7 @@ public interface SessionComponentFactory {
             state = params.state,
             modifier = params.modifier,
             showToolCalls = params.showToolCalls,
+            ui = params.ui ?: LocalAIUIHost.current,
         )
     }
 
