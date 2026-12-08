@@ -293,8 +293,9 @@ var countsMetrics = map[string]bool{
 	"TestAUseRefusedOnWhoseTheGrantIsIsCountedOnMetrics":           true,
 }
 
-// metricsMu lets a test in countsMetrics run while no other store test does. Every other test
-// holds it for reading.
+// metricsMu lets a test in countsMetrics run while no other test of the two store suites does.
+// Every other test of those suites holds it for reading. Other suites of the package take no lock,
+// so they must not move these counters.
 var metricsMu sync.RWMutex
 
 // BeforeTest takes metricsMu once per test method. It is not in SetupTest because some tests call
