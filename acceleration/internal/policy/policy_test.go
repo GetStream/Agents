@@ -444,9 +444,8 @@ func (s *PolicySuite) TestWithShardsTheReconcileRunsAsTheLoopsStart() {
 	}, 5*time.Second, 20*time.Millisecond, "counted by the reconcile the loops start with, not one reconcileEvery on")
 }
 
-// reconciledEnforcer is an enforcer over configs whose loops have run the reconcile they start
-// with. A row the shard takes after that is counted only by the next reconcile, which runs
-// reconcileEvery later, or by one the test runs.
+// reconciledEnforcer returns an enforcer whose start-up reconcile has already run, so a row the
+// shard takes after that waits for the next reconcile.
 func (s *PolicySuite) reconciledEnforcer(db, configs *store.Store) *Enforcer {
 	app, org := "app-"+uuid.NewString(), "org-"+uuid.NewString()
 	s.registerApp(db, app, org)
