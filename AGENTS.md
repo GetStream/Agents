@@ -196,8 +196,9 @@ There is no hand-written spec any more: every operation, socket included, is dec
 The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
 (`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
 one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
-itself committed under `.yarn/releases` (no Corepack). The examples depend on the SDK as
-`workspace:*`, so they run `sdks/js/dist`, not a release.
+itself committed under `.yarn/releases` (no Corepack). The React views (`sdks/react`) are a
+workspace too. The examples depend on both as `workspace:*`, so they run `sdks/js/dist` and
+`sdks/react/dist`, not a release: `yarn sdk:build` builds the core, then the views.
 
 ```bash
 yarn install    # anywhere in the repository: the SDK and every example app

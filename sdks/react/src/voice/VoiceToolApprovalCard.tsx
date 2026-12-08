@@ -1,17 +1,13 @@
-import type { ToolApprovalRequest } from "@stream-io/stream-agents";
 import type { AIToolApproval } from "@stream-io/stream-agents/chat";
-import { useState } from "react";
+import type { VoiceToolApproval } from "@stream-io/stream-agents/video";
 
 import { cx } from "../internal/utils.js";
 import { ToolApprovalCard } from "../tools/ToolApprovalCard.js";
 
 export type VoiceToolApprovalCardProps = {
-  /** What a tool asks before it runs. */
-  readonly request: ToolApprovalRequest;
-  /**
-   * Answers it, such as `voice.session.decide(request.id, { allowed })`. A throw shows that the
-   * answer was not sent, with the buttons to answer again.
-   */
+  /** What a tool asks before it runs, and how the answer is getting on: `voice.state`'s `pendingApproval`. */
+  readonly approval: VoiceToolApproval;
+  /** Answers it, such as `voice.decideTool(approval.request.id, allowed)`. */
   readonly onDecide: (allowed: boolean) => void;
   readonly className?: string | undefined;
 };
@@ -20,9 +16,9 @@ export type VoiceToolApprovalCardProps = {
  * A tool's question, asked over the call: the tool runs only once it is allowed. The counterpart
  * of iOS's `VoiceToolApprovalCard`.
  */
-export const VoiceToolApprovalCard = ({ className, onDecide, request }: VoiceToolApprovalCardProps) => {
-  const [sending, setSending] = useState({ isSending: false, failed: false });
-  const approval: AIToolApproval = {
+export const VoiceToolApprovalCard = ({ approval, className, onDecide }: VoiceToolApprovalCardProps) => {
+  const { request, isSending, failed } = approval;
+  const shown: AIToolApproval = {
     id: request.id,
     title: request.approval.title,
     message: request.approval.message ?? "",
@@ -30,20 +26,8 @@ export const VoiceToolApprovalCard = ({ className, onDecide, request }: VoiceToo
     allowTitle: request.approval.allowTitle,
     declineTitle: request.approval.declineTitle,
     decision: undefined,
-    ...sending,
+    isSending,
+    failed,
   };
-  return (
-    <ToolApprovalCard
-      approval={approval}
-      className={cx("str-agents__voice-tool-approval", className)}
-      onDecide={(allowed) => {
-        setSending({ isSending: true, failed: false });
-        try {
-          onDecide(allowed);
-        } catch {
-          setSending({ isSending: false, failed: true });
-        }
-      }}
-    />
-  );
+  return <ToolApprovalCard approval={shown} className={cx("str-agents__voice-tool-approval", className)} onDecide={onDecide} />;
 };

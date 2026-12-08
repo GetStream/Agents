@@ -177,6 +177,23 @@ describe("sessions", () => {
     await held.close();
   });
 
+  it("carries a conversation on under resume too, the name the phones give it", async () => {
+    router.serve("GET", "/v1/agents/sessions/session-4", {
+      body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
+    });
+    const resuming = api.agent("docs").sessions.resume("session-4");
+    const connection = await router.socket();
+    const held = await resuming;
+
+    assert.deepEqual([held.id, connection.path], ["session-4", "/v1/agents/sessions/session-4/events"]);
+    assert.equal(
+      router.received.some((one) => one.method === "POST" && one.path === "/v1/agents/sessions"),
+      false,
+      "carrying a conversation on creates no session",
+    );
+    await held.close();
+  });
+
   describe("attached with start: false", () => {
     beforeEach(() => {
       router.serve("GET", "/v1/agents/sessions/session-4", {

@@ -1,5 +1,5 @@
 import { AgentSessionState, type AIMessage, type MessagePart, previewMessage } from "@stream-io/stream-agents/chat";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { AgentSessionView, type OtherPartParams } from "../src/index.js";
 import { approval, question, toolCall } from "./fixtures.js";
@@ -102,5 +102,24 @@ describe("AssistantMessageItem", () => {
     expect(buttonsNamed(reply, "Book it")).toHaveLength(1);
     expect(buttonsNamed(reply, "Not now")).toHaveLength(1);
     expect(buttonsNamed(reply, "Allow")).toHaveLength(0);
+  });
+
+  it("shows every attachment, two of the same address or one with none among them, without mixing them up", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const file = (url: string | undefined, name: string) =>
+        ({ kind: "file", url, name, size: undefined, mimeType: "application/pdf", extraData: {} }) as const;
+      const reply = show(
+        replyWith([{ type: "text", text: "Here they are." }], {
+          text: "Here they are.",
+          attachments: [file("https://cdn.example.com/a.pdf", "a.pdf"), file("https://cdn.example.com/a.pdf", "again.pdf"), file("3", "three.pdf"), file(undefined, "none.pdf")],
+        }),
+      );
+
+      expect(reply.querySelector(".str-agents__assistant-message__attachments")?.children).toHaveLength(4);
+      expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    } finally {
+      errors.mockRestore();
+    }
   });
 });

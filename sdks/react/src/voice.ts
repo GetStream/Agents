@@ -1,4 +1,4 @@
-// A spoken conversation with an agent, over `VoiceSession` from `@stream-io/stream-agents/video`:
+// A spoken conversation with an agent, over `VoiceState` from `@stream-io/stream-agents/video`:
 // the counterpart of iOS's StreamAgentsVoice views. Needs `@stream-io/video-client`.
 
 export {
@@ -20,8 +20,5 @@ export { VoiceGlow, type VoiceGlowProps } from "./voice/VoiceGlow.js";
 export { VoiceWave, type VoiceWaveProps } from "./voice/VoiceWave.js";
 export type { VoiceAgentState, VoiceGlowRendering, VoiceVisualizationProps } from "./voice/types.js";
 export { useAudioLevel } from "./voice/useAudioLevel.js";
-export { useVoicePresence, type VoicePresenceValue } from "./voice/useVoicePresence.js";
-export { phaseLabel, troubleText, visualizationState, type VoicePhase, VoicePresence } from "./voice/presence.js";
-export { sentenceIn, type VoiceCaption, VoiceCaptionTracker } from "./voice/captions.js";
-export { VoiceMeter } from "./voice/voiceMeter.js";
+export { phaseLabel, troubleText, visualizationState } from "./voice/presence.js";
 export { CallAudio } from "./voice/CallAudio.js";

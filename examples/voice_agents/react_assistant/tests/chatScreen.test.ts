@@ -15,6 +15,11 @@ const pages: Root[] = [];
 
 afterEach(() => {
   for (const page of pages.splice(0)) act(() => page.unmount());
+  // The one call every voice mode joins starts each test with nobody on it, never joined.
+  voiceCall.state.remoteParticipants$.next([]);
+  voiceCall.joins = 0;
+  voiceCall.leaves = 0;
+  voiceCall.held = undefined;
 });
 
 /** The screen `useChatScreen` makes in a mounted component, as the app's conversation pane does. */
@@ -189,6 +194,24 @@ describe("ChatScreen", () => {
     expect(sessions[0]?.voiceStarted).toBe(false);
   });
 
+  it("keeps a new conversation talked to that was hung up before the call was joined", async () => {
+    const { deps, sessions, open } = router();
+    const started: string[] = [];
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
+    voiceCall.held = new Promise<void>(() => undefined);
+    open();
+
+    const talking = screen.talk();
+    await until(() => sessions[0]?.voiceStarted === true);
+    screen.hangUp();
+    await talking;
+
+    screen.leave();
+    await until(() => sessions[0]!.detached > 0);
+    expect(started).toEqual(["new-1"]);
+    expect(sessions[0]?.deleted).toBe(0);
+  });
+
   it("says why voice mode could not start", async () => {
     const { deps, open } = router();
     const failing: ChatScreenDeps = { ...deps, open: async () => Promise.reject(new Error("the router is down")) };
@@ -198,7 +221,9 @@ describe("ChatScreen", () => {
     await screen.talk();
 
     expect(screen.get().isVoiceShown).toBe(true);
-    expect(screen.get().voiceFailure).toContain("the router is down");
+    const voice = screen.get().voice!.state.getLatestValue();
+    expect(voice.phase.kind).toBe("failed");
+    expect(voice.error?.failure.message).toContain("the router is down");
   });
 
   it("closes voice mode when the conversation ends under it", async () => {
@@ -210,7 +235,8 @@ describe("ChatScreen", () => {
 
     sessions[0]!.state.partialNext({ connection: { kind: "disconnected", reason: "ended" } } as Partial<SessionState>);
 
-    expect(screen.get().isVoiceShown).toBe(false);
+    await until(() => !screen.get().isVoiceShown);
+    expect(voiceCall.leaves).toBeGreaterThan(0);
   });
 
   it("closes voice mode when voice stops on another device, before the agent was seen on the call", async () => {
@@ -223,7 +249,7 @@ describe("ChatScreen", () => {
     // The socket's joined with on_call false: the session stays connected, in writing.
     sessions[0]!.state.partialNext({ isOnCall: false });
 
-    expect(screen.get().isVoiceShown).toBe(false);
+    await until(() => !screen.get().isVoiceShown);
   });
 
   it("does not stop voice again when it stopped on another device, which could end a call started since", async () => {
@@ -233,9 +259,10 @@ describe("ChatScreen", () => {
     await screen.talk();
 
     sessions[0]!.state.partialNext({ isOnCall: false });
+    await until(() => !screen.get().isVoiceShown);
+    await until(() => voiceCall.leaves > 0);
     await settle();
 
-    expect(screen.get().isVoiceShown).toBe(false);
     expect(sessions[0]!.voiceStops).toBe(0);
   });
 
@@ -252,7 +279,7 @@ describe("ChatScreen", () => {
     expect(sessions[0]!.state.getLatestValue().isOnCall).toBe(false);
   });
 
-  it("closes voice mode at once when the conversation ended as voice started", async () => {
+  it("says why, with a retry, when the conversation ended as voice started", async () => {
     const { deps, sessions, open } = router();
     const screen = screenOf(undefined, deps, () => undefined);
     open();
@@ -266,7 +293,9 @@ describe("ChatScreen", () => {
 
     await screen.talk();
 
-    expect(screen.get().isVoiceShown).toBe(false);
+    expect(screen.get().isVoiceShown).toBe(true);
+    expect(screen.get().voice!.state.getLatestValue().phase.kind).toBe("failed");
+    expect(voiceCall.joins).toBe(0);
   });
 
   it("shows over the call only the UI the agent made on it, not the chat's from before", async () => {
@@ -305,7 +334,7 @@ describe("ChatScreen", () => {
 
     voiceCall.state.remoteParticipants$.next([]);
 
-    expect(screen.get().isVoiceShown).toBe(false);
+    await until(() => !screen.get().isVoiceShown);
   });
 
   it("closes voice mode when the agent leaves the call though somebody else stays on it", async () => {
@@ -319,7 +348,7 @@ describe("ChatScreen", () => {
 
     voiceCall.state.remoteParticipants$.next([GUEST]);
 
-    expect(screen.get().isVoiceShown).toBe(false);
+    await until(() => !screen.get().isVoiceShown);
   });
 
   it("keeps voice mode and the agent's call when somebody else comes and goes before the agent joins", async () => {

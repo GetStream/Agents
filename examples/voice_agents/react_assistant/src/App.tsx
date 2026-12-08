@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { Tools } from "@stream-io/stream-agents";
-import { VoiceSession } from "@stream-io/stream-agents/video";
 import { AgentStringsProvider, isAnswering, popupSignIn } from "@stream-io/stream-agents-react";
 
 import { agents, Assistant, signIn } from "./assistant";
@@ -294,7 +293,7 @@ function OpenConversation({ screen }: { screen: ChatScreen }) {
       <ChatView screen={screen} />
       {/* Over the conversation in this pane on a wide window, over everything on a narrow one.
           Picking another conversation in the sidebar hangs up, as leaving this one does. */}
-      {isVoiceShown && session && <VoiceMode session={session} screen={screen} />}
+      {isVoiceShown && <VoiceMode session={session} screen={screen} />}
     </ChatScreenContext>
   );
 }
@@ -321,7 +320,6 @@ function screenDeps(tools: Tools, incognito: boolean): ChatScreenDeps {
           }),
     // Opens the sign-in page in a popup, which the router sends back to `connected.html`.
     signIn: popupSignIn(),
-    voiceOf: (session) => VoiceSession.of(session),
     incognito,
   };
 }

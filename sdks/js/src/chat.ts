@@ -31,7 +31,7 @@ export {
   type AgentSessionStateValue,
   previewMessage,
   type CreateAgentSession,
-  type CreateResponseOptions,
+  type AgentSessionResponseOptions,
   type MessageAttachment,
   type MessageBranch,
   type MessagePart,

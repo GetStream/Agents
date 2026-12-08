@@ -419,6 +419,11 @@ export class Agent {
     return this.client.agent(this.name).sessions.attach(id, { tools: this.tools, ...options });
   }
 
+  /** `attach`, under the name the Swift and Kotlin SDKs give it. */
+  resume(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.attach(id, options);
+  }
+
   /**
    * Answers a call that arrived on the dispatch socket.
    *

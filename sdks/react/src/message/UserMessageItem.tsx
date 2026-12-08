@@ -94,7 +94,7 @@ export const UserMessageItem = ({ attachments, branch, className, message, onEdi
       {attachments.length > 0 && (
         <div className="str-agents__user-message__attachments">
           {attachments.map((attachment, index) => (
-            <Attachment attachment={attachment} key={attachment.url ?? index} role="user" />
+            <Attachment attachment={attachment} key={`${index}-${attachment.url ?? ""}`} role="user" />
           ))}
         </div>
       )}

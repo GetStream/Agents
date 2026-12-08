@@ -1,11 +1,11 @@
 import type { Session, SessionState, Turn } from "@stream-io/stream-agents";
 import { previewMessage, type UIPart } from "@stream-io/stream-agents/chat";
 import { useStateStore } from "@stream-io/stream-agents/react";
-import type { VoiceState } from "@stream-io/stream-agents/video";
-import { AIUIHost, aiUIActionJSON, aiUIDocumentOf, AIUIView, useAgentStrings } from "@stream-io/stream-agents-react";
+import type { VoiceStateValue } from "@stream-io/stream-agents/video";
+import { AIUIHost, aiUIActionJSON, aiUIDocumentOf, AIUIView } from "@stream-io/stream-agents-react";
 import { createA2UIRenderer } from "@stream-io/stream-agents-react/a2ui";
 import { createOpenUIRenderer } from "@stream-io/stream-agents-react/openui";
-import { VoiceControls, VoiceIndicator, VoiceView, type VoiceControlsProps, type VoiceViewFactory } from "@stream-io/stream-agents-react/voice";
+import { VoiceControls, VoiceView, type VoiceControlsProps, type VoiceViewFactory } from "@stream-io/stream-agents-react/voice";
 import type { Call } from "@stream-io/video-client";
 import { useCallback, useContext, useEffect, useMemo, useRef } from "react";
 
@@ -23,18 +23,15 @@ const PERSON_COLORS = ["#ff2626"];
  *
  * What is said on the call is written into the conversation's channel, so the chat shows it once
  * voice mode is closed. The session's socket stays open the whole time and runs this page's tools,
- * and a tool that asks first asks here, on a card over the call. Stream's `VoiceView` joins the
- * call, shows the agent and the captions, and plays it.
+ * and a tool that asks first asks here, on a card over the call. Stream's `VoiceView` shows the
+ * conversation's `VoiceState`: the agent, the captions and what failed, and it plays the agent.
+ * A new conversation has no session until the call opens one.
  *
  * The camera button shows Juno what the camera is pointing at: the session answers the vision
  * skill's requests to look with what the camera showed, and the preview is that view.
  */
-export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Session }) {
-  const { voice, voiceFailure, turnsBeforeCall } = useStore(screen);
-  // The UI of what is said on the call: the chat's, from before it, the chat showed already.
-  const latestTurn = useCallback(({ turns }: SessionState) => [latestCallUITurn(turns, turnsBeforeCall)] as const, [turnsBeforeCall]);
-  const [latestVoiceTurn] = useStateStore(session.state, latestTurn);
-  const strings = useAgentStrings();
+export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Session | undefined }) {
+  const { voice } = useStore(screen);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -51,28 +48,26 @@ export function VoiceMode({ screen, session }: { screen: ChatScreen; session: Se
 
   return (
     <div aria-label="Talking to Juno" className="voice-mode" ref={root} role="dialog">
-      {voice ? (
+      {voice && (
         <VoiceView
-          autoStart
           className="voice-view"
           listeningColors={PERSON_COLORS}
           onHangUp={() => screen.hangUp()}
           viewFactory={VOICE_VIEWS}
           voice={voice}
         />
-      ) : (
-        // Until voice has started on the session, which a new conversation opens first.
-        <div className="str-agents voice-view">
-          <BackToChat />
-          <div className="str-agents__voice__stage">
-            <VoiceIndicator label={voiceFailure ? "" : strings.voiceConnecting} state={voiceFailure ? "idle" : "connecting"} />
-          </div>
-        </div>
       )}
-      {voiceFailure && <p className="voice-failure">{voiceFailure}</p>}
-      {latestVoiceTurn && <VoiceLiveUICard session={session} turn={latestVoiceTurn} />}
+      {session && <CallUI screen={screen} session={session} />}
     </div>
   );
+}
+
+/** The UI the agent made on the call, if any: the chat's, from before it, the chat showed already. */
+function CallUI({ screen, session }: { screen: ChatScreen; session: Session }) {
+  const { turnsBeforeCall } = useStore(screen);
+  const latestTurn = useCallback(({ turns }: SessionState) => [latestCallUITurn(turns, turnsBeforeCall)] as const, [turnsBeforeCall]);
+  const [latestVoiceTurn] = useStateStore(session.state, latestTurn);
+  return latestVoiceTurn ? <VoiceLiveUICard session={session} turn={latestVoiceTurn} /> : null;
 }
 
 /** The way back to the chat, over the call, which hangs up. */
@@ -87,7 +82,7 @@ function BackToChat() {
   );
 }
 
-const callShown = ({ call, isCameraEnabled }: VoiceState) => ({ call, isCameraEnabled });
+const callShown = ({ call, isCameraEnabled }: VoiceStateValue) => ({ call, isCameraEnabled });
 
 /** Stream's call buttons, with the camera's beside them, and what the camera shows above. */
 function CallControls(props: VoiceControlsProps) {
@@ -107,7 +102,7 @@ function CallControls(props: VoiceControlsProps) {
             className={`control${isCameraEnabled ? " on" : ""}`}
             disabled={!call}
             // Why the camera would not start, `VoiceView` says.
-            onClick={() => void voice.setCameraEnabled(!isCameraEnabled).catch(() => undefined)}
+            onClick={() => voice.setCameraEnabled(!isCameraEnabled)}
             title={label}
             type="button"
           >

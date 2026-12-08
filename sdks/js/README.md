@@ -753,7 +753,7 @@ on, one switched over with `session.voice.start()`; leaving it leaves the sessio
 of its own that runs no tools, as the phones do.
 
 `status` is what the agent is doing in the states `VoiceGlow` and `VoiceWave` in
-`stream-chat-react/ai-components` take: `connecting` until joined, `speaking` while the agent
+`@stream-io/stream-agents-react/voice` take: `connecting` until joined, `speaking` while the agent
 is heard on the call, `listening`, `thinking` and `idle`. A join that failed shows `idle`,
 with why kept as `failure`, until it is tried again. Speaking comes from the call
 because a reply is written before it is spoken. Playing the agent is the page's:
@@ -767,6 +767,41 @@ With the camera on, the agent can look through it: the page keeps a frame twice 
 the session answers the router's `get_video_frames` with the ones taken when the question was
 put. A session with no camera on leaves that request to whoever else on the call owns it.
 
+### A conversation carried on over its call
+
+`VoiceState` is a call as a screen of your own shows it, the counterpart of the Swift and Kotlin
+SDKs' `VoiceState`: where the call is and what the agent is doing on it (`phase`), a caption of
+what is being said, a tool's question waiting for the person, and what went wrong.
+`VoiceState.forSession(state)` carries an `AgentSessionState`'s own conversation on over the
+session's call, the same one each time for one state:
+
+```ts
+import { VoiceState } from "@stream-io/stream-agents/video";
+
+const voice = VoiceState.forSession(state);
+talkButton.onclick = () => voice.start(); // opens the session if need be, puts the agent on its call, joins it
+voice.state.subscribeWithSelector(
+  ({ phase, caption, pendingApproval, error }) => ({ phase, caption, pendingApproval, error }),
+  (shown) => render(shown),
+);
+requestAnimationFrame(function draw() {
+  glow.level = voice.audioLevel(); // 0 to 1 while somebody talks, from the call's audio
+  requestAnimationFrame(draw);
+});
+
+voice.decideTool(id, true);
+voice.hangUp(); // the agent goes back to writing; closing the state does this too
+```
+
+`phase` is `idle`, `connecting`, `ready`, `listening`, `thinking`, `working` (with the skills),
+`speaking` or `failed`. It follows the call's audio as well as the session, and settles a moment
+before it shows, so it does not flicker between words. `error` is a `VoiceTrouble`: `call` when
+joining, the microphone or the session failed, and `agent` while a part of the agent (`stt`,
+`llm`, `tts`) fails and the call stays up. The call hangs up by itself when voice stops on another
+device or the agent leaves the call. `VoiceState.create(() => VoiceSession.start(agent))` makes
+one over a voice session of your own, and `VoiceState.preview(...)` one with no call behind it,
+for a story or a test.
+
 ## State
 
 Every object keeps what a page shows in one store, `state`, a `StateStore` from
@@ -777,7 +812,8 @@ Every object keeps what a page shows in one store, `state`, a `StateStore` from
 | --- | --- |
 | `session.state` | `session`, `connection`, `turns`, `toolCalls`, `approvals`, `activity`, `failure`, `isOnCall`, `speech`, `isAwaitingSpeech` |
 | `chat.state` | `session`, `messages`, `hasOlderMessages`, `isLoaded`, `activity`, `reasoning`, `isUsed`, `failure` |
-| `voice.state` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
+| `voice.state` of a `VoiceSession` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
+| `voice.state` of a `VoiceState` | `phase`, `isActive`, `isMuted`, `isCallJoined`, `isCameraEnabled`, `call`, `caption`, `pendingApproval`, `error` |
 | `dispatch.state` | `connection`, `workerId`, `activeCount`, `refusal` |
 | `client.state` | `user` |
 
@@ -1133,10 +1169,12 @@ what moved.
 
 Made with an agent, the session is attached to `sessionId` or created with `session` and
 `tools`, as `useAgentConversation` opens it. Made with a function, the function opens it, and is
-called again when `retry()` opens it again:
+called again whenever the session has to be opened again, as when it could not be or its socket
+stopped for good. It is given the conversation's session id once there is one: attach to it
+there, or the conversation shown starts over.
 
 ```ts
-const conversation = AgentSessionState.create(() => agent.sessions.attach(id, { tools }), {
+const conversation = AgentSessionState.create((sessionId) => agent.sessions.attach(sessionId ?? id, { tools }), {
   closeOnDispose: false,
   signIn: (url) => openPopup(url),
 });

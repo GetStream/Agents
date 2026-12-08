@@ -159,6 +159,8 @@
   --str-agents__syntax-string: #059669;
   --str-agents__syntax-tag: #dc2626;
   --str-agents__syntax-whitespace: hsla(220, 14%, 30%, 0.15);
+  /* This package's own, not Stream's: how tall the composer's controls are, a round button. */
+  --str-agents__composer-control-size: 2rem;
 }
 
 :where(.str-agents__theme-dark) {

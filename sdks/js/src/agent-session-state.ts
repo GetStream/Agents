@@ -1,9 +1,10 @@
 import { StateStore } from "@stream-io/state-store";
 
 import { LiveDriver, type LiveSource } from "./agent-session-live.js";
+import { ConfigurationError } from "./errors/index.js";
 import type { AgentHandle } from "./handle.js";
 import type { AudioSource, ImageSource, UIAction } from "./responses.js";
-import type { Session } from "./session.js";
+import type { AttachOptions, Session } from "./session.js";
 import type { CreateSessionOptions } from "./sessions.js";
 import type { Tools } from "./tools.js";
 
@@ -278,8 +279,13 @@ export type AgentSessionStateValue = {
   readonly ratings: Readonly<Record<string, MessageRating>>;
 };
 
-/** Opens the session an `AgentSessionState` follows, again on `retry()` when it could not be. */
-export type CreateAgentSession = () => Promise<Session>;
+/**
+ * Opens the session an `AgentSessionState` follows, and opens it again when it could not be or
+ * its socket stopped for good. `sessionId` is the conversation to carry on, once there is one:
+ * attach to it (`agent.sessions.attach`) rather than creating another, or the conversation shown
+ * starts over.
+ */
+export type CreateAgentSession = (sessionId: string | undefined) => Promise<Session>;
 
 /** What an `AgentSessionState` is made with. */
 export type AgentSessionStateOptions = {
@@ -322,7 +328,7 @@ export type AgentSessionStateOptions = {
 };
 
 /** What a question is asked with beside its text. */
-export type CreateResponseOptions = {
+export type AgentSessionResponseOptions = {
   /** Photos for the model, such as data URIs of shrunk pictures. */
   images?: readonly ImageSource[] | undefined;
   /** A voice note for the model to answer, such as a data URI of a recording: the text may then be empty. */
@@ -368,6 +374,8 @@ export class AgentSessionState {
   /** Everything it shows, as one value. */
   readonly state: StateStore<AgentSessionStateValue>;
   private readonly driver: Driver;
+  /** @internal The voice that carries this conversation on over a call, closed with it. */
+  voiceSlot: { readonly voice: object; readonly close: () => Promise<void> } | undefined;
 
   private constructor(state: StateStore<AgentSessionStateValue>, driver: (state: StateStore<AgentSessionStateValue>) => Driver) {
     this.state = state;
@@ -382,16 +390,20 @@ export class AgentSessionState {
   static create(agent: AgentHandle | CreateAgentSession, options: AgentSessionStateOptions = {}): AgentSessionState {
     const closeOnDispose = options.closeOnDispose ?? true;
     if (typeof agent === "function") {
-      return AgentSessionState.live({ open: () => agent(), sessionId: undefined, closeOnDispose }, options);
+      return AgentSessionState.live({ open: (id) => agent(id), sessionId: undefined, closeOnDispose }, options);
     }
     const tools = options.tools ? { tools: options.tools } : {};
     return AgentSessionState.live(
       {
         // As `useAgentConversation` opens it: carried on by its id, which a session that dropped
         // is carried on by too, or created.
-        open: (id) => (id ? agent.sessions.attach(id, tools) : agent.sessions.create({ ...options.session, ...tools })),
+        open: (id) =>
+          id
+            ? agent.sessions.attach(id, { ...attachOptionsOf(options.session), ...tools })
+            : agent.sessions.create({ ...options.session, ...tools }),
         sessionId: options.sessionId,
         closeOnDispose,
+        createsSession: true,
       },
       options,
     );
@@ -462,7 +474,7 @@ export class AgentSessionState {
    * Asks the agent `text`, with what `options` adds. A question with no text and nothing attached
    * is not asked. A session not opened yet, or that could not be, is opened first.
    */
-  createResponse(text: string, options: CreateResponseOptions = {}): void {
+  createResponse(text: string, options: AgentSessionResponseOptions = {}): void {
     const trimmed = text.trim();
     if (!trimmed && !options.images?.length && !options.audio) {
       return;
@@ -544,12 +556,12 @@ export class AgentSessionState {
   }
 
   /** Asks for a new reply in place of `reply`, beside the earlier version. */
-  regenerate(reply: AIMessage, options: Pick<CreateResponseOptions, "reasoningEffort"> = {}): void {
+  regenerate(reply: AIMessage, options: Pick<AgentSessionResponseOptions, "reasoningEffort"> = {}): void {
     this.driver.regenerate(reply, options);
   }
 
   /** Asks the person's `message` again as `text`, answered beside the earlier version. */
-  edit(message: AIMessage, text: string, options: Pick<CreateResponseOptions, "reasoningEffort"> = {}): void {
+  edit(message: AIMessage, text: string, options: Pick<AgentSessionResponseOptions, "reasoningEffort"> = {}): void {
     const trimmed = text.trim();
     if (!trimmed) {
       return;
@@ -582,13 +594,32 @@ export class AgentSessionState {
    * detaches it, leaving it running for whoever else follows it.
    */
   close(): Promise<void> {
-    return this.driver.close();
+    const voice = this.voiceSlot;
+    return voice ? voice.close().catch(() => undefined).then(() => this.driver.close()) : this.driver.close();
+  }
+
+  /**
+   * @internal The session, open and with the agent on its call: opened first when it is not
+   * yet, and voice started on it when it is in writing.
+   */
+  sessionOnCall(): Promise<Session> {
+    return this.driver.sessionOnCall();
+  }
+
+  /** @internal Whether this state is a `preview`, with no session behind it. */
+  get isPreview(): boolean {
+    return this.driver instanceof PreviewDriver;
+  }
+
+  /** @internal The call was hung up: the agent goes back to writing. */
+  callLeft(): Promise<void> {
+    return this.driver.callLeft();
   }
 }
 
 /** @internal What answers an `AgentSessionState`'s actions: a session, or for a preview, a script. */
 export interface Driver {
-  send(text: string, options: CreateResponseOptions): void;
+  send(text: string, options: AgentSessionResponseOptions): void;
   open(): void;
   interrupt(): void;
   retry(): void;
@@ -599,9 +630,11 @@ export interface Driver {
   declineToolAuthorization(toolCallId: string): void;
   canRegenerate(reply: AIMessage): boolean;
   canEdit(message: AIMessage): boolean;
-  regenerate(reply: AIMessage, options: Pick<CreateResponseOptions, "reasoningEffort">): void;
-  edit(message: AIMessage, text: string, options: Pick<CreateResponseOptions, "reasoningEffort">): void;
+  regenerate(reply: AIMessage, options: Pick<AgentSessionResponseOptions, "reasoningEffort">): void;
+  edit(message: AIMessage, text: string, options: Pick<AgentSessionResponseOptions, "reasoningEffort">): void;
   switchBranch(message: AIMessage, to: "previous" | "next"): void;
+  sessionOnCall(): Promise<Session>;
+  callLeft(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -657,7 +690,7 @@ class PreviewDriver implements Driver {
     private readonly reply: ((question: string) => Promise<string>) | null,
   ) {}
 
-  send(text: string, options: CreateResponseOptions): void {
+  send(text: string, options: AgentSessionResponseOptions): void {
     const images = options.images ?? [];
     this.append(
       previewMessage({
@@ -724,6 +757,15 @@ class PreviewDriver implements Driver {
   regenerate(): void {}
   edit(): void {}
   switchBranch(): void {}
+
+  sessionOnCall(): Promise<Session> {
+    return Promise.reject(new ConfigurationError("a preview has no session to put on a call"));
+  }
+
+  callLeft(): Promise<void> {
+    // A preview has no call.
+    return Promise.resolve();
+  }
 
   close(): Promise<void> {
     this.replying?.abort();
@@ -821,4 +863,19 @@ function retryTarget(call: AIToolCall): string {
     return stripped || title;
   }
   return call.title;
+}
+
+/** What of `session` attaching to a conversation takes too: how its socket is followed, and its tool timeout. */
+function attachOptionsOf(session: AgentSessionStateOptions["session"]): AttachOptions {
+  if (!session) {
+    return {};
+  }
+  const { interim, decisions, watch, reconnect, tool_timeout_ms } = session;
+  return {
+    ...(interim === undefined ? {} : { interim }),
+    ...(decisions === undefined ? {} : { decisions }),
+    ...(watch === undefined ? {} : { watch }),
+    ...(reconnect === undefined ? {} : { reconnect }),
+    ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
+  };
 }

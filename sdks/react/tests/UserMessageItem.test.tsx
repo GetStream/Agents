@@ -1,11 +1,18 @@
-import { previewMessage } from "@stream-io/stream-agents/chat";
+import { type MessageAttachment, previewMessage } from "@stream-io/stream-agents/chat";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { type BranchSwitch, UserMessageItem } from "../src/index.js";
 import { byLabel, buttonsNamed, click, keyDown, queryByLabel, render, typeInto, waitFor } from "./render.js";
 
 const message = previewMessage({ id: "q1", role: "user", text: "What time is it?" });
+
+const ATTACHMENTS: MessageAttachment[] = [
+  { kind: "image", url: "https://cdn.example.com/a.png", name: "a.png", size: undefined, mimeType: "image/png", extraData: {} },
+  { kind: "image", url: "https://cdn.example.com/a.png", name: "again.png", size: undefined, mimeType: "image/png", extraData: {} },
+  { kind: "file", url: "3", name: "three.pdf", size: undefined, mimeType: "application/pdf", extraData: {} },
+  { kind: "file", url: undefined, name: "none.pdf", size: undefined, mimeType: "application/pdf", extraData: {} },
+];
 
 const bubble = (container: HTMLElement) => container.querySelector(".str-agents__user-message__bubble")?.textContent;
 const editor = (container: HTMLElement) => queryByLabel(container, "Edit message") as HTMLTextAreaElement | undefined;
@@ -181,5 +188,17 @@ describe("UserMessageItem", () => {
       "b.png",
     ]);
     expect(container.querySelector(".str-agents__user-message__bubble")).toBeNull();
+  });
+
+  it("shows every attachment, two of the same address or one with none among them, without mixing them up", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { container } = render(<UserMessageItem attachments={ATTACHMENTS} message={message} text="" />);
+
+      expect(container.querySelector(".str-agents__user-message__attachments")?.children).toHaveLength(4);
+      expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
+    } finally {
+      errors.mockRestore();
+    }
   });
 });

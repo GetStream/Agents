@@ -221,8 +221,24 @@
   display: flex;
   align-items: flex-end;
   gap: var(--str-agents__spacing-xxs);
+  /* Its buttons sit on the middle line of a control as tall as the tallest beside the text. */
+  padding-block: calc((var(--str-agents__composer-control-size) - 2rem) / 2);
 }
-.str-agents__message-composer__text-input {
+/* The views before and after the text are each a control tall and centre what they hold, so a
+   bigger view (an app's own button) sits on the same middle line as the text and the round
+   buttons, and stays at the foot of the composer once the text runs to more lines. */
+.str-agents__message-composer__form .str-agents__chat-options,
+.str-agents__message-composer__trailing {
+  display: flex;
+  align-items: center;
+  height: var(--str-agents__composer-control-size);
+}
+.str-agents__message-composer__trailing:empty {
+  display: none;
+}
+/* As specific as the ported rule's `all: unset`, which would otherwise reset these and leave a
+   one-line input at the foot of the row, below the middle of the buttons beside it. */
+.str-agents__message-composer__form .str-agents__message-composer__text-input {
   align-self: center;
   color: var(--str-agents__text-primary);
 }

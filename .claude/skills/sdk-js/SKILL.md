@@ -407,7 +407,7 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
+- adds a runtime dependency to the core (`sdks/js`) beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
   for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;

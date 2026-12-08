@@ -2,7 +2,6 @@
 // says, recording what they were asked.
 import { StateStore } from "@stream-io/state-store";
 import type { Schemas, Session, SessionState, Tools } from "@stream-io/stream-agents";
-import type { VoiceSession } from "@stream-io/stream-agents/video";
 
 import type { ChatScreenDeps } from "../src/chatScreen";
 
@@ -119,6 +118,10 @@ export class FakeSession {
   async chat() {
     return { client: {}, channel: this.channel };
   }
+  /** The session's call, which voice mode joins. */
+  async video() {
+    return { client: {}, call: voiceCall };
+  }
   on() {
     return () => undefined;
   }
@@ -162,8 +165,46 @@ export const AGENT_ON_CALL = { userId: "vision-agent" };
 /** Somebody else on the call. */
 export const GUEST = { userId: "guest" };
 
-/** The call voice mode joins, whose other participants are the agent and whoever else came. */
-export const voiceCall = { state: { remoteParticipants$: new Participants() } };
+/** A value of the call's state that says nothing yet, as the Video SDK's does before it knows. */
+class Unknown {
+  subscribe(listener: (value: undefined) => void) {
+    listener(undefined);
+    return { unsubscribe: () => undefined };
+  }
+}
+
+/** A device of the call, which the fakes never turn on. */
+function device() {
+  return {
+    enable: async () => undefined,
+    disable: async () => undefined,
+    selectDirection: async () => undefined,
+    state: { status$: new Unknown(), mediaStream$: new Unknown() },
+  };
+}
+
+/**
+ * The call voice mode joins, whose other participants are the agent and whoever else came. Joining
+ * and leaving it are counted.
+ */
+export const voiceCall = {
+  type: "agent",
+  id: "call",
+  joins: 0,
+  leaves: 0,
+  /** What a join waits for before it is on the call, when a test holds it. */
+  held: undefined as Promise<void> | undefined,
+  camera: device(),
+  microphone: device(),
+  async join() {
+    await this.held;
+    this.joins += 1;
+  },
+  async leave() {
+    this.leaves += 1;
+  },
+  state: { remoteParticipants$: new Participants(), localParticipant$: new Unknown() },
+};
 
 /**
  * A router whose sessions open when the test says (`open()`): a new one is created then, and a
@@ -186,12 +227,6 @@ export function router(channel = new FakeChannel(), { incognito = false } = {}) 
       return session as unknown as Session;
     },
     signIn: async () => true,
-    voiceOf: () =>
-      ({
-        join: async () => undefined,
-        leave: async () => undefined,
-        state: new StateStore<{ call: unknown }>({ call: voiceCall }),
-      }) as unknown as VoiceSession,
     incognito,
   };
   return { deps, sessions, asked, open: () => release() };
