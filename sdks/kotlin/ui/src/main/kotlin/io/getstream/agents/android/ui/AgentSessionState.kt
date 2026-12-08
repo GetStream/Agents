@@ -78,6 +78,8 @@ public class AgentSessionState internal constructor(
     private val connectToolAction: (String, String) -> Unit,
     private val declineToolAuthAction: (String) -> Unit,
     private val closeAction: () -> Unit,
+    /** Whether a page of older messages is on its way. */
+    internal val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow(),
 ) {
     /**
      * Creates an agent response for [text] and optional local [attachments] (photos and/or audio).
@@ -286,6 +288,7 @@ private class LiveSessionController(
     private val statusFlow = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle)
     private val hasMessagesFlow = MutableStateFlow(false)
     private val hasOlderMessagesFlow = MutableStateFlow(false)
+    private val loadingOlderFlow = MutableStateFlow(false)
 
     /** The engine's messages, as last shown, before [unsent] is added. */
     private var engineMessages: List<AIMessage> = emptyList()
@@ -363,6 +366,9 @@ private class LiveSessionController(
                 }
                 childScope.launch {
                     engine.hasOlderMessages.collect { hasOlderMessagesFlow.value = it }
+                }
+                childScope.launch {
+                    engine.isLoadingOlderMessages.collect { loadingOlderFlow.value = it }
                 }
                 toolCallsJob?.cancel()
                 toolCallsJob = scope.launch {
@@ -545,6 +551,7 @@ private class LiveSessionController(
         engineScope?.cancel()
         engineScope = null
         engineFlow.value = null
+        loadingOlderFlow.value = false
         toolCallsJob?.cancel()
         connectivityJob?.cancel()
     }
@@ -576,5 +583,6 @@ private class LiveSessionController(
         connectToolAction = ::connectTool,
         declineToolAuthAction = ::declineToolAuthorization,
         closeAction = ::close,
+        isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
     )
 }

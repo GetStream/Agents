@@ -87,6 +87,8 @@ internal class ChatEngine(
     val declineToolAuthorization: (String) -> Unit,
     /** The question whose send failed, which retry() would ask again, or null. */
     val unsent: () -> PendingAttempt? = { null },
+    /** Whether a page of older messages is on its way. */
+    val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
 internal data class PendingAttempt(
@@ -130,6 +132,7 @@ internal suspend fun connectChatEngine(
     val baseMessagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
     val pendingAttemptFlow = MutableStateFlow<PendingAttempt?>(null)
     val hasOlderMessagesFlow = MutableStateFlow(false)
+    val loadingOlderFlow = MutableStateFlow(false)
     val inFlightFlow = MutableStateFlow(false)
     val sendErrorFlow = MutableStateFlow<Throwable?>(null)
     // Kept apart from sendErrorFlow: a page of older messages that failed is no question to ask again.
@@ -480,12 +483,17 @@ internal suspend fun connectChatEngine(
     fun doLoadOlderMessages() {
         val cid = channel?.value?.cid ?: return
         if (!hasOlderMessagesFlow.value || loadOlderJob?.isActive == true) return
+        loadingOlderFlow.value = true
         loadOlderJob = scope.launch {
-            val page = ChatClient.instance().loadOlderMessages(cid, CHANNEL_PAGE_SIZE).await()
-            if (page is Result.Failure) {
-                if (!page.isCanceled) pagingErrorFlow.value = AgentsException.ChatFailed(page.value.message)
-            } else {
-                pagingErrorFlow.value = null
+            try {
+                val page = ChatClient.instance().loadOlderMessages(cid, CHANNEL_PAGE_SIZE).await()
+                if (page is Result.Failure) {
+                    if (!page.isCanceled) pagingErrorFlow.value = AgentsException.ChatFailed(page.value.message)
+                } else {
+                    pagingErrorFlow.value = null
+                }
+            } finally {
+                loadingOlderFlow.value = false
             }
         }
     }
@@ -592,6 +600,7 @@ internal suspend fun connectChatEngine(
         connectTool = ::doConnectTool,
         declineToolAuthorization = ::doDeclineToolAuthorization,
         unsent = { lastAttempt?.takeIf { sendErrorFlow.value != null } },
+        isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
     )
 }
 

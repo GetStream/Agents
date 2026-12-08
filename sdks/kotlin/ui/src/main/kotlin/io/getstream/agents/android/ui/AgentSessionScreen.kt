@@ -76,7 +76,7 @@ public fun AgentSessionScreen(
                 contentWindowInsets = contentWindowInsets,
                 topBar = { factory.TopBar(TopBarParams(state = state, hasMessages = hasMessages)) },
                 bottomBar = {
-                    if (connection is SessionConnectionState.Ready) {
+                    if (showsConversation(connection, hasMessages)) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -107,6 +107,7 @@ public fun AgentSessionScreen(
                         isOffline = isOffline,
                         onRetry = onRetry,
                         factory = factory,
+                        hasMessages = hasMessages,
                     ) {
                         SessionMessages(
                             state = state,
@@ -149,8 +150,16 @@ internal fun SessionMessages(
 }
 
 /**
+ * Whether the conversation and its composer show for [connection]: once connected, and while
+ * connecting again with [hasMessages], so the conversation stays in view.
+ */
+internal fun showsConversation(connection: SessionConnectionState, hasMessages: Boolean): Boolean =
+    connection is SessionConnectionState.Ready || (connection is SessionConnectionState.Connecting && hasMessages)
+
+/**
  * Draws the [factory]'s connecting or connection-failed content for [connection], or [ready] once
- * connected. A failure reads as offline when the device is.
+ * connected. While connecting again with [hasMessages], the connecting content shows over [ready].
+ * A failure reads as offline when the device is.
  */
 @Composable
 internal fun SessionPhaseContent(
@@ -158,8 +167,19 @@ internal fun SessionPhaseContent(
     isOffline: Boolean,
     onRetry: () -> Unit,
     factory: SessionComponentFactory,
+    hasMessages: Boolean = false,
     ready: @Composable () -> Unit,
 ) {
+    if (showsConversation(connection, hasMessages)) {
+        // One place for the conversation in both states, so it keeps its scroll as it reconnects.
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            ready()
+            if (connection is SessionConnectionState.Connecting) {
+                factory.ConnectingContent(ConnectingContentParams())
+            }
+        }
+        return
+    }
     when (connection) {
         SessionConnectionState.Connecting -> factory.ConnectingContent(ConnectingContentParams())
 
@@ -170,7 +190,7 @@ internal fun SessionPhaseContent(
             factory.ConnectionFailedContent(ConnectionFailedContentParams(failed = effectiveFailed, onRetry = onRetry))
         }
 
-        SessionConnectionState.Ready -> ready()
+        SessionConnectionState.Ready -> Unit
     }
 }
 
