@@ -99,7 +99,8 @@ func (s *ListenerTimeoutsSuite) TestAnAnswerThatStartsLaterThanTheSendTimeoutGet
 // Linux wakes a writer blocked on a full send buffer only once much of its queue has been taken, and the server's send
 // buffer grows to 4 MB. At 64 KiB every 20 ms one such wait measured 450-500 ms, longer than shortTimeout: a write got
 // through only when its next attempt found space at once, and the server cut the client when it found none
-// (AI-4865). At this pace no write waited more than 10 ms.
+// (AI-4865). At this pace no write waited more than 10 ms, so this test does not reach the retry of a write that took
+// some bytes before its deadline: TestAClientThatTakesAByteNowAndThenGetsTheWholeAnswer in internal/slowclient does.
 func (s *ListenerTimeoutsSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerAsOnBase() {
 	s.shorten(&sendTimeout, shortTimeout)
 	listeners, stopped := s.startRouter()
