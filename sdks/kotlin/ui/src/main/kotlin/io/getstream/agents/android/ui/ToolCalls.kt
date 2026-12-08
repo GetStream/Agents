@@ -560,6 +560,35 @@ internal fun extractActiveExchangeToolCalls(
     return result
 }
 
+/** The ids of the tool calls the latest message shows, when it is the agent's reply. */
+internal fun latestReplyToolIds(messages: List<AIMessage>): Set<String> {
+    val latest = messages.lastOrNull()?.takeIf { it.role == MessageRole.Assistant } ?: return emptySet()
+    val ids = HashSet<String>(latest.parts.size)
+    for (part in latest.parts) {
+        (part as? MessagePart.Tool)?.call?.id?.let { ids += it }
+    }
+    return ids
+}
+
+/**
+ * The live tool calls the conversation footer shows under the latest reply.
+ *
+ * A conversation kept in Stream Chat shows none: its replies show the steps Chat keeps, which are
+ * the calls the agent config shows people, as they run. A call only the session's socket reports
+ * would show in the footer, move under the reply once it appears, and go when the reply is done,
+ * since Chat never keeps it. An incognito conversation shows the calls its latest reply does not
+ * show yet.
+ */
+internal fun footerToolCalls(
+    activeToolCalls: List<ToolCall>,
+    renderedToolIds: Set<String>,
+    isPersistent: Boolean,
+): List<ToolCall> = when {
+    isPersistent -> emptyList()
+    renderedToolIds.isEmpty() -> activeToolCalls
+    else -> activeToolCalls.filter { it.id !in renderedToolIds }
+}
+
 private val CAMEL_CASE_REGEX = Regex("([a-z0-9])([A-Z])")
 private val WHITESPACE_REGEX = Regex("\\s+")
 

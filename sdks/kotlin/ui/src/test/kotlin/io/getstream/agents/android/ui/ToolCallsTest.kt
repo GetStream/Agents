@@ -332,4 +332,31 @@ class ToolCallsTest {
             sent,
         )
     }
+
+    @Test
+    fun `a conversation kept in Chat shows no live tool calls under its replies`() {
+        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "get_local_context"))
+
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = emptySet(), isPersistent = true))
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = setOf("c1"), isPersistent = true))
+    }
+
+    @Test
+    fun `an incognito conversation shows the live tool calls its latest reply does not`() {
+        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "get_local_context"))
+
+        assertEquals(calls, footerToolCalls(calls, renderedToolIds = emptySet(), isPersistent = false))
+        assertEquals(listOf(calls[1]), footerToolCalls(calls, renderedToolIds = setOf("c1"), isPersistent = false))
+    }
+
+    @Test
+    fun `only the agent's latest reply counts as showing tool calls`() {
+        val step = MessagePart.Tool(ToolCall(id = "c1", name = "load_skill"))
+        val reply = AIMessage(id = "m1", role = MessageRole.Assistant, parts = listOf(step))
+        val question = AIMessage(id = "m2", role = MessageRole.User, text = "And tomorrow?")
+
+        assertEquals(setOf("c1"), latestReplyToolIds(listOf(reply)))
+        assertEquals(emptySet(), latestReplyToolIds(listOf(reply, question)))
+        assertEquals(emptySet(), latestReplyToolIds(emptyList()))
+    }
 }
