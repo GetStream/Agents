@@ -59,6 +59,61 @@ describe("generateMarkdownText", () => {
     );
   });
 
+  // Regression: each link replaced every copy of itself, wrapped ones included, so the text
+  // doubled for every repeat and 20 copies of one URL threw "Invalid string length".
+  it("wraps a repeated link once per copy", () => {
+    const text = Array.from({ length: 30 }, () => "see https://getstream.io/docs").join(" and ");
+    const link = "[https://getstream.io/docs](https://getstream.io/docs)";
+    expect(generateMarkdownText(text)).toBe(
+      Array.from({ length: 30 }, () => `see ${link}`).join(" and "),
+    );
+  });
+
+  it("keeps a `$` in a URL as it is", () => {
+    for (const url of ["https://a.com/x$'y", "https://a.com/x$&y", "https://a.com/x$`y"]) {
+      expect(generateMarkdownText(`go ${url} now`)).toBe(`go [${url}](${url}) now`);
+    }
+    const urls = Array.from({ length: 6 }, (_, index) => `https://a.com/${index}$'z`);
+    const result = generateMarkdownText(urls.join(" "));
+    expect(result).toBe(urls.map((url) => `[${url}](${url})`).join(" "));
+  });
+
+  it("doesn't wrap a link inside a longer one it starts", () => {
+    expect(generateMarkdownText("https://a.com and https://a.com/docs")).toBe(
+      "[https://a.com](https://a.com) and [https://a.com/docs](https://a.com/docs)",
+    );
+  });
+
+  it("leaves a link right after `@` as plain text", () => {
+    expect(generateMarkdownText("ask @getstream.io or getstream.io")).toBe(
+      "ask @getstream.io or [getstream.io](http://getstream.io)",
+    );
+  });
+
+  // Regression: a narrower strip left these links in place, so their URL was wrapped again
+  // inside them.
+  it("leaves a markdown link with a title, brackets in its label or parentheses in its URL as it is", () => {
+    for (const text of [
+      '[docs](https://a.com/x "Docs")',
+      "[docs](https://a.com/x 'Docs')",
+      "[a [b] c](https://a.com/y)",
+      "[x](<https://a.com/q r>)",
+      "[Foo](https://en.wikipedia.org/wiki/Foo_(bar))",
+      "![logo](https://a.com/logo.png)",
+    ]) {
+      expect(generateMarkdownText(text)).toBe(text);
+    }
+  });
+
+  it("strips markdown links in linear time", () => {
+    const started = Date.now();
+    expect(parseLinksFromText("[](".repeat(3000))).toEqual([]);
+    expect(parseLinksFromText("[".repeat(5000))).toEqual([]);
+    expect(parseLinksFromText(`[${"[a]".repeat(3000)}`)).toEqual([]);
+    expect(parseLinksFromText(`[a](${"(b)".repeat(3000)}`)).toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it("escapes regular expression characters", () => {
     expect(escapeRegExp("a.b*c")).toBe("a\\.b\\*c");
   });

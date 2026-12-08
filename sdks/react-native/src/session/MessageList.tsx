@@ -8,6 +8,7 @@ import Animated, { Easing, FadeIn } from "react-native-reanimated";
 import type { MessageComposerState } from "../composer/MessageComposerState";
 import { aiUIDocumentOf } from "../generative-ui/AIUIDocument";
 import type { AIUIHost } from "../generative-ui/AIUIHost";
+import { AIUIErrorBoundary } from "../generative-ui/AIUIErrorBoundary";
 import { AIUIGenerated, useAIUIHostRefresh } from "../generative-ui/AIUIView";
 import { primitives } from "../internal/tokens";
 import { AIThinkingView } from "../reasoning/StreamingReasoningView";
@@ -254,6 +255,8 @@ const EntryView = ({ entry, offers, showToolCalls, thinkingSince, ui }: EntryVie
   );
 };
 
+const reportRowError = (error: unknown) => console.error("A message failed to show, so it is left out", error);
+
 const Row = memo(({ row }: { row: MessageListRow }) => {
   const context = useContext(ListContext);
   const { Footer } = useComponentFactory();
@@ -285,24 +288,29 @@ const Row = memo(({ row }: { row: MessageListRow }) => {
     () =>
       context ? (
         <AIThinkingTurnContext.Provider value={turn}>
-          {row.kind === "entry" ? (
-            <EntryView
-              entry={row.entry}
-              offers={context.offers}
-              showToolCalls={context.showToolCalls}
-              thinkingSince={row.thinkingSince}
-              ui={context.ui}
-            />
-          ) : (
-            <>
-              {row.isThinking ? (
-                <Animated.View entering={THINKING_IN}>
-                  <AIThinkingView />
-                </Animated.View>
-              ) : null}
-              <Footer showToolCalls={context.showToolCalls} state={context.offers.state} />
-            </>
-          )}
+          {/* A row that throws while it renders, such as an app's message view given what it
+              didn't expect, leaves only itself out rather than unmounting the conversation. It
+              tries again when its row changes. */}
+          <AIUIErrorBoundary onError={reportRowError} resetKey={row}>
+            {row.kind === "entry" ? (
+              <EntryView
+                entry={row.entry}
+                offers={context.offers}
+                showToolCalls={context.showToolCalls}
+                thinkingSince={row.thinkingSince}
+                ui={context.ui}
+              />
+            ) : (
+              <>
+                {row.isThinking ? (
+                  <Animated.View entering={THINKING_IN}>
+                    <AIThinkingView />
+                  </Animated.View>
+                ) : null}
+                <Footer showToolCalls={context.showToolCalls} state={context.offers.state} />
+              </>
+            )}
+          </AIUIErrorBoundary>
         </AIThinkingTurnContext.Provider>
       ) : null,
     [Footer, context, row, turn],

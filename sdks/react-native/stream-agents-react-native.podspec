@@ -4,7 +4,9 @@ package = JSON.parse(File.read(File.join(__dir__, "package.json")))
 
 Pod::Spec.new do |s|
   s.name         = "stream-agents-react-native"
-  s.version      = package["version"]
+  # CocoaPods resolves a pod given by path only at a release version: a prerelease such as the
+  # package's `0.0.0-development` fails `pod install` with "could not find compatible versions".
+  s.version      = package["version"].sub(/-.*\z/, "")
   s.summary      = package["description"]
   s.homepage     = package["homepage"]
   s.license      = package["license"]
