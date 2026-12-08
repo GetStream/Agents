@@ -290,6 +290,18 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 	s.Contains(asked.tools, "crm__whoami")
 }
 
+// TestAChildOfASessionTheRouterOpensKeepsItsConnector is the control for a session the router
+// opens on its own, such as one for a chat message: it names no caller kind, so it is not checked.
+func (s *ChildConversationSuite) TestAChildOfASessionTheRouterOpensKeepsItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(func(spec *Spec) {
+		spec.Caller, spec.CallerKind = routing.Caller{}, ""
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
 // reopens makes spec the reopening of a conversation that ended, a session the backend opened.
 func (s *ChildConversationSuite) reopens(spec *Spec) {
 	first, err := s.manager.Create(s.ctx, Spec{CustomerID: s.customerID, Text: true, PersistConversation: true,
