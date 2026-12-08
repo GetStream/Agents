@@ -252,6 +252,10 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 			}
 			s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
 			s.model.childID = s.child.ID
+			// The rows share one model; a row must not read the last one's child.
+			s.model.mu.Lock()
+			s.model.asked, s.model.askedKid = nil, false
+			s.model.mu.Unlock()
 
 			asked := s.handsOff(shape)
 
