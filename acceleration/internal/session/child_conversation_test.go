@@ -354,6 +354,20 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFo
 	s.NotContains(asked.tools, "crm__whoami")
 }
 
+// TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn: a run that carries on a guest's
+// conversation keeps what the guest asked for there. The guest can send turns into the run, so
+// the run goes without the memory the guest may not use, and is not refused for it.
+func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn() {
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Memory: MemorySpec{UserID: "guest-1"}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.Empty(run.Spec().Memory.UserID)
+}
+
 // TestAChildOfASignedInUsersScheduledRunKeepsItsConnector is the control for a run: a signed-in
 // user has every permission, so the run's child keeps what its config binds.
 func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsConnector() {
