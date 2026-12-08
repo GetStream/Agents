@@ -35,7 +35,7 @@ Every Router API JWT declares a caller `kind`:
 - `guest` — temporary guest account (`user_id` required).
 - `anonymous` — unauthenticated caller. The token may carry a `user_id`: a name nobody checks, which keeps one device's sessions apart from another's.
 
-Routes without the `x-client-accessible: true` OpenAPI extension are **server-side only** and return `403 server_side_only` to any non-`server` caller. Only `POST /v1/agents/guests` accepts unauthenticated requests (`AllowAnonymous`); if a request carries a token, the router validates it and never silently downgrades an invalid token to anonymous.
+Routes without the `x-client-accessible: true` OpenAPI extension are **server-side only** and return `403 server_side_only` to any non-`server` caller. An end-user device must also have the permissions of the operation. Its kind decides which ones it has: a signed-in user has all of them, a guest or an anonymous user has fewer. A device without them gets `403 permission_denied`. `ROUTER_PERMISSIONS_MODE` (`shadow`, `enforce` or `off`) and `ROUTER_PERMISSIONS_ENFORCE_APPS` say when the router refuses: see `acceleration/README.md`. Only `POST /v1/agents/guests` accepts unauthenticated requests (`AllowAnonymous`); if a request carries a token, the router validates it and never silently downgrades an invalid token to anonymous.
 
 ---
 
