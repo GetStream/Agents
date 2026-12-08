@@ -103,8 +103,9 @@ type Stat struct {
 	// code. It is not stored: an estimate for it is counted as a cut, not as usage lost.
 	Interrupted bool
 	// HedgeLost marks a timeout that is the first of two hedged requests, still silent when the
-	// other answered. It is not stored, and its row and health are any timeout's: only
-	// router_requests_total counts it as hedge_lost, so a timeout there is a deadline run past.
+	// other answered. Its row and health are any timeout's: only router_requests_total counts it
+	// as hedge_lost, so a timeout there is a deadline run past, and the row's hedge_lost
+	// attribute (AttributeHedgeLost) keeps its agent log row from reading as a failure.
 	HedgeLost    bool
 	ErrorCode    string
 	ErrorMessage string
@@ -186,12 +187,14 @@ const (
 
 // Work started to cut latency and possibly thrown away is billed like any other, and tagged so
 // it can be found: AttributeSpeculation is the id every speculative reply to one turn of the
-// caller's shares, AttributeHedge the id of a request asked of two providers at once, and
-// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away.
+// caller's shares, AttributeHedge the id of a request asked of two providers at once,
+// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away,
+// and AttributeHedgeLost "true" on a hedge's first attempt that lost it in silence (HedgeLost).
 const (
 	AttributeSpeculation = "speculation"
 	AttributeHedge       = "hedge"
 	AttributeKept        = "kept"
+	AttributeHedgeLost   = store.HedgeLostAttribute
 )
 
 // MeasuredByRouter marks the stat's quantities as the router's own measure, which is the bill
