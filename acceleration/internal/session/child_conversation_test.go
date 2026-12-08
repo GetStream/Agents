@@ -312,6 +312,20 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 	s.Empty(asked.child.ConnectorBindings)
 }
 
+// TestAChildOfAScheduledDeliveryThatReopensItsConversationKeepsItsConnector: a delivery reopens
+// the conversation through a carry-on, which marks it as opened by a request. The caller is
+// server-side, so the child is not checked.
+func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensItsConversationKeepsItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(func(spec *Spec) {
+		s.reopens(spec)
+		spec.CarriedOn(routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest)
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
 // TestAChildOfAGuestsScheduledRunKeepsItsConnector is the control for a scheduled run: the router
 // opens it for the guest as a server-side caller, and no request opened it.
 func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnector() {
