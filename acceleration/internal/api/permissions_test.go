@@ -544,6 +544,7 @@ func (s *ShadowPermissionsSuite) TestAnAgentThatNamesNoSearchCountsNoSearch() {
 
 // The line that shadow logs for a session names the app once, from the request.
 func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
+	s.useApp(s.data.createApp())
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})
 
 	var line string
