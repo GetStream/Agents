@@ -163,15 +163,17 @@ public fun AIMessageItem(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools) {
+    val said = text.isNotBlank()
+    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools, said) {
         if (showToolCalls) {
-            partitioned.passiveTools
+            // Once the reply has words, its calls that are over go, but a failure stays in its history.
+            shownToolCalls(partitioned.passiveTools, text)
         } else {
             partitioned.passiveTools.filter { it.authorization?.canRetry == true }
         }
     }
     val renderToolCalls = visibleToolCalls.isNotEmpty()
-    val factory = LocalSessionComponentFactory.current
+    val factory = LocalAgentSessionComponentFactory.current
 
     // The UI the agent wrote for the reply shows in place of its text when the host shows it.
     val host = LocalAIUIHost.current
@@ -616,7 +618,7 @@ private fun ActionRequiredToolCalls(
                         val onDecline = remember(onDeclineAuthorization, call.id) {
                             { onDeclineAuthorization(call.id) }
                         }
-                        LocalSessionComponentFactory.current.ToolAuthorization(
+                        LocalAgentSessionComponentFactory.current.ToolAuthorization(
                             ToolAuthorizationParams(
                                 authorization = authorization,
                                 onConnect = onConnect,

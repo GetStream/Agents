@@ -7,7 +7,8 @@ import StreamVideo
 import StreamWebRTC
 
 /// A call with an agent as a screen of your own shows it: where the call is, how loud whoever is
-/// talking is, a caption of what is being said, and a tool's question waiting for the person.
+/// talking is, a caption of what is being said, the tools the agent calls, and a tool's question
+/// waiting for the person.
 ///
 /// Make one with `create`, which makes its `VoiceSession` when `start()` is called, once the
 /// microphone is allowed; an `AgentSessionState`'s `voice` carries its own conversation on over
@@ -25,6 +26,9 @@ public final class VoiceState: ObservableObject {
     @Published public private(set) var caption: VoiceCaption?
     /// The question a tool asks before its call runs, waiting for `decideTool`.
     @Published public private(set) var pendingApproval: ToolApproval?
+    /// The tool calls of the agent's answer on the call, as the chat shows them: all of them until
+    /// the agent starts to talk, then only those still running, and none once the answer is done.
+    @Published public private(set) var toolCalls: [ToolCall] = []
     /// What went wrong, for a person to read, or nil. A failure of the agent's speech
     /// recognition, model or voice shows here while the call stays up.
     @Published public private(set) var error: String?
@@ -44,6 +48,8 @@ public final class VoiceState: ObservableObject {
     private var ticking: Task<Void, Never>?
     private var leaving: Task<Void, Never>?
     private var following: Set<AnyCancellable> = []
+    /// When each tool call shown began, on this device's clock.
+    private var toolCallStarts: [String: Date] = [:]
     private let requests = Requests()
 
     private enum Mode {
@@ -84,6 +90,7 @@ public final class VoiceState: ObservableObject {
         isCallJoined: Bool? = nil,
         caption: VoiceCaption? = nil,
         pendingApproval: ToolApproval? = nil,
+        toolCalls: [ToolCall] = [],
         error: String? = nil,
         audioLevel: Double? = 0.55,
         onStart: @escaping @MainActor () -> Void = {},
@@ -96,6 +103,7 @@ public final class VoiceState: ObservableObject {
         state.isCallJoined = isCallJoined ?? phase.isActive
         state.caption = caption
         state.pendingApproval = pendingApproval
+        state.toolCalls = toolCalls
         state.error = error
         state.audioLevel = audioLevel
         return state
@@ -125,6 +133,7 @@ public final class VoiceState: ObservableObject {
             phase = .connecting
             error = nil
             caption = nil
+            toolCalls = []
             starting = Task { [weak self] in
                 await failed?.leave()
                 await leaving?.value
@@ -231,6 +240,7 @@ public final class VoiceState: ObservableObject {
         isCallJoined = false
         caption = nil
         pendingApproval = nil
+        toolCalls = []
         let joined = voice
         voice = nil
         guard joined != nil || starting != nil else { return }
@@ -259,6 +269,9 @@ public final class VoiceState: ObservableObject {
     }
 
     private func follow(_ voice: VoiceSession) {
+        // What was said before the call, in writing, shows its calls in the chat, not here.
+        let earlier = Set(voice.session.turns.map(\.id))
+        toolCallStarts = [:]
         // Each is published from the main actor before the voice session holds it, so the value
         // handed over is what is read.
         voice.$call
@@ -279,6 +292,11 @@ public final class VoiceState: ObservableObject {
         voice.session.$approvals
             .sink { [weak self] approvals in MainActor.assumeIsolated { self?.asked(approvals.first) } }
             .store(in: &following)
+        voice.session.$conversation
+            .sink { [weak self] conversation in
+                MainActor.assumeIsolated { self?.calling(conversation, excluding: earlier) }
+            }
+            .store(in: &following)
         voice.session.on(.error) { [weak self] event in
             self?.error = Self.trouble(event.string("context"))
         }
@@ -298,6 +316,13 @@ public final class VoiceState: ObservableObject {
         stopMetering()
         if let call {
             meter(call, on: voice)
+        }
+    }
+
+    private func calling(_ conversation: Conversation, excluding earlier: Set<String>) {
+        let calls = ToolCall.latestAnswer(in: conversation, excluding: earlier, startedAt: &toolCallStarts)
+        if toolCalls != calls {
+            toolCalls = calls
         }
     }
 

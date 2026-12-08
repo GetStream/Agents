@@ -108,7 +108,7 @@ internal class VoiceCaptionTracker {
 }
 
 /**
- * Two-line subtitle band rendered at the bottom of [AgentVoiceScreen]. User speech is italicized
+ * Two-line subtitle band rendered at the bottom of [VoiceScreen]. User speech is italicized
  * and reserves a fixed height so the voice orb never jumps as captions appear and fade.
  */
 @Composable

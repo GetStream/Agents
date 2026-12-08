@@ -19,6 +19,29 @@ import Testing
         #expect(formatToolCallDuration(125.8, isRunning: true) == "2m 05s")
     }
 
+    /// A reply's calls show until it has words, then only those running, waiting on the person, or
+    /// a sign-in they can retry, and on a reply's own rows those that failed.
+    @Test func aReplysToolCallsGoOnceItHasWordsButThoseStillUnderWay() {
+        let done = ToolCall(id: "tc-1", name: "web_search", status: .completed)
+        let running = ToolCall(id: "tc-2", name: "calendar_lookup", status: .running)
+        let asking = ToolCall(id: "tc-3", name: "send_email", status: .awaitingApproval)
+        let retry = ToolCall(
+            id: "tc-4",
+            name: "github_auth",
+            status: .failed,
+            authorization: ToolAuthorization(id: "tc-4", title: "Connect GitHub", canRetry: true)
+        )
+        let failed = ToolCall(id: "tc-5", name: "web_search", status: .failed)
+        let calls = [done, running, asking, retry, failed]
+
+        #expect(ToolCall.shown(calls, saying: "").map(\.id) == ["tc-1", "tc-2", "tc-3", "tc-4", "tc-5"])
+        #expect(ToolCall.shown(calls, saying: " \n").count == 5, "no words yet")
+        #expect(ToolCall.shown(calls, saying: "Sunny").map(\.id) == ["tc-2", "tc-3", "tc-4"])
+        #expect(
+            ToolCall.shown(calls, saying: "Sunny", keepingFailures: true).map(\.id) == ["tc-2", "tc-3", "tc-4", "tc-5"],
+            "a reply keeps what failed in its history")
+    }
+
     @Test func voiceVisualHasExtensibleClassPresets() {
         #expect(VoiceVisual.allCases == [.glow, .wave])
         #expect(VoiceVisual.glow != VoiceVisual.wave)

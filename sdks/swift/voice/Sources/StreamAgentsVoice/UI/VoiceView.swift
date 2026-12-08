@@ -12,9 +12,9 @@ import SwiftUI
 /// Drop-in full-screen voice call UI backed by a ``VoiceState``.
 ///
 /// Handles iOS microphone permission requests cleanly before starting a call, displays the live
-/// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, tool approval cards
-/// (``VoiceToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
-/// ``VoiceViewFactory``.
+/// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, the tools the agent calls
+/// (``VoiceToolCalls``), tool approval cards (``VoiceToolApprovalCard``), and ``VoiceControls``.
+/// Customize any slot by conforming to ``VoiceViewFactory``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct VoiceView<Factory: VoiceViewFactory>: View {
     @ObservedObject public var state: VoiceState
@@ -76,6 +76,12 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, layout.spacingXl)
                     .padding(.bottom, layout.spacingXs)
+            }
+
+            if !state.toolCalls.isEmpty {
+                viewFactory.makeToolCalls(toolCalls: state.toolCalls)
+                    .padding(.horizontal, layout.spacingLg)
+                    .padding(.bottom, layout.spacingSm)
             }
 
             if let approval = state.pendingApproval {

@@ -813,7 +813,7 @@ Every object keeps what a page shows in one store, `state`, a `StateStore` from
 | `session.state` | `session`, `connection`, `turns`, `toolCalls`, `approvals`, `activity`, `failure`, `isOnCall`, `speech`, `isAwaitingSpeech` |
 | `chat.state` | `session`, `messages`, `hasOlderMessages`, `isLoaded`, `activity`, `reasoning`, `isUsed`, `failure` |
 | `voice.state` of a `VoiceSession` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
-| `voice.state` of a `VoiceState` | `phase`, `isActive`, `isMuted`, `isCallJoined`, `isCameraEnabled`, `call`, `caption`, `pendingApproval`, `error` |
+| `voice.state` of a `VoiceState` | `phase`, `isActive`, `isMuted`, `isCallJoined`, `isCameraEnabled`, `call`, `caption`, `pendingApproval`, `toolCalls`, `error` |
 | `dispatch.state` | `connection`, `workerId`, `activeCount`, `refusal` |
 | `client.state` | `user` |
 
@@ -1160,7 +1160,8 @@ what moved.
   the device lost its network, as its browser's `offline` event says (a first reading of none
   is not believed), or that the router could not be reached; `retry()` opens the session again.
 - **`activeToolCalls`** are the calls of the answer the agent is working on, every one since the
-  person last spoke, and none once it is done.
+  person last spoke: all of them until the agent starts to talk; then only those running, waiting
+  on the person, or failed; none once the answer is done.
 - **Actions** answer at once and report a failure through `status`, `connection` or the call's
   card, never by throwing: `createResponse(text, { images, audio, reasoningEffort, uiAction })`,
   `interrupt()`, `retry()`, `clearError()`, `loadOlderMessages()`, `regenerate`, `edit` and

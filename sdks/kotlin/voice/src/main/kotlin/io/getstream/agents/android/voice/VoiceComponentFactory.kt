@@ -40,6 +40,13 @@ public data class VoiceControlsParams(
     public val modifier: Modifier = Modifier,
 )
 
+/** Parameters passed to [VoiceComponentFactory.ToolCalls]. */
+@Immutable
+public data class VoiceToolCallsParams(
+    public val toolCalls: List<VoiceToolCall>,
+    public val modifier: Modifier = Modifier,
+)
+
 /** Parameters passed to [VoiceComponentFactory.ToolApproval]. */
 @Immutable
 public data class VoiceToolApprovalParams(
@@ -49,11 +56,11 @@ public data class VoiceToolApprovalParams(
 )
 
 /**
- * Factory for the pieces of [AgentVoiceScreen]: the top bar, the audio-reactive indicator, the
- * captions, the call controls, and the tool approval prompt.
+ * Factory for the pieces of [VoiceScreen]: the top bar, the audio-reactive indicator, the
+ * captions, the call controls, the tools the agent calls, and the tool approval prompt.
  *
  * Every method has a default; override only the ones you want to replace, and provide the factory
- * with `AgentVoiceScreen(componentFactory = ...)` or [LocalVoiceComponentFactory].
+ * with `VoiceScreen(componentFactory = ...)` or [LocalVoiceComponentFactory].
  */
 @Stable
 public interface VoiceComponentFactory {
@@ -85,6 +92,15 @@ public interface VoiceComponentFactory {
     @Composable
     public fun Controls(params: VoiceControlsParams) {
         VoiceControls(state = params.state, onStart = params.onStart, modifier = params.modifier)
+    }
+
+    /**
+     * The tools the agent calls for its latest answer on the call, as the chat's rows show them.
+     * Shown only while there is one.
+     */
+    @Composable
+    public fun ToolCalls(params: VoiceToolCallsParams) {
+        VoiceToolCalls(toolCalls = params.toolCalls, modifier = params.modifier)
     }
 
     /** The prompt to allow or decline a tool call the agent raised during the call. */

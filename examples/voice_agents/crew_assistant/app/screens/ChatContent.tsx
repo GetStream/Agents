@@ -1,8 +1,7 @@
 import {
-  createContext,
+  type ComponentProps,
   type ReactNode,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useState,
@@ -30,54 +29,75 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { Attachment, LocalMessage } from 'stream-chat';
-import { AudioAttachment, AudioPlayerProvider, useStateStore } from 'stream-chat-expo';
-
-import { createA2UIRenderer } from 'stream-chat-expo/a2ui';
+import type {
+  AgentSessionStateValue,
+  MessageAttachment,
+  MessagePart,
+  SourcePart,
+} from '@stream-io/stream-agents/chat';
+import { useStateStore } from '@stream-io/stream-agents/react';
 import {
-  AIAssistantMessage,
-  type AIConversationController,
-  type AIConversationControllerState,
+  type AgentSessionComponentFactory,
+  AIReplyActionsView,
+  type AssistantMessageParams,
+  AssistantMessageItem,
   AITypingIndicatorView,
   type AIUIAction,
   aiUIActionJSON,
   AIUIHost,
-  AIUserMessage,
-  ComposerView,
-  isAIConversationAnswering,
-  useAIConversationState,
-} from 'stream-chat-expo/ai-components';
-import {
-  AIConversation,
-  type AIConversationAssistantMessageProps,
-  type AIConversationUserMessageProps,
-} from 'stream-chat-expo/ai-components/conversation';
+  isAnswering,
+  MessageComposer,
+  type MessageComposerFactory,
+  MessageList,
+  type MessageListActions,
+  type UserMessageParams,
+  UserMessageItem,
+} from '@stream-io/stream-agents-react-native';
+import { createA2UIRenderer } from '@stream-io/stream-agents-react-native/a2ui';
+import { AudioAttachment, AudioPlayerProvider } from 'stream-chat-expo';
 
 import { AgentNotices } from './AgentNotices';
 import { VoiceMemoBar, VoiceMemoButton } from './VoiceMemo';
 
 import { crewBackend } from '../agent/agents';
-import { type Chat, type ChatState, keyOf } from '../agent/conversation';
+import { type Conversation, withTitles } from '../agent/conversation';
+import { imagesOf } from '../agent/photos';
 import { VoiceMode } from '../components/VoiceMode';
 import { useAppContext } from '../contexts/AppContext';
 import { type Flow, FLOWS } from '../flows';
 
-const errorSelector = ({ error }: AIConversationControllerState) => ({ error });
+/** A voice memo, then voice mode, after the composer. */
+const Trailing = () => (
+  <View style={styles.trailing}>
+    <VoiceMemoButton />
+    <VoiceMode />
+  </View>
+);
+
+const COMPOSER: Partial<MessageComposerFactory> = { TrailingComposerView: Trailing };
+
+const composerSelector = ({ connection, status }: AgentSessionStateValue) => ({
+  connection,
+  status,
+});
 
 /**
- * The composer, with what rides the keyboard above it: the questions of calls that ask first, and
- * why something failed, with a way to try again. And voice mode beside it.
+ * The composer, with what rides the keyboard above it: the voice memo being recorded, and why
+ * something failed, with a way to try again when the conversation couldn't be opened. And voice
+ * memos and voice mode beside it. A question the agent couldn't answer says why itself, under the
+ * conversation, with a way to ask again.
  */
 const ComposerArea = ({
-  chat,
   conversation,
   failure,
 }: {
-  chat: Chat;
-  conversation: AIConversationController;
+  conversation: Conversation;
   failure: string | undefined;
 }) => {
-  const { error } = useAIConversationState(conversation, errorSelector);
+  const { state } = conversation;
+  const { connection, status } = useStateStore(state.state, composerSelector);
+  const openFailure =
+    connection.kind === 'failed' && status.kind !== 'error' ? connection.message : undefined;
 
   const safeAreaInsets = useSafeAreaInsets();
   const insets = useMemo(
@@ -91,44 +111,35 @@ const ComposerArea = ({
   );
 
   return (
-    <ComposerView
+    <MessageComposer
       bottomSheetInsets={insets}
-      conversation={conversation}
+      composerFactory={COMPOSER}
+      enableVoiceDictation={false}
       header={
         <>
-          <AgentNotices chat={chat} />
           <VoiceMemoBar />
           {failure ? <Text style={styles.failureText}>{failure}</Text> : null}
-          {error ? (
-            <Pressable accessibilityRole='button' onPress={() => conversation.retry()}>
-              <Text style={styles.failureText}>{error.message}</Text>
+          {openFailure ? (
+            <Pressable accessibilityRole='button' onPress={() => state.retry()}>
+              <Text style={styles.failureText}>{openFailure}</Text>
               <Text style={styles.retryText}>Try again</Text>
             </Pressable>
           ) : null}
         </>
       }
-      SpeechToTextButton={null}
-      trailing={
-        <View style={styles.trailing}>
-          <VoiceMemoButton />
-          <VoiceMode />
-        </View>
-      }
+      images={imagesOf}
+      state={state}
     />
   );
 };
 
-const pendingSelector = ({ pendingMessage }: AIConversationControllerState) => ({
-  pendingMessage,
-});
-
 /** What the assistant helps with, for an empty conversation: each starts a new one. */
-const Flows = ({ conversation }: { conversation: AIConversationController }) => {
+const Flows = ({ conversation }: { conversation: Conversation }) => {
   const { startConversationAbout } = useAppContext();
-  const { pendingMessage } = useAIConversationState(conversation, pendingSelector);
-  if (pendingMessage) return null;
   const start = (flow: Flow) =>
-    'event' in flow ? startConversationAbout(flow.event) : conversation.send({ text: flow.ask });
+    'event' in flow
+      ? startConversationAbout(flow.event)
+      : conversation.state.createResponse(flow.ask);
   return (
     <ScrollView contentContainerStyle={styles.flows}>
       <Text style={styles.hello}>Hi Jordan 👋</Text>
@@ -152,17 +163,16 @@ const Flows = ({ conversation }: { conversation: AIConversationController }) => 
   );
 };
 
-const emptySelector = ({ isLoaded }: ChatState) => ({ isLoaded });
+const connectionSelector = ({ connection }: AgentSessionStateValue) => ({ connection });
 
-const EmptyContent = ({
-  chat,
-  conversation,
-}: {
-  chat: Chat;
-  conversation: AIConversationController;
-}) => {
-  const { awaitingAgent } = useAppContext();
-  const { isLoaded } = useStateStore(chat.state, emptySelector);
+/**
+ * What an empty conversation shows: the flows, a spinner while one from the drawer opens, or the
+ * agent getting ready to open one about an event.
+ */
+const EmptyContent = () => {
+  const { awaitingAgent, conversation } = useAppContext();
+  const connection = useStateStore(conversation?.state.state, connectionSelector)?.connection;
+  if (!conversation) return null;
   if (awaitingAgent) {
     return (
       <View>
@@ -170,30 +180,9 @@ const EmptyContent = ({
       </View>
     );
   }
-  return isLoaded ? <Flows conversation={conversation} /> : <ActivityIndicator />;
-};
-
-type Source = { id: string; title: string; url: string; citation?: string };
-
-const NO_SOURCES: Source[] = [];
-
-const sourcesOf = (message: LocalMessage | undefined): Source[] =>
-  message?.custom?.support_message?.sources ?? NO_SOURCES;
-
-/** The chat the open conversation is kept in, for the views of its messages. */
-const ConversationChatContext = createContext<Chat | undefined>(undefined);
-
-/** The message of the conversation with `messageId`, following only that message. */
-const useChatMessage = (messageId: string | undefined) => {
-  const chat = useContext(ConversationChatContext);
-  const selector = useMemo(
-    () =>
-      ({ messages }: ChatState) => ({
-        message: messages.find(({ id }) => id === messageId),
-      }),
-    [messageId],
-  );
-  return useStateStore(chat?.state, selector)?.message;
+  // A conversation carried on from the drawer isn't empty: it shows no flows until it is open.
+  const isLoading = conversation.carriesOn && connection?.kind !== 'ready';
+  return isLoading ? <ActivityIndicator /> : <Flows conversation={conversation} />;
 };
 
 const SOURCES_OPEN = { duration: 300, easing: Easing.out(Easing.ease) };
@@ -223,14 +212,13 @@ const Opening = ({ children }: { children: ReactNode }) => {
 
 /** The handbook passages and pages a reply was answered from, under it. */
 const ReplySources = ({
-  messageId,
   opens,
+  sources,
 }: {
-  messageId: string;
   /** Whether it opens as it shows, rather than show at once. */
   opens: boolean;
+  sources: readonly SourcePart[];
 }) => {
-  const sources = sourcesOf(useChatMessage(messageId));
   if (sources.length === 0) return null;
   const card = (
     <View style={styles.sources} testID='reply-sources'>
@@ -261,30 +249,37 @@ const ReplySources = ({
 // One player pool for the conversation, as a channel has: starting one memo pauses another.
 const AUDIO_PLAYER = { allowConcurrentAudioPlayback: false };
 
-const voiceNotesOf = (message: LocalMessage | undefined) =>
-  (message?.attachments ?? []).filter(
-    (attachment): attachment is Attachment & { asset_url: string } =>
-      attachment.type === 'voiceRecording' && !!attachment.asset_url,
-  );
+const isVoiceNote = (attachment: MessageAttachment) =>
+  attachment.kind === 'audio' && !!attachment.url;
+
+/**
+ * A voice memo as the chat SDK's voice recording view plays it: one the router kept has its
+ * length.
+ */
+const audioItemOf = (
+  note: MessageAttachment,
+  id: string,
+): ComponentProps<typeof AudioAttachment>['item'] => ({
+  ...note.extraData,
+  asset_url: note.url,
+  custom: { ...note.extraData, mime_type: note.mimeType },
+  id,
+  type: note.extraData.duration ? 'voiceRecording' : 'audio',
+});
 
 /** The voice memos on a person's message, played with the chat SDK's own voice recording view. */
 const VoiceNotes = ({
-  message,
+  messageId,
   notes,
 }: {
-  message: LocalMessage;
-  notes: ReturnType<typeof voiceNotesOf>;
+  messageId: string;
+  notes: readonly MessageAttachment[];
 }) => (
   <View style={styles.voiceNotes}>
     {notes.map((note, index) => (
       <AudioAttachment
-        item={{
-          ...note,
-          id: `${message.id}-${index}`,
-          type: note.custom?.duration ? 'voiceRecording' : 'audio',
-        }}
-        key={note.asset_url}
-        message={message}
+        item={audioItemOf(note, `${messageId}-${index}`)}
+        key={note.url}
         showTitle={false}
       />
     ))}
@@ -349,37 +344,37 @@ const Transcript = ({ text }: { text: string }) => {
 };
 
 /**
- * The person's message as the AI components show it. One sent as a voice memo shows the memo, and
- * the words the router heard in it only when asked for.
+ * The person's message as the SDK shows it. One sent as a voice memo shows the memo, and the words
+ * the router heard in it only when asked for.
  */
-const UserMessage = ({ attachments, message, onEdit, text }: AIConversationUserMessageProps) => {
-  const stored = useChatMessage(message?.id);
-  const notes = useMemo(() => voiceNotesOf(stored), [stored]);
-  if (stored && notes.length > 0) {
+const UserMessage = (params: UserMessageParams) => {
+  const { attachments, message, text } = params;
+  const notes = useMemo(() => attachments.filter(isVoiceNote), [attachments]);
+  if (notes.length > 0) {
+    const others = attachments.filter((attachment) => !isVoiceNote(attachment));
     return (
       <View>
-        <VoiceNotes message={stored} notes={notes} />
+        <VoiceNotes messageId={message.id} notes={notes} />
         {text ? <Transcript text={text} /> : null}
-        {attachments.length > 0 ? <AIUserMessage attachments={attachments} text='' /> : null}
+        {others.length > 0 ? (
+          <UserMessageItem attachments={others} message={message} text='' />
+        ) : null}
       </View>
     );
   }
-  return text || attachments.length > 0 ? (
-    <AIUserMessage attachments={attachments} onEdit={onEdit} text={text} />
-  ) : null;
+  return text || attachments.length > 0 ? <UserMessageItem {...params} /> : null;
 };
 
-/** The agent's reply as the AI components show it, then the sources it was answered from. */
-const AssistantMessage = ({
-  approver,
-  attachments,
-  isGenerating,
-  message,
-  onWritingChange,
-  parts,
-  reasoningText,
-  text,
-}: AIConversationAssistantMessageProps) => {
+const isSource = (part: MessagePart): part is SourcePart => part.type === 'source';
+
+/**
+ * The agent's reply as the SDK shows it, with every tool's step titled, then the sources it was
+ * answered from.
+ */
+const AssistantMessage = (params: AssistantMessageParams) => {
+  const { isGenerating, message, onWritingChange, parts } = params;
+  const sources = useMemo(() => parts.filter(isSource), [parts]);
+  const shown = useMemo(() => withTitles(parts.filter((part) => !isSource(part))), [parts]);
   const [watched, setWatched] = useState<string>();
   if (isGenerating && watched !== message.id) setWatched(message.id);
   const [writing, setWriting] = useState<string>();
@@ -392,18 +387,9 @@ const AssistantMessage = ({
   );
   return (
     <View>
-      <AIAssistantMessage
-        approver={approver}
-        attachments={attachments}
-        id={message.id}
-        isGenerating={isGenerating}
-        onWritingChange={onWriting}
-        parts={parts}
-        reasoningText={reasoningText}
-        text={text}
-      />
+      <AssistantMessageItem {...params} onWritingChange={onWriting} parts={shown} />
       {isGenerating || writing === message.id ? null : (
-        <ReplySources messageId={message.id} opens={watched === message.id} />
+        <ReplySources opens={watched === message.id} sources={sources} />
       )}
     </View>
   );
@@ -431,15 +417,23 @@ const saveReflection = async (action: AIUIAction): Promise<AIUIAction> => {
   return { ...action, payload: { ...action.payload, context: { ...context, saved: true } } };
 };
 
-/** The open conversation, as its controller has it. */
-const Conversation = ({
-  chat,
-  conversation,
-}: {
-  chat: Chat;
-  conversation: AIConversationController;
-}) => {
-  const { agentState } = useAppContext();
+// Replies can be rated, copied and shared. The agents router keeps the conversation in Stream
+// Chat and can't rewind it, so a reply can't be written again or a message edited: either would
+// only be asked again as new.
+const ACTIONS: MessageListActions = ['rate'];
+
+// What the agent is doing, and why it couldn't answer, show under the latest turn.
+const COMPONENTS: Partial<AgentSessionComponentFactory> = {
+  AssistantMessage,
+  EmptyView: EmptyContent,
+  Footer: AgentNotices,
+  ReplyActions: AIReplyActionsView,
+  UserMessage,
+};
+
+/** The open conversation, as its `AgentSessionState` has it. */
+const ConversationView = ({ conversation }: { conversation: Conversation }) => {
+  const { state } = conversation;
 
   // The UI the agent writes for its replies, in A2UI: checklists, quizzes and forms. One host per
   // conversation, so what a reply's UI holds survives scrolling. What the person does in it goes
@@ -449,7 +443,7 @@ const Conversation = ({
       new AIUIHost({
         renderers: [createA2UIRenderer()],
         send: async (action) => {
-          if (isAIConversationAnswering(conversation.state.getLatestValue().status)) {
+          if (isAnswering(state.state.getLatestValue().status)) {
             throw new Error('Crew is still answering');
           }
           let sent = action;
@@ -464,40 +458,23 @@ const Conversation = ({
               throw error;
             }
           }
-          const custom = { uiAction: aiUIActionJSON(sent) };
-          conversation.send({ custom, text: sent.label });
+          state.createResponse(sent.label, { uiAction: aiUIActionJSON(sent) });
         },
       }),
   );
 
-  const footer =
-    agentState.kind === 'working' ? (
-      <AITypingIndicatorView
-        text={`Working on ${agentState.skills.map((skill) => skill.replace(/_/g, ' ')).join(' and ')}`}
-      />
-    ) : undefined;
-
   return (
     <AudioPlayerProvider value={AUDIO_PLAYER}>
-      <ConversationChatContext.Provider value={chat}>
-        <AIConversation
-          AssistantMessage={AssistantMessage}
-          conversation={conversation}
-          emptyContent={<EmptyContent chat={chat} conversation={conversation} />}
-          footer={footer}
-          ui={ui}
-          UserMessage={UserMessage}
-        />
-      </ConversationChatContext.Provider>
+      <MessageList actions={ACTIONS} componentFactory={COMPONENTS} state={state} ui={ui} />
     </AudioPlayerProvider>
   );
 };
 
 export const ChatContent = () => {
-  const { chat, conversation, failure } = useAppContext();
+  const { conversation, failure } = useAppContext();
   const { bottom } = useSafeAreaInsets();
 
-  if (!chat || !conversation) {
+  if (!conversation) {
     return (
       <View style={styles.emptyContainer}>
         {failure ? <Text style={styles.failureText}>{failure}</Text> : <ActivityIndicator />}
@@ -507,13 +484,14 @@ export const ChatContent = () => {
 
   return (
     <Animated.View
-      key={keyOf(chat)}
+      key={conversation.key}
       style={[styles.wrapper, { paddingBottom: bottom }]}
       entering={FadeIn.duration(200)}
       exiting={FadeOut.duration(200)}
     >
-      <Conversation chat={chat} conversation={conversation} />
-      <ComposerArea chat={chat} conversation={conversation} failure={failure} />
+      {/* The keyboard is the SDK's: the conversation makes room for it, the composer rides it. */}
+      <ConversationView conversation={conversation} />
+      <ComposerArea conversation={conversation} failure={failure} />
     </Animated.View>
   );
 };
