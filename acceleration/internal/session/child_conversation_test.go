@@ -245,6 +245,20 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnecto
 	s.Contains(asked.tools, "crm__whoami")
 }
 
+// TestAChildOfARouterOpenedSessionForAGuestKeepsItsConnector is the control for a session the
+// router opens on its own, such as one for a guest's chat message: it takes its features from the
+// config, and so does its child.
+func (s *ChildConversationSuite) TestAChildOfARouterOpenedSessionForAGuestKeepsItsConnector() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+
+	asked := s.handsOff(func(spec *Spec) {
+		asGuest(spec)
+		spec.OpenedByRequest = false
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
 // TestShadowKeepsAGuestsChildsConnectorAndCountsIt: in shadow the child keeps the connector, and
 // the drop that enforce would make is counted and logged for the child's session, as for any
 // session of a guest.
