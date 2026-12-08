@@ -184,6 +184,54 @@ func (s *AgentSuite) TestActInterruptFollowedByAnswerDoesNotFireRespondQueued() 
 	s.Equal("turn-B", reqs[0].ID, "ActAnswer(B) must run directly without respondQueued launching turn-Q first")
 }
 
+func (s *AgentSuite) TestRespondQueuedAfterCloseDoesNotEmitNotJoinedError() {
+	// While Close() is tearing down TTS (a.closed is true, emitter is still open until
+	// consumeTTS exits), consumeTTS receiving Done calls respondQueued(). It must not pop
+	// a queued turn or emit a spurious "agent: not joined" Error event, nor may a racing
+	// ActAnswer after Close() emit errNotJoined.
+	s.join(false)
+	p := stt.Participant{ID: "alice"}
+
+	var errs []Error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range s.agent.Events() {
+			if e, ok := ev.(Error); ok {
+				errs = append(errs, e)
+			}
+		}
+	}()
+
+	s.agent.converse.hold(queuedCandidate{
+		candidate: candidate{ID: "turn-Q", Participant: p, Text: "queued before close"},
+		heard:     true,
+	})
+
+	// Enter the exact teardown window where Close() has marked a.closed = true while
+	// consumeTTS is draining its final Done event before emitter closes.
+	s.agent.mu.Lock()
+	s.agent.closed = true
+	s.agent.mu.Unlock()
+
+	s.agent.respondQueued()
+	s.agent.converse.mu.Lock()
+	stillQueued := s.agent.converse.queued
+	s.agent.converse.mu.Unlock()
+	s.Require().NotNil(stillQueued, "respondQueued after close must not pop the queued turn")
+	s.Equal("turn-Q", stillQueued.candidate.ID)
+
+	s.agent.performAction(Action{
+		Kind:        ActAnswer,
+		Participant: p,
+		Candidate:   candidate{ID: "turn-R", Participant: p, Text: "racing answer during close"},
+	}, false)
+
+	s.Require().NoError(s.agent.Close())
+	<-done
+	s.Empty(errs, "teardown must not emit spurious errNotJoined Error events")
+}
+
 func (s *AgentSuite) TestSayForWhileGeneratingAbandonsInFlightTurnWithoutWedgingGenerating() {
 	// Calling Say() while a model reply is actively generating must abandon the generating
 	// reply first so a.generating is cleared instead of wedging true when ResponseCompleted
