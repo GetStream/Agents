@@ -432,11 +432,14 @@ is false. See the `pagination` skill.
 
 ## Releasing
 
-Only a commit scoped `sdk-js` releases this package: `feat(sdk-js):` a minor, `fix(sdk-js):` or
-`perf(sdk-js):` a patch, and a breaking one a minor while it is 0.x. A JS change under any other
-scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes one, so scope it
+Only a commit scoped `sdk-js` releases this package: `feat(sdk-js):`, `fix(sdk-js):` or
+`perf(sdk-js):` a patch, and only a breaking one a minor: it is released only as 0.x.y
+(`release-zero-major.mjs` fails any run that works out another version). A JS change under any
+other scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes one, so scope it
 `sdk-js` if it should ship. The rules are in `sdks/js/release.config.mjs`; the workflow is
 `.github/workflows/release-sdk-js.yml`, dispatched by hand. See "Releasing" in the README.
+The React and React Native views (`sdks/react`, `sdks/react-native`) are released the same way,
+from the same rules, by commits scoped `sdk-react` and `sdk-react-native` (the `release-sdks` skill).
 `VERSION` in `src/backend.ts` is the release every request names in its `X-Stream-Client`
 (`stream-agents-js-vX.Y.Z-node` or `-browser`), and from Node in its `User-Agent` too
 (`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `yarn test`

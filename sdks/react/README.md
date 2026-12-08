@@ -10,9 +10,6 @@ on Android.
 npm install @stream-io/stream-agents @stream-io/stream-agents-react stream-chat use-sync-external-store
 ```
 
-The package is not on npm yet: until it is, build it from this repository (see «Working on this
-package»).
-
 React 18 or newer.
 
 ## A conversation in three lines
@@ -306,3 +303,13 @@ The stylesheet is `src/styles/*.css`, joined in name order into `dist/styles.css
 `00-tokens.css` and `10-components.css` were converted once from stream-chat-react 15.1.0's and
 are edited by hand from here on. A test checks that every custom property the stylesheet reads
 is defined, but those the voice views set as they animate.
+
+### Releasing
+
+The **Release React SDK** workflow (`release-sdk-react.yml`) publishes to npm, run by hand from
+`main` or by a release of the whole repository. It works as the JS SDK's does (see "Releasing" in
+`sdks/js/README.md`), with the same rules (`release.config.mjs`) on commits scoped `sdk-react`:
+`feat(sdk-react):`, `fix(sdk-react):` and `perf(sdk-react):` move the patch, a breaking change the
+minor. A commit scoped `sdk-js` releases only the core. Tags are `sdk-react-v*`. `prepublishOnly`
+builds `dist/`, so the core's `dist/` is built first. The `release-sdks` skill has the one-time
+npm setup.
