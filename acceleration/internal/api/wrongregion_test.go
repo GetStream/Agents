@@ -12,8 +12,10 @@ import (
 )
 
 // The deployment of the wrong region suites: the suite's node in the US shard, and one EU shard.
+// WrongRegionTwoUSShardsSuite adds a second US shard.
 const (
 	usShard     = "us-east4"
+	usWestShard = "us-west1"
 	euShard     = "europe-west4"
 	asiaGateway = "asia-southeast1"
 	regionURL   = "https://us.router.test"
@@ -164,6 +166,35 @@ func (s *WrongRegionSuite) TestAHookThroughAForeignGatewayIsAnswered() {
 	case <-time.After(settleFor):
 		s.Fail("the hook's message never reached the app's worker")
 	}
+}
+
+// WrongRegionTwoUSShardsSuite is the node in a deployment with two shards in the US.
+type WrongRegionTwoUSShardsSuite struct {
+	wrongRegionHarness
+}
+
+func TestWrongRegionTwoUSShardsSuite(t *testing.T) {
+	runSuite(t, new(WrongRegionTwoUSShardsSuite))
+}
+
+func (s *WrongRegionTwoUSShardsSuite) SetupSuite() {
+	s.start(shardmap.Map{Residency: map[string][]string{
+		shardmap.GeographyUS: {usShard, usWestShard},
+		shardmap.GeographyEU: {euShard},
+	}}, regionURL)
+}
+
+// The other US gateway is inside the geography, though it is not this node's shard.
+func (s *WrongRegionTwoUSShardsSuite) TestAUSOnlyAppsRequestThroughTheOtherUSGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.servedThrough(usWestShard)
+}
+
+func (s *WrongRegionTwoUSShardsSuite) TestAUSOnlyAppsRequestThroughAnEUGatewayIsRefused() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.refusedThrough(s.serverClient, euShard)
 }
 
 // WrongRegionWithoutAddressSuite is a node whose region has no address of its own.
