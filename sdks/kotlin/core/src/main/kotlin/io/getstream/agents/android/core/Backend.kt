@@ -9,6 +9,10 @@ import io.ktor.http.URLBuilder
 import io.ktor.http.URLProtocol
 import io.ktor.http.appendPathSegments
 import io.getstream.agents.android.core.generated.GuestUser as GuestSchema
+import java.io.File
+import java.io.IOException
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -212,6 +216,13 @@ public class Backend(
      */
     @Volatile public var appContext: Context? = null
         internal set
+
+    /**
+     * This install, as Stream's AI components name it (`AIClientIdentity.installId`), read from
+     * the file they keep it in or made there. Each question names it, so a device tool's call on
+     * the reply is addressed to the client that asks about it. Null without [appContext].
+     */
+    internal val installId: String? by lazy { appContext?.let(::installIdIn) }
 
     /** The app's OkHttp client, or one built here on first use. */
     private val okHttp: OkHttpClient by lazy { okHttpClient ?: OkHttpClient() }
@@ -747,3 +758,17 @@ public class Backend(
 
 /** What a request or a socket fails with once the client it would go through is closed. */
 internal fun closedClient(): AgentsException.Configuration = AgentsException.Configuration("the client is closed")
+
+/** The file under `noBackupFilesDir` Stream's AI components keep the install's id in. */
+private const val INSTALL_ID_FILE = "io.getstream.ai.client-id"
+
+/** The install's id [context] keeps, made as Stream's AI components make it when there is none. */
+private fun installIdIn(context: Context): String? = try {
+    val file = File(context.noBackupFilesDir, INSTALL_ID_FILE)
+    file.takeIf { it.exists() }?.readText()?.takeIf { it.isNotBlank() }
+        ?: ("android-" + UUID.randomUUID().toString().uppercase(Locale.ROOT)).also { file.writeText(it) }
+} catch (_: IOException) {
+    // Storage that cannot be read or written, such as a full disk: the question still goes,
+    // naming no install.
+    null
+}

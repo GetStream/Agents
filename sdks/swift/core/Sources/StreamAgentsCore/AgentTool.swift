@@ -45,8 +45,8 @@ public struct AgentTool: Sendable {
     ///
     /// In a conversation kept in Stream Chat the call's step carries it as `awaiting_approval`,
     /// which Stream's AI components ask from, and every channel member can read it: keep
-    /// anything private out of it. A client tool is asked about only once the router knows the
-    /// install to address it to; until then, declare it with the server executor.
+    /// anything private out of it. A client tool is asked about on the install whose question
+    /// called it, which `responses.create` names.
     public struct Approval: Sendable, Hashable {
         /// The question, such as "Share your location?". At most 80 characters.
         public var title: String

@@ -34,6 +34,8 @@ final readonly class CreateResponseRequest
         public ?array $files = null,
         // An earlier response of a conversation kept in Stream Chat to regenerate or edit. With text sent empty, as "...
         public ?string $replaces = null,
+        // The install the command came from. It is written on the person's message as client_id, and a client tool ca...
+        public ?string $clientId = null,
     ) {
     }
 
@@ -53,6 +55,7 @@ final readonly class CreateResponseRequest
             videos: array_key_exists('videos', $data) && $data['videos'] !== null ? array_map(VideoSource::fromArray(...), Json::objects($data, 'videos')) : null,
             files: array_key_exists('files', $data) && $data['files'] !== null ? array_map(FileSource::fromArray(...), Json::objects($data, 'files')) : null,
             replaces: array_key_exists('replaces', $data) && $data['replaces'] !== null ? Json::string($data, 'replaces') : null,
+            clientId: array_key_exists('client_id', $data) && $data['client_id'] !== null ? Json::string($data, 'client_id') : null,
         );
     }
 
@@ -91,6 +94,9 @@ final readonly class CreateResponseRequest
         }
         if ($this->replaces !== null) {
             $out['replaces'] = $this->replaces;
+        }
+        if ($this->clientId !== null) {
+            $out['client_id'] = $this->clientId;
         }
         return $out;
     }

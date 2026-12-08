@@ -562,6 +562,7 @@ final class CallUsage {
 final class CreateResponseRequest {
   const CreateResponseRequest({
     this.audio,
+    this.clientId,
     this.files,
     this.images,
     this.maxOutputTokens,
@@ -579,6 +580,10 @@ final class CreateResponseRequest {
       audio: switch (json['audio']) {
         null => null,
         final Object value => AudioSource.fromJson(value),
+      },
+      clientId: switch (json['client_id']) {
+        null => null,
+        final Object value => _string(value, 'CreateResponseRequest.client_id'),
       },
       files: switch (json['files']) {
         null => null,
@@ -625,6 +630,7 @@ final class CreateResponseRequest {
   }
 
   final AudioSource? audio;
+  final String? clientId;
   final List<FileSource>? files;
   final List<ImageSource>? images;
   final int? maxOutputTokens;
@@ -637,6 +643,7 @@ final class CreateResponseRequest {
 
   Map<String, Object?> toJson() => {
     if (audio case final value?) 'audio': value.toJson(),
+    'client_id': ?clientId,
     if (files case final value?) 'files': [for (final item in value) item.toJson()],
     if (images case final value?) 'images': [for (final item in value) item.toJson()],
     'max_output_tokens': ?maxOutputTokens,

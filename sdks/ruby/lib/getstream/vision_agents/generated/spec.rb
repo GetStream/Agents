@@ -2444,7 +2444,7 @@ module GetStream
           required: %w[recipient channel].freeze, open: false
         }.freeze,
         "CreateResponseRequest" => {
-          properties: %w[audio files images max_output_tokens reasoning_effort replaces request_id text ui_action videos].freeze,
+          properties: %w[audio client_id files images max_output_tokens reasoning_effort replaces request_id text ui_action videos].freeze,
           required: %w[text].freeze, open: false
         }.freeze,
         "CreateRunRequest" => {

@@ -81,8 +81,8 @@ public class AgentTool private constructor(
      *
      * In a conversation kept in Stream Chat the call's step carries it as `awaiting_approval`,
      * and every channel member can read it: keep anything private out of it. A client tool is
-     * asked about only once the router knows the install to address it to; until then, declare
-     * it with [Executor.Server].
+     * asked about on the install whose question called it, which [Responses.create] names when the
+     * client was given a `Context`; without one, declare it with [Executor.Server].
      */
     public data class Approval(
         /** The question, such as "Share your location?". At most 80 characters. */
