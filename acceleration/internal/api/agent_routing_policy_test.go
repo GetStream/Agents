@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"maps"
 	"net/http"
 
@@ -243,6 +244,32 @@ func (s *RoutingPolicySuite) TestAnAgentOfAStrictAppIsRefusedOnARouterOutsideIts
 		message := s.refusedAt("routing_policy", answer)
 		s.Contains(message, "change the app's routing_policy first", answer.write)
 	}
+}
+
+// A router whose deployment routes by no shard keeps work where it lands, so it takes a strict
+// policy whatever its own shard is called.
+func (s *RoutingPolicySuite) TestAStrictPolicyIsTakenOnARouterThatRoutesByNoShard() {
+	unsharded, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		func(o *Options) { o.ShardRouting = shardmap.Map{} })
+
+	for _, answer := range s.everyWrite(s.serverClient.on(unsharded), s.agentInEU(),
+		map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
+		s.Less(answer.status, 300, "%s: %s", answer.write, answer.body)
+	}
+}
+
+// A save whose app's policy cannot be read is a failure, never a save the policy was not asked of.
+func (s *ConfigsSuite) TestASaveWhoseAppPolicyCannotBeReadIsAFailure() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "resident-" + s.utils.uuid(), Mode: store.AgentModeVoice, Region: "eu"}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+	s.setAppPolicy(shardmap.PolicyEUOnly)
+	s.failQueries(`"ap"."settings"`)
+
+	stored := AgentConfig{Id: config.ID, Name: config.Name}
+	for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": "closest", "region": "eu"}) {
+		s.Equal(http.StatusInternalServerError, answer.status, "%s: %s", answer.write, answer.body)
+	}
+	s.storedPolicy(stored.Id, "")
 }
 
 // agentInEU is an agent config of the test's app in region eu, with no policy of its own.

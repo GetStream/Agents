@@ -152,7 +152,7 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		return APIError{}, false, err
 	}
 	effective := shardmap.Effective(string(app), config.RoutingPolicy)
-	if app.Strict() && config.RoutingPolicy != "" && effective != app {
+	if app.Strict() && effective != app {
 		return bodyFieldRefusal("routing_policy", fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
 			"leave routing_policy out or set it to %s", app, app), config.RoutingPolicy), true, nil
 	}
