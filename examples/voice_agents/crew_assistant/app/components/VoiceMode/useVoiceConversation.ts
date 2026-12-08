@@ -2,24 +2,29 @@ import { useEffect, useRef, useState } from 'react';
 
 import * as Speech from 'expo-speech';
 
-import { useStableCallback } from 'stream-chat-expo';
-
+import type { AgentSessionStateValue } from '@stream-io/stream-agents/chat';
+import { useStateStore } from '@stream-io/stream-agents/react';
 import {
   dictationStore,
+  isAnswering,
   useDictation,
   useDictationState,
   useDictationTranscript,
-  type VoiceAgentState,
-} from 'stream-chat-expo/ai-components';
+} from '@stream-io/stream-agents-react-native';
+import type { VoiceAgentState } from '@stream-io/stream-agents-react-native/voice';
+import { useStableCallback } from 'stream-chat-expo';
 
 import { useAppContext } from '../../contexts/AppContext';
-import { useSendAIMessage } from '../../hooks/useSendAIMessage';
 
 /** A turn the agent is never seen working on ends after this long. */
 const TURN_TIMEOUT_MS = 20_000;
 
 // Marks voice mode's dictation as its own, so the composer underneath ignores it.
 const DICTATION_SOURCE = { source: 'voice-mode' };
+
+const answeringSelector = ({ status }: AgentSessionStateValue) => ({
+  answering: isAnswering(status),
+});
 
 /** Markdown read aloud as plain words. */
 const toSpeech = (text: string) =>
@@ -43,12 +48,12 @@ export const useVoiceConversation = (active: boolean) => {
   const { start, cancel } = useDictation(undefined, DICTATION_SOURCE);
   const { state: dictationState, error } = useDictationState();
   const { transcript } = useDictationTranscript();
-  const send = useSendAIMessage();
-  const { agentState, chat } = useAppContext();
-  // The agent answering, from the session's socket.
-  const isWorking = agentState.kind === 'responding' || agentState.kind === 'working';
+  const { conversation } = useAppContext();
+  const state = conversation?.state;
+  // The agent answering: thinking about the question, or writing its reply.
+  const isWorking = useStateStore(state?.state, answeringSelector)?.answering ?? false;
 
-  // The messages already in the channel when the question was sent, so the reply is found by
+  // The messages already in the conversation when the question was sent, so the reply is found by
   // identity rather than by comparing the server's timestamps with the device's clock.
   const turn = useRef<{ seenIds: Set<string>; sawWorking: boolean } | null>(null);
   const timeout = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -65,11 +70,11 @@ export const useVoiceConversation = (active: boolean) => {
 
   const latestReply = useStableCallback(() => {
     const seenIds = turn.current?.seenIds ?? new Set<string>();
-    const messages = chat?.state.getLatestValue().messages ?? [];
+    const messages = state?.state.getLatestValue().messages ?? [];
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i];
       if (seenIds.has(message.id)) break;
-      if (message.custom?.ai_generated && message.text) return message.text;
+      if (message.role === 'assistant' && message.text) return message.text;
     }
     return null;
   });
@@ -129,14 +134,16 @@ export const useVoiceConversation = (active: boolean) => {
     }
     turn.current = {
       sawWorking: false,
-      seenIds: new Set((chat?.state.getLatestValue().messages ?? []).map((message) => message.id)),
+      seenIds: new Set((state?.state.getLatestValue().messages ?? []).map((message) => message.id)),
     };
     setPhase('thinking');
-    void send({ text });
+    // Asked as the composer would: the question shows at once, and the router writes it and its
+    // reply into the conversation's channel.
+    state?.createResponse(text);
     timeout.current = setTimeout(() => {
       if (!turn.current?.sawWorking) finishTurn();
     }, TURN_TIMEOUT_MS);
-  }, [active, chat, dictationState, error, finishTurn, listen, phase, send, transcript]);
+  }, [active, dictationState, error, finishTurn, listen, phase, state, transcript]);
 
   // Follows the agent: its turn ends once it has been seen working and is done.
   useEffect(() => {

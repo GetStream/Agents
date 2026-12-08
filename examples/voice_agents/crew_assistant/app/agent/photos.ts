@@ -1,5 +1,5 @@
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import type { AIConversationRequest } from 'stream-chat-expo/ai-components';
+import type { ComposerAttachment } from '@stream-io/stream-agents-react-native';
 
 // The router takes photos inline, so they are shrunk first.
 const MAX_IMAGE_WIDTH = 1280;
@@ -15,12 +15,12 @@ export const toDataUri = async (uri: string) => {
 };
 
 /**
- * The photos among the files the person picked, as the images the agent's transport sends.
- * Anything else they picked isn't sent: the router takes images only.
+ * The photos among the files the person picked, as the images the composer asks with. Anything
+ * else they picked isn't sent: the router takes images only.
  */
-export const imagesOf = (attachments: readonly unknown[]) =>
+export const imagesOf = (attachments: readonly ComposerAttachment[]) =>
   Promise.all(
-    (attachments as AIConversationRequest['attachments'])
-      .filter((asset) => !asset.type || asset.type.startsWith('image'))
+    attachments
+      .filter((asset) => !asset.mimeType || asset.mimeType.startsWith('image'))
       .map(async (asset) => ({ url: await toDataUri(asset.uri) })),
   );
