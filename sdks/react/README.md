@@ -235,7 +235,7 @@ view, for an app moving over; "none" means there is no public view of that name.
 | Here                                            | iOS (`StreamAgentsUI`, `StreamAgentsVoice`) | Android (`ui`, `voice`)      | stream-chat-react         |
 | ----------------------------------------------- | ------------------------------------------- | ---------------------------- | ------------------------- |
 | `AgentSessionView`                              | `AgentSessionView`                          | `AgentSessionScreen`         | `AIConversation`          |
-| `AgentSessionComponentFactory`                  | `AgentSessionComponentFactory`              | `SessionComponentFactory`    | its `components` prop     |
+| `AgentSessionComponentFactory`                  | `AgentSessionComponentFactory`              | `AgentSessionComponentFactory` | its `components` prop     |
 | `MessageList`, `MessageListActions`             | the same                                    | `MessageList`                | inside `AIConversation`   |
 | `UserMessageItem`                               | `UserMessageItem`                           | `UserMessage` slot           | `AIUserMessage`           |
 | `AssistantMessageItem`, `AIMessagePartView`     | `AssistantMessageItem`, `AIMessagePartView` | `AssistantMessage` slot, `AIMessageItem` | `AIAssistantMessage`, `AIMessagePart` |
@@ -259,7 +259,7 @@ view, for an app moving over; "none" means there is no public view of that name.
 | `AIMarkdown`, `AIChart`                         | none                                        | none                         | `AIMarkdown`              |
 | `AIMarkdownImageUrlProvider`                    | `aiMarkdownImageLoading`                    | none                         | none                      |
 | `AIUIHost`, `AIUIView` and the other `AIUI*`    | the same                                    | none                         | the same                  |
-| `VoiceView`, `VoiceViewFactory`                 | `VoiceView`, `VoiceViewFactory`             | `AgentVoiceScreen`           | none                      |
+| `VoiceView`, `VoiceViewFactory`                 | `VoiceView`, `VoiceViewFactory`             | `VoiceScreen`, `VoiceComponentFactory` | none                      |
 | `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`, `VoiceToolApprovalCard` | the same | the same              | none                      |
 | `VoiceGlow`, `VoiceWave`                        | `VoiceGlow`, `VoiceWave`                    | `VoiceGlow`, `VoiceWave`     | `VoiceGlow`, `VoiceWave`  |
 

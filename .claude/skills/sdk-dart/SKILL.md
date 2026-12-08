@@ -26,7 +26,7 @@ sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_c
                                lib/src/state    AgentSessionController, MessageComposerController,
                                                 AIConversationListController
                                lib/src/ui       AgentSessionView, MessageList, MessageComposer,
-                                                AgentSessionBuilder, AITheme, StreamAgentsTheme
+                                                AgentSessionBuilder, AITheme
                                (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
                                 stream_core_flutter deps; exposes minimal lib/internal.dart)
 sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents_ui):

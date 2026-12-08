@@ -1,5 +1,5 @@
 import { act } from "react";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import { createOpenUIRenderer, OPENUI_FENCE, type OpenUIError, openUIInstructions, type OpenUIRendererOptions } from "../src/openui.js";
 import { OpenUIEngine } from "../src/openui/OpenUIRenderer.js";
@@ -16,6 +16,12 @@ import { ohridProgram } from "./openui-ohrid.js";
 import { click, render, typeInto, waitFor } from "./render.js";
 
 const runtime = () => import("../src/openui/runtime.js");
+
+// The renderer loads OpenUI's runtime the first time it shows a program. Loaded inside the first
+// test, it ate that test's `waitFor`: on a CI runner the cold import takes longer than its 3 s.
+beforeAll(async () => {
+  await runtime();
+}, 30_000);
 
 const definitionOf = (name: string) => {
   const definition = parseAIUIComponentDefinition(uiComponents.find((component) => component.name === name));

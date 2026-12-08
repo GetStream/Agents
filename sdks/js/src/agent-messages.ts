@@ -189,10 +189,11 @@ export function humanized(name: string): string {
 }
 
 /**
- * The calls of the agent's latest answer, every turn of it since the person last spoke, while the
- * agent is still on it, and none once it is done. A call first seen here is taken to have begun as
- * long ago as it has run, on this device's clock, which is kept in `startedAt`; `made` keeps each
- * call as last made, so one that did not change is the same object.
+ * The calls of the agent's latest answer, every turn of it since the person last spoke: all of
+ * them until the agent starts to talk; then only those running, waiting on the person, or failed;
+ * none once the answer is done. A call first seen here is taken to have begun as long ago as it
+ * has run, on this device's clock, which is kept in `startedAt`; `made` keeps each call as last
+ * made, so one that did not change is the same object. Both forget the calls of earlier answers.
  */
 export function activeToolCalls(
   state: Pick<SessionState, "turns" | "toolCalls" | "activity">,
@@ -214,6 +215,17 @@ export function activeToolCalls(
       }
     }
   }
+  const ids = new Set(answer.map((call) => call.tool_call_id));
+  for (const id of startedAt.keys()) {
+    if (!ids.has(id)) {
+      startedAt.delete(id);
+    }
+  }
+  for (const id of made.keys()) {
+    if (!ids.has(id)) {
+      made.delete(id);
+    }
+  }
   for (const call of answer) {
     if (!startedAt.has(call.tool_call_id)) {
       startedAt.set(call.tool_call_id, now - Math.max(0, call.duration_ms));
@@ -224,7 +236,7 @@ export function activeToolCalls(
   if (!active) {
     return [];
   }
-  return answer.map((from) => {
+  const calls = answer.map((from) => {
     const known = made.get(from.tool_call_id);
     if (known?.from === from) {
       return known.call;
@@ -233,6 +245,9 @@ export function activeToolCalls(
     made.set(from.tool_call_id, { from, call });
     return call;
   });
+  const talking = turns.some((turn) => turn.text.trim() !== "");
+  // A failure stays: it says what went wrong, and a call screen has no reply to show it on later.
+  return talking ? calls.filter((call) => !isFinished(call.status) || call.status === "failed") : calls;
 }
 
 /** A call as the session's socket last reported it, titled by what it is doing. */
@@ -488,13 +503,19 @@ function sourcesOf(field: unknown): SourcePart[] {
 /** The keys an attachment's own fields are read from, which `extraData` leaves out. */
 const READ_KEYS = new Set(["type", "image_url", "asset_url", "thumb_url", "title", "fallback", "file_size", "mime_type"]);
 
-/** A photo, a voice note, a video or a file a message carries, as `MessageAttachment`, or nothing for a step or a kind of another sort. */
+/** A photo, a voice note, a video or a file a message carries, as `MessageAttachment`, or nothing for a step, a link preview or a kind of another sort. */
 function attachmentOf(attachment: unknown): MessageAttachment[] {
   if (typeof attachment !== "object" || attachment === null) {
     return [];
   }
   const type = messageField(attachment, "type");
   if (typeof type !== "string" || type.startsWith("ai_")) {
+    return [];
+  }
+  // Stream Chat's preview of a link in the message's text, which it adds on its own as an
+  // `image` or a `video` (a page's picture, a YouTube player). It is not something the person
+  // sent, and the link is already in the text: read as a photo it showed as an empty tile.
+  if (stringOf(messageField(attachment, "og_scrape_url")) !== undefined) {
     return [];
   }
   const mimeType = stringOf(messageField(attachment, "mime_type"));

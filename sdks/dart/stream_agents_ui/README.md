@@ -93,7 +93,9 @@ build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat ch
   message, triggers `sendUIAction`, or starts `voice`. If closed/disposed unused, any pre-opened
   session is automatically deleted so empty chats never pollute history.
 - **Progressive attach** (`sessionId: existingId`): attaches with `start: false` so Stream Chat
-  message history renders immediately while the live session socket opens in parallel.
+  message history renders immediately while the live session socket opens in parallel. Pass
+  `closeOnDispose: false` when the user should be able to come back to the conversation later, so
+  `close()` / `dispose()` calls `session.detach()` instead of ending the session on the router.
 - **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`VoiceController`)
   attached to the same session, keeping one socket, one transcript, and one tool approval flow
   across modes.
@@ -152,25 +154,15 @@ await history.rename(sessionRecord, 'Order A-1042 Refund');
 await history.delete(sessionRecord); // optimistic removal with automatic rollback on error
 ```
 
-### Headless Builders & `LiveValue` Adapters
+### Headless Builder
 
-Build completely custom UIs with immutable snapshots (`AgentSessionSnapshot`) or bind any core
-`LiveValue<T>` directly into Flutter's `ValueListenable` ecosystem:
+Build completely custom UIs with immutable snapshots (`AgentSessionSnapshot`):
 
 ```dart
 AgentSessionBuilder(
   controller: session,
   builder: (context, snapshot, _) => Text('${snapshot.messages.length} messages'),
 );
-
-// Adapt any core LiveValue<T> to Flutter without manual StreamBuilder boilerplate:
-LiveValueBuilder<bool>(
-  value: rawSession.isConnected,
-  builder: (context, connected, _) => Icon(connected ? Icons.cloud_done : Icons.cloud_off),
-);
-
-// Or convert to a self-cleaning ValueListenable<T> (auto-cancels when listeners detach):
-final ValueListenable<Conversation> listenable = rawSession.conversation.toValueListenable();
 ```
 
 ### Slot Overrides, Building Blocks & Theming
@@ -182,25 +174,25 @@ the screen:
 - **`AgentSessionView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
   `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `messageListBuilder`, `messageComposerBuilder`,
   `reconnectingBuilder`, `uiBuilder`, `fenceBuilder`, `mathBuilder`, `onPickAttachments`,
-  `onDictate`, `onShare`, plus `starters`, `starterCards` (`AIStarter`), `showToolCalls`,
+  `onDictate`, `onShare`, plus `suggestions`, `suggestionsBuilder`, `showToolCalls`,
   `backgroundColor`, `onAttachmentTap`, and `onTapLink`.
 - **Composable widgets**: assemble custom screens from `MessageList`, `MessageComposer`,
   `UserMessageItem`, `AssistantMessageItem`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`,
   `StreamingMessageView`, `StreamingReasoningView`, `ToolApprovalCard`, `ToolAuthorizationCard`,
-  `ToolCallsPanel`, `AIReplyActionsView`, `SourcesRow`, `AIAudioNoteBubble`, `SuggestionsView`,
-  `AIStarterGrid`, `AITypingIndicatorView`, `OfflineBanner`, and `SessionErrorState`.
+  `ToolCallsPanel`, `AIReplyActionsView`, `SourcesRow`, `SuggestionsView`,
+  `AITypingIndicatorView`, `OfflineBanner`, and `SessionErrorState`.
 - **Zero-network previews & tests**: instantiate `AgentSessionController.preview(...)` to drive any
   chat widget in Flutter `@Preview` entries and widget tests without a backend.
-- **Unified theming (`StreamAgentsTheme` & `AITheme`)**: wrap your app (or pass
-  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(primary: ...)` to `MaterialApp.theme`) to
-  configure Material 3 and `AITheme` in one place:
+- **Unified theming (`AITheme`)**: register `AITheme` inside `ThemeData.extensions` or call
+  `AITheme.light()` / `.dark()` / `.brand(primary: ...)` with `.toThemeData()` to configure
+  Material 3 and `AITheme` in one place:
 
 ```dart
 MaterialApp(
-  theme: StreamAgentsThemeData.brand(
+  theme: AITheme.brand(
     primary: const Color(0xFF005FFF),
   ).toThemeData(),
-  darkTheme: StreamAgentsThemeData.brand(
+  darkTheme: AITheme.brand(
     primary: const Color(0xFF4586FF),
     brightness: Brightness.dark,
   ).toThemeData(),

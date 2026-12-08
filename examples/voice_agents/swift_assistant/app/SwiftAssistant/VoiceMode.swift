@@ -19,7 +19,8 @@ import StreamAgentsVoice
 ///
 /// What Juno shows while it talks, such as a restaurant's tables, appears under the glow as the
 /// call's session streams it: the router keeps the UI out of what is spoken, and tapping it asks
-/// Juno in the conversation, as in the chat.
+/// Juno in the conversation, as in the chat. The tools it calls for its answer show there too,
+/// as the chat shows them, until it starts to talk.
 struct VoiceMode: View {
     let chat: AgentChat
     /// The chat's session, which voice is started on.
@@ -67,6 +68,16 @@ struct VoiceMode: View {
                 VoiceUI(host: ui, turn: turn)
                     .environment(\.brand, brand)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            let toolCalls = current.toolCalls(excluding: before)
+            if !toolCalls.isEmpty {
+                ScrollView {
+                    ToolCallsPanel(toolCalls: toolCalls, showToolCalls: true)
+                        .padding(.horizontal)
+                }
+                .frame(maxHeight: 132)
+                .fixedSize(horizontal: false, vertical: true)
             }
 
             if let request = chat.approvals.first {
@@ -154,11 +165,21 @@ struct VoiceMode: View {
 private final class CurrentVoice: ObservableObject {
     @Published var session: VoiceSession? {
         didSet {
+            toolCallStarts = [:]
             following = session?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         }
     }
 
     private var following: AnyCancellable?
+    /// When each tool call shown began, on this phone's clock.
+    private var toolCallStarts: [String: Date] = [:]
+
+    /// The tools Juno calls for its answer on the call, until it starts to talk: the turns in
+    /// `before`, said before the call, show theirs in the chat.
+    func toolCalls(excluding before: Set<String>) -> [ToolCall] {
+        guard let session else { return [] }
+        return ToolCall.latestAnswer(in: session.session.conversation, excluding: before, startedAt: &toolCallStarts)
+    }
 }
 
 /// The UI of one of Juno's turns on the call, as it streams, in a card that scrolls when it is

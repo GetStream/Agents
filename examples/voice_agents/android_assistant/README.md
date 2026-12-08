@@ -74,7 +74,7 @@ substituted with its projects.
 - **Chat** is the Agents SDK's own UI (`stream-agents-android-ui`): `AgentSessionScreen` on an
   `AgentSessionState` over the session, with the model's reasoning as it thinks, each tool call
   as it runs, approval and sign-in cards, photos from the composer, and the answer streaming in.
-  Older messages load as you scroll up. A `SessionComponentFactory` gives it Juno's welcome and
+  Older messages load as you scroll up. A `AgentSessionComponentFactory` gives it Juno's welcome and
   the waveform button beside the composer.
 - **Incognito chat** is the eye at the top right of a new chat. Its session is created with
   `incognito = true`, so it has no channel, isn't listed, and Juno learns nothing from it;

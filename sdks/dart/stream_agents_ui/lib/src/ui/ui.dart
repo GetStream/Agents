@@ -6,13 +6,12 @@ export 'package:flutter_markdown_plus/flutter_markdown_plus.dart' show MarkdownS
 
 export 'agent_session_builder.dart';
 export 'agent_session_view.dart';
-export 'ai_audio_note_bubble.dart';
 export 'ai_markdown_body.dart' hide debugClearFenceCaches;
 export 'ai_math_view.dart';
 export 'ai_message_parts_view.dart';
 export 'ai_reply_actions_view.dart';
 export 'ai_theme.dart';
-export 'ai_tool_call_view.dart';
+export 'ai_tool_call_view.dart' show AIToolCallView;
 export 'ai_typing_indicator_view.dart';
 export 'assistant_message_item.dart';
 export 'code_block_view.dart';
@@ -20,7 +19,6 @@ export 'message_composer.dart';
 export 'message_list.dart';
 export 'session_error_state.dart' show OfflineBanner, SessionErrorState;
 export 'sources_row.dart';
-export 'stream_agents_theme.dart';
 export 'streaming_message_view.dart';
 export 'streaming_reasoning_view.dart';
 export 'suggestions_view.dart';

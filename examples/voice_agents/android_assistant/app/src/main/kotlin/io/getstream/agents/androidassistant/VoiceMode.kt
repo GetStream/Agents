@@ -80,6 +80,8 @@ import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
 import io.getstream.agents.android.core.Turn
 import io.getstream.agents.android.voice.VoiceSession
+import io.getstream.agents.android.voice.VoiceToolCall
+import io.getstream.agents.android.voice.VoiceToolCalls
 import io.getstream.webrtc.android.ui.VideoTextureViewRenderer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -113,6 +115,9 @@ import stream.video.sfu.models.TrackType
  * chat's session streams it, so a change to a card the chat showed is merged onto that card: the
  * router keeps the UI out of what is spoken, and tapping it asks Juno in the conversation, as in
  * the chat.
+ *
+ * The tools Juno calls for its answer show over the controls, as the chat shows them, until it
+ * starts to talk.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @Composable
@@ -165,6 +170,20 @@ fun VoiceMode(viewModel: ChatViewModel, session: AgentSession, modifier: Modifie
                 card?.let {
                     ProvideOpenUITheme(brand.openUITheme()) { CallUI(viewModel.callUiHost, it) }
                 }
+            }
+            // The tools of Juno's latest answer on the call, read from the chat's session as the card is.
+            val toolCalls by remember(current, before) {
+                if (current == null) {
+                    flowOf(emptyList())
+                } else {
+                    val startedAt = HashMap<String, Long>()
+                    session.conversation
+                        .map { conversation -> VoiceToolCall.latestAnswer(conversation, startedAt, before) }
+                        .distinctUntilChanged()
+                }
+            }.collectAsStateWithLifecycle(emptyList())
+            if (toolCalls.isNotEmpty()) {
+                VoiceToolCalls(toolCalls, Modifier.padding(horizontal = 16.dp))
             }
             approvals.firstOrNull()?.let { request ->
                 // Keyed by the call, so a second question starts with no answer sending.

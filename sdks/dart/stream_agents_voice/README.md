@@ -129,8 +129,9 @@ await voice.end();
 - **Zero-network previews & tests**: instantiate `VoiceController.preview(...)` (or access
   `previewSession.voice` on `AgentSessionController.preview(...)`).
 - **Unified theming**: `VoiceTheme.of(context)` automatically inherits brand colors from
-  `StreamAgentsThemeData.brand(primary: ...).toThemeData()` (re-exported from `stream_agents_ui`),
-  and `StreamAgentsThemeData.toVoiceThemeData(...)` attaches explicit `VoiceTheme` overrides.
+  `AITheme.brand(primary: ...).toThemeData()` (re-exported from `stream_agents_ui`),
+  and you can pass explicit `VoiceTheme` overrides via `toThemeData(extensions: const [VoiceTheme(...)])`
+  or `ThemeData.extensions`.
 
 ### Lower-Level RTC Primitives
 

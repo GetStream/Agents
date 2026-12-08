@@ -31,15 +31,15 @@ class _PreviewHostState<T extends ChangeNotifier> extends State<_PreviewHost<T>>
 
   @override
   Widget build(BuildContext context) {
-    return StreamAgentsTheme(
-      data: StreamAgentsThemeData.light(),
+    return Theme(
+      data: AITheme.light().toThemeData(),
       child: Material(child: widget.builder(context, _controller)),
     );
   }
 }
 
-Widget _previewFrame({required Widget child}) => StreamAgentsTheme(
-  data: StreamAgentsThemeData.light(),
+Widget _previewFrame({required Widget child}) => Theme(
+  data: AITheme.light().toThemeData(),
   child: Material(
     child: Padding(
       padding: const EdgeInsets.all(16),
@@ -78,8 +78,8 @@ Widget _voiceStatePreview({
   );
 }
 
-/// Widget preview of a full [VoiceView] in speaking state with fading captions.
-@Preview(group: 'Voice View', name: 'Speaking with Fading Captions', size: Size(390, 680))
+/// Widget preview of a full [VoiceView] in speaking state with live captions.
+@Preview(group: 'Voice View', name: 'Speaking with Captions', size: Size(390, 680))
 Widget aiVoiceViewSpeakingPreview() => _PreviewHost<VoiceController>(
   create: () => VoiceController.preview(
     isJoined: true,
@@ -95,8 +95,7 @@ Widget aiVoiceViewSpeakingPreview() => _PreviewHost<VoiceController>(
       isUser: false,
     ),
   ),
-  builder: (context, voice) =>
-      VoiceView(voice: voice, captionStyle: VoiceCaptionStyle.fading, onClose: () {}),
+  builder: (context, voice) => VoiceView(voice: voice, onClose: () {}),
 );
 
 /// Widget preview of the voice visualizer in the idle state.

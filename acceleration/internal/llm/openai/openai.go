@@ -2,9 +2,8 @@
 //
 // This is the one provider on the real endpoint rather than the chat completions shim the
 // others share, which is what earns it the things chat completions has nowhere to put: a
-// reasoning effort alongside tools rather than instead of them, a stored response to
-// continue from, and a cache key that lets one agent's instructions be written to the
-// cache once and read back on every turn of every call it takes.
+// reasoning effort alongside tools rather than instead of them, and explicit cache
+// breakpoints on the developer instructions.
 package openai
 
 import (
@@ -66,16 +65,18 @@ const cacheTTL = 30 * time.Minute
 // reasoning items when an earlier turn is edited; nothing here replays reasoning, so there
 // is none to lose.
 //
-// None of them reports Store or Conversations, so every turn sends the whole conversation, as
-// it does to every other provider. An organisation with Zero Data Retention answers
-// previous_response_id with a 400, a customer's own key can belong to one, and a continued
-// response is billed for the whole chain anyway.
+// None of them reports Store, Conversations, or PromptCacheKey. Every turn sends the whole
+// conversation, as it does to every other provider: an organisation with Zero Data Retention
+// answers previous_response_id with a 400, a customer's own key can belong to one, and a
+// continued response is billed for the whole chain anyway. OpenAI already routes automatic
+// prompt caching by prefix hash across its pool; sending a shared prompt_cache_key across
+// sessions pins every turn for an agent to a single shard and causes queuing latency spikes
+// once traffic exceeds ~15 req/min on that key.
 var modelCapabilities = map[string]llm.Capabilities{
 	"gpt-6": {
 		ReasoningEfforts: []string{"none", "low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -83,7 +84,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -91,7 +91,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -99,7 +98,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -107,7 +105,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -116,7 +113,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		DefaultEffort:    "none",
 		StreamsReasoning: false,
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -124,7 +120,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -132,14 +127,13 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"minimal", "low", "medium", "high"},
 		DefaultEffort:    "minimal",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		InputModalities:  []string{llm.ModalityImage},
 	},
 }
 
 // fallbackCapabilities does not assume image support for unknown model families.
-var fallbackCapabilities = llm.Capabilities{PromptCacheKey: true}
+var fallbackCapabilities = llm.Capabilities{}
 
 // Options configures the provider.
 type Options struct {
@@ -536,9 +530,9 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	// Nothing continues from a response, and with store left out OpenAI keeps it as
 	// application state for at least 30 days.
 	params.Store = param.NewOpt(false)
-	if request.PromptCacheKey != "" {
-		params.PromptCacheKey = param.NewOpt(request.PromptCacheKey)
-	}
+	// PromptCacheKey is intentionally omitted for OpenAI: automatic prefix caching hashes the
+	// prompt prefix across the serving pool, whereas a shared prompt_cache_key pins all
+	// sessions of an agent to a single shard and introduces severe queuing spikes under load.
 	if options := l.cacheOptions(request.PromptCacheOptions); options != nil {
 		params.PromptCacheOptions = *options
 	}

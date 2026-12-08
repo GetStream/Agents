@@ -42,7 +42,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.voice.AgentVoiceScreen
+import io.getstream.agents.android.voice.VoiceScreen
 import io.getstream.agents.android.voice.CallConnectionState
 import io.getstream.agents.android.voice.LocalVoiceComponentFactory
 import io.getstream.agents.android.voice.VoiceCaption
@@ -56,7 +56,7 @@ import io.getstream.agents.android.voice.VoiceTopBarParams
 import io.getstream.agents.android.voice.VoiceVisual
 
 /**
- * Implements Screen 2 ("Speaking to LIX") directly on top of [AgentVoiceScreen]:
+ * Implements Screen 2 ("Speaking to LIX") directly on top of [VoiceScreen]:
  * - Auto-requests `RECORD_AUDIO` permission and joins the voice call on entry
  * - Uses Stream's real audio-reactive `AIVoiceGlow` tinted with LIX's purple-magenta-pink palette
  * - Overrides `VoiceComponentFactory.Captions` with LIX's large centered gradient-fading live transcript
@@ -142,7 +142,7 @@ fun LixVoiceScreen(
     }
 
     CompositionLocalProvider(LocalVoiceComponentFactory provides componentFactory) {
-        AgentVoiceScreen(
+        VoiceScreen(
             state = voiceState,
             modifier = modifier,
             visual = VoiceVisual.Glow,

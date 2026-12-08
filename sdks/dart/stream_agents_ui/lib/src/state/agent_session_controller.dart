@@ -9,7 +9,6 @@ import 'package:stream_agents_core/stream_agents_core.dart';
 
 import 'message_composer_controller.dart';
 import 'offline_error.dart';
-import 'tool_call_state.dart';
 
 typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback? onDispose});
 
@@ -31,6 +30,12 @@ typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback?
 ///   parallel.
 final class AgentSessionController extends ChangeNotifier {
   /// Creates a session controller backed by [agents].
+  ///
+  /// When [closeOnDispose] is `true` (the default), [close] and [dispose] end the underlying
+  /// session on the router. Pass `closeOnDispose: false` for a persistent conversation the user
+  /// can come back to so [close] and [dispose] call [AgentSession.detach] instead (leaving the
+  /// session running on the router while still closing and deleting an unused pre-warmed lazy
+  /// session).
   AgentSessionController({
     required StreamAgents this._agents,
     this._agent,
@@ -38,6 +43,7 @@ final class AgentSessionController extends ChangeNotifier {
     this._options = const SessionOptions(),
     this._lazy = false,
     bool? autoOpen,
+    this._closeOnDispose = true,
     MessageComposerController? composer,
     this._onSignIn,
     this._requestBuilder,
@@ -75,7 +81,7 @@ final class AgentSessionController extends ChangeNotifier {
     AgentsException? error,
     AIAgentActivity? activity,
     AIConversationStatus status = AIConversationStatus.ready,
-    List<AIToolCallUIState> activeToolCalls = const [],
+    List<AIToolCallPart> activeToolCalls = const [],
     List<ToolApprovalRequest> pendingApprovals = const [],
     MessageComposerController? composer,
     this._onSignIn,
@@ -85,6 +91,7 @@ final class AgentSessionController extends ChangeNotifier {
        _sessionId = null,
        _options = const SessionOptions(),
        _lazy = false,
+       _closeOnDispose = false,
        _requestBuilder = null,
        _onSessionStarted = null,
        _ownsComposer = composer == null,
@@ -107,7 +114,7 @@ final class AgentSessionController extends ChangeNotifier {
     _error.value = error;
     _isOffline.value = isOffline || isOfflineError(error);
     _pendingApprovals.value = List<ToolApprovalRequest>.unmodifiable(pendingApprovals);
-    _activeToolCalls.value = List<AIToolCallUIState>.unmodifiable(activeToolCalls);
+    _activeToolCalls.value = List<AIToolCallPart>.unmodifiable(activeToolCalls);
     for (final call in activeToolCalls) {
       if (call.startedAt case final startedAt?) {
         _startTimesByCallId[call.id] = startedAt;
@@ -122,6 +129,7 @@ final class AgentSessionController extends ChangeNotifier {
   final String? _sessionId;
   final SessionOptions _options;
   final bool _lazy;
+  final bool _closeOnDispose;
   final Future<bool> Function(String url)? _onSignIn;
   final AgentRequestOptions Function(AIRequestContext request)? _requestBuilder;
   final Future<void> Function(AIMessage reply, AIMessageRating? rating)? _onRate;
@@ -149,7 +157,7 @@ final class AgentSessionController extends ChangeNotifier {
   final _isOffline = ValueNotifier<bool>(false);
   final _error = ValueNotifier<AgentsException?>(null);
   final _pendingApprovals = ValueNotifier<List<ToolApprovalRequest>>(const []);
-  final _activeToolCalls = ValueNotifier<List<AIToolCallUIState>>(const []);
+  final _activeToolCalls = ValueNotifier<List<AIToolCallPart>>(const []);
   final _toolCallStartTimes = ValueNotifier<Map<String, DateTime>>(const {});
 
   final _sessionSubscriptions = <StreamSubscription<Object?>>[];
@@ -243,8 +251,8 @@ final class AgentSessionController extends ChangeNotifier {
   /// Pending client tool approval requests waiting on the session.
   ValueListenable<List<ToolApprovalRequest>> get pendingApprovals => _pendingApprovals;
 
-  /// Live UI states for tool calls in the latest agent turn.
-  ValueListenable<List<AIToolCallUIState>> get activeToolCalls => _activeToolCalls;
+  /// Live tool calls in the latest agent turn.
+  ValueListenable<List<AIToolCallPart>> get activeToolCalls => _activeToolCalls;
 
   /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
   ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
@@ -478,15 +486,24 @@ final class AgentSessionController extends ChangeNotifier {
   }
 
   /// Launches the sign-in flow for a connector tool call via `onSignIn`.
+  ///
+  /// Opens only the page the newest message that may ask this user ([AIMessage.canAsk]) shows for
+  /// the call, and only when it is [call]'s: anybody in a channel can post a step with a page of
+  /// their own under a real call's id.
   Future<void> authorizeTool(AIToolCallPart call) async {
     if (_closed || _disposed) return;
     final auth = call.authorization;
     final signIn = _onSignIn;
     if (auth == null || signIn == null) return;
+    final page = _shownSignIn(call.id, retry: true)?.launchUrl;
+    if (page == null || page != auth.launchUrl) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
 
     _setToolAuthorizationState(call.id, const AIToolAuthorizationConnecting());
     try {
-      final connected = await signIn('${auth.launchUrl}');
+      final connected = await signIn('$page');
       if (_disposed) return;
       _setToolAuthorizationState(
         call.id,
@@ -498,9 +515,14 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Declines a connector tool's sign-in prompt ("Not now") at the router.
+  /// Declines a connector tool's sign-in prompt ("Not now") at the router, when the newest message
+  /// that may ask this user ([AIMessage.canAsk]) shows the call waiting for them to sign in.
   Future<void> declineToolAuthorization(AIToolCallPart call) async {
     if (_closed || _disposed) return;
+    if (_shownSignIn(call.id, retry: false) == null) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
     if (_isPreview) {
       _setToolAuthorizationState(call.id, const AIToolAuthorizationDeclined());
       return;
@@ -518,8 +540,8 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Closes the channel sync and underlying session, deleting an unused lazy session if one was
-  /// pre-opened.
+  /// Disconnects channel sync and ends or detaches the underlying session according to
+  /// `closeOnDispose`, deleting an unused pre-warmed lazy session if one was opened.
   Future<void> close() => _closing ??= _doClose();
 
   Future<void> _performSend(AIRequestContext request) async {
@@ -874,7 +896,7 @@ final class AgentSessionController extends ChangeNotifier {
 
     final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
     final pendingApprovalIds = {for (final request in activeApprovals) request.id};
-    final nextCalls = <AIToolCallUIState>[];
+    final nextCalls = <AIToolCallPart>[];
     if (hasToolSteps) {
       for (var i = startIndex; i < turns.length; i++) {
         for (final step in turns[i].steps) {
@@ -889,20 +911,20 @@ final class AgentSessionController extends ChangeNotifier {
               : call.progress.isNotEmpty
               ? call.progress
               : null;
-          final duration = call.duration > Duration.zero
-              ? call.duration
+          final durationMs = call.duration > Duration.zero
+              ? call.duration.inMilliseconds
               : call.status.isFinished
-              ? Duration.zero
+              ? 0
               : null;
           nextCalls.add(
-            AIToolCallUIState(
+            AIToolCallPart(
               id: call.id,
               name: call.tool,
-              title: call.displayTitle.isNotEmpty ? call.displayTitle : null,
+              displayTitle: call.displayTitle.isNotEmpty ? call.displayTitle : null,
               status: status,
-              detail: detail,
+              summary: detail,
               startedAt: _startTimesByCallId[call.id],
-              duration: duration,
+              durationMs: durationMs,
             ),
           );
         }
@@ -913,7 +935,7 @@ final class AgentSessionController extends ChangeNotifier {
       var changed = false;
       if (_setList(
         _activeToolCalls,
-        nextCalls.isEmpty ? const [] : List<AIToolCallUIState>.unmodifiable(nextCalls),
+        nextCalls.isEmpty ? const [] : List<AIToolCallPart>.unmodifiable(nextCalls),
       )) {
         changed = true;
       }
@@ -999,6 +1021,28 @@ final class AgentSessionController extends ChangeNotifier {
       ),
     );
   }
+
+  /// The sign-in tool call [id] waits on, as the newest message that may ask this user shows it:
+  /// waiting for them, or, with [retry], offering to sign in again. `null` when none does.
+  AIToolAuthorization? _shownSignIn(String id, {required bool retry}) {
+    final userId = currentUserId;
+    for (final message in _messages.value.reversed) {
+      if (!message.canAsk) continue;
+      for (final part in message.parts) {
+        final call = part.toolCall;
+        if (call == null || call.id != id) continue;
+        if (call.isAwaitingAuthorization(userId: userId) ||
+            (retry && call.canRetryAuthorization(userId: userId))) {
+          return call.authorization;
+        }
+      }
+    }
+    return null;
+  }
+
+  static ConfigurationException _signInNotShown(String id) => ConfigurationException(
+    "no reply of the agent's shows tool call $id waiting for you to sign in",
+  );
 
   AgentsException? _computeError() => _actionError ?? _sendError ?? _openError ?? _sessionFailure;
 
@@ -1101,15 +1145,20 @@ final class AgentSessionController extends ChangeNotifier {
         if (_set(_pendingMessage, null)) changed = true;
         if (_set(_status, AIConversationStatus.ready)) changed = true;
         if (_setList(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
-        if (_setList(_activeToolCalls, const <AIToolCallUIState>[])) changed = true;
+        if (_setList(_activeToolCalls, const <AIToolCallPart>[])) changed = true;
         return changed;
       });
     }
 
     if (session == null) return;
-    await session.close().then<void>((_) {}, onError: (Object _) {});
-    if (_sessionId == null && _lazy && !_used) {
-      await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+    final deleteUnusedLazy = _sessionId == null && _lazy && !_used;
+    if (_closeOnDispose || deleteUnusedLazy) {
+      await session.close().then<void>((_) {}, onError: (Object _) {});
+      if (deleteUnusedLazy) {
+        await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+      }
+    } else {
+      await session.detach().then<void>((_) {}, onError: (Object _) {});
     }
   }
 
@@ -1206,22 +1255,20 @@ extension AgentSessionControllerInternal on AgentSessionController {
   }
 }
 
-AIToolCallUIStatus _mapToolCallStatus(
-  ToolCallState call, {
-  required Set<String> pendingApprovalIds,
-}) {
+AIToolCallStatus _mapToolCallStatus(ToolCallState call, {required Set<String> pendingApprovalIds}) {
   if (!call.status.isFinished && pendingApprovalIds.contains(call.id)) {
-    return AIToolCallUIStatus.awaitingApproval;
+    return AIToolCallStatus.awaitingApproval;
   }
   return switch (call.status) {
-    ToolCallStatus.inProgress => AIToolCallUIStatus.running,
-    ToolCallStatus.waiting => AIToolCallUIStatus.awaitingApproval,
-    ToolCallStatus.success => AIToolCallUIStatus.completed,
-    ToolCallStatus.failed => AIToolCallUIStatus.failed,
-    ToolCallStatus.cancelled => AIToolCallUIStatus.cancelled,
-    final raw when raw == 'awaiting_approval' => AIToolCallUIStatus.awaitingApproval,
+    ToolCallStatus.inProgress => AIToolCallStatus.running,
+    ToolCallStatus.waiting => AIToolCallStatus.awaitingApproval,
+    ToolCallStatus.success => AIToolCallStatus.completed,
+    ToolCallStatus.failed => AIToolCallStatus.failed,
+    ToolCallStatus.cancelled => AIToolCallStatus.cancelled,
+    final raw when raw == 'awaiting_approval' => AIToolCallStatus.awaitingApproval,
     final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
-      AIToolCallUIStatus.awaitingAuthorization,
-    _ => AIToolCallUIStatus.running,
+      AIToolCallStatus.awaitingAuthorization,
+    final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
+    _ => AIToolCallStatus.running,
   };
 }

@@ -42,7 +42,6 @@ class VoiceView extends StatefulWidget {
     super.key,
     required this.voice,
     this.visual = VoiceVisual.glow,
-    this.captionStyle = VoiceCaptionStyle.pill,
     this.autoStart = false,
     this.onRequestPermission,
     this.backgroundColor,
@@ -66,9 +65,6 @@ class VoiceView extends StatefulWidget {
 
   /// Built-in visualizer style when [visualizerBuilder] is `null`.
   final VoiceVisual visual;
-
-  /// Presentation style forwarded to the default [VoiceCaptions]. Defaults to [VoiceCaptionStyle.pill].
-  final VoiceCaptionStyle captionStyle;
 
   /// Whether to automatically start [voice] once on mount when idle. Defaults to `false`.
   final bool autoStart;
@@ -267,7 +263,7 @@ class _VoiceViewState extends State<VoiceView> {
                   builder: (context, caption, _) => buildCaption(context, caption),
                 )
               else
-                VoiceCaptions.controller(voice, style: widget.captionStyle),
+                VoiceCaptions.controller(voice),
             if (widget.uiBuilder case final buildUI?)
               ValueListenableBuilder<Turn?>(
                 valueListenable: voice.liveUITurn,

@@ -5,9 +5,8 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'agent_session_view.dart';
-import 'suggestions_view.dart';
+import 'ai_theme.dart';
 import 'tool_approval_card.dart';
-import 'stream_agents_theme.dart';
 
 class _PreviewHost<T extends ChangeNotifier> extends StatefulWidget {
   const _PreviewHost({required this.create, required this.builder});
@@ -30,15 +29,15 @@ class _PreviewHostState<T extends ChangeNotifier> extends State<_PreviewHost<T>>
 
   @override
   Widget build(BuildContext context) {
-    return StreamAgentsTheme(
-      data: StreamAgentsThemeData.light(),
+    return Theme(
+      data: AITheme.light().toThemeData(),
       child: Material(child: widget.builder(context, _controller)),
     );
   }
 }
 
-Widget _previewFrame({required Widget child}) => StreamAgentsTheme(
-  data: StreamAgentsThemeData.light(),
+Widget _previewFrame({required Widget child}) => Theme(
+  data: AITheme.light().toThemeData(),
   child: Material(
     child: Padding(
       padding: const EdgeInsets.all(16),
@@ -47,34 +46,13 @@ Widget _previewFrame({required Widget child}) => StreamAgentsTheme(
   ),
 );
 
-const List<AIStarter> _previewStarters = <AIStarter>[
-  AIStarter(
-    title: 'Track an order',
-    subtitle: 'Live courier updates',
-    prompt: 'Where is my order A-1042?',
-    icon: Icons.local_shipping_outlined,
-  ),
-  AIStarter(
-    title: 'Start a return',
-    subtitle: 'Instant return label',
-    prompt: 'I would like to return an item from my last order.',
-    icon: Icons.assignment_return_outlined,
-  ),
-  AIStarter(
-    title: 'Compare plans',
-    subtitle: 'Pricing & features',
-    prompt: 'Compare the Starter and Pro plans.',
-    icon: Icons.compare_arrows_rounded,
-  ),
-  AIStarter(
-    title: 'Talk to support',
-    subtitle: 'Billing or account help',
-    prompt: 'I need help updating my billing address.',
-    icon: Icons.support_agent_rounded,
-  ),
+const List<String> _previewSuggestions = <String>[
+  'Where is my order A-1042?',
+  'I would like to return an item',
+  'Compare the Starter and Pro plans',
 ];
 
-/// Widget preview of a full [AgentSessionView] with seeded messages and [StreamAgentsThemeData.light].
+/// Widget preview of a full [AgentSessionView] with seeded messages and [AITheme.light].
 @Preview(group: 'Chat View', name: 'Seeded Conversation', size: Size(390, 680))
 Widget aiChatViewSeededPreview() => _PreviewHost<AgentSessionController>(
   create: () => AgentSessionController.preview(
@@ -90,18 +68,18 @@ Widget aiChatViewSeededPreview() => _PreviewHost<AgentSessionController>(
   ),
   builder: (context, controller) => AgentSessionView(
     controller: controller,
-    starterCards: _previewStarters,
+    suggestions: _previewSuggestions,
     onVoicePressed: () {},
   ),
 );
 
-/// Widget preview of an empty [AgentSessionView] displaying [AIStarterGrid] cards.
-@Preview(group: 'Chat View', name: 'Empty with Starter Cards', size: Size(390, 680))
-Widget aiChatViewStarterCardsPreview() => _PreviewHost<AgentSessionController>(
+/// Widget preview of an empty [AgentSessionView] displaying suggestion chips.
+@Preview(group: 'Chat View', name: 'Empty with Suggestions', size: Size(390, 680))
+Widget aiChatViewSuggestionsPreview() => _PreviewHost<AgentSessionController>(
   create: () => AgentSessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
   builder: (context, controller) => AgentSessionView(
     controller: controller,
-    starterCards: _previewStarters,
+    suggestions: _previewSuggestions,
     onVoicePressed: () {},
   ),
 );

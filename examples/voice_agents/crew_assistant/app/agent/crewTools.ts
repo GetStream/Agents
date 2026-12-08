@@ -1,6 +1,4 @@
-import type { ToolApproval } from '@stream-io/stream-agents';
-
-import { type AIClientTool, completedToolResult } from 'stream-chat-expo/ai-components';
+import type { Tool, ToolApproval } from '@stream-io/stream-agents';
 
 import { crewBackend } from './agents';
 
@@ -16,36 +14,19 @@ const text = (description: string): Schema => ({ description, type: 'string' });
 const tool = (
   name: string,
   description: string,
-  inputSchema: Schema,
+  parameters: Schema,
   run: (input: Record<string, unknown>) => Promise<unknown>,
-  summary: string,
-  readOnly = true,
-): AIClientTool => ({
-  definition: {
-    annotations: { readOnlyHint: readOnly },
-    description,
-    inputSchema,
-    name,
-  },
-  run: async (call) =>
-    completedToolResult(await run((call.arguments ?? {}) as Record<string, unknown>), summary),
-});
+): Tool => ({ description, name, parameters, run });
 
-const localContext: AIClientTool = {
-  definition: {
-    annotations: { readOnlyHint: true },
-    description:
-      "The person's current date, local time, timezone and language. Call it before answering anything that depends on today or the time.",
-    inputSchema: { properties: {}, type: 'object' },
-    name: 'get_local_context',
-  },
+const localContext: Tool = {
+  description:
+    "The person's current date, local time, timezone and language. Call it before answering anything that depends on today or the time.",
+  name: 'get_local_context',
+  parameters: { properties: {}, type: 'object' },
   run: () => {
     const now = new Date();
     const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
-    return completedToolResult(
-      { language: locale, local: now.toString(), timeZone, utc: now.toISOString() },
-      'Shared the local time',
-    );
+    return { language: locale, local: now.toString(), timeZone, utc: now.toISOString() };
   },
 };
 
@@ -73,7 +54,7 @@ export const currentConversation: { sessionId?: string } = {};
  * The phone's tools: its clock, and the three actions the person says yes to here before they
  * run. The restaurant's other tools run on the crew backend, which hosts them on the router.
  */
-export const CREW_TOOLS: AIClientTool[] = [
+export const CREW_TOOLS: Tool[] = [
   localContext,
   tool(
     'request_shift_swap',
@@ -87,8 +68,6 @@ export const CREW_TOOLS: AIClientTool[] = [
       ['shift_id', 'teammate_id'],
     ),
     (body) => crewBackend('crew/swaps', { body }),
-    'Asked for a swap',
-    false,
   ),
   tool(
     'create_support_ticket',
@@ -110,8 +89,6 @@ export const CREW_TOOLS: AIClientTool[] = [
           timezone: phoneTimezone(),
         },
       }),
-    'Drafted a ticket',
-    false,
   ),
   tool(
     'book_check_in',
@@ -125,8 +102,6 @@ export const CREW_TOOLS: AIClientTool[] = [
       ['with', 'when'],
     ),
     (body) => crewBackend('crew/check-ins', { body }),
-    'Booked a check-in',
-    false,
   ),
 ];
 

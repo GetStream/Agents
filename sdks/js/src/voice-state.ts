@@ -1,12 +1,13 @@
 import { StateStore } from "@stream-io/state-store";
 import type { Call, StreamVideoParticipant } from "@stream-io/video-client";
 
-import type { AgentSessionState } from "./agent-session-state.js";
+import { activeToolCalls } from "./agent-messages.js";
+import type { AgentSessionState, AIToolCall } from "./agent-session-state.js";
 import { callFailure, type StreamAgentsError } from "./errors/index.js";
-import { publishChanged } from "./publish.js";
+import { publishChanged, sameItems } from "./publish.js";
 import type { ToolApprovalRequest } from "./session.js";
 import { isLive } from "./session-state.js";
-import type { AgentFailure, SessionState } from "./state-types.js";
+import type { AgentFailure, SessionState, ToolCall } from "./state-types.js";
 import {
   AudioLevel,
   type OnCallPhase,
@@ -64,6 +65,12 @@ export type VoiceStateValue = {
   readonly caption: VoiceCaption | undefined;
   /** The question a tool asks before its call runs, waiting for `decideTool`. */
   readonly pendingApproval: VoiceToolApproval | undefined;
+  /**
+   * The tool calls of the agent's answer on the call, as the chat shows them: all of them until the
+   * agent starts to talk; then only those running, waiting on the person, or failed; none once the
+   * answer is done.
+   */
+  readonly toolCalls: readonly AIToolCall[];
   /** What went wrong, or undefined. */
   readonly error: VoiceTrouble | undefined;
 };
@@ -76,6 +83,7 @@ export type VoiceStatePreviewOptions = {
   readonly isCallJoined?: boolean | undefined;
   readonly caption?: VoiceCaption | undefined;
   readonly pendingApproval?: VoiceToolApproval | undefined;
+  readonly toolCalls?: readonly AIToolCall[] | undefined;
   readonly error?: VoiceTrouble | undefined;
   /** The level `audioLevel()` reads while somebody talks. 0.55 unless told otherwise. */
   readonly audioLevel?: number | undefined;
@@ -92,6 +100,7 @@ const CONNECTING: VoicePhase = Object.freeze({ kind: "connecting" });
 const READY: VoicePhase = Object.freeze({ kind: "ready" });
 const LISTENING: VoicePhase = Object.freeze({ kind: "listening" });
 const FAILED: VoicePhase = Object.freeze({ kind: "failed" });
+const NO_CALLS: readonly AIToolCall[] = Object.freeze([]);
 
 type Mode =
   | {
@@ -145,6 +154,7 @@ export class VoiceState {
       call: undefined,
       caption: undefined,
       pendingApproval: undefined,
+      toolCalls: NO_CALLS,
       error: undefined,
     }),
   );
@@ -228,6 +238,7 @@ export class VoiceState {
         call: undefined,
         caption: options.caption,
         pendingApproval: options.pendingApproval,
+        toolCalls: options.toolCalls ?? NO_CALLS,
         error: options.error,
       }),
     );
@@ -258,7 +269,7 @@ export class VoiceState {
     const attempt = ++this.attempt;
     this.callTrouble = undefined;
     this.agentTrouble = undefined;
-    this.change({ phase: CONNECTING, caption: undefined, pendingApproval: undefined });
+    this.change({ phase: CONNECTING, caption: undefined, pendingApproval: undefined, toolCalls: NO_CALLS });
     this.starting = (async () => {
       await failed?.leave().catch(() => undefined);
       await leaving;
@@ -402,6 +413,7 @@ export class VoiceState {
       call: undefined,
       caption: undefined,
       pendingApproval: undefined,
+      toolCalls: NO_CALLS,
     });
     if (!joined && !starting) {
       return;
@@ -421,9 +433,15 @@ export class VoiceState {
     })();
   }
 
-  /** Shows the voice session: the call, the microphone, what failed and what the agent asks. */
+  /**
+   * Shows the voice session: the call, the microphone, what failed, what the agent asks and the
+   * tools it calls. The calls of what was said before the call, in writing, are not shown.
+   */
   private follow(voice: VoiceSession): void {
     const since = Date.now();
+    const before = new Set(voice.session.state.getLatestValue().turns.map((turn) => turn.id));
+    const startedAt = new Map<string, number>();
+    const made = new Map<string, { readonly from: ToolCall; readonly call: AIToolCall }>();
     let wasJoined = false;
     const call = voice.state.subscribeWithSelector(
       ({ call, isMuted, isCameraEnabled, failure }) => ({ call, isMuted, isCameraEnabled, failure }),
@@ -468,7 +486,13 @@ export class VoiceState {
       }
       wasOnCall = isOnCall;
     });
-    this.following.push(call, session);
+    const calls = voice.session.state.subscribeWithSelector(callsShown, ({ turns, toolCalls, activity }) => {
+      const onCall = turns.filter((turn) => !before.has(turn.id));
+      const shown = activeToolCalls({ turns: onCall, toolCalls, activity }, startedAt, made, Date.now());
+      const current = this.state.getLatestValue().toolCalls;
+      this.change({ toolCalls: sameItems(shown, current) ? current : Object.freeze(shown) });
+    });
+    this.following.push(call, session, calls);
   }
 
   private unfollow(): void {
@@ -644,6 +668,9 @@ const sessionShown = ({ approvals, failure, isOnCall, connection }: SessionState
   isOnCall,
   connection,
 });
+
+/** What the voice state reads of its session's state for the tool calls it shows. */
+const callsShown = ({ turns, toolCalls, activity }: SessionState) => ({ turns, toolCalls, activity });
 
 /** `shown` when it already says `failure`, so an unchanged trouble is the same object. */
 function sameTrouble(shown: VoiceTrouble | undefined, kind: "call", failure: StreamAgentsError): VoiceTrouble;

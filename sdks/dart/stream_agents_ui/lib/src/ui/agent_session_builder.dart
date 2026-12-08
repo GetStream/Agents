@@ -90,8 +90,8 @@ final class AgentSessionSnapshot {
   /// Whether the session currently reports an offline or unreachable network state.
   final bool isOffline;
 
-  /// Live UI states for tool calls in the latest agent turn.
-  final List<AIToolCallUIState> activeToolCalls;
+  /// Live tool calls in the latest agent turn.
+  final List<AIToolCallPart> activeToolCalls;
 
   /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
   final Map<String, DateTime> toolCallStartTimes;

@@ -10,10 +10,14 @@ const config = getDefaultConfig(__dirname);
 // Expo already watches the workspace.
 //
 // - @stream-io/stream-agents is the workspace's sdks/js, linked into node_modules.
+// - @stream-io/stream-agents-react-native is the workspace's sdks/react-native, read from its
+//   TypeScript source. Its own node_modules count too, so a package only it depends on, such as
+//   @legendapp/list, imports the app's React and React Native.
 // - STREAM_CHAT_RN_DIR, when set, is a checkout of the chat SDK, read from its source:
 //   `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native yarn expo start`.
 const foreignRoots = [
   path.join(fs.realpathSync(path.join(__dirname, 'node_modules/@stream-io/stream-agents')), 'dist'),
+  fs.realpathSync(path.join(__dirname, 'node_modules/@stream-io/stream-agents-react-native')),
 ];
 const aliases = {};
 

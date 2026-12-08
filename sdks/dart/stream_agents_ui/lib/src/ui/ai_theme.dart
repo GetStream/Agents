@@ -47,104 +47,132 @@ class AITheme extends ThemeExtension<AITheme> {
   });
 
   /// Curated light tokens matching Stream's Monochrome + Blue Spark UI Kit.
-  factory AITheme.light({Color primary = const Color(0xFF005FFF)}) => AITheme(
-    backgroundColor: const Color(0xFFFFFFFF),
-    surfaceColor: const Color(0xFFEBEEF1),
-    surfaceSubtleColor: const Color(0xFFF6F8FA),
-    borderColor: const Color(0xFFD5DBE1),
-    borderSubtleColor: const Color(0xFFEBEEF1),
-    primaryColor: primary,
-    onPrimaryColor: _contrastOn(primary),
-    textPrimaryColor: const Color(0xFF1A1B25),
-    textSecondaryColor: const Color(0xFF414552),
-    textTertiaryColor: const Color(0xFF687385),
-    errorColor: const Color(0xFFD90D10),
-    successColor: const Color(0xFF16A34A),
-    warningColor: const Color(0xFFD97706),
-    userBubbleColor: const Color(0xFFF6F8FA),
-    userBubbleTextStyle: const TextStyle(
-      color: Color(0xFF1A1B25),
-      fontSize: 15,
-      height: 1.45,
-      fontWeight: FontWeight.w400,
-    ),
-    assistantTextStyle: const TextStyle(
-      color: Color(0xFF1A1B25),
-      fontSize: 15,
-      height: 1.5,
-      fontWeight: FontWeight.w400,
-    ),
-    composerFillColor: const Color(0xFFFFFFFF),
-    composerBorderColor: const Color(0xFFD5DBE1),
-    composerIconColor: const Color(0xFF1A1B25),
-    composerSendColor: primary,
-    composerStopColor: const Color(0xFFD90D10),
-    composerActionForegroundColor: _contrastOn(primary),
-    codeBlockBackgroundColor: const Color(0xFF16181D),
-    codeBlockHeaderColor: const Color(0xFF1E2028),
-    codeBlockTextColor: const Color(0xFFE6EDF3),
-    codeBlockLabelColor: const Color(0xFF9BA3B0),
-    reasoningRuleColor: const Color(0xFFD5DBE1),
-    reasoningAccentColor: primary,
-    reasoningMaxExpandedHeight: 220,
-    suggestionBackgroundColor: const Color(0xFFFFFFFF),
-    suggestionBorderColor: const Color(0xFFD5DBE1),
-    suggestionTextStyle: const TextStyle(
-      color: Color(0xFF414552),
-      fontSize: 13,
-      fontWeight: FontWeight.w400,
-    ),
-  );
+  factory AITheme.light({
+    Color primary = const Color(0xFF005FFF),
+    Color? background,
+    Color? surface,
+    Color? error,
+  }) {
+    final effectiveError = error ?? const Color(0xFFD90D10);
+    return AITheme(
+      backgroundColor: background ?? const Color(0xFFFFFFFF),
+      surfaceColor: surface ?? const Color(0xFFEBEEF1),
+      surfaceSubtleColor: const Color(0xFFF6F8FA),
+      borderColor: const Color(0xFFD5DBE1),
+      borderSubtleColor: const Color(0xFFEBEEF1),
+      primaryColor: primary,
+      onPrimaryColor: _contrastOn(primary),
+      textPrimaryColor: const Color(0xFF1A1B25),
+      textSecondaryColor: const Color(0xFF414552),
+      textTertiaryColor: const Color(0xFF687385),
+      errorColor: effectiveError,
+      successColor: const Color(0xFF16A34A),
+      warningColor: const Color(0xFFD97706),
+      userBubbleColor: const Color(0xFFF6F8FA),
+      userBubbleTextStyle: const TextStyle(
+        color: Color(0xFF1A1B25),
+        fontSize: 15,
+        height: 1.45,
+        fontWeight: FontWeight.w400,
+      ),
+      assistantTextStyle: const TextStyle(
+        color: Color(0xFF1A1B25),
+        fontSize: 15,
+        height: 1.5,
+        fontWeight: FontWeight.w400,
+      ),
+      composerFillColor: const Color(0xFFFFFFFF),
+      composerBorderColor: const Color(0xFFD5DBE1),
+      composerIconColor: const Color(0xFF1A1B25),
+      composerSendColor: primary,
+      composerStopColor: effectiveError,
+      composerActionForegroundColor: _contrastOn(primary),
+      codeBlockBackgroundColor: const Color(0xFF16181D),
+      codeBlockHeaderColor: const Color(0xFF1E2028),
+      codeBlockTextColor: const Color(0xFFE6EDF3),
+      codeBlockLabelColor: const Color(0xFF9BA3B0),
+      reasoningRuleColor: const Color(0xFFD5DBE1),
+      reasoningAccentColor: primary,
+      reasoningMaxExpandedHeight: 220,
+      suggestionBackgroundColor: background ?? const Color(0xFFFFFFFF),
+      suggestionBorderColor: const Color(0xFFD5DBE1),
+      suggestionTextStyle: const TextStyle(
+        color: Color(0xFF414552),
+        fontSize: 13,
+        fontWeight: FontWeight.w400,
+      ),
+    );
+  }
 
   /// Curated dark tokens matching Stream's Monochrome + Blue Spark UI Kit.
-  factory AITheme.dark({Color primary = const Color(0xFF4586FF)}) => AITheme(
-    backgroundColor: const Color(0xFF000000),
-    surfaceColor: const Color(0xFF323232),
-    surfaceSubtleColor: const Color(0xFF1C1C1C),
-    borderColor: const Color(0xFF323232),
-    borderSubtleColor: const Color(0xFF262626),
-    primaryColor: primary,
-    onPrimaryColor: _contrastOn(primary),
-    textPrimaryColor: const Color(0xFFF8F8F8),
-    textSecondaryColor: const Color(0xFFD8D8D8),
-    textTertiaryColor: const Color(0xFF9E9E9E),
-    errorColor: const Color(0xFFFC526A),
-    successColor: const Color(0xFF22C55E),
-    warningColor: const Color(0xFFF59E0B),
-    userBubbleColor: const Color(0xFF1C1C1C),
-    userBubbleTextStyle: const TextStyle(
-      color: Color(0xFFF8F8F8),
-      fontSize: 15,
-      height: 1.45,
-      fontWeight: FontWeight.w400,
-    ),
-    assistantTextStyle: const TextStyle(
-      color: Color(0xFFF8F8F8),
-      fontSize: 15,
-      height: 1.5,
-      fontWeight: FontWeight.w400,
-    ),
-    composerFillColor: const Color(0xFF1C1C1C),
-    composerBorderColor: const Color(0xFF323232),
-    composerIconColor: const Color(0xFFF8F8F8),
-    composerSendColor: primary,
-    composerStopColor: const Color(0xFFFC526A),
-    composerActionForegroundColor: _contrastOn(primary),
-    codeBlockBackgroundColor: const Color(0xFF121418),
-    codeBlockHeaderColor: const Color(0xFF1C1F26),
-    codeBlockTextColor: const Color(0xFFE6EDF3),
-    codeBlockLabelColor: const Color(0xFF9BA3B0),
-    reasoningRuleColor: const Color(0xFF323232),
-    reasoningAccentColor: primary,
-    reasoningMaxExpandedHeight: 220,
-    suggestionBackgroundColor: const Color(0xFF000000),
-    suggestionBorderColor: const Color(0xFF323232),
-    suggestionTextStyle: const TextStyle(
-      color: Color(0xFFD8D8D8),
-      fontSize: 13,
-      fontWeight: FontWeight.w400,
-    ),
-  );
+  factory AITheme.dark({
+    Color primary = const Color(0xFF4586FF),
+    Color? background,
+    Color? surface,
+    Color? error,
+  }) {
+    final effectiveError = error ?? const Color(0xFFFC526A);
+    return AITheme(
+      backgroundColor: background ?? const Color(0xFF000000),
+      surfaceColor: surface ?? const Color(0xFF323232),
+      surfaceSubtleColor: const Color(0xFF1C1C1C),
+      borderColor: const Color(0xFF323232),
+      borderSubtleColor: const Color(0xFF262626),
+      primaryColor: primary,
+      onPrimaryColor: _contrastOn(primary),
+      textPrimaryColor: const Color(0xFFF8F8F8),
+      textSecondaryColor: const Color(0xFFD8D8D8),
+      textTertiaryColor: const Color(0xFF9E9E9E),
+      errorColor: effectiveError,
+      successColor: const Color(0xFF22C55E),
+      warningColor: const Color(0xFFF59E0B),
+      userBubbleColor: const Color(0xFF1C1C1C),
+      userBubbleTextStyle: const TextStyle(
+        color: Color(0xFFF8F8F8),
+        fontSize: 15,
+        height: 1.45,
+        fontWeight: FontWeight.w400,
+      ),
+      assistantTextStyle: const TextStyle(
+        color: Color(0xFFF8F8F8),
+        fontSize: 15,
+        height: 1.5,
+        fontWeight: FontWeight.w400,
+      ),
+      composerFillColor: const Color(0xFF1C1C1C),
+      composerBorderColor: const Color(0xFF323232),
+      composerIconColor: const Color(0xFFF8F8F8),
+      composerSendColor: primary,
+      composerStopColor: effectiveError,
+      composerActionForegroundColor: _contrastOn(primary),
+      codeBlockBackgroundColor: const Color(0xFF121418),
+      codeBlockHeaderColor: const Color(0xFF1C1F26),
+      codeBlockTextColor: const Color(0xFFE6EDF3),
+      codeBlockLabelColor: const Color(0xFF9BA3B0),
+      reasoningRuleColor: const Color(0xFF323232),
+      reasoningAccentColor: primary,
+      reasoningMaxExpandedHeight: 220,
+      suggestionBackgroundColor: background ?? const Color(0xFF000000),
+      suggestionBorderColor: const Color(0xFF323232),
+      suggestionTextStyle: const TextStyle(
+        color: Color(0xFFD8D8D8),
+        fontSize: 13,
+        fontWeight: FontWeight.w400,
+      ),
+    );
+  }
+
+  /// One-call brand theme factory that tints a light or dark [AITheme] from a single [primary]
+  /// color.
+  factory AITheme.brand({
+    required Color primary,
+    Brightness brightness = Brightness.light,
+    Color? background,
+    Color? surface,
+    Color? error,
+  }) => brightness == Brightness.dark
+      ? AITheme.dark(primary: primary, background: background, surface: surface, error: error)
+      : AITheme.light(primary: primary, background: background, surface: surface, error: error);
 
   /// Main chat canvas background color.
   final Color? backgroundColor;
@@ -304,6 +332,91 @@ class AITheme extends ThemeExtension<AITheme> {
       suggestionTextStyle:
           override?.suggestionTextStyle ??
           defaults.suggestionTextStyle!.copyWith(color: textSecondary),
+    );
+  }
+
+  /// Builds a Material 3 [ThemeData] configured with this [AITheme]'s palette, optional [secondary]
+  /// accent, flat [AppBarTheme], and [ThemeData.extensions] (preserving unrelated extensions on
+  /// [base] and appending any additional [extensions] such as `VoiceTheme`).
+  ///
+  /// When [brightness] is omitted, it is inferred from [backgroundColor], then [base], defaulting
+  /// to [Brightness.light].
+  ThemeData toThemeData({
+    Brightness? brightness,
+    ThemeData? base,
+    Color? secondary,
+    List<ThemeExtension<dynamic>> extensions = const [],
+  }) {
+    final resolvedBrightness =
+        brightness ??
+        (backgroundColor != null ? ThemeData.estimateBrightnessForColor(backgroundColor!) : null) ??
+        base?.brightness ??
+        Brightness.light;
+    final isDark = resolvedBrightness == Brightness.dark;
+    final defaults = isDark ? _defaultDark : _defaultLight;
+    final effectiveBase = base ?? (isDark ? ThemeData.dark() : ThemeData.light());
+
+    final effectivePrimary = primaryColor ?? defaults.primaryColor!;
+    final effectiveError = errorColor ?? defaults.errorColor!;
+    final bg = backgroundColor ?? defaults.backgroundColor!;
+    final surface = surfaceColor ?? defaults.surfaceColor!;
+    final surfaceSubtle = surfaceSubtleColor ?? defaults.surfaceSubtleColor!;
+    final textPrimary = textPrimaryColor ?? defaults.textPrimaryColor!;
+    final textSecondary = textSecondaryColor ?? defaults.textSecondaryColor!;
+    final border = borderColor ?? defaults.borderColor!;
+    final hairline = borderSubtleColor ?? defaults.borderSubtleColor!;
+
+    final baseScheme = base != null && base.brightness == resolvedBrightness
+        ? base.colorScheme
+        : (isDark ? const ColorScheme.dark() : const ColorScheme.light());
+
+    final overrideTypes = <Object>{type, for (final ext in extensions) ext.type};
+    final hasExplicitAITheme = extensions.any((ext) => ext.type == type);
+
+    return effectiveBase.copyWith(
+      brightness: resolvedBrightness,
+      colorScheme: baseScheme.copyWith(
+        brightness: resolvedBrightness,
+        primary: effectivePrimary,
+        onPrimary: onPrimaryColor ?? _contrastOn(effectivePrimary),
+        secondary: secondary ?? (isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25)),
+        onSecondary: secondary != null
+            ? _contrastOn(secondary)
+            : (isDark ? const Color(0xFF000000) : const Color(0xFFFFFFFF)),
+        surface: bg,
+        onSurface: textPrimary,
+        onSurfaceVariant: textSecondary,
+        surfaceContainerLow: surfaceSubtle,
+        surfaceContainer: surface,
+        surfaceContainerHighest: surface,
+        outline: border,
+        outlineVariant: hairline,
+        error: effectiveError,
+        onError: _contrastOn(effectiveError),
+      ),
+      scaffoldBackgroundColor: bg,
+      appBarTheme: AppBarTheme(
+        backgroundColor: bg,
+        foregroundColor: textPrimary,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
+        titleTextStyle: TextStyle(
+          color: textPrimary,
+          fontSize: 16,
+          fontWeight: FontWeight.w500,
+          letterSpacing: -0.1,
+        ),
+        shape: Border(bottom: BorderSide(color: hairline)),
+      ),
+      dividerTheme: DividerThemeData(color: border, thickness: 1, space: 1),
+      extensions: [
+        for (final ext in effectiveBase.extensions.values)
+          if (!overrideTypes.contains(ext.type)) ext,
+        if (!hasExplicitAITheme) this,
+        ...extensions,
+      ],
     );
   }
 
