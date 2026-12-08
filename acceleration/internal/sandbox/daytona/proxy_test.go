@@ -89,6 +89,21 @@ func (s *ProxySuite) proxied(config sandbox.Config, proxy string, more ...sandbo
 	return box
 }
 
+// TestARefusedConnectBehindTheProxyNamesTheAllowedDomainsAndHeldGrants: the proxy lets
+// through the allowed domains and each grant the broker holds, and refuses a grant it left out.
+func (s *ProxySuite) TestARefusedConnectBehindTheProxyNamesTheAllowedDomainsAndHeldGrants() {
+	box := s.proxied(sandbox.Config{AllowedDomains: []string{"pypi.org"}}, "http://203.0.113.7:8091", disconnected)
+	s.platform.mu.Lock()
+	s.platform.runBody = `{"result":"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>","exitCode":1}`
+	s.platform.mu.Unlock()
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://api.linear.app')", nil)
+
+	s.Require().NoError(err)
+	s.True(result.Refused)
+	s.Equal(append([]string{"pypi.org"}, github.Hosts...), result.Reachable, "linear has no credential, so it is not reachable")
+}
+
 // TestTheSandboxReachesTheProxyAlone: Daytona's network allow list is the proxy's address
 // alone, with no domain list and no OutboundProxyUrl, which would bring Daytona's netleash in,
 // whatever domains the config allows. The sandbox's own env holds the placeholder alone, every
