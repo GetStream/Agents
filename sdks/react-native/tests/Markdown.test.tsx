@@ -73,6 +73,42 @@ describe("AIMarkdown", () => {
     expect(opened).toEqual(["https://getstream.io"]);
   });
 
+  it("opens a link with the onLink it was given last, not the first", () => {
+    const opened: string[] = [];
+    const { rerender } = renderMarkdown("[docs](https://getstream.io)", { onLink: () => void opened.push("first") });
+    // Rendered again with the same text: a memo that compared only the text kept the first onLink.
+    rerender(
+      <GestureHandlerRootView>
+        <AIMarkdown onLink={() => void opened.push("second")}>[docs](https://getstream.io)</AIMarkdown>
+      </GestureHandlerRootView>,
+    );
+    fireEvent.press(screen.getByText("docs"));
+    expect(opened).toEqual(["second"]);
+  });
+
+  it("parses nothing again for a new onLink alone, as an inline handler is on every render", () => {
+    let parsed = 0;
+    // The default text rule's parse, counting the text it parses.
+    const rules = { text: { parse: (capture: string[]) => (parsed++, { content: capture[0] }) } };
+    const show = (onLink: () => void) => (
+      <GestureHandlerRootView>
+        <AIMarkdown onLink={onLink} rules={rules}>
+          [docs](https://getstream.io)
+        </AIMarkdown>
+      </GestureHandlerRootView>
+    );
+    const opened: string[] = [];
+    const { rerender } = render(show(() => void opened.push("first")));
+    const once = parsed;
+    expect(once).toBeGreaterThan(0);
+
+    rerender(show(() => void opened.push("second")));
+    // Rules rebuilt for each new handler parsed every reply again on every render.
+    expect(parsed).toBe(once);
+    fireEvent.press(screen.getByText("docs"));
+    expect(opened).toEqual(["second"]);
+  });
+
   it("logs a link that fails to open rather than leaving an unhandled rejection", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => unhandled.push(reason);

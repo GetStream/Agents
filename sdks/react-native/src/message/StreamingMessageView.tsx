@@ -7,13 +7,11 @@ import React, {
   useState,
 } from "react";
 
-import { Linking } from "react-native";
-
-import { isWebOrEmailLink } from "../generative-ui/AIUIHelpers";
 import { useStableCallback } from "../internal/hooks/useStableCallback";
 import { AIMarkdown } from "../markdown/AIMarkdown";
 import type { MarkdownRules } from "../markdown/types";
 import { generateMarkdownText } from "../markdown/utils/generate-markdown-text";
+import { useReplyLinkHandler, useReplyMarkdown } from "./ReplyMarkdown";
 
 export type UseStreamingMessageProps = {
   text: string;
@@ -113,7 +111,7 @@ export type StreamingMessageViewProps = {
    * Opens a link the person pressed. By default `Linking` opens a web or email link, when the
    * device can, and no other: the agent wrote it, so it must not open another app.
    */
-  onLink?: (url: string) => void;
+  onLink?: (url: string) => void | Promise<void>;
   /**
    * The milliseconds between steps, for a fixed pace. Without it and `renderingLetterCount`, the
    * text keeps up with what arrives: each new part is typed out within about 0.4 seconds.
@@ -130,8 +128,8 @@ export const StreamingMessageView = forwardRef<StreamingMessageViewRef, Streamin
   (
     {
       text,
-      paragraphNumberOfLines,
-      rules,
+      paragraphNumberOfLines: paragraphNumberOfLinesParam,
+      rules: rulesParam,
       onLink: onLinkParam,
       letterInterval,
       onWritingChange,
@@ -139,6 +137,10 @@ export const StreamingMessageView = forwardRef<StreamingMessageViewRef, Streamin
     },
     ref,
   ) => {
+    // What the `MessageList` around was given, where these props don't say.
+    const listMarkdown = useReplyMarkdown();
+    const rules = rulesParam ?? listMarkdown?.rules;
+    const paragraphNumberOfLines = paragraphNumberOfLinesParam ?? listMarkdown?.paragraphNumberOfLines;
     const markdownText = useMemo(() => generateMarkdownText(text), [text]);
 
     const { isWriting, skipAnimation, streamedMessageText } = useStreamingMessage({
@@ -152,20 +154,7 @@ export const StreamingMessageView = forwardRef<StreamingMessageViewRef, Streamin
       reportWriting(isWriting);
     }, [isWriting, reportWriting]);
 
-    const onLink = useStableCallback((url: string): void | Promise<void> => {
-      if (onLinkParam) {
-        return onLinkParam(url);
-      }
-      if (!isWebOrEmailLink(url)) {
-        return undefined;
-      }
-      return Linking.canOpenURL(url).then((canOpenUrl) => {
-        if (canOpenUrl) {
-          return Linking.openURL(url);
-        }
-        return undefined;
-      });
-    });
+    const onLink = useReplyLinkHandler(onLinkParam);
 
     return (
       <AIMarkdown

@@ -72,6 +72,7 @@ export {
 } from "./reasoning/StreamingReasoningView";
 
 export { AIMarkdown, type AIMarkdownProps } from "./markdown/AIMarkdown";
+export type { ReplyMarkdownOptions } from "./message/ReplyMarkdown";
 export type { MarkdownRules, MarkdownStyle } from "./markdown/types";
 export { AIChart, type AIChartProps } from "./markdown/charts/AIChart";
 

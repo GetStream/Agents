@@ -487,7 +487,7 @@ export const MessageComposer = ({
 
   return (
     <View pointerEvents={"box-none"}>
-      <KeyboardStickyView offset={offset} pointerEvents={"box-none"}>
+      <KeyboardStickyView offset={offset} pointerEvents={"box-none"} testID="ai-composer-sticky">
         {/* Edge to edge, as the room around the composer is its own. */}
         {header}
         <View style={[styles.container, container]}>

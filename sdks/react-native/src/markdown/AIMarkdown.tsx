@@ -7,6 +7,7 @@ import SimpleMarkdown, {
   type ReactOutputRule,
 } from "simple-markdown";
 
+import { useStableCallback } from "../internal/hooks/useStableCallback";
 import { getLocalRules } from "./rules";
 import { getLocalStyles } from "./styles";
 import type { MarkdownRules, MarkdownStyle } from "./types";
@@ -18,7 +19,11 @@ export type AIMarkdownProps = {
   children: string;
   /** Opens a link the person pressed. May be async: a rejection is logged. */
   onLink?: (url: string) => void | Promise<void>;
-  /** Rules of `simple-markdown` over the defaults, by name, such as to render a node your own way. */
+  /**
+   * Rules of `simple-markdown` over the defaults, by name, such as to render a node your own way.
+   * Keep the object the same from render to render (made once, or memoized): a new one parses the
+   * Markdown again.
+   */
   rules?: MarkdownRules;
   /** The most lines a paragraph shows. */
   paragraphNumberOfLines?: number;
@@ -86,6 +91,10 @@ const UnmemoizedAIMarkdown = ({
   rules: rulesProp,
 }: AIMarkdownProps) => {
   const theme = useAgentTheme();
+  // The latest `onLink`, behind one function: an inline handler, new each render, doesn't build
+  // the rules, and parse the Markdown, again.
+  const openLink = useStableCallback((url: string) => onLink?.(url));
+  const hasOnLink = onLink !== undefined;
 
   const mergedStyles = useMemo(
     () => mergeDeep(getLocalStyles(theme), theme.markdown) as MarkdownStyle,
@@ -97,12 +106,12 @@ const UnmemoizedAIMarkdown = ({
       mergeDeep(
         SimpleMarkdown.defaultRules as unknown as Record<string, unknown>,
         getLocalRules(mergedStyles, {
-          ...(onLink ? { onLink } : {}),
+          ...(hasOnLink ? { onLink: openLink } : {}),
           ...(paragraphNumberOfLines === undefined ? {} : { paragraphNumberOfLines }),
         }) as unknown as Record<string, unknown>,
         rulesProp as Record<string, unknown> | undefined,
       ) as unknown as ParserRules,
-    [mergedStyles, onLink, rulesProp, paragraphNumberOfLines],
+    [mergedStyles, hasOnLink, openLink, rulesProp, paragraphNumberOfLines],
   );
 
   const parser = useMemo(() => SimpleMarkdown.parserFor(localRules), [localRules]);
@@ -130,8 +139,12 @@ const UnmemoizedAIMarkdown = ({
   );
 };
 
+// A new `onLink` renders again, so a press calls it, but parses nothing again: see `openLink`.
 const areEqual = (previous: AIMarkdownProps, next: AIMarkdownProps) =>
-  previous.children === next.children;
+  previous.children === next.children &&
+  previous.onLink === next.onLink &&
+  previous.rules === next.rules &&
+  previous.paragraphNumberOfLines === next.paragraphNumberOfLines;
 
 /**
  * Markdown as a reply shows it: headings, emphasis, lists, tables, quotes, links and code blocks,
