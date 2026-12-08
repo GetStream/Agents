@@ -487,6 +487,7 @@ func (s *ScheduleApprovalSuite) newApprovalManager(approvalWait time.Duration) *
 	s.T().Cleanup(speaker.Close)
 
 	mgr, err := NewManager(ManagerOptions{
+		Permissions:   testPermissions,
 		LLM:           reasoner,
 		STT:           transcriber,
 		TTS:           speaker,

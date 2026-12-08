@@ -283,7 +283,8 @@ func (s *VoiceNoteAudioSuite) TestAVoiceNoteIsHeardWithinTheInlineDeadline() {
 
 func (s *VoiceNoteAudioSuite) TestARouterFetchesAVoiceNoteOnlyFromAPublicAddress() {
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, nil
 		}),
@@ -303,7 +304,8 @@ func (s *VoiceNoteAudioSuite) TestARouterFetchesAVoiceNoteOnlyFromAPublicAddress
 
 func (s *VoiceNoteAudioSuite) TestAVoiceNoteOnAHostThatDoesNotResolveIsRefusedNamingNeitherHostNorResolver() {
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, nil
 		}),
@@ -335,7 +337,8 @@ func (s *VoiceNoteAudioSuite) unfetchable() []string {
 // publicServer is a server that fetches as the router does when no test set how.
 func (s *VoiceNoteAudioSuite) publicServer() *Server {
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, nil
 		}),

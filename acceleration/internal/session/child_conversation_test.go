@@ -127,7 +127,7 @@ func (s *ChildConversationSuite) SetupTest() {
 	s.Require().NoError(err)
 	s.T().Cleanup(reasoner.Close)
 	manager, err := NewManager(ManagerOptions{
-		LLM: reasoner, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.PermissionsEnforce, logger),
+		LLM: reasoner, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, logger),
 		Connectors: Connectors{Registry: s.registry, Transports: transports},
 		Sandboxes:  metered.NewSandboxes(metered.SandboxesOptions{Logger: logger}),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {

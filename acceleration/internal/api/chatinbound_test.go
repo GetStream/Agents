@@ -247,6 +247,7 @@ func (s *ChatInboundRefusalSuite) TestADeploymentThatDoesNotKnowItsAppYetAsksFor
 // A router with no Stream app of its own serves no app's messages.
 func (s *ChatInboundRefusalSuite) TestARouterWithNoStreamAppServesNone() {
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),
@@ -423,6 +424,7 @@ func (s *ChatInboundRefusalSuite) serve(app int64, keys ...ed25519.PrivateKey) *
 	}
 	deployment := streamapp.NewDeployment(streamapp.DeploymentOptions{APIKey: "the-apps-key", Secret: "hook-secret", App: app})
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),

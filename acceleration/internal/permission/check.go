@@ -45,7 +45,7 @@ type SessionResult struct {
 	// Shadow is true when shadow mode let a session through that enforce would have refused or
 	// stripped of features.
 	Shadow bool
-	// kind is the caller's kind, which the refusal names.
+	// kind is the token kind of the caller (Set.Line), so the refusal can say who may not.
 	kind auth.Kind
 }
 
@@ -65,12 +65,9 @@ func (r SessionResult) Err() error {
 	return &DeniedError{Kind: r.kind, Missing: r.Missing}
 }
 
-// decideSession decides what a device with set may have of a session. asked holds the features
-// that the device's request turned on, and configured those that the agent config turned on. A
-// missing permission refuses a feature the device asked for, since the device can leave it out.
-// It only takes a feature of the config out of the session, since the device cannot change the
-// config. inherited holds the permissions that the session it carries on already used. They are
-// not checked again.
+// decideSession refuses a feature the device asked for, since the device can leave it out. It drops
+// a feature that only the agent config turned on, since the device cannot change the config.
+// A permission in inherited is not checked again.
 func decideSession(mode config.PermissionsMode, set Set, asked, configured Features, inherited []Name) SessionResult {
 	if mode == config.PermissionsOff {
 		return SessionResult{}

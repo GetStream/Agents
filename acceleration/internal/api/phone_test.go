@@ -1816,7 +1816,8 @@ func (s *CallStatusSuite) TestADirectoryThatDoesNotAnswerHoldsUpNoSession() {
 func (s *CallStatusSuite) sessionsWith(directory *node.Directory) *session.Manager {
 	logger := slog.New(slog.NewTextHandler(s.logged, nil))
 	sessions, err := session.NewManager(session.ManagerOptions{
-		LLM: s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
 		Writer: s.routerWriter(s.store, s.live, nil, logger),
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil

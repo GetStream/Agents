@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -557,7 +558,7 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 		Scheduling: store.AgentScheduling{Enabled: true},
 	})
 	nothing := permission.For("", routing.Caller{})
-	checker := permission.NewChecker(config.PermissionsEnforce, slog.New(slog.DiscardHandler))
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
 	asked, configured := spec.features()
 	dropped := checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
 	s.Require().Equal([]permission.Name{permission.SearchRun, permission.SessionConnectors, permission.SessionVideo,
@@ -622,4 +623,14 @@ func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession(
 
 	s.Empty(unsaid.Inherited)
 	s.Contains(backends.Inherited, permission.SessionIncognito)
+}
+
+// testPermissions is the Checker of a Manager a test builds, in enforce as the tests run.
+var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
+
+// Without a Checker the first session a device opens would panic, so the router refuses to start.
+func TestAManagerNeedsAPermissionChecker(t *testing.T) {
+	_, err := NewManager(ManagerOptions{})
+
+	require.EqualError(t, err, "session: a permission checker is required")
 }

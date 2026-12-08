@@ -66,8 +66,8 @@ type Owner struct {
 	CustomerID string `json:"customer_id"`
 	UserID     string `json:"user_id"`
 	Kind       string `json:"kind"`
-	// Guest is routing.Caller.Guest of the socket's caller, which the kind alone does not say
-	// for a guest the router minted.
+	// Guest is true when the socket's caller is a guest. The kind does not say so for a guest the
+	// router minted, since that guest has kind authenticated.
 	Guest bool `json:"guest,omitempty"`
 }
 
