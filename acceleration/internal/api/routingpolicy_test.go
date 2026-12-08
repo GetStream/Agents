@@ -333,6 +333,47 @@ func (s *RoutingPolicyShardDownSuite) TestASessionKeptInTheEUIsRefusedRatherThan
 	s.Equal(codeShardUnavailable, s.refusedWith(http.MethodPost, "/v1/agents/sessions", policySession(nil)))
 }
 
+// Catches an agent's own policy, stored before its app's was set, taking its work out of the
+// geography the app keeps it in.
+func (s *RoutingPolicyShardDownSuite) TestASessionOfAStoredAgentWhosePolicyLoosensItsStrictAppsIsKeptInTheAppsGeography() {
+	config := s.agent(shardmap.PolicyClosest)
+	s.appPolicy(shardmap.PolicyEUOnly)
+
+	s.Equal(codeShardUnavailable, s.refusedWith(http.MethodPost, "/v1/agents/sessions", policySession(&config)))
+}
+
+// Catches an imported agent's policy, which no save checked, taking its work out of the
+// geography the app keeps it in.
+func (s *RoutingPolicyShardDownSuite) TestASessionOfAnImportedAgentWhosePolicyLoosensItsStrictAppsIsKeptInTheAppsGeography() {
+	s.appPolicy(shardmap.PolicyEUOnly)
+	id := s.importedAgent(shardmap.PolicyClosest)
+
+	s.Equal(codeShardUnavailable, s.refusedWith(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{Incognito: pointerTo(true), ConfigId: &id}))
+}
+
+// importedAgent writes into the test's app, through an import, a text agent config under policy
+// as another deployment's export carries it, and returns its id.
+func (s *routingPolicyHarness) importedAgent(policy shardmap.Policy) string {
+	ctx := context.Background()
+	source := store.AgentConfig{CustomerID: s.data.createApp().app.ID, Name: "config-" + s.utils.uuid(),
+		Mode: store.AgentModeText, Models: store.AgentModels{LLM: "en-low-latency"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(ctx, &source))
+	var exported []byte
+	s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT to_jsonb(ac) FROM agent_configs AS ac WHERE id = ?", source.ID).
+		Scan(ctx, &exported))
+	row := map[string]any{}
+	s.Require().NoError(json.Unmarshal(exported, &row))
+	id := store.NewID()
+	row["id"], row["name"], row["routing_policy"] = id, "config-"+s.utils.uuid(), string(policy)
+	encoded, err := json.Marshal(row)
+	s.Require().NoError(err)
+	status, body := s.serverClient.call(http.MethodPost, "/v1/data/import",
+		ndjson([]dataLine{{Table: "agent_configs", Row: encoded}}))
+	s.Require().Equal(http.StatusOK, status, string(body))
+	return id
+}
+
 // Availability wins for work kept in no geography.
 func (s *RoutingPolicyShardDownSuite) TestASessionOfAnAppKeptInUSEastIsOpenedHereWithTheHomeDown() {
 	s.appPolicy(shardmap.PolicyUSEast)
