@@ -183,6 +183,21 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: "+
 			"set region to %s", named, geography, geography), region), true, nil
 	}
+	// A child runs its models in its own region, inside this agent's conversation.
+	for i, child := range config.Agents {
+		found, err := s.store.AgentConfigs.GetByName(ctx, config.CustomerID, child.Config)
+		if errors.Is(err, store.ErrNoAgentConfig) {
+			continue
+		}
+		if err != nil {
+			return APIError{}, false, err
+		}
+		if cmp.Or(found.Region, pricing.DefaultRegion) != geography {
+			return bodyFieldRefusal(fmt.Sprintf("agents[%d].config", i), fmt.Sprintf("%s keeps this agent's work in %s, "+
+				"and the agent %q it hands work to runs its models outside it: set that agent's region to %s",
+				named, geography, found.Name, geography), child.Config), true, nil
+		}
+	}
 	return APIError{}, false, nil
 }
 

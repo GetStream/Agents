@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -298,4 +299,33 @@ func (s *RoutingPolicySuite) agentInEU() AgentConfig {
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: store.AgentModeVoice, Region: "eu"}
 	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 	return AgentConfig{Id: config.ID, Name: config.Name}
+}
+
+// Catches check (c) reading only the agent's own region: an agent hands its conversation to its
+// children, which run their models in their own regions.
+func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildRunsOutsideItsGeographyIsRefused() {
+	child := s.textConfig("echo/echo-model")
+	parent := map[string]any{"name": "lead-" + s.utils.uuid(), "mode": "text", "region": "eu", "routing_policy": "eu_only",
+		"agents": []ChildAgent{{Config: child.Name, Tool: "ask"}}}
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/configs", parent)
+	message := s.refusedAt("agents[0].config", writeAnswer{write: "create", status: status, body: body})
+	s.Contains(message, "set that agent's region to eu")
+
+	s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", parent, nil))
+}
+
+// Catches a child whose region changed since its parent was saved running outside the geography
+// its parent's policy keeps work in: the run asks again, as it asks again about the child's mode.
+func (s *ChildAgentsSuite) TestAChildMovedOutOfItsStrictParentsGeographyIsAFailedToolCall() {
+	kept, moved, alsoKept := s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model")
+	parent := s.parentOf(map[string]string{"ask_a": kept.Id, "ask_b": moved.Id, "ask_c": alsoKept.Id}, nil)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+parent,
+		map[string]any{"routing_policy": "us_only"}, nil))
+	s.change(moved.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+
+	run := s.run(CreateRunRequest{ConfigId: parent, Input: "review this"})
+
+	s.Equal(1, strings.Count(run.FinalText, "tool: That did not work: the tool failed"), run.FinalText)
 }
