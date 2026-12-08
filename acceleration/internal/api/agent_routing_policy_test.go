@@ -143,7 +143,7 @@ func (s *ConfigsSuite) TestAStrictPolicyOfAGeographyTheAgentsRegionIsOutsideIsRe
 	} {
 		for _, answer := range s.everyWrite(s.serverClient, stored, sent) {
 			message := s.refusedAt("region", answer)
-			s.Contains(message, "set region to "+string(shardmap.Policy(sent["routing_policy"].(string)).Residency()),
+			s.Contains(message, "set region to "+shardmap.Policy(sent["routing_policy"].(string)).Residency(),
 				"%s %v", answer.write, sent)
 		}
 	}
