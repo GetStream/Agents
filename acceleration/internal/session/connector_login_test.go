@@ -807,12 +807,19 @@ func (s *ConnectorLoginSuite) persisted(spec Spec) Spec {
 
 // The consent is shown on the call's own step and the call waits. Once the person connects, it
 // runs on their account and answers as though they had been connected all along.
+//
+// This is the hand-back of a consent finished on this router. The waiting call also reads its
+// connection every LoginPoll, and a read between connect and loginFinished would open the
+// binding first and leave loginFinished nothing to hand, so the poll is set past the test. The
+// poll's own path is TestALoginFinishedOnAnotherRouterIsPickedUpWhileTheCallWaits.
 func (s *ConnectorLoginSuite) TestACallWaitsForTheLoginOnItsStepAndRunsOnceConnected() {
 	mine := s.pending("alice", "primary")
 	expires := time.Now().Add(10 * time.Minute).UTC()
 	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", LaunchURL: "https://router.example/launch/attempt-alice",
 		HandoffToken: "handoff-alice", Name: "CRM", ExpiresAt: expires}
-	d := s.held()
+	manager := s.managerWith(fixtureRequestTimeout)
+	manager.options.Connectors.LoginPoll = time.Hour
+	d := s.heldOn(manager, s.config(s.chosen("crm", "whoami")))
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
