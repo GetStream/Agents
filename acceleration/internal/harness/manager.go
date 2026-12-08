@@ -951,6 +951,10 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	for _, binding := range result.Connected {
 		said += "\n\n" + binding + justConnected
 	}
+	if result.Refused {
+		said += fmt.Sprintf("\n\n"+refusedLine+" in the agent config's sandbox_options.allowed_domains, "+
+			"and run `getstream agents sync`. This sandbox may reach: %s.", strings.Join(result.Reachable, ", "))
+	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+
 			"ask the user to reconnect %s. The reconnect takes effect only from their next session, "+
@@ -958,6 +962,17 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 			strings.Join(grant.Hosts, ", "), grant.Binding, grant.Binding)
 	}
 	return said, published
+}
+
+// refusedLine begins the line HandBack adds for a run whose connection the sandbox's proxy
+// refused (sandbox.Result.Refused), which RefusedHost finds again in the result.
+const refusedLine = "The sandbox refused a connection this code opened (403 from the sandbox's proxy): " +
+	"the host is not one the sandbox may reach. Tell the user which host the code needed: to allow it, they list it"
+
+// RefusedHost reports whether a run of code's result (HandBack) says the sandbox refused a
+// host, so the agent log can warn of it where the run itself succeeded.
+func RefusedHost(result string) bool {
+	return strings.Contains(result, refusedLine)
 }
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,

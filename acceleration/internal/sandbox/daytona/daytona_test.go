@@ -776,6 +776,58 @@ func (s *DaytonaSuite) TestASandboxReachesOnlyWhatItsAllowListsName() {
 	s.NotContains(created, "networkAllowList", "Daytona refuses a sandbox given two allow lists")
 }
 
+// ranPrinting has the next run of code print output and exit 1.
+func (s *DaytonaSuite) ranPrinting(output string) {
+	printed, err := json.Marshal(map[string]any{"result": output, "exitCode": 1})
+	s.Require().NoError(err)
+	s.platform.mu.Lock()
+	s.platform.runBody = string(printed)
+	s.platform.mu.Unlock()
+}
+
+func (s *DaytonaSuite) TestACodesConnectItsProxyRefusedSaysWhatTheSandboxMayReach() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	// What Python's urllib prints for Daytona's bare 403 to the CONNECT (probed, 2026-12-08).
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.True(result.Refused)
+	s.Equal([]string{"example.com"}, result.Reachable)
+}
+
+func (s *DaytonaSuite) TestCurlsRefusedConnectIsARefusalToo() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("curl: (56) CONNECT tunnel failed, response 403")
+
+	result, err := box.Run(s.ctx, "import subprocess; subprocess.run(['curl', 'https://www.wikipedia.org'])", nil)
+
+	s.Require().NoError(err)
+	s.True(result.Refused)
+}
+
+func (s *DaytonaSuite) TestAHostsOwn403ThroughTheProxyIsNoRefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("urllib.error.HTTPError: HTTP Error 403: Forbidden")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://example.com/private')", nil)
+
+	s.Require().NoError(err)
+	s.False(result.Refused, "example.com was reached and answered 403 itself")
+	s.Empty(result.Reachable)
+}
+
+func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefused() {
+	box := s.configured(Options{Config: sandbox.Config{Network: true}})
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.False(result.Refused, "a sandbox open to the internet has no proxy of Daytona's, so the 403 came from elsewhere")
+}
+
 func (s *DaytonaSuite) TestASandboxReachesOnlyTheRangesItsAllowListNames() {
 	box := s.configured(Options{Config: sandbox.Config{NetworkAllowList: []string{"10.0.0.0/8", "192.168.1.0/24"}}})
 

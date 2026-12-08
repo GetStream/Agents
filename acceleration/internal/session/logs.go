@@ -182,6 +182,12 @@ func (p logPublisher) Publish(event Event) {
 			row.Severity = "error"
 			row.Details["error_message"] = e.Err.Error()
 			row.Message = e.Tool + " failed"
+		} else if harness.RefusedHost(e.Result) {
+			// The code ran, so the call succeeded, but what it asked for was refused: a
+			// developer filtering for warnings finds the host to allow.
+			row.Severity = "warn"
+			row.Message = e.Tool + " completed, but the sandbox refused a host that is not in sandbox_options.allowed_domains"
+			row.Details["egress_refused"] = true
 		}
 		row.Details["tool_call_id"] = e.ID
 		row.Details["turn_id"] = e.TurnID

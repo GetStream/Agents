@@ -70,6 +70,11 @@ type Result struct {
 	// the session opened on a connection whose revision gives it no access. No run of this
 	// session gets their token, even after the user reconnects it; the next session does.
 	Reconnect []Grant
+	// Refused says the code's output shows its sandbox's proxy answering a CONNECT with 403,
+	// which is what it answers for a host outside Reachable, the hosts the sandbox may reach.
+	// The proxy's answer names no host, so neither does this.
+	Refused   bool
+	Reachable []string
 }
 
 // File is something the code wrote that is wanted outside the sandbox.

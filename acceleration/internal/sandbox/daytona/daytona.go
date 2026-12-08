@@ -367,6 +367,9 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 	fetch, cancel := context.WithTimeout(ctx, s.check)
 	defer cancel()
 	result := sandbox.Result{Output: cutText(ran.Result), ExitCode: ran.ExitCode}
+	if reachable, limited := s.reachable(); limited && refusedConnect(ran.Result) {
+		result.Refused, result.Reachable = true, reachable
+	}
 	outputs = distinct(outputs)
 	for i, wanted := range outputs {
 		if i == sandbox.MaxFiles {
@@ -1180,6 +1183,43 @@ func (s *Sandbox) shut(ctx context.Context) error {
 // Grants are the connections code in the sandbox may call with.
 func (s *Sandbox) Grants() []sandbox.Grant {
 	return s.grants
+}
+
+// refusedConnects are what the usual HTTP clients say when a proxy answers their CONNECT with
+// 403: Python's http.client (urllib, requests, httpx), curl, and Node's undici. Daytona's own
+// proxy answers a host outside the allowed domains with a bare "403 Forbidden" (probed from a
+// sandbox, 2026-12-08), as the router's egress proxy does a host outside its grants and the
+// allowed domains. A 403 from a host the proxy let through reads differently ("HTTP Error
+// 403" in urllib), so it is not taken for one.
+var refusedConnects = []string{
+	"Tunnel connection failed: 403",
+	"CONNECT tunnel failed, response 403",
+	"Proxy response (403) !== 200 when HTTP Tunneling",
+}
+
+// refusedConnect reports whether output shows a client's CONNECT answered 403 by the proxy.
+func refusedConnect(output string) bool {
+	return slices.ContainsFunc(refusedConnects, func(said string) bool { return strings.Contains(output, said) })
+}
+
+// reachable are the hosts the sandbox's proxy lets code reach, and whether a proxy limits
+// them at all: one is there when the config lists allowed domains, or the sandbox reaches the
+// router's egress proxy, which also takes the hosts of its grants.
+func (s *Sandbox) reachable() ([]string, bool) {
+	if len(s.config.AllowedDomains) == 0 && s.mount.Proxy == nil {
+		return nil, false
+	}
+	hosts := slices.Clone(s.config.AllowedDomains)
+	if s.mount.Proxy != nil {
+		for _, grant := range s.grants {
+			for _, host := range grant.Hosts {
+				if !slices.Contains(hosts, host) {
+					hosts = append(hosts, host)
+				}
+			}
+		}
+	}
+	return hosts, true
 }
 
 // domains are the config's allowed domains and, unless the config opens the whole network or

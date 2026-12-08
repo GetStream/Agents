@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	llmoptions "github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 )
 
 // settleFor is how long a test waits for an expectation to become true. The flow crosses
@@ -2678,4 +2679,25 @@ func shown(params llm.ResponseParams) string {
 		told = append(told, message.Content)
 	}
 	return strings.Join(told, "\n\n")
+}
+
+// pythonRefusal is what Python's urllib prints when the sandbox's proxy answers its CONNECT 403.
+const pythonRefusal = "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>\n"
+
+func (s *HarnessSuite) TestARunWhoseHostWasRefusedSaysWhereToAllowItAndWhatTheSandboxReaches() {
+	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: pythonRefusal, ExitCode: 1, Refused: true,
+		Reachable: []string{"example.com", "api.github.com"}}, slog.New(slog.DiscardHandler))
+
+	s.Contains(said, pythonRefusal, "what the code printed is kept")
+	s.Contains(said, "sandbox_options.allowed_domains")
+	s.Contains(said, "This sandbox may reach: example.com, api.github.com.")
+	s.True(RefusedHost(said))
+}
+
+func (s *HarnessSuite) TestARunNoProxyRefusedIsNoRefusedHost() {
+	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: "urllib.error.HTTPError: HTTP Error 403: Forbidden\n", ExitCode: 1},
+		slog.New(slog.DiscardHandler))
+
+	s.NotContains(said, "allowed_domains")
+	s.False(RefusedHost(said))
 }
