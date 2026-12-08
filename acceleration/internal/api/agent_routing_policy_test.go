@@ -162,10 +162,15 @@ func (s *ConfigsSuite) TestAStrictPolicyOfAGeographyTheAgentsRegionIsOutsideIsRe
 		{"routing_policy": "eu_only", "region": "us"},
 		{"routing_policy": "us_only", "region": "eu"},
 	} {
+		region, named := sent["region"].(string)
+		if !named {
+			region = "us"
+		}
 		for _, answer := range s.everyWrite(s.serverClient, stored, sent) {
 			message := s.refusedAt("region", answer)
 			s.Contains(message, "set region to "+shardmap.Policy(sent["routing_policy"].(string)).Residency(),
 				"%s %v", answer.write, sent)
+			s.True(strings.HasSuffix(message, "(body.region: "+region+")"), "%s %v: %s", answer.write, sent, message)
 		}
 	}
 	s.storedPolicy(stored.Id, "")
@@ -217,6 +222,19 @@ func (s *ConfigsSuite) TestASyncStoresTheRoutingPolicyAndRefusesOneThatIsNone() 
 		map[string]any{"name": name, "hash": "v2", "routing_policy": "mars"})
 	s.refusedAt("routing_policy", writeAnswer{write: "sync", status: status, body: body})
 	s.storedPolicy(synced.Config.Id, "us_only")
+}
+
+// Catches a sync that cannot hand the choice back to the app: an empty routing_policy clears the
+// stored one, as a patch does.
+func (s *ConfigsSuite) TestASyncOfAnEmptyRoutingPolicyClearsTheStoredOne() {
+	name := "resident-" + s.utils.uuid()
+	var synced SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v1", "routing_policy": "us_only"}, &synced))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v2", "routing_policy": ""}, nil))
+
+	s.storedPolicy(synced.Config.Id, "")
 }
 
 // Catches the sync skipping the check every other write makes: a policy of a geography this
@@ -275,6 +293,20 @@ func (s *RoutingPolicySuite) TestAStrictPolicyIsTakenOnARouterThatRoutesByNoShar
 		func(o *Options) { o.ShardRouting = shardmap.Map{} })
 
 	for _, answer := range s.everyWrite(s.serverClient.on(unsharded), s.agentInEU(),
+		map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
+		s.Less(answer.status, 300, "%s: %s", answer.write, answer.body)
+	}
+}
+
+// A router of a sharded deployment with no node directory, which it has without Redis, cannot
+// tell which shard serves it, so it takes a strict policy rather than fail every save.
+func (s *RoutingPolicySuite) TestAStrictPolicyIsTakenOnAShardedRouterWithNoNodeDirectory() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
+		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{shardmap.GeographyEU: {"there"}}}
+		o.Directory = nil
+	})
+
+	for _, answer := range s.everyWrite(s.serverClient.on(node), s.agentInEU(),
 		map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
 		s.Less(answer.status, 300, "%s: %s", answer.write, answer.body)
 	}
