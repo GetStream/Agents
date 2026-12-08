@@ -80,8 +80,8 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, ok := wrongRegion(request, response)
-	if !ok {
+	target, ok := regionOf(request.URL, response.Header.Get(RegionURLHeader))
+	if !ok || !refusedForRegion(response) {
 		return response, nil
 	}
 	retry, ok := replayedAt(request, target)
@@ -97,26 +97,20 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	}
 	// A second wrong_region is returned as it is and the host is not kept, since following it
 	// could go on for ever.
-	if _, refused := wrongRegion(retry, again); !refused {
+	if !refusedForRegion(again) {
 		keepRegion(f.home, f.apiKey, target)
 	}
 	return again, nil
 }
 
-// wrongRegion returns the URL a 403 wrong_region sends request to. It returns false for any
-// other answer, and for one that names a URL that is not a region of the host asked.
+// refusedForRegion says whether response is a 403 wrong_region.
 //
 // It reads the start of the body to find the code and puts it back, so the answer is still
 // whole for whoever gets it.
-func wrongRegion(request *http.Request, response *http.Response) (string, bool) {
+func refusedForRegion(response *http.Response) bool {
 	if response.StatusCode != http.StatusForbidden {
-		return "", false
+		return false
 	}
-	target, ok := regionOf(request.URL, response.Header.Get(RegionURLHeader))
-	if !ok {
-		return "", false
-	}
-
 	head, _ := io.ReadAll(io.LimitReader(response.Body, maxRefusal))
 	response.Body = struct {
 		io.Reader
@@ -124,7 +118,7 @@ func wrongRegion(request *http.Request, response *http.Response) (string, bool) 
 	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
 	var envelope acceleration.ErrorResponse
 	_ = json.Unmarshal(head, &envelope)
-	return target, envelope.Error.Code == WrongRegionCode
+	return envelope.Error.Code == WrongRegionCode
 }
 
 // regionOf returns named without a trailing slash when it is the URL of a hosted region other

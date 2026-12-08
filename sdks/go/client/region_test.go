@@ -383,6 +383,31 @@ func (s *followSuite) TestASecondWrongRegionIsReturnedAndNothingIsKept() {
 	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
 }
 
+func (s *followSuite) TestASecondWrongRegionWithoutAnotherRegionKeepsNothing() {
+	for name, second := range map[string]http.HandlerFunc{
+		"no URL":           refuseWith(stream.WrongRegionCode, ""),
+		"its own URL":      refuseWith(stream.WrongRegionCode, "https://"+otherHost),
+		"a URL off domain": refuseWith(stream.WrongRegionCode, "https://accelerate-us-east4.example.com"),
+	} {
+		s.Run(name, func() {
+			s.requests = nil
+			s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+			s.hosts[otherHost] = second
+			api := s.client(stream.Backend{})
+
+			for range 2 {
+				_, err := api.Settings().App(s.T().Context())
+				var refused *stream.RouterError
+				s.Require().ErrorAs(err, &refused)
+				s.Equal(stream.WrongRegionCode, refused.Code)
+			}
+
+			s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
+			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+		})
+	}
+}
+
 func (s *followSuite) TestABackendSetToARegionOrAURLIsNotMoved() {
 	regionURL, err := stream.RegionURL("us-east4")
 	s.Require().NoError(err)
