@@ -1138,10 +1138,18 @@ func (s *RouterSuite) failedOnce() {
 	}, settleFor, 5*time.Millisecond, "no attempt failed")
 }
 
+// requireOwnDatabase refuses DDL in the database suites share. DDL on a table waits for every
+// lock on it, a row lock another suite holds included, and every query of every suite on that
+// table then queues behind it until lock_timeout (3s) cancels it.
+func (s *RouterSuite) requireOwnDatabase() {
+	s.Require().NotEmpty(s.database, "DDL runs only in a suite with a database of its own: set database")
+}
+
 // trigger runs body before each op on table for a row where when holds, until the test ends or
 // drop. The table is in the suite's own database (database), and when names the test's
 // customer, so no other test's rows meet it.
 func (s *RouterSuite) trigger(name, table, op, when, body string) (drop func()) {
+	s.requireOwnDatabase()
 	db := s.store.GlobalDB()
 	_, err := db.ExecContext(context.Background(), "CREATE OR REPLACE FUNCTION "+name+"() RETURNS trigger AS $$ BEGIN IF "+when+" THEN "+body+
 		" END IF; RETURN COALESCE(NEW, OLD); END $$ LANGUAGE plpgsql")

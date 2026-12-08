@@ -381,7 +381,8 @@ type CallStatusSuite struct {
 }
 
 func TestCallStatusSuite(t *testing.T) {
-	runSuite(t, new(CallStatusSuite))
+	// A database of its own: one of its tests puts a trigger on call_legs.
+	runSuite(t, &CallStatusSuite{RouterSuite: RouterSuite{database: "call_status"}})
 }
 
 // unreachableVendor is where the suite's vendors are pointed: port 1 on this host refuses
@@ -1613,6 +1614,7 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, "CREATE OR REPLACE FUNCTION slow_call() RETURNS trigger AS $$ BEGIN IF NEW.customer_id = '"+s.customerID()+
 		"' THEN PERFORM pg_sleep(1); END IF; RETURN NEW; END $$ LANGUAGE plpgsql")
 	s.Require().NoError(err)
