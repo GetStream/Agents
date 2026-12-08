@@ -1020,7 +1020,7 @@ func (s Spec) duplex() agent.DuplexOptions {
 
 // features splits a spec into asked (what the caller chose) and configured (what the agent config
 // turned on). A fork of a backend's session and a scheduled run for a device count video, memory
-// and connections as configured.
+// and connections as configured. A run counts the client tools as configured too.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
@@ -1043,6 +1043,9 @@ func (s Spec) features() (asked, configured permission.Features) {
 		configured.Connectors = configured.Connectors || asked.Connectors
 		asked.Video, asked.Memory, asked.Connectors = false, false, false
 	}
+	if s.runForDevice() {
+		configured.Tools, asked.Tools = asked.Tools, false
+	}
 	return asked, configured
 }
 
@@ -1054,6 +1057,8 @@ func (s *Spec) drop(names []permission.Name) {
 			s.VideoSource = ""
 		case permission.SessionMemory:
 			s.Memory = MemorySpec{}
+		case permission.SessionTools:
+			s.Tools = nil
 		case permission.SessionConnectors:
 			s.ConnectorBindings, s.ConnectorSelections = nil, nil
 		case permission.SearchRun:

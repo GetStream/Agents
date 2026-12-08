@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -648,6 +649,44 @@ func (s *SpecSuite) TestAnAnonymousUsersRunDropsTheConfigsConnector() {
 	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
 
 	s.Empty(spec.ConnectorBindings)
+}
+
+// A run that carries on a guest's session holds the client tools the guest declared there. The
+// guest's own carry-on is refused them, so the run drops them and is not refused for them. Incognito
+// stays: it only limits what is stored.
+func (s *SpecSuite) TestAGuestsRunDropsTheClientToolsOfTheSessionItCarriesOn() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Incognito: true, Tools: []harness.Tool{{Name: "client_tool"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.Tools)
+	s.True(spec.Incognito)
+}
+
+// The backend's and a signed-in user's runs have every permission, so nothing is dropped, tools included.
+func (s *SpecSuite) TestARunOfABackendsOrSignedInUsersTaskKeepsItsClientTools() {
+	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
+		spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}}}
+		spec.Caller, spec.CallerKind = routing.Caller{UserID: "u", ServerSide: true}, kind
+
+		s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+		s.Len(spec.Tools, 1, kind)
+	}
+}
+
+// In shadow the run keeps the client tools and the drop is counted.
+func (s *SpecSuite) TestShadowKeepsAGuestsRunsClientTools() {
+	shadow := &Manager{options: ManagerOptions{
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.DiscardHandler)),
+	}}
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(shadow.checkPermissions(s.T().Context(), &spec))
+
+	s.Len(spec.Tools, 1)
 }
 
 // asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
