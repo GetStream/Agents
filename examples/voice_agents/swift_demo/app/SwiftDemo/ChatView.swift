@@ -37,9 +37,6 @@ struct ChatView: View {
             suggestions: Self.starters,
             componentFactory: DemoSessionComponentFactory()
         )
-        .onDisappear {
-            Task { await state.close() }
-        }
     }
 }
 
