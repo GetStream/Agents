@@ -15,6 +15,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
@@ -404,6 +405,65 @@ func (s *TextSuite) TestAToolFromAnEarlierTurnIsNotCreditedToTheNextOne() {
 
 	s.Require().NoError(err)
 	s.Empty(second.Tools)
+}
+
+// A Dispatch worker's tool that reads the signed-in user's data can only answer in a
+// simulation when the call says whose data it is.
+func (s *TextSuite) TestAWorkersToolCallInASimulationIsForTheUserItNames() {
+	desk := &orderDesk{}
+	s.manager.HostTools(desk)
+	runner := &Runner{sessions: s.manager, logger: slog.New(slog.DiscardHandler)}
+	spec := runner.spec(
+		store.Simulation{ID: "simulation-1", CustomerID: "customer-1", Mode: store.SimulationText, UserID: "shopper-42"},
+		store.AgentConfig{CustomerID: "customer-1", Name: "shop", Mode: store.AgentModeText,
+			Models: store.AgentModels{LLM: "scripted/scripted-model"}},
+		store.SimulationCase{ID: "case-1"},
+	)
+	over, err := runner.speak(s.ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = over.Close() })
+	held := over.(*written)
+	held.within = 2 * time.Second
+
+	s.model.says(answer{call: llm.ToolCall{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"NS-1042"}`}})
+	s.model.says(answer{text: "It arrives tomorrow."})
+	reply, err := held.Say(s.ctx, "Where is my order NS-1042?")
+
+	s.Require().NoError(err)
+	s.Equal([]*dispatch.User{{ID: "shopper-42"}}, desk.asked())
+	s.Require().Len(reply.Tools, 1)
+	s.Equal("NS-1042 arrives tomorrow for shopper-42", reply.Tools[0].Result)
+}
+
+// orderDesk is a Dispatch worker hosting lookup_order, which answers only for a signed-in user,
+// as a worker's per-customer tool does.
+type orderDesk struct {
+	mu    sync.Mutex
+	users []*dispatch.User
+}
+
+func (d *orderDesk) HostedTools(string, string) ([]dispatch.Tool, time.Duration) {
+	return []dispatch.Tool{{
+		Name: "lookup_order", Description: "Look up one of the signed-in customer's orders.",
+		Parameters: map[string]any{"type": "object", "properties": map[string]any{"order": map[string]any{"type": "string"}}},
+	}}, time.Minute
+}
+
+func (d *orderDesk) RunHosted(_ context.Context, _, _ string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.users = append(d.users, call.User)
+	if call.User == nil {
+		return nil, errors.New("no signed-in customer")
+	}
+	return llm.TextParts("NS-1042 arrives tomorrow for " + call.User.ID), nil
+}
+
+// asked is who each call was made for, in the order they came.
+func (d *orderDesk) asked() []*dispatch.User {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]*dispatch.User(nil), d.users...)
 }
 
 // placeOrder is the tool an order-taking agent is tested on.

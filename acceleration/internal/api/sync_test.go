@@ -587,7 +587,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.sync(map[string]any{
 		"name": "deli", "hash": "v2",
 		"simulations": []map[string]any{
-			{"name": "change of order", "scenario": "Swap the club for a wrap.", "assertion": "One wrap, no fries.", "mode": "audio"},
+			{"name": "change of order", "scenario": "Swap the club for a wrap.", "assertion": "One wrap, no fries.", "mode": "audio", "user_id": "shopper-42"},
 		},
 	})
 	stored = s.simulations(first.Config.Id)
@@ -595,6 +595,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.Equal(changed.Id, stored["change of order"].Id, "found by name, so its runs stay attached")
 	s.Equal("One wrap, no fries.", stored["change of order"].Assertion)
 	s.Equal(simulationpayload.SimulationModeAudio, stored["change of order"].Mode)
+	s.Equal(pointerTo("shopper-42"), stored["change of order"].UserId)
 
 	s.sync(map[string]any{"name": "deli", "hash": "v3"})
 	s.Len(s.simulations(first.Config.Id), 1, "a directory with no simulations/ leaves them alone")

@@ -469,6 +469,8 @@ var keptUserColumns = map[string]string{
 	"agent_branch_messages.author_id": "copies of messages a rewind hid, deleted with their session: those of the user's sessions " +
 		"by forget (BranchMessages.DeleteUser), one they wrote in another user's session with that session",
 	"connector_connections.owner_id": "the user's own connections to a provider, which the app deletes (ConnectorConnections.DeleteUser)",
+	"simulations.user_id": "the test user the app's backend names in its own simulation, which the app edits or deletes " +
+		"(PUT and DELETE /v1/agents/simulations/{id}); the sessions a run held are agent_sessions.user_id's",
 	"channel_thread_inbound.author_id": "the provider's sender of a message queued for a thread channel, not an end user id, " +
 		"kept until written or for channelInboundFailedKeep",
 	"channel_thread_waiting.author_id": "the provider's sender of a message waiting for its thread to link, not an end user id, " +

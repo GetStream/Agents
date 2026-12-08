@@ -23,6 +23,7 @@ func (request SimulationRequest) Stored(customerID string) store.Simulation {
 		CallerSTT:    value(request.CallerStt),
 		CallerVoice:  value(request.CallerVoice),
 		MaxTurns:     value(request.MaxTurns),
+		UserID:       strings.TrimSpace(value(request.UserId)),
 	}
 	if request.Mode != nil {
 		simulation.Mode = string(*request.Mode)
@@ -49,6 +50,7 @@ func SimulationFromStore(simulation store.Simulation) Simulation {
 		CallerStt:    optional(simulation.CallerSTT),
 		CallerVoice:  optional(simulation.CallerVoice),
 		MaxTurns:     simulation.MaxTurns,
+		UserId:       optional(simulation.UserID),
 		CreatedAt:    simulation.CreatedAt,
 		UpdatedAt:    &simulation.UpdatedAt,
 	}

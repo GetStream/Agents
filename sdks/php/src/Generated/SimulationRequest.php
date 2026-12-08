@@ -36,6 +36,8 @@ final readonly class SimulationRequest
         public ?array $tags = null,
         // How many ways of asking the same thing one run tries. The scenario as written is always the first of them,...
         public ?int $variations = null,
+        // The ID of your end user that the conversations are for, as the user_id claim of a backend token names one....
+        public ?string $userId = null,
     ) {
     }
 
@@ -58,6 +60,7 @@ final readonly class SimulationRequest
             mode: array_key_exists('mode', $data) && $data['mode'] !== null ? Json::string($data, 'mode') : null,
             tags: array_key_exists('tags', $data) && $data['tags'] !== null ? Json::stringMap($data, 'tags') : null,
             variations: array_key_exists('variations', $data) && $data['variations'] !== null ? Json::int($data, 'variations') : null,
+            userId: array_key_exists('user_id', $data) && $data['user_id'] !== null ? Json::string($data, 'user_id') : null,
         );
     }
 
@@ -99,6 +102,9 @@ final readonly class SimulationRequest
         }
         if ($this->variations !== null) {
             $out['variations'] = $this->variations;
+        }
+        if ($this->userId !== null) {
+            $out['user_id'] = $this->userId;
         }
         return $out;
     }

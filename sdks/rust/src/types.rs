@@ -12689,6 +12689,8 @@ pub struct Simulation {
     pub tags: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub updated_at: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_id: ::std::option::Option<::std::string::String>,
     pub variations: i64,
 }
 ///`SimulationCase`
@@ -12874,6 +12876,9 @@ pub struct SimulationDeclaration {
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
     )]
     pub tags: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
+    ///The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_id: ::std::option::Option<::std::string::String>,
     ///How many ways of asking the same thing one run tries.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub variations: ::std::option::Option<i64>,
@@ -13018,6 +13023,9 @@ pub struct SimulationRequest {
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
     )]
     pub tags: ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
+    ///The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub user_id: ::std::option::Option<::std::string::String>,
     ///How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub variations: ::std::option::Option<i64>,

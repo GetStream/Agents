@@ -41,6 +41,8 @@ class SimulationRequest:
         tags (SimulationRequestTags | Unset):
         variations (int | Unset): How many ways of asking the same thing one run tries. The scenario as written is
             always the first of them, and one is what left out means.
+        user_id (str | Unset): The ID of your end user that the conversations are for, as the user_id claim of a backend
+            token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
     """
 
     assertion: str
@@ -56,6 +58,7 @@ class SimulationRequest:
     mode: SimulationRequestMode | Unset = UNSET
     tags: SimulationRequestTags | Unset = UNSET
     variations: int | Unset = UNSET
+    user_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -89,6 +92,8 @@ class SimulationRequest:
 
         variations = self.variations
 
+        user_id = self.user_id
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -117,6 +122,8 @@ class SimulationRequest:
             field_dict["tags"] = tags
         if variations is not UNSET:
             field_dict["variations"] = variations
+        if user_id is not UNSET:
+            field_dict["user_id"] = user_id
 
         return field_dict
 
@@ -161,6 +168,8 @@ class SimulationRequest:
 
         variations = d.pop("variations", UNSET)
 
+        user_id = d.pop("user_id", UNSET)
+
         simulation_request = cls(
             assertion=assertion,
             config_id=config_id,
@@ -175,6 +184,7 @@ class SimulationRequest:
             mode=mode,
             tags=tags,
             variations=variations,
+            user_id=user_id,
         )
 
         simulation_request.additional_properties = d

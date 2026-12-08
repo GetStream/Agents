@@ -34,6 +34,8 @@ class SimulationDeclaration:
         mode (SimulationDeclarationMode | Unset): Text when left out.
         tags (SimulationDeclarationTags | Unset):
         variations (int | Unset): How many ways of asking the same thing one run tries.
+        user_id (str | Unset): The ID of your end user that the conversations are for, as the user_id claim of a backend
+            token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
     """
 
     assertion: str
@@ -48,6 +50,7 @@ class SimulationDeclaration:
     mode: SimulationDeclarationMode | Unset = UNSET
     tags: SimulationDeclarationTags | Unset = UNSET
     variations: int | Unset = UNSET
+    user_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -79,6 +82,8 @@ class SimulationDeclaration:
 
         variations = self.variations
 
+        user_id = self.user_id
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -106,6 +111,8 @@ class SimulationDeclaration:
             field_dict["tags"] = tags
         if variations is not UNSET:
             field_dict["variations"] = variations
+        if user_id is not UNSET:
+            field_dict["user_id"] = user_id
 
         return field_dict
 
@@ -148,6 +155,8 @@ class SimulationDeclaration:
 
         variations = d.pop("variations", UNSET)
 
+        user_id = d.pop("user_id", UNSET)
+
         simulation_declaration = cls(
             assertion=assertion,
             name=name,
@@ -161,6 +170,7 @@ class SimulationDeclaration:
             mode=mode,
             tags=tags,
             variations=variations,
+            user_id=user_id,
         )
 
         simulation_declaration.additional_properties = d

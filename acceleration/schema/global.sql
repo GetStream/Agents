@@ -1657,6 +1657,7 @@ TABLE simulations
     scenario text NOT NULL DEFAULT ''::text
     tags jsonb NOT NULL DEFAULT '{}'::jsonb
     updated_at timestamp with time zone NOT NULL DEFAULT now()
+    user_id text NOT NULL DEFAULT ''::text
     variations integer NOT NULL DEFAULT 1
     CONSTRAINT simulations_pkey PRIMARY KEY (id)
     CREATE INDEX simulations_customer_idx ON public.simulations USING btree (customer_id, created_at DESC) WHERE (deleted_at IS NULL)

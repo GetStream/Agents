@@ -28,6 +28,7 @@ final readonly class Simulation
         /** @var array<string, string>|null */
         public ?array $tags = null,
         public ?\DateTimeImmutable $updatedAt = null,
+        public ?string $userId = null,
     ) {
     }
 
@@ -53,6 +54,7 @@ final readonly class Simulation
             judgeTarget: array_key_exists('judge_target', $data) && $data['judge_target'] !== null ? Json::string($data, 'judge_target') : null,
             tags: array_key_exists('tags', $data) && $data['tags'] !== null ? Json::stringMap($data, 'tags') : null,
             updatedAt: array_key_exists('updated_at', $data) && $data['updated_at'] !== null ? Json::date($data, 'updated_at') : null,
+            userId: array_key_exists('user_id', $data) && $data['user_id'] !== null ? Json::string($data, 'user_id') : null,
         );
     }
 
@@ -93,6 +95,9 @@ final readonly class Simulation
         }
         if ($this->updatedAt !== null) {
             $out['updated_at'] = Json::dateValue($this->updatedAt);
+        }
+        if ($this->userId !== null) {
+            $out['user_id'] = $this->userId;
         }
         return $out;
     }

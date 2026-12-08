@@ -38,6 +38,7 @@ class Simulation:
         judge_target (str | Unset):
         tags (SimulationTags | Unset):
         updated_at (datetime.datetime | Unset):
+        user_id (str | Unset):
     """
 
     assertion: str
@@ -56,6 +57,7 @@ class Simulation:
     judge_target: str | Unset = UNSET
     tags: SimulationTags | Unset = UNSET
     updated_at: datetime.datetime | Unset = UNSET
+    user_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -95,6 +97,8 @@ class Simulation:
         if not isinstance(self.updated_at, Unset):
             updated_at = self.updated_at.isoformat()
 
+        user_id = self.user_id
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -124,6 +128,8 @@ class Simulation:
             field_dict["tags"] = tags
         if updated_at is not UNSET:
             field_dict["updated_at"] = updated_at
+        if user_id is not UNSET:
+            field_dict["user_id"] = user_id
 
         return field_dict
 
@@ -174,6 +180,8 @@ class Simulation:
         else:
             updated_at = datetime.datetime.fromisoformat(_updated_at)
 
+        user_id = d.pop("user_id", UNSET)
+
         simulation = cls(
             assertion=assertion,
             config_id=config_id,
@@ -191,6 +199,7 @@ class Simulation:
             judge_target=judge_target,
             tags=tags,
             updated_at=updated_at,
+            user_id=user_id,
         )
 
         simulation.additional_properties = d

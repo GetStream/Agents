@@ -139,6 +139,7 @@ type SimulationDeclaration struct {
 	CallerTts    *string            `json:"caller_tts,omitempty"`
 	CallerVoice  *string            `json:"caller_voice,omitempty"`
 	Tags         *map[string]string `json:"tags,omitempty"`
+	UserId       *string            `json:"user_id,omitempty" doc:"The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user."`
 }
 
 func (*SimulationDeclaration) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -686,6 +687,7 @@ func (s *Server) replaceSimulations(ctx context.Context, customerID, configID st
 			CallerTts:    declaration.CallerTts,
 			CallerVoice:  declaration.CallerVoice,
 			Tags:         declaration.Tags,
+			UserId:       declaration.UserId,
 		}.Stored(customerID)
 		existing, ok := stored[simulation.Name]
 		delete(stored, simulation.Name)

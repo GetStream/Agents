@@ -93,6 +93,7 @@ impl Simulation {
             caller_tts: text(&self.caller_tts),
             caller_voice: text(&self.caller_voice),
             tags: self.tags.clone().unwrap_or_default(),
+            user_id: None,
         }
     }
 }

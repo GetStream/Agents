@@ -10465,6 +10465,7 @@ export type components = {
             };
             /** Format: date-time */
             readonly updated_at?: string;
+            readonly user_id?: string;
             readonly variations: number;
         };
         readonly SimulationCase: {
@@ -10525,6 +10526,8 @@ export type components = {
             readonly tags?: {
                 readonly [key: string]: string;
             };
+            /** @description The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user. */
+            readonly user_id?: string;
             /**
              * Format: int64
              * @description How many ways of asking the same thing one run tries.
@@ -10568,6 +10571,8 @@ export type components = {
             readonly tags?: {
                 readonly [key: string]: string;
             };
+            /** @description The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user. */
+            readonly user_id?: string;
             /** @description How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means. */
             readonly variations?: number;
         };

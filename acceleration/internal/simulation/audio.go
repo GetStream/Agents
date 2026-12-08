@@ -39,6 +39,16 @@ const (
 // so the transcriber has two participants to tell apart.
 var callerParticipant = stt.Participant{ID: "caller", UserID: "caller", Name: "Caller"}
 
+// callerOf is the simulated caller as the agent hears them: the user the simulation names, when
+// it names one, since a tool call on a call is made for whoever spoke the turn.
+func callerOf(simulation store.Simulation) stt.Participant {
+	caller := callerParticipant
+	if simulation.UserID != "" {
+		caller.UserID = simulation.UserID
+	}
+	return caller
+}
+
 // spoken is a conversation held out loud.
 //
 // The agent is heard the way a caller hears it: through its own voice, transcribed. That is
@@ -117,7 +127,7 @@ func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation sto
 		return nil, fmt.Errorf("simulation: open the conversation: %w", err)
 	}
 	held.created = created
-	held.mic = held.edge.Microphone(callerParticipant, audio.PcmData{})
+	held.mic = held.edge.Microphone(callerOf(simulation), audio.PcmData{})
 
 	events, detach := created.Watch()
 	held.closer = detach

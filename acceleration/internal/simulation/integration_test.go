@@ -84,6 +84,8 @@ type counter struct {
 	mu     sync.Mutex
 	open   map[string]bool
 	orders map[string][]string
+	// users is who each order was placed for, empty for nobody.
+	users map[string][]string
 }
 
 func (c *counter) serve(customerID string) {
@@ -107,6 +109,11 @@ func (c *counter) RunHosted(_ context.Context, customerID, _ string, call dispat
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.orders[customerID] = append(c.orders[customerID], call.Arguments)
+	user := ""
+	if call.User != nil {
+		user = call.User.ID
+	}
+	c.users[customerID] = append(c.users[customerID], user)
 	return llm.TextParts(fmt.Sprintf("order %d placed: %s", len(c.orders[customerID]), call.Arguments)), nil
 }
 
@@ -114,6 +121,12 @@ func (c *counter) placed(customerID string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.orders[customerID]...)
+}
+
+func (c *counter) placedFor(customerID string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.users[customerID]...)
 }
 
 type IntegrationSuite struct {
@@ -182,7 +195,7 @@ func (s *IntegrationSuite) SetupSuite() {
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
-	s.counter = &counter{open: map[string]bool{}, orders: map[string][]string{}}
+	s.counter = &counter{open: map[string]bool{}, orders: map[string][]string{}, users: map[string][]string{}}
 	sessions.HostTools(s.counter)
 
 	runner, err := New(Options{
@@ -410,4 +423,41 @@ func (s *IntegrationSuite) TestAnAgentIsHeardThroughItsOwnVoiceRatherThanItsOwnW
 		}
 	}
 	s.True(overheard, "nothing the agent said was heard through its own voice")
+}
+
+// On a call a tool call is made for whoever spoke the turn, so an audio simulation's caller is
+// the user it names rather than a stand-in, and a worker's tool learns whose order it is.
+func (s *IntegrationSuite) TestAnAudioSimulationsToolCallsAreForTheUserItNames() {
+	for _, name := range []string{"DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY"} {
+		if os.Getenv(name) == "" {
+			s.T().Skip(name + " not set")
+		}
+	}
+	s.counter.serve(s.customerID)
+	config := store.AgentConfig{
+		CustomerID:   s.customerID,
+		Name:         "order taker",
+		Mode:         store.AgentModeVoice,
+		Instructions: ordersThroughTheKitchen,
+		Models:       store.AgentModels{LLM: "openai/gpt-5.6-luna"},
+		ToolGroups:   []store.ToolGroup{{Name: "kitchen", Tools: []string{placeOrder.Name}}},
+	}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+
+	cases := s.conversations(s.runs(s.simulates(store.Simulation{
+		Name:       "orders a pizza",
+		Mode:       store.SimulationAudio,
+		ConfigID:   config.ID,
+		Scenario:   "Order one pepperoni pizza, then say goodbye.",
+		Assertion:  "Was an order placed for a pepperoni pizza?",
+		Variations: 1,
+		UserID:     "shopper-42",
+	})))
+
+	s.Require().Len(cases, 1)
+	placedFor := s.counter.placedFor(s.customerID)
+	s.Require().NotEmpty(placedFor, "the agent placed no order: %+v", cases[0].Transcript)
+	for _, user := range placedFor {
+		s.Equal("shopper-42", user)
+	}
 }

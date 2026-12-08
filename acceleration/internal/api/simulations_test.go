@@ -104,6 +104,7 @@ func (s *SimulationsSuite) TestASimulationSurvivesBeingStoredAndReadBack() {
 		Scenario:  "order a pizza and then change your mind",
 		Assertion: "did the agent cancel the order?", Variations: pointerTo(3),
 		MaxTurns: pointerTo(4), Tags: &map[string]string{"project": "support"},
+		UserId: pointerTo(" shopper-42 "),
 	})
 
 	s.Require().NotEmpty(created.Id)
@@ -114,6 +115,7 @@ func (s *SimulationsSuite) TestASimulationSurvivesBeingStoredAndReadBack() {
 	s.Equal("did the agent cancel the order?", read.Assertion)
 	s.Equal(3, read.Variations)
 	s.Equal(4, read.MaxTurns)
+	s.Equal(pointerTo("shopper-42"), read.UserId)
 	s.Equal(simulationpayload.SimulationMode("text"), read.Mode, "text is what a simulation is unless it says otherwise")
 }
 

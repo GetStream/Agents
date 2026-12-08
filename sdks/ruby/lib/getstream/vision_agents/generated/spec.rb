@@ -3180,7 +3180,7 @@ module GetStream
           required: %w[recipients].freeze, open: false
         }.freeze,
         "Simulation" => {
-          properties: %w[assertion caller_stt caller_target caller_tts caller_voice config_id created_at id judge_target max_turns mode name scenario tags updated_at variations].freeze,
+          properties: %w[assertion caller_stt caller_target caller_tts caller_voice config_id created_at id judge_target max_turns mode name scenario tags updated_at user_id variations].freeze,
           required: %w[assertion config_id created_at id max_turns mode name scenario variations].freeze, open: false
         }.freeze,
         "SimulationCase" => {
@@ -3188,7 +3188,7 @@ module GetStream
           required: %w[id scenario started_at state turns variation].freeze, open: false
         }.freeze,
         "SimulationDeclaration" => {
-          properties: %w[assertion caller_stt caller_target caller_tts caller_voice judge_target max_turns mode name scenario tags variations].freeze,
+          properties: %w[assertion caller_stt caller_target caller_tts caller_voice judge_target max_turns mode name scenario tags user_id variations].freeze,
           required: %w[name scenario assertion].freeze, open: false
         }.freeze,
         "SimulationLine" => {
@@ -3196,7 +3196,7 @@ module GetStream
           required: %w[caller text].freeze, open: false
         }.freeze,
         "SimulationRequest" => {
-          properties: %w[assertion caller_stt caller_target caller_tts caller_voice config_id judge_target max_turns mode name scenario tags variations].freeze,
+          properties: %w[assertion caller_stt caller_target caller_tts caller_voice config_id judge_target max_turns mode name scenario tags user_id variations].freeze,
           required: %w[assertion config_id name scenario].freeze, open: false
         }.freeze,
         "SimulationRun" => {

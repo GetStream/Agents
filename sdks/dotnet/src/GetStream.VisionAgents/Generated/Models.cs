@@ -15007,6 +15007,9 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("updated_at")]
         public System.DateTimeOffset? UpdatedAt { get; set; } = default!;
 
+        [System.Text.Json.Serialization.JsonPropertyName("user_id")]
+        public string? UserId { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("variations")]
         public int Variations { get; set; } = default!;
 
@@ -15171,6 +15174,12 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.Dictionary<string, string>? Tags { get; set; } = default!;
 
         /// <summary>
+        /// The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("user_id")]
+        public string? UserId { get; set; } = default!;
+
+        /// <summary>
         /// How many ways of asking the same thing one run tries.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("variations")]
@@ -15291,6 +15300,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("tags")]
         public System.Collections.Generic.Dictionary<string, string>? Tags { get; set; } = default!;
+
+        /// <summary>
+        /// The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("user_id")]
+        public string? UserId { get; set; } = default!;
 
         /// <summary>
         /// How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.

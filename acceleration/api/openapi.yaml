@@ -10173,6 +10173,8 @@ components:
         updated_at:
           format: date-time
           type: string
+        user_id:
+          type: string
         variations:
           type: integer
       required:
@@ -10292,6 +10294,9 @@ components:
           additionalProperties:
             type: string
           type: object
+        user_id:
+          description: The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+          type: string
         variations:
           description: How many ways of asking the same thing one run tries.
           format: int64
@@ -10371,6 +10376,9 @@ components:
           additionalProperties:
             type: string
           type: object
+        user_id:
+          description: The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+          type: string
         variations:
           description: How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
           maximum: 10

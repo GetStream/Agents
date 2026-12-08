@@ -51,7 +51,10 @@ type Simulation struct {
 	CallerSTT   string `bun:"caller_stt,notnull"`
 	CallerVoice string `bun:"caller_voice,notnull"`
 	// MaxTurns bounds one conversation.
-	MaxTurns  int               `bun:"max_turns,notnull"`
+	MaxTurns int `bun:"max_turns,notnull"`
+	// UserID is the customer's end user the conversations are held for, as a backend holds
+	// a session for one of its users. Empty is nobody's.
+	UserID    string            `bun:"user_id,notnull"`
 	Tags      map[string]string `bun:"tags,type:jsonb,nullzero"`
 	CreatedAt time.Time         `bun:"created_at,notnull"`
 	UpdatedAt time.Time         `bun:"updated_at,notnull"`
@@ -129,7 +132,7 @@ func (r *Simulations) Update(ctx context.Context, simulation *Simulation) error 
 	result, err := r.store.global.NewUpdate().Model(simulation).
 		Column("name", "mode", "config_id", "scenario", "assertion", "variations",
 			"judge_target", "caller_target", "caller_tts", "caller_stt", "caller_voice",
-			"max_turns", "tags", "updated_at").
+			"max_turns", "user_id", "tags", "updated_at").
 		Where("id = ?", simulation.ID).
 		Where("customer_id = ?", simulation.CustomerID).
 		Where("deleted_at IS NULL").

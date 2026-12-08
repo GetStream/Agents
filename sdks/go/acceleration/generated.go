@@ -10258,6 +10258,7 @@ type Simulation struct {
 	Scenario     string             `json:"scenario"`
 	Tags         *map[string]string `json:"tags,omitempty"`
 	UpdatedAt    *time.Time         `json:"updated_at,omitempty"`
+	UserId       *string            `json:"user_id,omitempty"`
 	Variations   int                `json:"variations"`
 }
 
@@ -10329,6 +10330,9 @@ type SimulationDeclaration struct {
 	Scenario string             `json:"scenario"`
 	Tags     *map[string]string `json:"tags,omitempty"`
 
+	// UserId The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+	UserId *string `json:"user_id,omitempty"`
+
 	// Variations How many ways of asking the same thing one run tries.
 	Variations *int64 `json:"variations,omitempty"`
 }
@@ -10381,6 +10385,9 @@ type SimulationRequest struct {
 	// Scenario What to ask, in your own words and over as many turns as it takes. This is a brief for the caller rather than a script, so it may describe things that depend on what the agent says back.
 	Scenario string             `json:"scenario"`
 	Tags     *map[string]string `json:"tags,omitempty"`
+
+	// UserId The ID of your end user that the conversations are for, as the user_id claim of a backend token names one. The agent's tool calls carry it. If you do not send it, the conversations are for no user.
+	UserId *string `json:"user_id,omitempty"`
 
 	// Variations How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
 	Variations *int `json:"variations,omitempty"`

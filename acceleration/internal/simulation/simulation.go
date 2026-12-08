@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -544,6 +545,12 @@ func (r *Runner) spec(
 		spec.STSTarget = ""
 	}
 	spec.Tags = tag(spec.Tags, simulation.ID)
+	// A simulation that names a user holds its conversations for them, as a backend holds a
+	// session it opens for one of its users, so its tool calls carry them as theirs would.
+	if simulation.UserID != "" {
+		spec.Caller = routing.Caller{UserID: simulation.UserID, ServerSide: true, Verified: true}
+		spec.CallerKind = auth.KindServer
+	}
 	// The judge has already ruled on this conversation, so paying a second model to
 	// summarise it afterwards buys nothing. On a run of ten that is ten completions.
 	spec.NoReview = true

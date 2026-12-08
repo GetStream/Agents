@@ -466,7 +466,7 @@ var bareColumns = map[string][]string{
 	"campaigns":              {"calling_hours", "config_id", "sequence", "tags", "usage_categories", "user_id"},
 	"campaign_contacts":      {"call_id", "step_id", "variables", "vendor_call_id"},
 	"campaign_attempts":      {"call_id", "step_id", "vendor_call_id"},
-	"simulations":            {"config_id", "tags"},
+	"simulations":            {"config_id", "tags", "user_id"},
 	"simulation_runs":        {"config_id"},
 	"simulation_cases":       {"call_id", "transcript"},
 	"users":                  {"custom"},
