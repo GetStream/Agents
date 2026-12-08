@@ -651,10 +651,14 @@ added, so expect one this SDK does not know, and a failure that was not the rout
 as a proxy's error page, has its body as the `Message` and no type or code.
 
 A 429 or a 503 that asks to be given time says how long in `RetryAfter`. The SDK retries no
-request itself: it cannot know which of yours are safe to send twice. `Responses.Create` is,
-because every question carries a request id the router answers once, and so is a tool call,
-which the router may send again and is answered from what the first run returned. A text
-session's socket is the one thing reconnected for you.
+request but a 403 `wrong_region` (below): it cannot know which of yours are safe to send
+twice. `Responses.Create` is, because every question carries a request id the router answers
+once, and so is a tool call, which the router may send again and is answered from what the
+first run returned. A text session's socket is the one thing reconnected for you.
+
+A 403 `wrong_region` on the default URL is sent once more to the region the router names, and
+the client stays there, since the router refuses such a request before it does anything. A
+client set to a region or to another URL gets the 403 as an error.
 
 ## What it cost, and when credit runs low
 
