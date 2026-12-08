@@ -3009,6 +3009,15 @@ func (c *testClient) createSession(request CreateSessionRequest) Session {
 	return created
 }
 
+// forkSession forks session id, which the router must accept.
+func (c *testClient) forkSession(id string, request ForkSessionRequest) Session {
+	var forked Session
+	status, payload := c.call(http.MethodPost, "/v1/agents/sessions/"+id+"/fork", request)
+	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
+	c.suite.Require().NoError(json.Unmarshal(payload, &forked))
+	return forked
+}
+
 // getSession reads one back.
 func (c *testClient) getSession(id string) Session {
 	var read Session

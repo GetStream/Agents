@@ -707,12 +707,12 @@ func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClie
 	optional, required := config(false), config(true)
 
 	if s.enforced() {
-		// A minted guest is on the guest line, which has no session.connectors: its device opens
-		// no session of a config that binds a connector, required or not.
+		// A minted guest is on the guest line, which has no session.connectors: its session of a
+		// config that binds a connector, required or not, opens without the config's bindings.
 		for _, configID := range []string{optional, required} {
-			status, failure := guest.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &configID})
-			s.Equal(http.StatusForbidden, status)
-			s.Contains(failure, `"session.connectors"`)
+			opened := guest.createSession(CreateSessionRequest{ConfigId: &configID})
+			s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings)
+			guest.stopSession(opened.Id)
 		}
 	} else {
 		opened := guest.createSession(CreateSessionRequest{ConfigId: &optional})

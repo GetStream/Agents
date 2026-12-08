@@ -3082,15 +3082,15 @@ func threadShaped(folded string) bool {
 // A feature that only the agent config turned on is taken out of the session instead. In shadow
 // mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
-	// The permissions that the carried-on session already used are not checked again. They are not
-	// stored, so a fork of this session is checked in full.
+	// A permission the carried-on session already used is not checked again. Permissions are not
+	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	spec.Inherited, spec.inheritedTools = nil, nil
+	asked, configured := spec.features()
+	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
 	if !spec.OpenedByRequest || !endUserKind(*spec) {
 		return nil
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
-	asked, configured := spec.features()
 	// The agent config can turn search on only when this deployment routes search.
 	configured.Search = m.searching(*spec)
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)

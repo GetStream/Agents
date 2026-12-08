@@ -3,6 +3,7 @@ package session
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -568,6 +569,69 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 
 	asked, configured = spec.features()
 	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
+}
+
+// A fork's video, memory and chosen connections are its parent's. The backend chose them when it
+// opened the parent, and a device chose them when it did: counted as the backend's, a device's fork
+// would drop what its kind may not have instead of refusing it. Incognito always comes from the
+// fork's request.
+func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOpenedItsParent() {
+	parent := Spec{
+		Text: true, SearchTarget: noSearch, Incognito: true, VideoSource: "screen", Memory: MemorySpec{UserID: "u"},
+		ConnectorSelections: []ConnectorSelection{{Name: "crm"}},
+	}
+	devices, backends := parent, parent
+	devices.Forked(false)
+	backends.Forked(true)
+
+	asked, configured := devices.features()
+	s.Equal([]permission.Name{permission.SessionVideo, permission.SessionIncognito, permission.SessionMemory,
+		permission.SessionConnectors}, asked.Uses())
+	s.Empty(configured.Uses())
+
+	asked, configured = backends.features()
+	s.Equal([]permission.Name{permission.SessionIncognito}, asked.Uses())
+	s.Equal([]permission.Name{permission.SessionVideo, permission.SessionMemory, permission.SessionConnectors},
+		configured.Uses())
+
+	bound := Spec{Text: true, SearchTarget: noSearch, ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}
+	bound.Forked(true)
+	_, configured = bound.features()
+	s.True(configured.Connectors, "the config's bindings of a fork with no chosen connection")
+}
+
+// A guest's fork that shadow let keep the backend's memory is the guest's own session after the
+// check. A carry-on of it still marked as the backend's would drop the memory instead of refusing it.
+func (s *SpecSuite) TestTheCheckForgetsThatTheBackendChoseAForksFeatures() {
+	shadow := &Manager{options: ManagerOptions{
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.DiscardHandler)),
+	}}
+	spec := Spec{Text: true, SearchTarget: noSearch, Memory: MemorySpec{UserID: "u"}, Caller: routing.Caller{UserID: "u"},
+		CallerKind: auth.KindGuest, OpenedByRequest: true}
+	spec.Forked(true)
+
+	s.Require().NoError(shadow.checkPermissions(s.T().Context(), &spec))
+
+	asked, _ := spec.features()
+	s.True(asked.Memory)
+}
+
+// A fork of the backend's session copies features no config turns on. A permission check that
+// counted them as dropped while drop left them on would still offer them to the guest.
+func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
+	spec := Spec{Text: true, SearchTarget: noSearch, VideoSource: "screen", Memory: MemorySpec{UserID: "u"},
+		ConnectorSelections: []ConnectorSelection{{Name: "crm"}}}
+	spec.Forked(true)
+	nothing := permission.For("", routing.Caller{})
+	asked, configured := spec.features()
+	dropped := testPermissions.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
+	s.Require().Equal([]permission.Name{permission.SessionConnectors, permission.SessionMemory,
+		permission.SessionVideo}, dropped)
+
+	spec.drop(dropped)
+
+	asked, configured = spec.features()
+	s.Empty(slices.Concat(asked.Uses(), configured.Uses()))
 }
 
 // The video source of the config is the app's, but a different one is what the device asked for:

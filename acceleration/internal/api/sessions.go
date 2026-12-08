@@ -1151,6 +1151,7 @@ func renderModelOverwrites(held store.ModelOverwrites) *ModelOverwrites {
 func forkSpec(parent session.Found, request ForkSessionRequest, config, current *store.AgentConfig, thread bool) (session.Spec, error) {
 	var spec session.Spec
 	var parentID string
+	var backendOpened bool
 	// What the fork reads its history out of, which is the parent's channel and the agent
 	// id that channel belongs to rather than whichever agent the fork runs as.
 	var recall *session.Recall
@@ -1169,6 +1170,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec.Dispatched, spec.HandedOutBy = false, ""
 		spec.Reopened = time.Time{}
 		parentID = parent.Live.ID()
+		backendOpened = spec.BackendOpened
 		if spec.Incognito {
 			return session.Spec{}, stack.Wrap(errors.New(
 				"an incognito session is not recorded, so there is nothing to fork from"))
@@ -1198,6 +1200,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 		spec.ReturnURL = row.ReturnURL
 		spec.NoUI = row.NoUI
 		parentID = row.ID
+		backendOpened = !session.DeviceKind(auth.Kind(row.CallerKind))
 		if row.ConversationID != "" {
 			recall = &session.Recall{AgentID: row.AgentID, ConversationID: row.ConversationID}
 		}
@@ -1229,6 +1232,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	}
 
 	spec.ForkedFrom = parentID
+	spec.Forked(backendOpened)
 	spec.Title = override(spec.Title, request.Title)
 	spec.Description = override(spec.Description, request.Description)
 	spec.ToolTimeoutMs = override(spec.ToolTimeoutMs, request.ToolTimeoutMs)

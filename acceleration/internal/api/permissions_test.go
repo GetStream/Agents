@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -224,6 +227,78 @@ func (s *PermissionsSuite) TestAGuestsForkIsChecked() {
 	s.Contains(message, `"session.incognito"`)
 }
 
+// A video source the backend sent is the backend's choice, and a guest's fork copies it. Refused, the
+// guest could never fork the session, so the fork opens without it. The parent keeps it.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsVideo() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{Video: &SessionVideo{Source: pointerTo("screen")}})
+
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{})
+
+	s.Empty(s.heldSession(forked.Id).Spec().VideoSource)
+	s.Equal("screen", s.heldSession(opened.Id).Spec().VideoSource)
+}
+
+// The backend turned memory on for its session, so a guest's fork opens without it, as with video.
+// A signed-in user keeps it: a drop for every caller would take it from everyone.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsMemory() {
+	guest, user := s.data.createGuest(), s.data.createUser()
+	opened := func(client *testClient) string {
+		return s.serverClient.actingFor(client).createSession(CreateSessionRequest{
+			Memory: &SessionMemory{Enabled: true, UserId: &client.userID},
+		}).Id
+	}
+
+	guests := s.heldSession(guest.forkSession(opened(guest), ForkSessionRequest{}).Id)
+	users := s.heldSession(user.forkSession(opened(user), ForkSessionRequest{}).Id)
+
+	s.Empty(guests.Spec().Memory.UserID)
+	s.Equal(user.userID, users.Spec().Memory.UserID)
+}
+
+// What the fork request asks for is the guest's own asking, so it is still refused on a backend's
+// session. The refusal names only that: the memory the backend chose is dropped, not refused.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionIsRefusedWhatItAsksFor() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
+		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
+	})
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork",
+		ForkSessionRequest{Incognito: pointerTo(true)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Equal(`a guest cannot use "session.incognito": sign the user in, or send the request from your server`, message)
+}
+
+// The control: a guest's fork of its own session asks for nothing new, so it is let in.
+func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+
+	s.guestClient.forkSession(opened.Id, ForkSessionRequest{})
+}
+
+// A guest's own session that shadow let keep memory is still the guest's: its fork is refused the
+// memory, not stripped of it.
+func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
+	guest := s.data.createGuest()
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID: s.customerID(), Caller: routing.Caller{UserID: guest.userID, Verified: true}, Kind: auth.KindGuest,
+	})
+	opened, err := s.router.sessions.Create(ctx, session.Spec{CustomerID: s.customerID(), Text: true,
+		Attribution: routing.Attribution{APIKey: "key"}, Caller: CallerFrom(ctx), CallerKind: auth.KindGuest,
+		Memory: session.MemorySpec{UserID: guest.userID}})
+	s.Require().NoError(err)
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.ID()+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.memory"`)
+}
+
 // A resume carries an ended conversation the device opened on with the tools the device sends:
 // unchecked, a guest would give the model tools it may not declare.
 func (s *PermissionsSuite) TestAGuestsResumeIsChecked() {
@@ -345,8 +420,8 @@ func (s *PermissionsSuite) TestAGuestsSecondCarryOnOfABackendOpenedSessionKeepsI
 }
 
 // The session does not keep the permissions a carry-on inherited. If it kept them, a guest's fork
-// of a backend's session that the guest carried on would skip the memory check.
-func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionIsCheckedInFull() {
+// of a backend's session that the guest carried on would keep the memory the backend chose.
+func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionDropsItsMemory() {
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
 		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
@@ -355,11 +430,9 @@ func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionIsCheckedInF
 	status, payload := guest.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
 	s.Require().Equal(http.StatusOK, status, string(payload))
 
-	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{})
 
-	s.Equal(http.StatusForbidden, status)
-	s.Equal(errcode.PermissionDenied, code)
-	s.Contains(message, `"session.memory"`)
+	s.Empty(s.heldSession(forked.Id).Spec().Memory.UserID)
 }
 
 // The backend's own carry-on leaves no inherited tools behind. If it did, a guest that resumes
@@ -508,6 +581,22 @@ func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
 	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID}).Id)
 
 	s.Equal("camera", guests.Spec().VideoSource)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
+// Shadow keeps the memory the backend chose in a guest's fork, and counts it as the feature enforce
+// would take out.
+func (s *ShadowPermissionsSuite) TestShadowKeepsTheMemoryOfABackendOpenedSessionInAGuestsFork() {
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionMemory))
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
+		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
+	})
+	before := testutil.ToFloat64(counted)
+
+	forked := s.heldSession(guest.forkSession(opened.Id, ForkSessionRequest{}).Id)
+
+	s.Equal(guest.userID, forked.Spec().Memory.UserID)
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 

@@ -155,6 +155,9 @@ type Spec struct {
 	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
 	// caller is of the same kind, and inherited() compares them with the current tools.
 	inheritedTools []harness.Tool
+	// backendChose is true for a fork of a session the backend opened. Forked sets it, and Create
+	// clears it after the check.
+	backendChose bool
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
 	// own id. Create takes it from the context it is given when the spec names no key, which
@@ -1015,8 +1018,11 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists the features of the session that a permission guards: asked by the caller, or
-// configured by the agent config. The incognito that Manager.Run sets is in neither.
+// features lists the features a permission guards. configured is what the agent config turned on:
+// video source, connector bindings, search and scheduling. asked is every other feature. In a fork
+// of a backend's session, the copied video, memory and connections count as configured. The
+// incognito that Manager.Run sets is in neither. Search also counts on a spec that is not
+// normalized yet.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
@@ -1034,6 +1040,11 @@ func (s Spec) features() (asked, configured permission.Features) {
 		Search:     s.SearchTarget != noSearch,
 		Scheduling: s.Scheduling.Enabled,
 	}
+	if s.backendChose {
+		configured.Video, configured.Memory = video, asked.Memory
+		configured.Connectors = configured.Connectors || asked.Connectors
+		asked.Video, asked.Memory, asked.Connectors = false, false, false
+	}
 	return asked, configured
 }
 
@@ -1043,14 +1054,22 @@ func (s *Spec) drop(names []permission.Name) {
 		switch name {
 		case permission.SessionVideo:
 			s.VideoSource = ""
+		case permission.SessionMemory:
+			s.Memory = MemorySpec{}
 		case permission.SessionConnectors:
-			s.ConnectorBindings = nil
+			s.ConnectorBindings, s.ConnectorSelections = nil, nil
 		case permission.SearchRun:
 			s.SearchTarget = noSearch
 		case permission.TaskManage:
 			s.Scheduling.Enabled = false
 		}
 	}
+}
+
+// Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and
+// connections count as the backend's choice, so checkPermissions drops them and does not refuse them.
+func (s *Spec) Forked(backendOpened bool) {
+	s.backendChose = backendOpened
 }
 
 // CarriedOn readies an ended session's spec for a carry-on by caller. A session that a device
