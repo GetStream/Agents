@@ -135,7 +135,7 @@ func (s *PermissionsSuite) TestAChatGuestTokenIsUnauthenticated() {
 func (s *PermissionsSuite) TestAChatGuestsIdInATokenThatExpiresIsRefusedNothing() {
 	expires := time.Now().Add(time.Hour)
 
-	s.NotEqual(http.StatusForbidden, s.chatGuest(&expires).do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
+	s.Equal(http.StatusOK, s.chatGuest(&expires).do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
 }
 
 // chatGuest is a device holding a token of the shape Stream Chat's guest endpoint signs: a guest
