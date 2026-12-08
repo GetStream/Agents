@@ -1,40 +1,51 @@
 #!/usr/bin/env bash
-# Install the Python quickstart's packages the way the docs tell a new user to, in an empty
-# folder, and check that the worker it shows imports and registers its tool.
+# Install the Python quickstart's packages into an empty project, as a new user would, and check
+# that its worker imports, registers its tool and has run_dispatch.
 #
 #   quickstart-smoke.sh X.Y.Z [find-links dir]
 #
 # Why: release.yml's install check used to install only `vision-agents`, so it stayed green
 # while PyPI had no `stream` extra and the quickstart failed for every Python user (AI-4911).
-# The worker is the quickstart's, without its last line: run_dispatch needs live credentials.
-# Keep it in step with content/docs/agents/quickstart.md in GetStream/getstream.io.
+# The worker below has the quickstart's shape (content/docs/agents/quickstart.md in
+# GetStream/getstream.io): the same import, client, decorator and tool signature. It skips the
+# last line, run_dispatch, which needs live credentials.
 #
-# The optional second argument points uv at locally built files, so Release check can run
-# this on a pull request without anything on PyPI.
+# The optional second argument points uv at locally built files, so Release check can run this
+# on a pull request without anything on PyPI.
 set -euo pipefail
 
 version=${1:?usage: quickstart-smoke.sh X.Y.Z [find-links dir]}
 links=${2:-}
+if [ -n "$links" ]; then
+  links=$(cd "$links" && pwd)
+fi
+
+# Why: setup-uv exports UV_PYTHON (3.13.9 in CI), which wins over `uv init --python`, so the
+# check would otherwise never run on the oldest Python we tell users works. 3.11 is that
+# oldest: the packages still declare >=3.10, but import typing.Self and StrEnum (3.11+).
+export UV_PYTHON=3.11
 
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
 
-uv init --bare --no-workspace --quiet --python 3.10
+uv init --bare --no-workspace --quiet
 
-add=(uv add --quiet "vision-agents[stream]==$version")
+# --refresh: PyPI's simple pages are cached for 10 minutes, so a retry without it would read
+# the same stale page.
+add=(uv add --quiet --refresh "vision-agents[stream]==$version")
 if [ -n "$links" ]; then
-  add+=(--find-links "$(cd "$OLDPWD" && cd "$links" && pwd)")
+  add+=(--find-links "$links")
 fi
 
-# Why: PyPI's simple index can lag an upload by a few minutes, and this job runs right after
+# Why: PyPI's index can lag an upload by a few minutes, and release.yml runs this right after
 # the upload, so a miss is retried before it counts as a failure.
 for attempt in 1 2 3 4 5 6; do
   if "${add[@]}"; then
     break
   fi
   if [ "$attempt" = 6 ]; then
-    echo "::error::vision-agents[stream]==$version does not install from an empty folder"
+    echo "::error::vision-agents[stream]==$version does not install into an empty project"
     exit 1
   fi
   sleep 30
@@ -43,6 +54,8 @@ done
 cat > worker.py <<'EOF'
 import asyncio
 import inspect
+import sys
+from importlib.metadata import version
 
 from vision_agents.plugins import stream
 
@@ -59,10 +72,14 @@ async def weather_lookup(location: str) -> str:
     return f"no forecast for {location}"
 
 
+# The `stream` extra is unpinned, so an older plugin could satisfy it after a partial upload.
+expected = sys.argv[1]
+for package in ("vision-agents", "vision-agents-plugins-stream"):
+    assert version(package) == expected, f"{package} is {version(package)}, not {expected}"
 assert client.tools.list_functions() == ["weather_lookup"], client.tools.list_functions()
 assert inspect.iscoroutinefunction(client.run_dispatch), "Client.run_dispatch is missing"
 assert asyncio.run(weather_lookup("Amsterdam")) == "no forecast for Amsterdam"
-print("quickstart worker imports and registers weather_lookup")
+print(f"quickstart worker on Python {sys.version.split()[0]}: imports and registers weather_lookup")
 EOF
 
-STREAM_API_KEY=smoke STREAM_API_SECRET=smoke uv run --quiet python worker.py
+STREAM_API_KEY=smoke STREAM_API_SECRET=smoke uv run --quiet python worker.py "$version"
