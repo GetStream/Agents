@@ -100,9 +100,9 @@ var (
 )
 
 // RegionURL is the hosted router held to one region: requests to it are served there and
-// nowhere else, even when that region is full or down. A backend set to it, or to any URL,
-// is never moved: a 403 wrong_region comes back as an error that names the right URL. Only
-// a backend on DefaultURL follows that answer to the region it names.
+// nowhere else, even when that region is full or down. A backend set to it, or to any URL
+// but DefaultURL, is never moved: a 403 wrong_region comes back to the caller as an error.
+// Only a backend on DefaultURL follows that answer to the region it names.
 func RegionURL(name string) (string, error) {
 	if !region.MatchString(name) {
 		return "", fmt.Errorf("stream: %q is not a region, such as us-east4", name)
