@@ -32,8 +32,9 @@ cd "$dir"
 uv init --bare --no-workspace --quiet
 
 # --refresh: PyPI's simple pages are cached for 10 minutes, so a retry without it would read
-# the same stale page.
-add=(uv add --quiet --refresh "vision-agents[stream]==$version")
+# the same stale page. The plugin is pinned too: the `stream` extra is unpinned, so while its
+# upload lags uv would settle for an older plugin and the install would not be retried.
+add=(uv add --quiet --refresh "vision-agents[stream]==$version" "vision-agents-plugins-stream==$version")
 if [ -n "$links" ]; then
   add+=(--find-links "$links")
 fi
