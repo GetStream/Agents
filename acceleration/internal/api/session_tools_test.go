@@ -144,6 +144,63 @@ func (s *SessionToolsSuite) TestASessionOpenedWithNoWorkerHostingItsAgentHasNoWo
 	}
 }
 
+// A worker's tool that no tool group of the agent names is not offered, and the list names it,
+// so whoever set the agent up can tell it from a tool no worker hosts.
+func (s *SessionToolsSuite) TestASessionNamesTheWorkersToolsNoGroupOfItsAgentNames() {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "hosted-" + s.utils.uuid(), "llm": "connecting/connector-model",
+		"tools": []map[string]any{{"name": "outside", "tools": []string{"weather_lookup"}}},
+	}, &config))
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], dispatch.EveryAgent, []dispatch.Tool{
+		{Name: "weather_lookup", Description: "The app's weather"},
+		{Name: "refund_order", Description: "The app's refunds"},
+	}, time.Minute))
+
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.Id})
+
+	offered := s.offeredTools(opened.Id)
+	s.Require().NotNil(offered.UngroupedWorkerTools)
+	s.Equal([]string{"refund_order"}, *offered.UngroupedWorkerTools)
+	sources := map[string]string{}
+	for _, tool := range offered.Tools {
+		sources[tool.Name] = tool.Source
+	}
+	s.Equal("worker", sources["weather_lookup"])
+	s.NotContains(sources, "refund_order")
+}
+
+// A session no worker gave a tool to says so with an empty list, which an older router that
+// does not send the list cannot be mistaken for.
+func (s *SessionToolsSuite) TestASessionNoWorkerHostedForLeavesNoWorkersToolOut() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	offered := s.offeredTools(opened.Id)
+	s.Require().NotNil(offered.UngroupedWorkerTools)
+	s.Empty(*offered.UngroupedWorkerTools)
+}
+
+func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfDoesNotSayWhichWorkersToolsItLeftOut() {
+	id := s.utils.uuid()
+	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{
+		ID: id, CustomerID: s.customerID(), AgentName: "support", AgentID: "support", State: store.SessionClosed,
+	}))
+	s.Require().NoError(s.store.SessionTools.Upsert(context.Background(), s.customerID(), id, []store.ToolDefinition{
+		{Name: "investigate_sdk", Description: "Read SDK source", Source: "worker"},
+	}))
+
+	s.Nil(s.offeredTools(id).UngroupedWorkerTools, "what was left out is not kept")
+}
+
+// offeredTools is what GET /v1/agents/sessions/{id}/tools answers for the session.
+func (s *SessionToolsSuite) offeredTools(sessionID string) OfferedTools {
+	var offered OfferedTools
+	s.Require().Equal(http.StatusOK,
+		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+sessionID+"/tools", nil, &offered))
+	return offered
+}
+
 func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfSaysWhereItsToolsCameFrom() {
 	id := s.utils.uuid()
 	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{

@@ -9162,6 +9162,9 @@ pub struct OfferedTools {
     ///Every tool, in the order the model is offered them.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub tools: ::std::option::Option<::std::vec::Vec<OfferedTool>>,
+    ///The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub ungrouped_worker_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 ///Somebody who asked not to be reached. Nothing is texted or dialled to them on the channel, or on any for all, until the opt-out is revoked or they text START.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

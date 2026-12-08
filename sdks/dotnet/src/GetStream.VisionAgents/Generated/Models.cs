@@ -10862,6 +10862,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("tools")]
         public System.Collections.Generic.List<OfferedTool>? Tools { get; set; } = default!;
 
+        /// <summary>
+        /// The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("ungrouped_worker_tools")]
+        public System.Collections.Generic.List<string>? UngroupedWorkerTools { get; set; } = default!;
+
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
         [System.Text.Json.Serialization.JsonExtensionData]

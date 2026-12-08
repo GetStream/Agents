@@ -7377,6 +7377,11 @@ components:
             $ref: '#/components/schemas/OfferedTool'
           nullable: true
           type: array
+        ungrouped_worker_tools:
+          description: The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+          items:
+            type: string
+          type: array
       required:
         - tools
         - tokens
@@ -20845,7 +20850,7 @@ paths:
       summary: What a session's models read and wrote, and what their prompts were made of
   /v1/agents/sessions/{id}/tools:
     get:
-      description: 'The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent''s own, its connectors'' and the built-in ones this session can carry out, each with where it came from. A worker''s tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.'
+      description: 'The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent''s own, its connectors'' and the built-in ones this session can carry out, each with where it came from. A worker''s tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.'
       operationId: listSessionTools
       parameters:
         - description: The resource, as returned when it was created.
