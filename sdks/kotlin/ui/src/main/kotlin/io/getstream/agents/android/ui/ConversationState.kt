@@ -879,7 +879,8 @@ internal fun parseMessageParts(
 private fun parseUIPart(raw: Any?): MessagePart.UI? {
     val map = raw as? Map<*, *> ?: return null
     val content = (map["content"] as? String)?.takeIf { it.isNotBlank() } ?: return null
-    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: "openui"
+    // Like the document a reply's UI shows from, a field that names no format carries none.
+    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: return null
     val status = (map["status"] as? String)?.lowercase(Locale.US)
     val version = (map["version"] as? String)?.takeIf { it.isNotBlank() }
     return MessagePart.UI(
