@@ -1015,11 +1015,8 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists what the session has that a permission guards. configured is what the agent
-// config turned on: its video source, connector bindings, search and scheduling. asked is every
-// other feature, whoever set it: the request, a fork's parent, the row of a resumed chat or a login.
-// The incognito that Manager.Run sets is in neither list. Search also counts on a spec that is not
-// normalized yet.
+// features lists the features of the session that a permission guards: asked by the caller, or
+// configured by the agent config. The incognito that Manager.Run sets is in neither.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
