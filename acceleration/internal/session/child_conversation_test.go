@@ -203,7 +203,7 @@ func (s *ChildConversationSuite) TestAGuestsChildIsIncognitoAndNotRefused() {
 // own session goes without the connectors of its config. The child's session goes without them too,
 // or the guest could use the app's connection through the child.
 func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfigBinds() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(asGuest)
 
@@ -214,7 +214,7 @@ func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfi
 // TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every
 // permission, so a check that dropped the child's connector for every device would fail it.
 func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConfigBinds() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) { spec.OpenedByRequest = true })
 
@@ -224,7 +224,7 @@ func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConf
 // TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector is the control for the backend: it opens
 // a session for a guest as a server-side caller, which is not checked.
 func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1", ServerSide: true}, auth.KindServer, true
@@ -236,7 +236,7 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 // TestAChildOfAGuestsScheduledRunKeepsItsConnector is the control for a scheduled run: the router
 // opens it for the guest as a server-side caller, and no request opened it.
 func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnector() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
@@ -249,7 +249,7 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnecto
 // router opens on its own, such as one for a guest's chat message: it takes its features from the
 // config, and so does its child.
 func (s *ChildConversationSuite) TestAChildOfARouterOpenedSessionForAGuestKeepsItsConnector() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
 		asGuest(spec)
@@ -265,7 +265,7 @@ func (s *ChildConversationSuite) TestAChildOfARouterOpenedSessionForAGuestKeepsI
 func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsIt() {
 	logged := &syncBuffer{}
 	s.useManager(config.PermissionsShadow, slog.New(slog.NewTextHandler(logged, nil)))
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionConnectors))
 	before := testutil.ToFloat64(counted)
 
@@ -302,7 +302,7 @@ func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConne
 // TestAThreadChildKeepsTheAppsOwnConnection: sharing takes away a person's connection, not the app's
 // own, so a child bound to the app's connection keeps it in a thread.
 func (s *ChildConversationSuite) TestAThreadChildKeepsTheAppsOwnConnection() {
-	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) { spec.Thread, spec.CallerKind = true, auth.KindServer })
 
@@ -356,6 +356,12 @@ func (s *ChildConversationSuite) TestAChildOfAHandedOutMessageIsMarkedAsTheSameH
 	s.True(asked.child.Dispatched)
 	s.Equal("writer-1", asked.child.HandedOutBy)
 	s.False(asked.child.Thread, "a hand-out is no thread")
+}
+
+// useAppBoundChild makes the child bind the connector to the app's own connection, which serves every
+// caller, so the child is offered its tool whoever the caller is.
+func (s *ChildConversationSuite) useAppBoundChild() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
 }
 
 // asGuest makes the parent's session one that a guest's device opened.
