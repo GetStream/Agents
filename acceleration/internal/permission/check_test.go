@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/suite"
 
@@ -38,8 +39,11 @@ func (s *CheckSuite) checker(mode config.PermissionsMode) *Checker {
 	return NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
 }
 
+// counted reads the series by label name, so a label that is not called auth fails the test.
 func (s *CheckSuite) counted(check string, name string) float64 {
-	return testutil.ToFloat64(WouldRefuse.WithLabelValues(check, string(auth.KindGuest), name))
+	return testutil.ToFloat64(WouldRefuse.With(prometheus.Labels{
+		"check": check, "auth": string(auth.KindGuest), "operation": name,
+	}))
 }
 
 // Catches a feature the device asked for taken out instead of refused, or one left out: the refusal
