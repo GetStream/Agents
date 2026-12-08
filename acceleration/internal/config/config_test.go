@@ -1015,8 +1015,8 @@ func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
 	}
 }
 
-// Catches an id rule that refuses a real app id: ids are digits, and may hold '.', '_', '~' and '-'.
-func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOnly() {
+// Catches an id rule that refuses a real app id: real Stream ids are digits, and the rule also allows letters, '.', '_', '~' and '-'.
+func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOrLettersAndDotsDashes() {
 	for _, apps := range []string{`["123456"]`, `["App_1.x~y-z"]`, `[1234, "654321"]`} {
 		path := filepath.Join(s.T().TempDir(), "router.yaml")
 		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
