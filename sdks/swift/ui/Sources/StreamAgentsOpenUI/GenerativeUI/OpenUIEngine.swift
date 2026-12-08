@@ -56,6 +56,20 @@ final class OpenUIEngine: AIUIEngine {
         // here, and shows its text until its program has a root.
         if runtime.root == nil {
             runtime.update(response: program, isStreaming: document.isStreaming)
+        } else {
+            // Its view follows it too, with `onAppear` and `onChange`, but SwiftUI doesn't always
+            // hand a new program to a view it already shows, which would leave the reply with
+            // what it had when its root arrived. So the reply catches up from here as well, once
+            // SwiftUI's update is over: the engine is asked for the view while SwiftUI builds the
+            // reply's row, and an update changes what the reply's view reads, which a view update
+            // mustn't do. The main queue applies the programs in the order they came, so the
+            // newest is the last applied.
+            let isStreaming = document.isStreaming
+            DispatchQueue.main.async { [weak runtime] in
+                MainActor.assumeIsolated {
+                    runtime?.update(response: program, isStreaming: isStreaming)
+                }
+            }
         }
         guard runtime.root != nil else { return nil }
         return OpenUIMessageView(runtime: runtime, program: program, isStreaming: document.isStreaming, mediaURL: mediaURL, theme: theme)
