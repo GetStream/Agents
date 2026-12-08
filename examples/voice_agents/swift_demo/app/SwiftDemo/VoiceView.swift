@@ -11,8 +11,9 @@ import StreamAgentsVoice
 /// Tapping talk does two things: the router starts a session, which puts the agent on a call,
 /// and this device joins it as the user `setUser` named, with the same token. The glow shows
 /// what the agent is doing: connecting while the call is joined, thinking while it answers,
-/// and moving with whoever is talking. A tool that asks first asks here, over the call, and
-/// the agent waits for the answer.
+/// and moving with whoever is talking. The tools the agent calls for its answer show under it,
+/// as the chat shows them, until it starts to talk. A tool that asks first asks here, over
+/// the call, and the agent waits for the answer.
 struct VoiceView: View {
     let agent: String
     let style: VoiceStyle
@@ -28,6 +29,11 @@ struct VoiceView: View {
             AgentPresence(current: current, style: style, isStarting: isStarting)
 
             if let voice {
+                let toolCalls = current.toolCalls()
+                if !toolCalls.isEmpty {
+                    VoiceToolCalls(toolCalls: toolCalls)
+                        .padding(.horizontal)
+                }
                 if let request = voice.session.approvals.first {
                     ApprovalCard(request: request, session: voice.session)
                         .id(request.id)
@@ -248,11 +254,21 @@ private struct AgentPresence: View {
 private final class CurrentVoice: ObservableObject {
     @Published var session: VoiceSession? {
         didSet {
+            toolCallStarts = [:]
             following = session?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         }
     }
 
     private var following: AnyCancellable?
+    /// When each tool call shown began, on this phone's clock.
+    private var toolCallStarts: [String: Date] = [:]
+
+    /// The tools the agent calls for its answer, until it starts to talk. The session is the
+    /// call's own, so nothing was said on it before the call.
+    func toolCalls() -> [ToolCall] {
+        guard let session else { return [] }
+        return ToolCall.latestAnswer(in: session.session.conversation, startedAt: &toolCallStarts)
+    }
 }
 
 /// A tool's question, asked over the call with Stream's approval card. The tool runs only once

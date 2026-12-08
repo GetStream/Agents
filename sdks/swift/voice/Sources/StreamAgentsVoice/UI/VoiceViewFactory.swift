@@ -23,6 +23,9 @@ public protocol VoiceViewFactory {
         listeningColors: [Color]?
     ) -> IndicatorView
 
+    associatedtype ToolCallsView: View
+    func makeToolCalls(toolCalls: [ToolCall]) -> ToolCallsView
+
     associatedtype ToolApprovalView: View
     func makeToolApproval(
         approval: ToolApproval,
@@ -59,6 +62,10 @@ public extension VoiceViewFactory {
             colors: colors,
             listeningColors: listeningColors
         )
+    }
+
+    func makeToolCalls(toolCalls: [ToolCall]) -> some View {
+        VoiceToolCalls(toolCalls: toolCalls)
     }
 
     func makeToolApproval(
