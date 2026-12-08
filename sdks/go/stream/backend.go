@@ -100,18 +100,14 @@ var (
 )
 
 // RegionURL is the hosted router held to one region: requests to it are served there and
-// nowhere else, even when that region is full or down.
+// nowhere else, even when that region is full or down. A backend set to it, or to any URL,
+// is never moved: a 403 wrong_region comes back as an error that names the right URL. Only
+// a backend on DefaultURL follows that answer to the region it names.
 func RegionURL(name string) (string, error) {
-	return regionURLOn(hostedDomain, name)
-}
-
-// regionURLOn is the router held to one region on a domain, which RegionURL fixes to the
-// hosted one.
-func regionURLOn(domain, name string) (string, error) {
 	if !region.MatchString(name) {
 		return "", fmt.Errorf("stream: %q is not a region, such as us-east4", name)
 	}
-	return httpsPrefix + regionLabel + name + "." + domain, nil
+	return httpsPrefix + regionLabel + name + "." + hostedDomain, nil
 }
 
 // hosted says whether url is the hosted router, nearest or in some region, which is always
@@ -378,8 +374,12 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 	if resolved.HTTPClient != nil {
 		doer = resolved.HTTPClient
 	}
+	doer = readable{doer: doer}
+	if resolved.URL == DefaultURL {
+		doer = regionFollower{next: doer, route: resolved.route, home: resolved.URL}
+	}
 	options := []acceleration.ClientOption{
-		acceleration.WithHTTPClient(regionFollower{next: readable{doer: doer}, route: resolved.route, home: resolved.URL}),
+		acceleration.WithHTTPClient(doer),
 		acceleration.WithRequestEditorFn(func(_ context.Context, request *http.Request) error {
 			// Minted per request, so a client left idle longer than a token lasts does not
 			// wake up holding an expired one.

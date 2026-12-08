@@ -128,17 +128,12 @@ func wrongRegion(request *http.Request, response *http.Response) (string, bool) 
 	return target, envelope.Error.Code == WrongRegionCode
 }
 
-// regionOf returns named without a trailing slash when it is the URL of a region on the domain
-// that asked was served from. A path, another domain, a port, user info or the host that
-// asked itself is not one.
+// regionOf returns named without a trailing slash when it is the URL of a hosted region other
+// than the host asked. A URL with a path, a port, user info or another domain is not one.
 func regionOf(asked *url.URL, named string) (string, bool) {
-	label, domain, ok := strings.Cut(asked.Host, ".")
-	if !ok || (label != "accelerate" && !strings.HasPrefix(label, regionLabel)) {
-		return "", false
-	}
 	named = strings.TrimSuffix(named, "/")
-	name := strings.TrimSuffix(strings.TrimPrefix(named, httpsPrefix+regionLabel), "."+domain)
-	want, err := regionURLOn(domain, name)
+	name := strings.TrimSuffix(strings.TrimPrefix(named, httpsPrefix+regionLabel), "."+hostedDomain)
+	want, err := RegionURL(name)
 	if err != nil || named != want || httpsPrefix+asked.Host == want {
 		return "", false
 	}
@@ -149,7 +144,6 @@ func regionOf(asked *url.URL, named string) (string, bool) {
 // body.
 func movedTo(request *http.Request, base string) *http.Request {
 	moved := request.Clone(request.Context())
-	moved.URL.Scheme = "https"
 	moved.URL.Host = strings.TrimPrefix(base, httpsPrefix)
 	moved.Host = moved.URL.Host
 	return moved

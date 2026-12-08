@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -240,11 +241,11 @@ func (s *followSuite) TestAClientMadeFromTheOneThatWasSentThereStartsThere() {
 }
 
 func (s *followSuite) TestARequestWithABodyIsSentAgainWithTheSameBody() {
-	s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
 	s.hosts[otherHost] = func(w http.ResponseWriter, _ *http.Request) {
 		answer(w, http.StatusCreated, acceleration.Limit{Id: 7})
 	}
-	api := s.client(stream.Backend{Region: "us-east4"})
+	api := s.client(stream.Backend{})
 
 	limit, err := api.SpendLimits().Create(s.T().Context(), Limit{Subject: Organization, Interval: Monthly, Amount: 20 * Dollar})
 	s.Require().NoError(err)
@@ -256,9 +257,9 @@ func (s *followSuite) TestARequestWithABodyIsSentAgainWithTheSameBody() {
 }
 
 func (s *followSuite) TestABodyThatCannotBeReadAgainIsNotSentAgain() {
-	s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
 	s.hosts[otherHost] = serveSettings
-	backend := stream.Backend{Region: "us-east4", HTTPClient: s.httpClient}
+	backend := stream.Backend{HTTPClient: s.httpClient}
 	generated, err := backend.Client()
 	s.Require().NoError(err)
 
@@ -268,7 +269,7 @@ func (s *followSuite) TestABodyThatCannotBeReadAgainIsNotSentAgain() {
 	s.Require().NoError(err)
 
 	s.Equal(http.StatusForbidden, sent.StatusCode())
-	s.Equal([]string{regional}, s.hostsSeen())
+	s.Equal([]string{homeHost}, s.hostsSeen())
 }
 
 func (s *followSuite) TestAnAnswerThatIsNotAWrongRegionIsReturnedUntouched() {
@@ -360,9 +361,9 @@ func (s *followSuite) TestAURLWithATrailingSlashIsFollowed() {
 }
 
 func (s *followSuite) TestASecondWrongRegionIsReturnedAndNothingIsKept() {
-	s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
 	s.hosts[otherHost] = refuseWith(stream.WrongRegionCode, "https://"+regional)
-	api := s.client(stream.Backend{Region: "us-east4"})
+	api := s.client(stream.Backend{})
 
 	for range 2 {
 		_, err := api.Settings().App(s.T().Context())
@@ -373,18 +374,38 @@ func (s *followSuite) TestASecondWrongRegionIsReturnedAndNothingIsKept() {
 
 	// Each call goes to its own host and then once to the host it was sent to, and neither
 	// answer moves the client.
-	s.Equal([]string{regional, otherHost, regional, otherHost}, s.hostsSeen())
-	s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
+	s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
+	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
 }
 
-func (s *followSuite) TestARouterAnsweringForItselfIsNotFollowed() {
-	s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+regional)
-	api := s.client(stream.Backend{Region: "us-east4"})
+func (s *followSuite) TestABackendSetToARegionOrAURLIsNotMoved() {
+	regionURL, err := stream.RegionURL("us-east4")
+	s.Require().NoError(err)
+	for name, backend := range map[string]stream.Backend{
+		"a region":            {Region: "us-east4"},
+		"a region's URL":      {URL: regionURL},
+		"a region in the env": {},
+	} {
+		s.Run(name, func() {
+			s.requests = nil
+			if name == "a region in the env" {
+				s.T().Setenv(stream.RegionEnv, "us-east4")
+			}
+			s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+			s.hosts[otherHost] = serveSettings
+			api := s.client(backend)
 
-	_, err := api.Settings().App(s.T().Context())
+			for range 2 {
+				_, err := api.Settings().App(s.T().Context())
+				var refused *stream.RouterError
+				s.Require().ErrorAs(err, &refused)
+				s.Equal(stream.WrongRegionCode, refused.Code)
+			}
 
-	s.Require().Error(err)
-	s.Equal([]string{regional}, s.hostsSeen())
+			s.Equal([]string{regional, regional}, s.hostsSeen())
+			s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
+		})
+	}
 }
 
 func (s *followSuite) TestAFailureOfTheRetryIsTheFailureReturned() {
@@ -431,15 +452,53 @@ func (s *followSuite) TestAHostThatIsNotARouterOfTheHostedDomainIsNotFollowed() 
 	s.Equal([]string{"router.example.com"}, s.hostsSeen())
 }
 
-func (s *followSuite) TestARegionOnTheDomainOfACustomHostIsFollowed() {
-	s.hosts["accelerate.example.com"] = refuseWith(stream.WrongRegionCode, "https://accelerate-europe-west4.example.com")
-	s.hosts["accelerate-europe-west4.example.com"] = serveSettings
-	api := s.client(stream.Backend{URL: "https://accelerate.example.com"})
+func (s *followSuite) TestACustomHostIsNotMoved() {
+	for _, named := range []string{"https://accelerate-europe-west4.example.com", "https://" + otherHost} {
+		s.Run(named, func() {
+			s.requests = nil
+			s.hosts["accelerate.example.com"] = refuseWith(stream.WrongRegionCode, named)
+			s.hosts["accelerate-europe-west4.example.com"] = serveSettings
+			s.hosts[otherHost] = serveSettings
+			api := s.client(stream.Backend{URL: "https://accelerate.example.com"})
 
-	_, err := api.Settings().App(s.T().Context())
+			_, err := api.Settings().App(s.T().Context())
 
+			var refused *stream.RouterError
+			s.Require().ErrorAs(err, &refused)
+			s.Equal(stream.WrongRegionCode, refused.Code)
+			s.Equal([]string{"accelerate.example.com"}, s.hostsSeen())
+		})
+	}
+}
+
+// The default host over plain http is not DefaultURL, so its token is never sent on, over
+// http or https.
+func (s *followSuite) TestTheDefaultHostOverPlainHTTPIsNotMoved() {
+	s.hosts[otherHost] = serveSettings
+	var plainRequests atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainRequests.Add(1)
+		refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
+	}))
+	s.T().Cleanup(plain.Close)
+	transport := s.httpClient.Transport.(*http.Transport).Clone()
+	tlsDial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasSuffix(address, ":80") {
+			return (&net.Dialer{}).DialContext(ctx, network, plain.Listener.Addr().String())
+		}
+		return tlsDial(ctx, network, address)
+	}
+	api, err := New(stream.Backend{URL: "http://" + homeHost, HTTPClient: &http.Client{Transport: transport}})
 	s.Require().NoError(err)
-	s.Equal([]string{"accelerate.example.com", "accelerate-europe-west4.example.com"}, s.hostsSeen())
+
+	_, err = api.Settings().App(s.T().Context())
+
+	var refused *stream.RouterError
+	s.Require().ErrorAs(err, &refused)
+	s.Equal(stream.WrongRegionCode, refused.Code)
+	s.Equal(int32(1), plainRequests.Load())
+	s.Empty(s.hostsSeen())
 }
 
 // failingHost resets every connection to one host and passes the others on to the test server.
