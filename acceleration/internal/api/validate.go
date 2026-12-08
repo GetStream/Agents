@@ -94,8 +94,9 @@ func validationRefusal(problems []error) APIError {
 	return failure
 }
 
-// bodyFieldRefusal is the 400 validation_failed a handler answers for one field of the request
-// body, when the rule needs stored state and so cannot be a Resolve. A nil value is left out.
+// bodyFieldRefusal is the 400 validation_failed for one field of the request body. A handler uses
+// it when the rule needs stored state, which a Resolve method cannot read. With a nil value, the
+// message names the field and no value.
 func bodyFieldRefusal(field, message string, value any) APIError {
 	var prefix huma.PathBuffer
 	prefix.Push("body")
