@@ -18,9 +18,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 
-class SessionComponentFactoryTest {
+class AgentSessionComponentFactoryTest {
 
-    private class RecordingFactory : SessionComponentFactory {
+    private class RecordingFactory : AgentSessionComponentFactory {
         val calls = mutableListOf<String>()
         var failed: SessionConnectionState.Failed? = null
 
@@ -116,7 +116,7 @@ class SessionComponentFactoryTest {
     fun `the screen's host reaches a custom MessageList`() {
         val host = AIUIHost(emptyList()) {}
         val received = mutableListOf<AIUIHost?>()
-        val factory = object : SessionComponentFactory {
+        val factory = object : AgentSessionComponentFactory {
             @Composable
             override fun MessageList(params: MessageListParams) {
                 received += params.ui

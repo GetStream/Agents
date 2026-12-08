@@ -78,7 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * [listeningColors] reach the indicator through [VoiceIndicatorParams].
  */
 @Composable
-public fun AgentVoiceScreen(
+public fun VoiceScreen(
     state: VoiceState,
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,

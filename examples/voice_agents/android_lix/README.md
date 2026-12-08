@@ -4,7 +4,7 @@ A Dribbble-inspired AI assistant Android app (`LIX`) built on `io.getstream:stre
 
 1. **Welcome Home (`LixChatScreen` empty state)** — soft lavender gradient, `"Hi, Hendricks / How can I help today?"`, 2x2 suggestion card grid, and elevated `"Unlock more features with Pro"` composer card.
 2. **Speaking to LIX (`LixVoiceScreen`)** — Stream Agents' audio-reactive `VoiceVisual.Glow` indicator tinted with LIX's purple-magenta-pink palette, large fading centered live transcript, `RECORD_AUDIO` permission handling, and 3-button voice footer.
-3. **Active Chat (`LixChatScreen`)** — custom `SessionComponentFactory` rendering the purple orb avatar, white rounded assistant bubbles, dark audio waveform voice-note bubble, fanned 3-card visual deck, and floating pill composer.
+3. **Active Chat (`LixChatScreen`)** — custom `AgentSessionComponentFactory` rendering the purple orb avatar, white rounded assistant bubbles, dark audio waveform voice-note bubble, fanned 3-card visual deck, and floating pill composer.
 
 ## Running
 

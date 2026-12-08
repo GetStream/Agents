@@ -56,11 +56,11 @@ public data class VoiceToolApprovalParams(
 )
 
 /**
- * Factory for the pieces of [AgentVoiceScreen]: the top bar, the audio-reactive indicator, the
+ * Factory for the pieces of [VoiceScreen]: the top bar, the audio-reactive indicator, the
  * captions, the call controls, the tools the agent calls, and the tool approval prompt.
  *
  * Every method has a default; override only the ones you want to replace, and provide the factory
- * with `AgentVoiceScreen(componentFactory = ...)` or [LocalVoiceComponentFactory].
+ * with `VoiceScreen(componentFactory = ...)` or [LocalVoiceComponentFactory].
  */
 @Stable
 public interface VoiceComponentFactory {

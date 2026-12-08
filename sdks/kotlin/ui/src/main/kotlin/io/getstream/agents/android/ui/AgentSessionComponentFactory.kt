@@ -8,14 +8,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 
-/** Parameters passed to [SessionComponentFactory.UserMessage]. */
+/** Parameters passed to [AgentSessionComponentFactory.UserMessage]. */
 @Immutable
 public data class UserMessageParams(
     public val message: AIMessage,
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.AssistantMessage]. */
+/** Parameters passed to [AgentSessionComponentFactory.AssistantMessage]. */
 @Immutable
 public data class AssistantMessageParams(
     public val message: AIMessage,
@@ -26,14 +26,14 @@ public data class AssistantMessageParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.Attachment]. */
+/** Parameters passed to [AgentSessionComponentFactory.Attachment]. */
 @Immutable
 public data class AttachmentParams(
     public val attachment: MessageAttachment,
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.ReplyActions]. */
+/** Parameters passed to [AgentSessionComponentFactory.ReplyActions]. */
 @Immutable
 public data class ReplyActionsParams(
     public val message: AIMessage,
@@ -41,27 +41,27 @@ public data class ReplyActionsParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.TopBar]. */
+/** Parameters passed to [AgentSessionComponentFactory.TopBar]. */
 @Stable
 public data class TopBarParams(
     public val state: AgentSessionState,
     public val hasMessages: Boolean,
 )
 
-/** Parameters passed to [SessionComponentFactory.EmptyContent]. */
+/** Parameters passed to [AgentSessionComponentFactory.EmptyContent]. */
 @Stable
 public data class EmptyContentParams(
     public val state: AgentSessionState,
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.ConnectingContent]. */
+/** Parameters passed to [AgentSessionComponentFactory.ConnectingContent]. */
 @Immutable
 public data class ConnectingContentParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.ConnectionFailedContent]. */
+/** Parameters passed to [AgentSessionComponentFactory.ConnectionFailedContent]. */
 @Immutable
 public data class ConnectionFailedContentParams(
     public val failed: SessionConnectionState.Failed,
@@ -70,7 +70,7 @@ public data class ConnectionFailedContentParams(
 )
 
 /**
- * Parameters passed to [SessionComponentFactory.OfflineBanner]. A `null` [title] or [message]
+ * Parameters passed to [AgentSessionComponentFactory.OfflineBanner]. A `null` [title] or [message]
  * uses the default offline text.
  */
 @Immutable
@@ -81,7 +81,7 @@ public data class OfflineBannerParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.Footer]. */
+/** Parameters passed to [AgentSessionComponentFactory.Footer]. */
 @Stable
 public data class FooterParams(
     public val state: AgentSessionState,
@@ -89,7 +89,7 @@ public data class FooterParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.Suggestions]. */
+/** Parameters passed to [AgentSessionComponentFactory.Suggestions]. */
 @Immutable
 public data class SuggestionsParams(
     public val suggestions: List<String>,
@@ -98,7 +98,7 @@ public data class SuggestionsParams(
 )
 
 /**
- * Parameters passed to [SessionComponentFactory.MessageList]. [ui] is the screen's generated UI
+ * Parameters passed to [AgentSessionComponentFactory.MessageList]. [ui] is the screen's generated UI
  * host, which a reply's UI is drawn with; a `null` [ui] uses the one [MessageList] is given around it.
  */
 @Stable
@@ -109,14 +109,14 @@ public data class MessageListParams(
     public val ui: AIUIHost? = null,
 )
 
-/** Parameters passed to [SessionComponentFactory.MessageComposer]. */
+/** Parameters passed to [AgentSessionComponentFactory.MessageComposer]. */
 @Stable
 public data class MessageComposerParams(
     public val state: AgentSessionState,
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.ToolAuthorization]. */
+/** Parameters passed to [AgentSessionComponentFactory.ToolAuthorization]. */
 @Immutable
 public data class ToolAuthorizationParams(
     public val authorization: ToolAuthorization,
@@ -132,10 +132,10 @@ public data class ToolAuthorizationParams(
  * authorization prompts.
  *
  * Every method has a default; override only the ones you want to replace, and provide the factory
- * with `AgentSessionScreen(componentFactory = ...)` or [LocalSessionComponentFactory].
+ * with `AgentSessionScreen(componentFactory = ...)` or [LocalAgentSessionComponentFactory].
  */
 @Stable
-public interface SessionComponentFactory {
+public interface AgentSessionComponentFactory {
     @Composable
     public fun UserMessage(params: UserMessageParams) {
         DefaultUserMessage(params = params)
@@ -236,10 +236,10 @@ public interface SessionComponentFactory {
     }
 
     public companion object {
-        public val Default: SessionComponentFactory = object : SessionComponentFactory {}
+        public val Default: AgentSessionComponentFactory = object : AgentSessionComponentFactory {}
     }
 }
 
-/** Provides the active [SessionComponentFactory] down the composition tree. */
-public val LocalSessionComponentFactory: ProvidableCompositionLocal<SessionComponentFactory> =
-    staticCompositionLocalOf { SessionComponentFactory.Default }
+/** Provides the active [AgentSessionComponentFactory] down the composition tree. */
+public val LocalAgentSessionComponentFactory: ProvidableCompositionLocal<AgentSessionComponentFactory> =
+    staticCompositionLocalOf { AgentSessionComponentFactory.Default }

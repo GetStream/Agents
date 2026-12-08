@@ -32,7 +32,7 @@ import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
 import io.getstream.agents.android.ui.AgentSessionScreen
 import io.getstream.agents.android.ui.AgentSessionState
-import io.getstream.agents.android.ui.SessionComponentFactory
+import io.getstream.agents.android.ui.AgentSessionComponentFactory
 import io.getstream.agents.android.ui.StreamAITheme
 import io.getstream.agents.android.ui.TopBarParams
 import io.getstream.agents.android.ui.rememberAgentSessionState
@@ -144,7 +144,7 @@ private class DemoComponentFactory(
     private val darkTheme: Boolean,
     private val onToggleTheme: () -> Unit,
     private val onOpenVoice: () -> Unit,
-) : SessionComponentFactory {
+) : AgentSessionComponentFactory {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     override fun TopBar(params: TopBarParams) {

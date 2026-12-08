@@ -41,8 +41,8 @@ import kotlinx.coroutines.flow.map
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
  * `navigationBarsPadding()` out of the box. Every piece of the screen (top bar, empty, connecting,
  * and connection-failed states, offline banner, footer, suggestions, message list, composer, and
- * each message) comes from [componentFactory], or [LocalSessionComponentFactory] when it is `null`;
- * override the [SessionComponentFactory] methods you want to replace.
+ * each message) comes from [componentFactory], or [LocalAgentSessionComponentFactory] when it is `null`;
+ * override the [AgentSessionComponentFactory] methods you want to replace.
  *
  * With [ui], a reply shows the UI the agent wrote for it in place of its text, drawn by the
  * host's renderers, and grows as the agent writes it: the screen gives the host every message.
@@ -55,7 +55,7 @@ public fun AgentSessionScreen(
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = true,
     suggestions: List<String> = emptyList(),
-    componentFactory: SessionComponentFactory? = null,
+    componentFactory: AgentSessionComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
     ui: AIUIHost? = null,
@@ -68,8 +68,8 @@ public fun AgentSessionScreen(
     val onRetry = remember(state) { state::retry }
 
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls, LocalAIUIHost provides ui) {
-        WithSessionComponentFactory(componentFactory) {
-            val factory = LocalSessionComponentFactory.current
+        WithAgentSessionComponentFactory(componentFactory) {
+            val factory = LocalAgentSessionComponentFactory.current
             Scaffold(
                 modifier = modifier,
                 containerColor = containerColor,
@@ -131,7 +131,7 @@ internal fun SessionMessages(
     isOffline: Boolean,
     onRetry: () -> Unit,
     ui: AIUIHost?,
-    factory: SessionComponentFactory,
+    factory: AgentSessionComponentFactory,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         if (isOffline) {
@@ -157,7 +157,7 @@ internal fun SessionPhaseContent(
     connection: SessionConnectionState,
     isOffline: Boolean,
     onRetry: () -> Unit,
-    factory: SessionComponentFactory,
+    factory: AgentSessionComponentFactory,
     ready: @Composable () -> Unit,
 ) {
     when (connection) {
@@ -177,8 +177,8 @@ internal fun SessionPhaseContent(
 private val LocalSessionFactoryProvided = staticCompositionLocalOf { false }
 
 @Composable
-internal fun WithSessionComponentFactory(
-    factory: SessionComponentFactory?,
+internal fun WithAgentSessionComponentFactory(
+    factory: AgentSessionComponentFactory?,
     content: @Composable () -> Unit,
 ) {
     val alreadyProvided = LocalSessionFactoryProvided.current
@@ -186,11 +186,11 @@ internal fun WithSessionComponentFactory(
         content()
         return
     }
-    val resolved = factory ?: LocalSessionComponentFactory.current
+    val resolved = factory ?: LocalAgentSessionComponentFactory.current
     val baseTypography = MaterialTheme.typography
     val chatTypography = remember(baseTypography) { chatMarkdownTypography(baseTypography) }
     CompositionLocalProvider(
-        LocalSessionComponentFactory provides resolved,
+        LocalAgentSessionComponentFactory provides resolved,
         LocalSessionFactoryProvided provides true,
         LocalChatMarkdownTypography provides chatTypography,
         content = content,
@@ -264,7 +264,7 @@ private fun ConversationErrorBanner(state: AgentSessionState) {
     val onClearError = remember(state) { state::clearError }
 
     if (isOfflineError(error.cause)) {
-        LocalSessionComponentFactory.current.OfflineBanner(
+        LocalAgentSessionComponentFactory.current.OfflineBanner(
             OfflineBannerParams(
                 onRetry = onRetry,
                 message = stringResource(R.string.stream_ai_offline_send_message),

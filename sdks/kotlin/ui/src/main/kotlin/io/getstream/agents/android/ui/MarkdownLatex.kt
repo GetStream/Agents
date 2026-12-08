@@ -173,7 +173,7 @@ public fun AIMessageItem(
         }
     }
     val renderToolCalls = visibleToolCalls.isNotEmpty()
-    val factory = LocalSessionComponentFactory.current
+    val factory = LocalAgentSessionComponentFactory.current
 
     // The UI the agent wrote for the reply shows in place of its text when the host shows it.
     val host = LocalAIUIHost.current
@@ -618,7 +618,7 @@ private fun ActionRequiredToolCalls(
                         val onDecline = remember(onDeclineAuthorization, call.id) {
                             { onDeclineAuthorization(call.id) }
                         }
-                        LocalSessionComponentFactory.current.ToolAuthorization(
+                        LocalAgentSessionComponentFactory.current.ToolAuthorization(
                             ToolAuthorizationParams(
                                 authorization = authorization,
                                 onConnect = onConnect,
