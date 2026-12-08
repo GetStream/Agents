@@ -1,11 +1,11 @@
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 
-/// State controller for `ChatComposer`, managing the draft text, queued [ComposerAttachment]s,
+/// State controller for `MessageComposer`, managing the draft text, queued [ComposerAttachment]s,
 /// selectable [ChatOption]s (e.g. `"Think harder"`), and live generation status.
-class ChatComposerController extends ChangeNotifier {
-  /// Creates a [ChatComposerController].
-  ChatComposerController({
+class MessageComposerController extends ChangeNotifier {
+  /// Creates a [MessageComposerController].
+  MessageComposerController({
     TextEditingController? textEditingController,
     List<ChatOption> chatOptions = const [],
     ChatOption? initialChatOption,

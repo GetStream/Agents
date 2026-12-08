@@ -27,7 +27,7 @@ void main() {
         LiveReasoning(),
       );
 
-      expect(reply.role, AIMessageRole.assistant);
+      expect(reply.role, MessageRole.assistant);
       expect(
         [for (final part in reply.parts) part.reasoning?.id ?? part.toolCall?.id],
         ['r1', 'c1'],
@@ -43,7 +43,7 @@ void main() {
         ],
       );
       final mapped = AIMessage.fromMessage(question, LiveReasoning());
-      expect(mapped.role, AIMessageRole.user);
+      expect(mapped.role, MessageRole.user);
       expect(mapped.attachments, hasLength(1));
       expect(mapped.attachments.single.url, Uri.parse('https://example.com/a.jpg'));
 
@@ -89,20 +89,20 @@ void main() {
         LiveReasoning(),
       );
       expect(media.attachments, hasLength(4));
-      expect(media.attachments[0].kind, AIMessageAttachmentKind.audio);
+      expect(media.attachments[0].kind, MessageAttachmentKind.audio);
       expect(media.attachments[0].url, Uri.parse('https://cdn.example.com/voice.m4a'));
       expect(media.attachments[0].mimeType, 'audio/mp4');
       expect(media.attachments[0].size, 4096);
       expect(media.attachments[0].extraData['duration'], 12.5);
       expect(media.attachments[0].extraData['waveform'], [0.2, 0.8, 0.5]);
-      expect(media.attachments[1].kind, AIMessageAttachmentKind.audio);
+      expect(media.attachments[1].kind, MessageAttachmentKind.audio);
       expect(media.attachments[1].extraData['duration_ms'], 4200);
       expect(media.attachments[1].extraData['waveform'], [0.4, 0.9]);
-      expect(media.attachments[2].kind, AIMessageAttachmentKind.video);
+      expect(media.attachments[2].kind, MessageAttachmentKind.video);
       expect(media.attachments[2].url, Uri.parse('https://cdn.example.com/demo.mp4'));
       expect(media.attachments[2].extraData['thumb_url'], 'https://cdn.example.com/demo.jpg');
       expect(media.attachments[2].extraData['duration'], 30);
-      expect(media.attachments[3].kind, AIMessageAttachmentKind.file);
+      expect(media.attachments[3].kind, MessageAttachmentKind.file);
       expect(media.attachments[3].url, Uri.parse('https://cdn.example.com/spec.pdf'));
       expect(media.attachments[3].name, 'Spec.pdf');
     });

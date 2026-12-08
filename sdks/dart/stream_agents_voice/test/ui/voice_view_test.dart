@@ -14,12 +14,12 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
-  group('AIVoiceView', () {
+  group('VoiceView', () {
     testWidgets(
       'renders orb/wave styles, default controls, camera placeholder, live uiBuilder, and '
       'isolates caption rebuilds',
       (tester) async {
-        final voice = AIVoiceController.preview(
+        final voice = VoiceController.preview(
           liveUITurn: Turn(
             id: 'voice-ui-turn',
             speaker: Speaker.agent,
@@ -36,11 +36,11 @@ void main() {
         addTearDown(voice.dispose);
         var closed = false;
 
-        // Orb style renders AIVoiceGlowView + uiBuilder slot.
+        // Orb style renders VoiceGlow + uiBuilder slot.
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIVoiceView(
+              body: VoiceView(
                 voice: voice,
                 onClose: () => closed = true,
                 uiBuilder: (_, turn, ui) => Text('UI:${turn.id}:${ui.format}:${ui.content}'),
@@ -50,8 +50,8 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.byType(AIVoiceGlowView), findsOneWidget);
-        expect(find.byType(AIVoiceWaveView), findsNothing);
+        expect(find.byType(VoiceGlow), findsOneWidget);
+        expect(find.byType(VoiceWave), findsNothing);
         expect(find.text('UI:voice-ui-turn:openui:root = Card("Flight")'), findsOneWidget);
         expect(find.byTooltip('Mute'), findsOneWidget);
         expect(find.byTooltip('Turn camera on'), findsOneWidget);
@@ -66,16 +66,16 @@ void main() {
         await tester.pump();
         expect(closed, isTrue);
 
-        // Wave style renders AIVoiceWaveView; muting isolates caption slot from rebuilding.
+        // Wave style renders VoiceWave; muting isolates caption slot from rebuilding.
         var captionBuilds = 0;
-        final joinedVoice = AIVoiceController.preview(isJoined: true);
+        final joinedVoice = VoiceController.preview(isJoined: true);
         addTearDown(joinedVoice.dispose);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIVoiceView(
+              body: VoiceView(
                 voice: joinedVoice,
-                style: AIVoiceStyle.wave,
+                visual: VoiceVisual.wave,
                 captionBuilder: (_, caption) {
                   captionBuilds++;
                   return Text('Cap:${caption?.text ?? ''}');
@@ -85,8 +85,8 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(find.byType(AIVoiceWaveView), findsOneWidget);
-        expect(find.byType(AIVoiceGlowView), findsNothing);
+        expect(find.byType(VoiceWave), findsOneWidget);
+        expect(find.byType(VoiceGlow), findsNothing);
         expect(captionBuilds, 1);
 
         await joinedVoice.toggleMute();
@@ -94,11 +94,11 @@ void main() {
         expect(captionBuilds, 1);
         expect(find.byTooltip('Unmute'), findsOneWidget);
 
-        // AICameraPreview renders placeholder (or SizedBox.shrink) when camera is off/unjoined.
+        // VoiceCameraPreview renders placeholder (or SizedBox.shrink) when camera is off/unjoined.
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AICameraPreview(
+              body: VoiceCameraPreview(
                 voice: voice,
                 placeholder: const Text('Camera Off Placeholder'),
               ),
@@ -109,7 +109,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            home: Scaffold(body: AICameraPreview(voice: voice)),
+            home: Scaffold(body: VoiceCameraPreview(voice: voice)),
           ),
         );
         expect(find.text('Camera Off Placeholder'), findsNothing);
@@ -124,14 +124,14 @@ void main() {
       (tester) async {
         late VoiceTestRouter router;
         late StreamAgents agents;
-        late AIVoiceController voice;
+        late VoiceController voice;
 
         await tester.runAsync(() async {
           router = await VoiceTestRouter.start()
             ..failCreate = true;
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-          voice = AIVoiceController.standalone(agents: agents);
+          voice = VoiceController.standalone(agents: agents);
           await voice.start();
         });
 
@@ -140,7 +140,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIVoiceView(
+              body: VoiceView(
                 voice: voice,
                 visualizerBuilder: (_, snapshot) => Text('Viz:${snapshot.agentState.name}'),
                 captionBuilder: (_, caption) => Text('Cap:${caption?.text ?? 'empty'}'),
@@ -165,7 +165,7 @@ void main() {
         expect(find.text('Controls:muted=false'), findsOneWidget);
         expect(find.text('Cam:enabled=false'), findsOneWidget);
         expect(find.textContaining('Err:'), findsOneWidget);
-        expect(find.byType(AIVoiceGlowView), findsNothing);
+        expect(find.byType(VoiceGlow), findsNothing);
 
         await tester.tap(find.textContaining('Err:'));
         await tester.pump();
@@ -183,10 +183,10 @@ void main() {
     );
 
     testWidgets('supports preview autoStart, onRequestPermission, topBarBuilder, and standalone '
-        'AIVoiceIndicator & AIVoiceControls', (tester) async {
-      final voice = AIVoiceController.preview();
-      final autoVoice = AIVoiceController.preview();
-      final idleVoice = AIVoiceController.preview();
+        'VoiceIndicator & VoiceControls', (tester) async {
+      final voice = VoiceController.preview();
+      final autoVoice = VoiceController.preview();
+      final idleVoice = VoiceController.preview();
       addTearDown(() {
         voice.dispose();
         autoVoice.dispose();
@@ -198,11 +198,11 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AIVoiceView(
+            body: VoiceView(
               voice: voice,
               autoStart: true,
               backgroundColor: Colors.transparent,
-              captionStyle: AICaptionStyle.fading,
+              captionStyle: VoiceCaptionStyle.fading,
               topBarBuilder: (_, snapshot) => Text('VoiceTop:${snapshot.isJoined}'),
               onRequestPermission: () async {
                 permissionChecks++;
@@ -233,26 +233,26 @@ void main() {
       // autoStart without onRequestPermission joins immediately on mount.
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: AIVoiceView(voice: autoVoice, autoStart: true)),
+          home: Scaffold(body: VoiceView(voice: autoVoice, autoStart: true)),
         ),
       );
       await tester.pump();
       expect(autoVoice.isJoined.value, isTrue);
 
-      // Standalone AIVoiceIndicator and AIVoiceControls (with showStartWhenIdle).
+      // Standalone VoiceIndicator and VoiceControls (with showStartWhenIdle).
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const AIVoiceIndicator(
-                  state: AIVoiceAgentState.speaking,
+                const VoiceIndicator(
+                  state: VoiceAgentState.speaking,
                   audioLevel: 0.7,
                   statusLabel: 'Speaking',
                   size: 160,
                 ),
-                AIVoiceControls(voice: idleVoice, showStartWhenIdle: true),
+                VoiceControls(voice: idleVoice, showStartWhenIdle: true),
               ],
             ),
           ),
@@ -260,7 +260,7 @@ void main() {
       );
       await tester.pump();
 
-      expect(find.byType(AIVoiceGlowView), findsOneWidget);
+      expect(find.byType(VoiceGlow), findsOneWidget);
       expect(find.text('Speaking'), findsOneWidget);
       expect(find.text('Talk'), findsOneWidget);
 
@@ -275,12 +275,12 @@ void main() {
     });
 
     testWidgets(
-      'AIVoiceApprovalBanner observes AIVoiceController approvals and submits approve/decline',
+      'VoiceToolApprovalCard observes VoiceController approvals and submits approve/decline',
       (tester) async {
         late VoiceTestRouter router;
         late StreamAgents agents;
         late AgentSession session;
-        late AIVoiceController voice;
+        late VoiceController voice;
 
         await tester.runAsync(() async {
           router = await VoiceTestRouter.start();
@@ -297,16 +297,16 @@ void main() {
             run: (_) async => 'booked',
           );
           session = await agents.chat(SessionOptions(tools: [tool]));
-          voice = AIVoiceController.attached(openSession: () async => session);
+          voice = VoiceController.attached(openSession: () async => session);
           await voice.start();
         });
 
         await tester.pumpWidget(
           MaterialApp(
-            home: Scaffold(body: AIVoiceApprovalBanner(voice: voice)),
+            home: Scaffold(body: VoiceToolApprovalCard(voice: voice)),
           ),
         );
-        expect(find.byType(AIToolApprovalCard), findsNothing);
+        expect(find.byType(ToolApprovalCard), findsNothing);
 
         await tester.runAsync(() async {
           router.latestSocket.send({
@@ -336,7 +336,7 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(find.byType(AIToolApprovalCard), findsNothing);
+        expect(find.byType(ToolApprovalCard), findsNothing);
 
         await tester.runAsync(() async {
           router.latestSocket.send({
@@ -362,7 +362,7 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(find.byType(AIToolApprovalCard), findsNothing);
+        expect(find.byType(ToolApprovalCard), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(() async {
@@ -375,14 +375,14 @@ void main() {
       },
     );
 
-    testWidgets('AICaptionView handles speaker/visibility/controller/fading/fitTail rendering', (
+    testWidgets('VoiceCaptions handles speaker/visibility/controller/fading/fitTail rendering', (
       tester,
     ) async {
       // Runtime (non-const) constructor + null and whitespace captions render SizedBox.shrink.
       VoiceCaption? dynamicCaption;
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: AICaptionView(caption: dynamicCaption)),
+          home: Scaffold(body: VoiceCaptions(caption: dynamicCaption)),
         ),
       );
       expect(find.byType(AnimatedOpacity), findsNothing);
@@ -391,7 +391,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: AICaptionView(caption: VoiceCaption(text: '   ', isUser: false)),
+            body: VoiceCaptions(caption: VoiceCaption(text: '   ', isUser: false)),
           ),
         ),
       );
@@ -401,7 +401,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: AICaptionView(
+            body: VoiceCaptions(
               caption: VoiceCaption(text: 'Order A-1042 arrives today.', isUser: false),
             ),
           ),
@@ -415,7 +415,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: AICaptionView(
+            body: VoiceCaptions(
               caption: VoiceCaption(text: 'Thanks a lot!', isUser: true, isVisible: false),
               userLabel: 'Ada',
             ),
@@ -430,7 +430,7 @@ void main() {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
-            body: AICaptionView(
+            body: VoiceCaptions(
               caption: VoiceCaption(text: 'Hello there', isUser: false),
               showSpeaker: false,
             ),
@@ -440,13 +440,13 @@ void main() {
       expect(find.text('Agent'), findsNothing);
       expect(find.text('Hello there'), findsOneWidget);
 
-      // AICaptionView.controller binds to AIVoiceController.caption and clears on leave.
-      final voice = AIVoiceController.preview(
+      // VoiceCaptions.controller binds to VoiceController.caption and clears on leave.
+      final voice = VoiceController.preview(
         isJoined: true,
         caption: const VoiceCaption(text: 'Live caption text', isUser: false),
       );
       addTearDown(voice.dispose);
-      await tester.pumpWidget(MaterialApp(home: Scaffold(body: AICaptionView.controller(voice))));
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: VoiceCaptions.controller(voice))));
       expect(find.text('Live caption text'), findsOneWidget);
 
       await voice.leave();
@@ -462,7 +462,7 @@ void main() {
             body: Center(
               child: SizedBox(
                 width: 200,
-                child: AICaptionView(
+                child: VoiceCaptions(
                   caption: VoiceCaption(text: longCaption, isUser: false),
                   showSpeaker: false,
                   padding: EdgeInsets.zero,
@@ -479,10 +479,10 @@ void main() {
       expect(rendered.length, lessThan(longCaption.length));
 
       const style = TextStyle(fontSize: 16);
-      expect(AICaptionView.fitTail('short text', style: style, maxWidth: 400), 'short text');
+      expect(VoiceCaptions.fitTail('short text', style: style, maxWidth: 400), 'short text');
       const longText =
           'one two three four five six seven eight nine ten eleven twelve thirteen fourteen';
-      final fitted = AICaptionView.fitTail(longText, style: style, maxWidth: 160);
+      final fitted = VoiceCaptions.fitTail(longText, style: style, maxWidth: 160);
       expect(fitted, startsWith('…'));
       expect(fitted, endsWith('fourteen'));
       expect(fitted.length, lessThan(longText.length));
@@ -493,9 +493,9 @@ void main() {
             body: Center(
               child: SizedBox(
                 width: 240,
-                child: AICaptionView(
+                child: VoiceCaptions(
                   caption: VoiceCaption(text: longCaption, isUser: false),
-                  style: AICaptionStyle.fading,
+                  style: VoiceCaptionStyle.fading,
                   showSpeaker: false,
                 ),
               ),
@@ -503,7 +503,7 @@ void main() {
           ),
         ),
       );
-      final fadingWidget = tester.widget<AICaptionView>(find.byType(AICaptionView));
+      final fadingWidget = tester.widget<VoiceCaptions>(find.byType(VoiceCaptions));
       expect(fadingWidget.maxLines, 4);
       expect(find.byType(ShaderMask), findsOneWidget);
       expect(find.byWidgetPredicate((w) => w is Container && w.decoration != null), findsNothing);
@@ -515,12 +515,12 @@ void main() {
     });
 
     testWidgets(
-      'AIVoiceBuilder swaps controllers cleanly and AIVoiceTheme resolves, lerps, and derives '
+      'VoiceBuilder swaps controllers cleanly and VoiceTheme resolves, lerps, and derives '
       'brand palettes',
       (tester) async {
-        AIVoiceSnapshot snapshotWithLevel(double level) => AIVoiceSnapshot(
+        VoiceSnapshot snapshotWithLevel(double level) => VoiceSnapshot(
           presence: VoicePresence(
-            agentState: AIVoiceAgentState.speaking,
+            agentState: VoiceAgentState.speaking,
             statusLabel: 'Speaking',
             speaker: VoiceSpeaker(isUser: false, level: level),
           ),
@@ -540,17 +540,17 @@ void main() {
         expect(snapshotWithLevel(1.5).audioLevel, 1.0);
         expect(snapshotWithLevel(double.nan).audioLevel, 0.0);
 
-        final voiceA = AIVoiceController.preview();
-        final voiceB = AIVoiceController.preview();
+        final voiceA = VoiceController.preview();
+        final voiceB = VoiceController.preview();
         addTearDown(() {
           voiceA.dispose();
           voiceB.dispose();
         });
 
-        final builds = <AIVoiceSnapshot>[];
+        final builds = <VoiceSnapshot>[];
         await tester.pumpWidget(
           MaterialApp(
-            home: AIVoiceBuilder(
+            home: VoiceBuilder(
               controller: voiceA,
               builder: (_, snapshot, _) {
                 builds.add(snapshot);
@@ -566,7 +566,7 @@ void main() {
 
         await tester.pumpWidget(
           MaterialApp(
-            home: AIVoiceBuilder(
+            home: VoiceBuilder(
               controller: voiceB,
               builder: (_, snapshot, _) {
                 builds.add(snapshot);
@@ -591,33 +591,33 @@ void main() {
         await voiceB.setMuted(false);
         expect(builds.length, countAfterUnmount);
 
-        // AIVoiceTheme defaults, overrides, lerp, and StreamAgentsThemeData brand derivation.
-        late AIVoiceTheme resolved;
-        AIVoiceTheme? maybe;
+        // VoiceTheme defaults, overrides, lerp, and StreamAgentsThemeData brand derivation.
+        late VoiceTheme resolved;
+        VoiceTheme? maybe;
         await tester.pumpWidget(
           MaterialApp(
             home: Builder(
               builder: (context) {
-                maybe = AIVoiceTheme.maybeOf(context);
-                resolved = AIVoiceTheme.of(context);
+                maybe = VoiceTheme.maybeOf(context);
+                resolved = VoiceTheme.of(context);
                 return const SizedBox.shrink();
               },
             ),
           ),
         );
         expect(maybe, isNull);
-        expect(resolved.agentColors, AIVoiceTheme.defaultAgentColors);
-        expect(resolved.userColors, AIVoiceTheme.defaultUserColors);
+        expect(resolved.agentColors, VoiceTheme.defaultAgentColors);
+        expect(resolved.userColors, VoiceTheme.defaultUserColors);
         expect(resolved.controlSpacing, 24);
 
-        const override = AIVoiceTheme(agentColors: [Color(0xFF112233)], controlSpacing: 12);
+        const override = VoiceTheme(agentColors: [Color(0xFF112233)], controlSpacing: 12);
         await tester.pumpWidget(
           MaterialApp(
             theme: ThemeData(extensions: const [override]),
             home: Builder(
               builder: (context) {
-                maybe = AIVoiceTheme.maybeOf(context);
-                resolved = AIVoiceTheme.of(context);
+                maybe = VoiceTheme.maybeOf(context);
+                resolved = VoiceTheme.of(context);
                 return const SizedBox.shrink();
               },
             ),
@@ -627,15 +627,15 @@ void main() {
         expect(maybe, override);
         expect(resolved.agentColors, const [Color(0xFF112233)]);
         expect(resolved.controlSpacing, 12);
-        expect(resolved.userColors, AIVoiceTheme.defaultUserColors);
+        expect(resolved.userColors, VoiceTheme.defaultUserColors);
         expect(resolved.captionBackgroundColor, isNotNull);
 
-        const a = AIVoiceTheme(
+        const a = VoiceTheme(
           agentColors: [Color(0xFF000000)],
           contentPadding: EdgeInsets.all(8),
           controlSpacing: 10,
         );
-        const b = AIVoiceTheme(
+        const b = VoiceTheme(
           agentColors: [Color(0xFFFFFFFF)],
           contentPadding: EdgeInsets.all(24),
           controlSpacing: 30,
@@ -649,7 +649,7 @@ void main() {
         );
         expect(a.lerp(null, 0.5), same(a));
         expect(
-          a.lerp(const AIVoiceTheme(agentColors: [Colors.red, Colors.blue]), 0.4).agentColors,
+          a.lerp(const VoiceTheme(agentColors: [Colors.red, Colors.blue]), 0.4).agentColors,
           a.agentColors,
         );
 
@@ -658,13 +658,13 @@ void main() {
           secondary: const Color(0xFF00CEC9),
           brightness: Brightness.dark,
         );
-        late AIVoiceTheme derived;
+        late VoiceTheme derived;
         await tester.pumpWidget(
           MaterialApp(
             theme: brand.toThemeData(),
             home: Builder(
               builder: (context) {
-                derived = AIVoiceTheme.of(context);
+                derived = VoiceTheme.of(context);
                 return const SizedBox.shrink();
               },
             ),
@@ -675,11 +675,11 @@ void main() {
         expect(derived.activeControlBackgroundColor, const Color(0xFF6C5CE7));
 
         final explicit = brand.toVoiceThemeData(userColors: const [Color(0xFFFF7675)]);
-        expect(explicit.extension<AIVoiceTheme>()?.agentColors, const [
+        expect(explicit.extension<VoiceTheme>()?.agentColors, const [
           Color(0xFF6C5CE7),
           Color(0xFF00CEC9),
         ]);
-        expect(explicit.extension<AIVoiceTheme>()?.userColors, const [Color(0xFFFF7675)]);
+        expect(explicit.extension<VoiceTheme>()?.userColors, const [Color(0xFFFF7675)]);
       },
     );
   });

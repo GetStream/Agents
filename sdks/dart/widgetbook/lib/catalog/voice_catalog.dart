@@ -41,21 +41,21 @@ List<Color>? _resolvePalette(_ShaderPalettePreset preset) => switch (preset) {
 };
 
 WidgetbookComponent _buildVoiceIndicatorComponent() => WidgetbookComponent(
-  name: 'AIVoiceIndicator',
+  name: 'VoiceIndicator',
   useCases: [
     WidgetbookUseCase(
       name: 'Interactive Indicator',
       builder: (context) {
-        final state = context.knobs.object.dropdown<AIVoiceAgentState>(
+        final state = context.knobs.object.dropdown<VoiceAgentState>(
           label: 'Agent State',
-          options: AIVoiceAgentState.values,
-          initialOption: AIVoiceAgentState.speaking,
+          options: VoiceAgentState.values,
+          initialOption: VoiceAgentState.speaking,
           labelBuilder: (value) => value.name,
         );
-        final style = context.knobs.object.segmented<AIVoiceStyle>(
+        final style = context.knobs.object.segmented<VoiceVisual>(
           label: 'Style',
-          options: AIVoiceStyle.values,
-          initialOption: AIVoiceStyle.orb,
+          options: VoiceVisual.values,
+          initialOption: VoiceVisual.glow,
           labelBuilder: (value) => value.name,
         );
         final isUserSpeaking = context.knobs.boolean(label: 'User Speaking Palette');
@@ -77,16 +77,16 @@ WidgetbookComponent _buildVoiceIndicatorComponent() => WidgetbookComponent(
           initialValue: 260,
         );
         final statusLabel = switch (state) {
-          AIVoiceAgentState.idle => 'Ready',
-          AIVoiceAgentState.connecting => 'Connecting…',
-          AIVoiceAgentState.listening => 'Listening',
-          AIVoiceAgentState.thinking => 'Thinking',
-          AIVoiceAgentState.speaking => 'Speaking',
+          VoiceAgentState.idle => 'Ready',
+          VoiceAgentState.connecting => 'Connecting…',
+          VoiceAgentState.listening => 'Listening',
+          VoiceAgentState.thinking => 'Thinking',
+          VoiceAgentState.speaking => 'Speaking',
         };
         return WidgetbookSurface(
-          child: AIVoiceIndicator(
+          child: VoiceIndicator(
             state: state,
-            style: style,
+            visual: style,
             audioLevel: audioLevel,
             statusLabel: statusLabel,
             isUserSpeaking: isUserSpeaking,
@@ -100,15 +100,15 @@ WidgetbookComponent _buildVoiceIndicatorComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildVoiceGlowComponent() => WidgetbookComponent(
-  name: 'AIVoiceGlowView (GLSL)',
+  name: 'VoiceGlow (GLSL)',
   useCases: [
     WidgetbookUseCase(
       name: 'Shader Playground (Tap / Hover for Ripples)',
       builder: (context) {
-        final state = context.knobs.object.dropdown<AIVoiceAgentState>(
+        final state = context.knobs.object.dropdown<VoiceAgentState>(
           label: 'Agent State',
-          options: AIVoiceAgentState.values,
-          initialOption: AIVoiceAgentState.speaking,
+          options: VoiceAgentState.values,
+          initialOption: VoiceAgentState.speaking,
           labelBuilder: (value) => value.name,
         );
         final expressivity = context.knobs.double.slider(
@@ -135,11 +135,11 @@ WidgetbookComponent _buildVoiceGlowComponent() => WidgetbookComponent(
         return WidgetbookSurface(
           child: SizedBox.square(
             dimension: 280,
-            child: AIVoiceGlowView(
+            child: VoiceGlow(
               state: state,
               expressivity: expressivity,
               audioLevel: audioLevel,
-              colors: _resolvePalette(palette) ?? AIVoiceTheme.of(context).agentColors,
+              colors: _resolvePalette(palette) ?? VoiceTheme.of(context).agentColors,
             ),
           ),
         );
@@ -149,15 +149,15 @@ WidgetbookComponent _buildVoiceGlowComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildVoiceWaveComponent() => WidgetbookComponent(
-  name: 'AIVoiceWaveView (GLSL)',
+  name: 'VoiceWave (GLSL)',
   useCases: [
     WidgetbookUseCase(
       name: 'Shader Playground (Tap / Hover for Ripples)',
       builder: (context) {
-        final state = context.knobs.object.dropdown<AIVoiceAgentState>(
+        final state = context.knobs.object.dropdown<VoiceAgentState>(
           label: 'Agent State',
-          options: AIVoiceAgentState.values,
-          initialOption: AIVoiceAgentState.speaking,
+          options: VoiceAgentState.values,
+          initialOption: VoiceAgentState.speaking,
           labelBuilder: (value) => value.name,
         );
         final expressivity = context.knobs.double.slider(
@@ -185,11 +185,11 @@ WidgetbookComponent _buildVoiceWaveComponent() => WidgetbookComponent(
           child: SizedBox(
             width: 320,
             height: 220,
-            child: AIVoiceWaveView(
+            child: VoiceWave(
               state: state,
               expressivity: expressivity,
               audioLevel: audioLevel,
-              colors: _resolvePalette(palette) ?? AIVoiceTheme.of(context).agentColors,
+              colors: _resolvePalette(palette) ?? VoiceTheme.of(context).agentColors,
             ),
           ),
         );
@@ -199,7 +199,7 @@ WidgetbookComponent _buildVoiceWaveComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildVoiceControlsComponent() => WidgetbookComponent(
-  name: 'AIVoiceControls',
+  name: 'VoiceControls',
   useCases: [
     WidgetbookUseCase(
       name: 'Active Call Controls (Interactive)',
@@ -210,14 +210,14 @@ WidgetbookComponent _buildVoiceControlsComponent() => WidgetbookComponent(
         final config = (isMuted: isMuted, isCameraEnabled: isCameraEnabled);
 
         return WidgetbookSurface(
-          child: PreviewControllerHost<AIVoiceController, Object>(
+          child: PreviewControllerHost<VoiceController, Object>(
             config: config,
-            create: (_) => AIVoiceController.preview(
+            create: (_) => VoiceController.preview(
               isJoined: true,
               isMuted: isMuted,
               isCameraEnabled: isCameraEnabled,
             ),
-            builder: (context, voice) => AIVoiceControls(
+            builder: (context, voice) => VoiceControls(
               voice: voice,
               showCamera: showCamera,
               onClose: () => showPreviewAction(context, 'End call tapped'),
@@ -231,10 +231,10 @@ WidgetbookComponent _buildVoiceControlsComponent() => WidgetbookComponent(
       builder: (context) {
         final startLabel = context.knobs.string(label: 'Start Label', initialValue: 'Talk');
         return WidgetbookSurface(
-          child: PreviewControllerHost<AIVoiceController, String>(
+          child: PreviewControllerHost<VoiceController, String>(
             config: 'voice-controls-idle',
-            create: (_) => AIVoiceController.preview(isJoined: false),
-            builder: (context, voice) => AIVoiceControls(
+            create: (_) => VoiceController.preview(isJoined: false),
+            builder: (context, voice) => VoiceControls(
               voice: voice,
               showStartWhenIdle: true,
               startLabel: startLabel,
@@ -248,15 +248,15 @@ WidgetbookComponent _buildVoiceControlsComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildCaptionViewComponent() => WidgetbookComponent(
-  name: 'AICaptionView',
+  name: 'VoiceCaptions',
   useCases: [
     WidgetbookUseCase(
       name: 'Interactive Captions (Pill & Fading)',
       builder: (context) {
-        final style = context.knobs.object.segmented<AICaptionStyle>(
+        final style = context.knobs.object.segmented<VoiceCaptionStyle>(
           label: 'Caption Style',
-          options: AICaptionStyle.values,
-          initialOption: AICaptionStyle.pill,
+          options: VoiceCaptionStyle.values,
+          initialOption: VoiceCaptionStyle.pill,
           labelBuilder: (value) => value.name,
         );
         final isUser = context.knobs.boolean(label: 'User Speaking (Italic)');
@@ -270,7 +270,7 @@ WidgetbookComponent _buildCaptionViewComponent() => WidgetbookComponent(
 
         return WidgetbookSurface(
           maxWidth: 360,
-          child: AICaptionView(
+          child: VoiceCaptions(
             caption: VoiceCaption(text: text, isUser: isUser, isVisible: isVisible),
             style: style,
             showSpeaker: showSpeaker,
@@ -282,22 +282,20 @@ WidgetbookComponent _buildCaptionViewComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildVoiceApprovalBannerComponent() => WidgetbookComponent(
-  name: 'AIVoiceApprovalBanner',
+  name: 'VoiceToolApprovalCard',
   useCases: [
     WidgetbookUseCase(
       name: 'Pending Voice Tool Approval (Interactive)',
       builder: (context) => WidgetbookSurface(
-        child: PreviewControllerHost<AIVoiceController, String>(
+        child: PreviewControllerHost<VoiceController, String>(
           config: 'voice-approval-banner',
-          create: (_) => AIVoiceController.preview(
-            isJoined: true,
-            pendingApproval: previewToolApprovalRequest,
-          ),
+          create: (_) =>
+              VoiceController.preview(isJoined: true, pendingApproval: previewToolApprovalRequest),
           builder: (context, voice) => Column(
             mainAxisSize: MainAxisSize.min,
             spacing: 12,
             children: [
-              AIVoiceApprovalBanner(voice: voice),
+              VoiceToolApprovalCard(voice: voice),
               ValueListenableBuilder<ToolApprovalRequest?>(
                 valueListenable: voice.pendingApproval,
                 builder: (context, pending, _) => pending == null
@@ -318,20 +316,20 @@ WidgetbookComponent _buildVoiceApprovalBannerComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildCameraPreviewComponent() => WidgetbookComponent(
-  name: 'AICameraPreview',
+  name: 'VoiceCameraPreview',
   useCases: [
     WidgetbookUseCase(
       name: 'Placeholder Fallback (Preview Mode)',
       builder: (context) {
         final aiTheme = AITheme.of(context);
         return WidgetbookSurface(
-          child: PreviewControllerHost<AIVoiceController, String>(
+          child: PreviewControllerHost<VoiceController, String>(
             config: 'camera-placeholder',
-            create: (_) => AIVoiceController.preview(isJoined: true, isCameraEnabled: false),
+            create: (_) => VoiceController.preview(isJoined: true, isCameraEnabled: false),
             builder: (context, voice) => SizedBox(
               height: 220,
               width: double.infinity,
-              child: AICameraPreview(
+              child: VoiceCameraPreview(
                 voice: voice,
                 placeholder: DecoratedBox(
                   decoration: BoxDecoration(
@@ -357,7 +355,7 @@ WidgetbookComponent _buildCameraPreviewComponent() => WidgetbookComponent(
                           ),
                         ),
                         Text(
-                          'See 01 · Screens → AIVoiceView for interactive mock camera layout.',
+                          'See 01 · Screens → VoiceView for interactive mock camera layout.',
                           style: TextStyle(color: aiTheme.textSecondaryColor, fontSize: 12),
                         ),
                       ],

@@ -9,8 +9,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'ai_markdown_body.dart';
 import 'ai_message_parts_view.dart';
 import 'ai_reply_actions_view.dart';
-import 'ai_sources_row.dart';
-import 'ai_user_message_view.dart';
+import 'sources_row.dart';
+import 'user_message_item.dart';
 import 'code_block_view.dart';
 import 'streaming_message_view.dart';
 
@@ -28,10 +28,10 @@ typedef AIUIBuilder =
 
 /// Displays an assistant reply: ordered AI steps ([AIMessagePartsView]), optional generated UI
 /// ([uiBuilder]) or streaming markdown ([StreamingMessageView]), media/audio attachments, cited
-/// sources ([AISourcesRow]), and reply actions ([AIReplyActionsView]).
-class AIAssistantMessageView extends StatelessWidget {
-  /// Creates an [AIAssistantMessageView] from an [AIMessage].
-  const AIAssistantMessageView({
+/// sources ([SourcesRow]), and reply actions ([AIReplyActionsView]).
+class AssistantMessageItem extends StatelessWidget {
+  /// Creates an [AssistantMessageItem] from an [AIMessage].
+  const AssistantMessageItem({
     super.key,
     required this.message,
     this.controller,
@@ -55,7 +55,7 @@ class AIAssistantMessageView extends StatelessWidget {
   final AIMessage message;
 
   /// Optional session controller wiring tool approvals, connector sign-ins, ratings, and UI actions.
-  final AISessionController? controller;
+  final AgentSessionController? controller;
 
   /// Optional format-agnostic Generative UI builder.
   final AIUIBuilder? uiBuilder;
@@ -94,7 +94,7 @@ class AIAssistantMessageView extends StatelessWidget {
   final VoidCallback? onRegenerate;
 
   /// Optional tap handler for attachments.
-  final ValueChanged<AIMessageAttachment>? onAttachmentTap;
+  final ValueChanged<MessageAttachment>? onAttachmentTap;
 
   /// Optional markdown link tap handler. Defaults to launching safe URLs externally.
   final MarkdownTapLinkCallback? onTapLink;
@@ -184,9 +184,12 @@ class AIAssistantMessageView extends StatelessWidget {
             codeHighlighter: codeHighlighter,
           ),
         if (message.attachments.isNotEmpty)
-          AIAttachmentsView(attachments: message.attachments, onAttachmentTap: onAttachmentTap),
+          MessageAttachmentsView(
+            attachments: message.attachments,
+            onAttachmentTap: onAttachmentTap,
+          ),
         if (message.sources.isNotEmpty)
-          AISourcesRow(
+          SourcesRow(
             sources: message.sources,
             onSourceTap: onTapLink == null
                 ? null

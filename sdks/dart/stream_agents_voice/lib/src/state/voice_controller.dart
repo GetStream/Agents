@@ -9,67 +9,67 @@ import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-final Expando<AIVoiceController> _sessionVoiceControllers = Expando<AIVoiceController>(
-  'AISessionController.voice',
+final Expando<VoiceController> _sessionVoiceControllers = Expando<VoiceController>(
+  'AgentSessionController.voice',
 );
 
-/// Adds WebRTC voice and camera handoff to [AISessionController].
-extension AISessionVoice on AISessionController {
+/// Adds WebRTC voice and camera handoff to [AgentSessionController].
+extension AgentSessionVoice on AgentSessionController {
   /// First-class voice controller attached to this session for seamless chat-to-voice handoff.
   ///
-  /// Lazily allocated on first access and cached for the lifetime of this [AISessionController].
-  /// Calling [AISessionController.close] leaves any active voice call before closing the
-  /// underlying [AgentSession], and [AISessionController.dispose] disposes this controller
+  /// Lazily allocated on first access and cached for the lifetime of this [AgentSessionController].
+  /// Calling [AgentSessionController.close] leaves any active voice call before closing the
+  /// underlying [AgentSession], and [AgentSessionController.dispose] disposes this controller
   /// automatically.
   ///
   /// Throws a [StateError] if accessed for the first time after this session has already been
   /// disposed.
-  AIVoiceController get voice {
+  VoiceController get voice {
     final existing = _sessionVoiceControllers[this];
     if (existing != null) return existing;
     if (isDisposed) {
-      throw StateError('Cannot access voice on a disposed AISessionController.');
+      throw StateError('Cannot access voice on a disposed AgentSessionController.');
     }
-    final created = AIVoiceController._forSession(this);
+    final created = VoiceController._forSession(this);
     _sessionVoiceControllers[this] = created;
     return created;
   }
 }
 
 /// Idle voice presence used before a voice session starts and after it leaves.
-const _idlePresence = VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: '');
+const _idlePresence = VoicePresence(agentState: VoiceAgentState.idle, statusLabel: '');
 
 /// Connecting voice presence shown while starting and joining a voice session.
 const _connectingPresence = VoicePresence(
-  agentState: AIVoiceAgentState.connecting,
+  agentState: VoiceAgentState.connecting,
   statusLabel: 'Connecting',
 );
 
 /// Listening voice presence used when a preview voice session starts.
 const _listeningPresence = VoicePresence(
-  agentState: AIVoiceAgentState.listening,
+  agentState: VoiceAgentState.listening,
   statusLabel: 'Listening',
 );
 
 /// Speaking voice presence used as the default for an already-joined preview voice session.
 const _speakingPresence = VoicePresence(
-  agentState: AIVoiceAgentState.speaking,
+  agentState: VoiceAgentState.speaking,
   statusLabel: 'Speaking',
 );
 
 /// Unified Flutter state holder for a Stream Agents voice call.
 ///
-/// Works both standalone ([AIVoiceController.standalone]) and attached to an [AISessionController]
-/// via `session.voice` ([AISessionVoice]) so text conversations can transition seamlessly into
+/// Works both standalone ([VoiceController.standalone]) and attached to an [AgentSessionController]
+/// via `session.voice` ([AgentSessionVoice]) so text conversations can transition seamlessly into
 /// voice and back without leaking sockets or overlapping hang-ups.
 ///
 /// Every reactive property is exposed as a [ValueListenable] for granular rebuilds and also
-/// notifies [AIVoiceController] listeners on change.
-final class AIVoiceController extends ChangeNotifier {
-  factory AIVoiceController._forSession(AISessionController session) {
+/// notifies [VoiceController] listeners on change.
+final class VoiceController extends ChangeNotifier {
+  factory VoiceController._forSession(AgentSessionController session) {
     final controller = session.isPreview
-        ? AIVoiceController.preview()
-        : AIVoiceController.attached(openSession: session.openAndMarkUsed);
+        ? VoiceController.preview()
+        : VoiceController.attached(openSession: session.openAndMarkUsed);
     controller._detachFromSession = session.attachLifecycleHooks(
       onBeforeClose: controller._beforeSessionClose,
       onDispose: controller.dispose,
@@ -78,7 +78,7 @@ final class AIVoiceController extends ChangeNotifier {
   }
 
   /// Creates a standalone voice controller that opens its own voice session via [agents].
-  AIVoiceController.standalone({
+  VoiceController.standalone({
     required StreamAgents this._agents,
     this._agent,
     this._options = const SessionOptions(),
@@ -87,12 +87,12 @@ final class AIVoiceController extends ChangeNotifier {
        _isPreview = false;
 
   /// Creates a voice controller attached to an existing session provider (such as
-  /// [AISessionController]).
+  /// [AgentSessionController]).
   ///
   /// [leave] leaves the call and calls [AgentSession.stopVoice] while keeping the underlying chat
   /// session open.
   @visibleForTesting
-  AIVoiceController.attached({required Future<AgentSession> Function() this._openSession})
+  VoiceController.attached({required Future<AgentSession> Function() this._openSession})
     : _agents = null,
       _agent = null,
       _options = const SessionOptions(),
@@ -106,7 +106,7 @@ final class AIVoiceController extends ChangeNotifier {
   /// [end], [toggleMute], [setMuted], [toggleCamera], [setCameraEnabled], [switchCamera],
   /// [setCameraFacing], [setSpeakerEnabled], [approve], and [decline]) update the exposed
   /// [ValueListenable]s directly in memory.
-  AIVoiceController.preview({
+  VoiceController.preview({
     VoicePresence? presence,
     VoiceCaption? caption,
     bool isStarting = false,

@@ -8,11 +8,11 @@ import 'ai_theme.dart';
 /// Interactive Material 3 card asking the user to allow or decline a pending tool call.
 ///
 /// Can be driven either from an inline message part's [AIToolApproval] payload via
-/// [AIToolApprovalCard.new] or directly from a live session [ToolApprovalRequest] via
-/// [AIToolApprovalCard.fromRequest] (renders [SizedBox.shrink] when `request` is `null`).
-class AIToolApprovalCard extends StatelessWidget {
-  /// Creates an [AIToolApprovalCard] from an [AIToolApproval] payload.
-  const AIToolApprovalCard({
+/// [ToolApprovalCard.new] or directly from a live session [ToolApprovalRequest] via
+/// [ToolApprovalCard.fromRequest] (renders [SizedBox.shrink] when `request` is `null`).
+class ToolApprovalCard extends StatelessWidget {
+  /// Creates an [ToolApprovalCard] from an [AIToolApproval] payload.
+  const ToolApprovalCard({
     super.key,
     required this.approval,
     this.toolName,
@@ -24,8 +24,8 @@ class AIToolApprovalCard extends StatelessWidget {
        _onApproveRequest = null,
        _onDeclineRequest = null;
 
-  /// Creates an [AIToolApprovalCard] driven directly by a [ToolApprovalRequest].
-  const AIToolApprovalCard.fromRequest({
+  /// Creates an [ToolApprovalCard] driven directly by a [ToolApprovalRequest].
+  const ToolApprovalCard.fromRequest({
     super.key,
     required this.request,
     this.state = const AIToolApprovalIdle(),
@@ -45,7 +45,7 @@ class AIToolApprovalCard extends StatelessWidget {
   /// Optional tool name fallback shown when [AIToolApproval.title] is omitted.
   final String? toolName;
 
-  /// Live [ToolApprovalRequest] when constructed via [AIToolApprovalCard.fromRequest].
+  /// Live [ToolApprovalRequest] when constructed via [ToolApprovalCard.fromRequest].
   final ToolApprovalRequest? request;
 
   /// Current submission state of the card (idle, sending, sent, or failed).

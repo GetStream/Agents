@@ -5,7 +5,7 @@ import 'package:stream_agents_voice/stream_agents_voice.dart';
 import 'demo.dart';
 import 'notice.dart';
 
-/// A written conversation backed by [AISessionController] and [AIChatView].
+/// A written conversation backed by [AgentSessionController] and [AgentSessionView].
 ///
 /// Nothing is transcribed and nothing is spoken, so no call is joined. Everything between
 /// hearing a question and answering it is the same as on a call: the same instructions, the
@@ -16,7 +16,7 @@ class ChatView extends StatefulWidget {
   const ChatView({super.key, this.incognito = false, this.controller});
 
   final bool incognito;
-  final AISessionController? controller;
+  final AgentSessionController? controller;
 
   @override
   State<ChatView> createState() => _ChatViewState();
@@ -30,9 +30,9 @@ class _ChatViewState extends State<ChatView> {
   ];
 
   late final bool _ownsController = widget.controller == null;
-  late final AISessionController _controller =
+  late final AgentSessionController _controller =
       widget.controller ??
-      AISessionController(
+      AgentSessionController(
         agents: Demo.agents,
         agent: Demo.agentName,
         options: SessionOptions(
@@ -51,9 +51,9 @@ class _ChatViewState extends State<ChatView> {
 
   @override
   Widget build(BuildContext context) {
-    return AIChatView(
+    return AgentSessionView(
       controller: _controller,
-      starters: _starters,
+      suggestions: _starters,
       emptyBuilder: (context) => widget.incognito
           ? const Notice(
               icon: Icons.lock_outline_rounded,

@@ -7,36 +7,36 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-import 'ai_assistant_message_view.dart';
-import 'ai_conversation_view.dart';
-import 'ai_error_view.dart';
+import 'assistant_message_item.dart';
+import 'message_list.dart';
+import 'session_error_state.dart';
 import 'ai_markdown_body.dart';
-import 'ai_session_builder.dart';
-import 'ai_suggestions_view.dart';
+import 'agent_session_builder.dart';
+import 'suggestions_view.dart';
 import 'ai_theme.dart';
-import 'ai_tool_calls_panel.dart';
+import 'tool_calls_panel.dart';
 import 'ai_typing_indicator_view.dart';
-import 'chat_composer.dart';
+import 'message_composer.dart';
 import 'code_block_view.dart';
 
-/// Drop-in full chat screen powered by [AISessionController], [AIConversationView], and
-/// [ChatComposer].
+/// Drop-in full chat screen powered by [AgentSessionController], [MessageList], and
+/// [MessageComposer].
 ///
 /// Handles initial connection loading, full-screen connection failure and offline banners,
 /// reconnecting status banners, starter chips and rich [AIStarterGrid] onboarding cards, live
-/// [AIToolCallsPanel] and [AITypingIndicatorView] footers, optional generative UI via [uiBuilder],
+/// [ToolCallsPanel] and [AITypingIndicatorView] footers, optional generative UI via [uiBuilder],
 /// custom code fences via [fenceBuilder], pluggable attachment/dictation hooks, and an optional
 /// voice handoff button — working out of the box inside any plain [MaterialApp].
 ///
 /// Each region subscribes narrowly to the slice of [controller] state it renders, so streaming
-/// tokens never rebuild banners, starters, or [ChatComposer].
-class AIChatView extends StatelessWidget {
-  /// Creates an [AIChatView] driven by [controller].
-  const AIChatView({
+/// tokens never rebuild banners, starters, or [MessageComposer].
+class AgentSessionView extends StatelessWidget {
+  /// Creates an [AgentSessionView] driven by [controller].
+  const AgentSessionView({
     super.key,
     required this.controller,
-    this.starters,
-    this.startersBuilder,
+    this.suggestions,
+    this.suggestionsBuilder,
     this.starterCards,
     this.backgroundColor,
     this.topBarBuilder,
@@ -46,7 +46,8 @@ class AIChatView extends StatelessWidget {
     this.connectingBuilder,
     this.connectionFailedBuilder,
     this.errorBuilder,
-    this.composerBuilder,
+    this.messageListBuilder,
+    this.messageComposerBuilder,
     this.reconnectingBuilder,
     this.onVoicePressed,
     this.onPickAttachments,
@@ -71,14 +72,19 @@ class AIChatView extends StatelessWidget {
   });
 
   /// Session controller managing messages, composer, connection status, tool calls, and errors.
-  final AISessionController controller;
+  final AgentSessionController controller;
 
-  /// Optional quick-reply starter prompts shown above the composer while the conversation is empty.
-  final List<String>? starters;
+  /// Optional quick-reply suggestion prompts shown above the composer while the conversation is
+  /// empty.
+  final List<String>? suggestions;
 
-  /// Optional builder replacing the default [AISuggestionsView] strip for [starters].
-  final Widget Function(BuildContext context, List<String> starters, ValueChanged<String> onSelect)?
-  startersBuilder;
+  /// Optional builder replacing the default [SuggestionsView] strip for [suggestions].
+  final Widget Function(
+    BuildContext context,
+    List<String> suggestions,
+    ValueChanged<String> onSelect,
+  )?
+  suggestionsBuilder;
 
   /// Optional rich onboarding starter cards rendered via [AIStarterGrid] when [emptyBuilder] is
   /// `null`.
@@ -88,16 +94,16 @@ class AIChatView extends StatelessWidget {
   final Color? backgroundColor;
 
   /// Optional top bar widget placed at the top of the view above [headerBuilder].
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot)? topBarBuilder;
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)? topBarBuilder;
 
   /// Optional builder for the centered empty state when the conversation has no messages.
   final WidgetBuilder? emptyBuilder;
 
   /// Optional header widget placed above the conversation list.
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot)? headerBuilder;
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)? headerBuilder;
 
-  /// Optional footer widget placed beneath the latest turn inside [AIConversationView].
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot)? footerBuilder;
+  /// Optional footer widget placed beneath the latest turn inside [MessageList].
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)? footerBuilder;
 
   /// Optional builder displayed while initially opening an existing session with no messages yet.
   final WidgetBuilder? connectingBuilder;
@@ -111,51 +117,55 @@ class AIChatView extends StatelessWidget {
   final Widget Function(BuildContext context, AgentsException error, VoidCallback retry)?
   errorBuilder;
 
-  /// Optional custom composer replacing the default [ChatComposer].
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot)? composerBuilder;
+  /// Optional custom message list replacing the default [MessageList].
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)? messageListBuilder;
+
+  /// Optional custom composer replacing the default [MessageComposer].
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)?
+  messageComposerBuilder;
 
   /// Optional custom reconnecting banner builder.
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot)? reconnectingBuilder;
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot)? reconnectingBuilder;
 
   /// Optional voice handoff callback. Shows a circular waveform button beside the composer when
   /// non-null.
   final VoidCallback? onVoicePressed;
 
-  /// Optional pluggable attachment picker callback forwarded to [ChatComposer].
+  /// Optional pluggable attachment picker callback forwarded to [MessageComposer].
   final AIAttachmentPicker? onPickAttachments;
 
-  /// Optional pluggable speech dictation callback forwarded to [ChatComposer].
+  /// Optional pluggable speech dictation callback forwarded to [MessageComposer].
   final VoidCallback? onDictate;
 
   /// Whether [onDictate] is actively recording dictation.
   final bool isDictating;
 
-  /// Optional format-agnostic Generative UI builder forwarded to [AIConversationView].
+  /// Optional format-agnostic Generative UI builder forwarded to [MessageList].
   final AIUIBuilder? uiBuilder;
 
-  /// Optional custom code-fence builder (e.g. charts) forwarded to [AIConversationView].
+  /// Optional custom code-fence builder (e.g. charts) forwarded to [MessageList].
   final CodeFenceBuilder? fenceBuilder;
 
-  /// Optional custom LaTeX renderer forwarded to [AIConversationView].
+  /// Optional custom LaTeX renderer forwarded to [MessageList].
   final MathBuilder? mathBuilder;
 
-  /// Optional syntax highlighter forwarded to [AIConversationView].
+  /// Optional syntax highlighter forwarded to [MessageList].
   final CodeHighlighter? codeHighlighter;
 
   /// Whether `$…$` and `$$…$$` are recognized as math delimiters.
   final bool useDollarDelimitersForMath;
 
-  /// Optional custom user message builder forwarded to [AIConversationView].
+  /// Optional custom user message builder forwarded to [MessageList].
   final Widget Function(BuildContext context, AIMessage message)? userMessageBuilder;
 
-  /// Optional custom assistant message builder forwarded to [AIConversationView].
+  /// Optional custom assistant message builder forwarded to [MessageList].
   final Widget Function(BuildContext context, AIMessage message, Widget defaultView)?
   assistantMessageBuilder;
 
-  /// Optional custom reply actions builder forwarded to [AIConversationView].
+  /// Optional custom reply actions builder forwarded to [MessageList].
   final Widget Function(BuildContext context, AIMessage message)? replyActionsBuilder;
 
-  /// Optional share callback forwarded to [AIConversationView].
+  /// Optional share callback forwarded to [MessageList].
   final ValueChanged<AIMessage>? onShare;
 
   /// Whether to show a reconnecting status banner when the socket drops. Defaults to `true`.
@@ -170,20 +180,20 @@ class AIChatView extends StatelessWidget {
   /// Whether to display reply action bars under finished assistant replies. Defaults to `true`.
   final bool showReplyActions;
 
-  /// Content padding forwarded to [AIConversationView].
+  /// Content padding forwarded to [MessageList].
   final EdgeInsets padding;
 
-  /// Optional attachment tap handler forwarded to [AIConversationView].
-  final ValueChanged<AIMessageAttachment>? onAttachmentTap;
+  /// Optional attachment tap handler forwarded to [MessageList].
+  final ValueChanged<MessageAttachment>? onAttachmentTap;
 
-  /// Optional markdown link tap handler forwarded to [AIConversationView].
+  /// Optional markdown link tap handler forwarded to [MessageList].
   final MarkdownTapLinkCallback? onTapLink;
 
-  void _sendStarter(String text) => unawaited(controller.send(text));
+  void _sendSuggestion(String text) => unawaited(controller.send(text));
 
   void _retry() => unawaited(controller.retry());
 
-  bool _isConnectionFailed(AISessionController ctrl) {
+  bool _isConnectionFailed(AgentSessionController ctrl) {
     final activeError = ctrl.error.value;
     final canShowConnectionFailed =
         showErrorBanner &&
@@ -203,7 +213,7 @@ class AIChatView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final aiTheme = AITheme.of(context);
-    final effectiveStarters = starters;
+    final effectiveSuggestions = suggestions;
     final effectiveStarterCards = starterCards;
 
     final Widget? emptyContent;
@@ -223,31 +233,36 @@ class AIChatView extends StatelessWidget {
     }
 
     final Widget conversationFooter = footerBuilder != null
-        ? AISessionBuilder(
+        ? AgentSessionBuilder(
             controller: controller,
             builder: (context, snapshot, _) => footerBuilder!(context, snapshot),
           )
         : _DefaultConversationFooter(controller: controller, showToolCalls: showToolCalls);
 
-    final conversationView = AIConversationView(
-      controller: controller,
-      uiBuilder: uiBuilder,
-      fenceBuilder: fenceBuilder,
-      mathBuilder: mathBuilder,
-      codeHighlighter: codeHighlighter,
-      useDollarDelimitersForMath: useDollarDelimitersForMath,
-      userMessageBuilder: userMessageBuilder,
-      assistantMessageBuilder: assistantMessageBuilder,
-      replyActionsBuilder: replyActionsBuilder,
-      onShare: onShare,
-      showToolCalls: showToolCalls,
-      showReplyActions: showReplyActions,
-      footer: conversationFooter,
-      emptyContent: emptyContent,
-      padding: padding,
-      onAttachmentTap: onAttachmentTap,
-      onTapLink: onTapLink,
-    );
+    final Widget messageList = messageListBuilder != null
+        ? AgentSessionBuilder(
+            controller: controller,
+            builder: (context, snapshot, _) => messageListBuilder!(context, snapshot),
+          )
+        : MessageList(
+            controller: controller,
+            uiBuilder: uiBuilder,
+            fenceBuilder: fenceBuilder,
+            mathBuilder: mathBuilder,
+            codeHighlighter: codeHighlighter,
+            useDollarDelimitersForMath: useDollarDelimitersForMath,
+            userMessageBuilder: userMessageBuilder,
+            assistantMessageBuilder: assistantMessageBuilder,
+            replyActionsBuilder: replyActionsBuilder,
+            onShare: onShare,
+            showToolCalls: showToolCalls,
+            showReplyActions: showReplyActions,
+            footer: conversationFooter,
+            emptyContent: emptyContent,
+            padding: padding,
+            onAttachmentTap: onAttachmentTap,
+            onTapLink: onTapLink,
+          );
 
     final body =
         _SessionSelector<({bool loading, bool failed, AgentsException? error, bool offline})>(
@@ -263,7 +278,7 @@ class AIChatView extends StatelessWidget {
               offline: failed && ctrl.isOffline.value,
             );
           },
-          child: conversationView,
+          child: messageList,
           builder: (context, state, conversationChild) {
             if (state.loading) {
               return connectingBuilder?.call(context) ??
@@ -271,7 +286,7 @@ class AIChatView extends StatelessWidget {
             }
             if (state.failed && state.error != null) {
               return connectionFailedBuilder?.call(context, state.error!, _retry) ??
-                  AIErrorView(
+                  SessionErrorState(
                     error: state.error!,
                     isOffline: state.offline ? true : null,
                     onRetry: _retry,
@@ -284,12 +299,12 @@ class AIChatView extends StatelessWidget {
     final layout = Column(
       children: [
         if (topBarBuilder case final buildTopBar?)
-          AISessionBuilder(
+          AgentSessionBuilder(
             controller: controller,
             builder: (context, snapshot, _) => buildTopBar(context, snapshot),
           ),
         if (headerBuilder case final buildHeader?)
-          AISessionBuilder(
+          AgentSessionBuilder(
             controller: controller,
             builder: (context, snapshot, _) => buildHeader(context, snapshot),
           ),
@@ -299,7 +314,7 @@ class AIChatView extends StatelessWidget {
             builder: (context, reconnecting, _) {
               if (!reconnecting) return const SizedBox.shrink();
               if (reconnectingBuilder case final buildReconnecting?) {
-                return AISessionBuilder(
+                return AgentSessionBuilder(
                   controller: controller,
                   builder: (context, snapshot, _) => buildReconnecting(context, snapshot),
                 );
@@ -308,7 +323,7 @@ class AIChatView extends StatelessWidget {
             },
           ),
         Expanded(child: body),
-        if (effectiveStarters != null && effectiveStarters.isNotEmpty)
+        if (effectiveSuggestions != null && effectiveSuggestions.isNotEmpty)
           _SessionSelector<bool>(
             controller: controller,
             select: (ctrl) =>
@@ -319,12 +334,12 @@ class AIChatView extends StatelessWidget {
                 !_isConnectionFailed(ctrl),
             builder: (context, show, _) {
               if (!show) return const SizedBox.shrink();
-              if (startersBuilder case final buildStarters?) {
-                return buildStarters(context, effectiveStarters, _sendStarter);
+              if (suggestionsBuilder case final buildSuggestions?) {
+                return buildSuggestions(context, effectiveSuggestions, _sendSuggestion);
               }
-              return AISuggestionsView(
-                suggestions: effectiveStarters,
-                onSuggestionSelected: _sendStarter,
+              return SuggestionsView(
+                suggestions: effectiveSuggestions,
+                onSuggestionSelected: _sendSuggestion,
               );
             },
           ),
@@ -348,7 +363,7 @@ class AIChatView extends StatelessWidget {
                 return errorBuilder!(context, activeError, _retry);
               }
               if (errorBuilder == null && state.offline) {
-                return AIOfflineBanner(onRetry: _retry);
+                return OfflineBanner(onRetry: _retry);
               }
               if (activeError != null) {
                 return AIStatusBanner(
@@ -360,13 +375,13 @@ class AIChatView extends StatelessWidget {
               return const SizedBox.shrink();
             },
           ),
-        if (composerBuilder case final buildComposer?)
-          AISessionBuilder(
+        if (messageComposerBuilder case final buildComposer?)
+          AgentSessionBuilder(
             controller: controller,
             builder: (context, snapshot, _) => buildComposer(context, snapshot),
           )
         else
-          ChatComposer(
+          MessageComposer(
             session: controller,
             onVoicePressed: onVoicePressed,
             onPickAttachments: onPickAttachments,
@@ -385,7 +400,7 @@ class AIChatView extends StatelessWidget {
 class _DefaultConversationFooter extends StatelessWidget {
   const _DefaultConversationFooter({required this.controller, required this.showToolCalls});
 
-  final AISessionController controller;
+  final AgentSessionController controller;
   final bool showToolCalls;
 
   @override
@@ -412,13 +427,13 @@ class _DefaultConversationFooter extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              AIToolCallsPanel(toolCalls: state.calls, padding: const EdgeInsets.only(bottom: 8)),
+              ToolCallsPanel(toolCalls: state.calls, padding: const EdgeInsets.only(bottom: 8)),
               AITypingIndicatorView(text: typingText),
             ],
           );
         }
         if (hasCalls) {
-          return AIToolCallsPanel(toolCalls: state.calls, padding: EdgeInsets.zero);
+          return ToolCallsPanel(toolCalls: state.calls, padding: EdgeInsets.zero);
         }
         if (typingText != null) {
           return AITypingIndicatorView(text: typingText);
@@ -428,7 +443,7 @@ class _DefaultConversationFooter extends StatelessWidget {
     );
   }
 
-  List<AIToolCallUIState> _pendingFooterToolCalls(AISessionController ctrl) {
+  List<AIToolCallUIState> _pendingFooterToolCalls(AgentSessionController ctrl) {
     final activeToolCalls = ctrl.activeToolCalls.value;
     if (!showToolCalls || activeToolCalls.isEmpty) return const [];
     final latestMessage = ctrl.messages.value.lastOrNull;
@@ -444,12 +459,12 @@ class _DefaultConversationFooter extends StatelessWidget {
     ];
   }
 
-  bool _latestTurnHasVisibleAssistant(AISessionController ctrl) {
+  bool _latestTurnHasVisibleAssistant(AgentSessionController ctrl) {
     if (ctrl.pendingMessage.value != null) return false;
     final messages = ctrl.messages.value;
     for (var i = messages.length - 1; i >= 0; i--) {
       final msg = messages[i];
-      if (msg.role == AIMessageRole.user) return false;
+      if (msg.role == MessageRole.user) return false;
       if (msg.hasVisibleContent) return true;
     }
     return false;
@@ -465,8 +480,8 @@ class _SessionSelector<T> extends StatefulWidget {
     this.child,
   });
 
-  final AISessionController controller;
-  final T Function(AISessionController controller) select;
+  final AgentSessionController controller;
+  final T Function(AgentSessionController controller) select;
   final bool Function(T a, T b)? equals;
   final Widget Function(BuildContext context, T value, Widget? child) builder;
   final Widget? child;

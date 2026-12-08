@@ -26,7 +26,7 @@ WidgetbookFolder buildMessagesContentFolder() => WidgetbookFolder(
 );
 
 WidgetbookComponent _buildUserMessageComponent() => WidgetbookComponent(
-  name: 'AIUserMessageView',
+  name: 'UserMessageItem',
   useCases: [
     WidgetbookUseCase(
       name: 'Plain Text',
@@ -36,13 +36,13 @@ WidgetbookComponent _buildUserMessageComponent() => WidgetbookComponent(
           initialValue: 'Where is my order A-1042? Could you also check the courier ETA?',
           maxLines: 3,
         );
-        return WidgetbookSurface(child: AIUserMessageView(text: text));
+        return WidgetbookSurface(child: UserMessageItem(text: text));
       },
     ),
     WidgetbookUseCase(
       name: 'Text + Media Attachments',
       builder: (context) => WidgetbookSurface(
-        child: AIUserMessageView(
+        child: UserMessageItem(
           text: 'Here is a photo of the damaged parcel and my invoice.',
           attachments: previewAttachments.take(3).toList(),
           onAttachmentTap: (a) => showPreviewAction(context, 'Tapped ${a.name ?? a.kind}'),
@@ -53,12 +53,12 @@ WidgetbookComponent _buildUserMessageComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildAttachmentsComponent() => WidgetbookComponent(
-  name: 'AIAttachmentsView',
+  name: 'MessageAttachmentsView',
   useCases: [
     WidgetbookUseCase(
       name: 'Image, Audio, PDF & Video',
       builder: (context) => WidgetbookSurface(
-        child: AIAttachmentsView(
+        child: MessageAttachmentsView(
           attachments: previewAttachments,
           onAttachmentTap: (a) => showPreviewAction(context, 'Opened ${a.name ?? a.kind}'),
         ),
@@ -67,7 +67,7 @@ WidgetbookComponent _buildAttachmentsComponent() => WidgetbookComponent(
     WidgetbookUseCase(
       name: 'Broken Image Fallback',
       builder: (context) => const WidgetbookSurface(
-        child: AIAttachmentsView(attachments: [AIMessageAttachment.image(name: 'missing.png')]),
+        child: MessageAttachmentsView(attachments: [MessageAttachment.image(name: 'missing.png')]),
       ),
     ),
   ],
@@ -109,7 +109,7 @@ WidgetbookComponent _buildAudioNoteBubbleComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildAssistantMessageComponent() => WidgetbookComponent(
-  name: 'AIAssistantMessageView',
+  name: 'AssistantMessageItem',
   useCases: [
     WidgetbookUseCase(
       name: 'Rich Complete Reply',
@@ -122,13 +122,13 @@ WidgetbookComponent _buildAssistantMessageComponent() => WidgetbookComponent(
         final isGenerating = context.knobs.boolean(label: 'Generating');
         return WidgetbookSurface(
           maxWidth: 560,
-          child: PreviewControllerHost<AISessionController, String>(
+          child: PreviewControllerHost<AgentSessionController, String>(
             config: 'assistant-msg-controller',
-            create: (_) => AISessionController.preview(onSignIn: (_) async => true),
-            builder: (context, controller) => AIAssistantMessageView(
+            create: (_) => AgentSessionController.preview(onSignIn: (_) async => true),
+            builder: (context, controller) => AssistantMessageItem(
               message: AIMessage(
                 id: previewRichAssistantMessage.id,
-                role: AIMessageRole.assistant,
+                role: MessageRole.assistant,
                 text: previewRichAssistantMessage.text,
                 isGenerating: isGenerating,
                 parts: previewRichAssistantMessage.parts,
@@ -158,9 +158,9 @@ WidgetbookComponent _buildMessagePartsComponent() => WidgetbookComponent(
         final showToolCalls = context.knobs.boolean(label: 'Show Tool Calls', initialValue: true);
         final parts = [
           ...previewRichParts,
-          AIMessagePart(
+          MessagePart(
             id: 'tool-auth',
-            kind: AIMessagePartKind.toolCall,
+            kind: MessagePartKind.toolCall,
             payload: const {
               'id': 'tool-auth',
               'name': 'send_receipt_email',
@@ -178,9 +178,9 @@ WidgetbookComponent _buildMessagePartsComponent() => WidgetbookComponent(
         ];
         return WidgetbookSurface(
           maxWidth: 520,
-          child: PreviewControllerHost<AISessionController, String>(
+          child: PreviewControllerHost<AgentSessionController, String>(
             config: 'parts-controller',
-            create: (_) => AISessionController.preview(onSignIn: (_) async => true),
+            create: (_) => AgentSessionController.preview(onSignIn: (_) async => true),
             builder: (context, controller) => AIMessagePartsView(
               parts: parts,
               controller: controller,
@@ -358,7 +358,7 @@ WidgetbookComponent _buildCodeBlockComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildSourcesRowComponent() => WidgetbookComponent(
-  name: 'AISourcesRow',
+  name: 'SourcesRow',
   useCases: [
     WidgetbookUseCase(
       name: 'Citation Chips',
@@ -371,7 +371,7 @@ WidgetbookComponent _buildSourcesRowComponent() => WidgetbookComponent(
         );
         return WidgetbookSurface(
           maxWidth: 520,
-          child: AISourcesRow(
+          child: SourcesRow(
             sources: previewSources,
             maxChipWidth: maxChipWidth,
             onSourceTap: (source) => showPreviewAction(context, 'Open: ${source.url}'),

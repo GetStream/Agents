@@ -165,7 +165,7 @@ void main() {
       await _withEnv((router, agents) async {
         final voice = await VoiceSession.attach(agents, 'voice-1');
         final done = <Completer<void>>[for (var i = 0; i < 8; i++) Completer<void>()];
-        final agentStates = <AIVoiceAgentState>[];
+        final agentStates = <VoiceAgentState>[];
         final presences = <VoicePresence>[];
 
         voice.call.stream.listen((_) {}, onDone: done[0].complete);
@@ -180,10 +180,10 @@ void main() {
         await voice.leave();
         await Future.wait(done.map((c) => c.future)).timeout(const Duration(seconds: 2));
 
-        expect(agentStates.last, AIVoiceAgentState.idle);
+        expect(agentStates.last, VoiceAgentState.idle);
         expect(
           presences.last,
-          const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+          const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
         );
         expect(voice.caption.value, isNull);
       });
@@ -210,10 +210,10 @@ void main() {
           ..dispose();
 
         await Future.wait(done.map((c) => c.future)).timeout(const Duration(seconds: 2));
-        expect(voice.agentState.value, AIVoiceAgentState.idle);
+        expect(voice.agentState.value, VoiceAgentState.idle);
         expect(
           voice.presence.value,
-          const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+          const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
         );
         expect(voice.failure.value, isA<ConfigurationException>());
         await voice.session.detach();
@@ -247,13 +247,10 @@ void main() {
 
           // Lazy agentState, presence, and caption reflect pre-join state.
           final shown = voice.agentState;
-          expect(shown.value, AIVoiceAgentState.connecting);
+          expect(shown.value, VoiceAgentState.connecting);
           expect(
             voice.presence.value,
-            const VoicePresence(
-              agentState: AIVoiceAgentState.connecting,
-              statusLabel: 'Connecting',
-            ),
+            const VoicePresence(agentState: VoiceAgentState.connecting, statusLabel: 'Connecting'),
           );
           expect(voice.caption.value, isNull);
 
@@ -273,7 +270,7 @@ void main() {
           expect(voice.isMuted.value, isTrue, reason: 'a mute before joining was dropped');
           await voice.leave();
           expect(voice.isMuted.value, isTrue);
-          expect(shown.value, AIVoiceAgentState.idle);
+          expect(shown.value, VoiceAgentState.idle);
         });
 
         final asked = Completer<void>();

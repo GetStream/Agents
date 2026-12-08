@@ -4,11 +4,11 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-/// Immutable point-in-time snapshot of an [AISessionController].
+/// Immutable point-in-time snapshot of an [AgentSessionController].
 @immutable
-final class AISessionSnapshot {
-  /// Creates an [AISessionSnapshot].
-  const AISessionSnapshot({
+final class AgentSessionSnapshot {
+  /// Creates an [AgentSessionSnapshot].
+  const AgentSessionSnapshot({
     required this.status,
     required this.messages,
     required this.isOpening,
@@ -28,24 +28,25 @@ final class AISessionSnapshot {
   });
 
   /// Captures the current state of [controller].
-  factory AISessionSnapshot.fromController(AISessionController controller) => AISessionSnapshot(
-    status: controller.status.value,
-    messages: controller.messages.value,
-    pendingMessage: controller.pendingMessage.value,
-    activity: controller.activity.value,
-    hasOlderMessages: controller.hasOlderMessages.value,
-    isLoadingOlderMessages: controller.isLoadingOlderMessages.value,
-    isOpening: controller.isOpening.value,
-    isConnected: controller.isConnected.value,
-    isReconnecting: controller.isReconnecting.value,
-    canSend: controller.canSend,
-    activeSessionId: controller.activeSessionId.value,
-    error: controller.error.value,
-    pendingApprovals: controller.pendingApprovals.value,
-    isOffline: controller.isOffline.value,
-    activeToolCalls: controller.activeToolCalls.value,
-    toolCallStartTimes: controller.toolCallStartTimes.value,
-  );
+  factory AgentSessionSnapshot.fromController(AgentSessionController controller) =>
+      AgentSessionSnapshot(
+        status: controller.status.value,
+        messages: controller.messages.value,
+        pendingMessage: controller.pendingMessage.value,
+        activity: controller.activity.value,
+        hasOlderMessages: controller.hasOlderMessages.value,
+        isLoadingOlderMessages: controller.isLoadingOlderMessages.value,
+        isOpening: controller.isOpening.value,
+        isConnected: controller.isConnected.value,
+        isReconnecting: controller.isReconnecting.value,
+        canSend: controller.canSend,
+        activeSessionId: controller.activeSessionId.value,
+        error: controller.error.value,
+        pendingApprovals: controller.pendingApprovals.value,
+        isOffline: controller.isOffline.value,
+        activeToolCalls: controller.activeToolCalls.value,
+        toolCallStartTimes: controller.toolCallStartTimes.value,
+      );
 
   /// High-level conversation status (`ready`, `submitted`, `streaming`, `error`).
   final AIConversationStatus status;
@@ -101,7 +102,7 @@ final class AISessionSnapshot {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AISessionSnapshot &&
+      other is AgentSessionSnapshot &&
           other.status == status &&
           listEquals(other.messages, messages) &&
           other.pendingMessage == pendingMessage &&
@@ -142,28 +143,33 @@ final class AISessionSnapshot {
   );
 }
 
-/// Headless builder widget that observes an [AISessionController].
+/// Headless builder widget that observes an [AgentSessionController].
 ///
-/// Rebuilds whenever [controller] notifies listeners, supplying an immutable [AISessionSnapshot]
+/// Rebuilds whenever [controller] notifies listeners, supplying an immutable [AgentSessionSnapshot]
 /// to [builder]. Automatically re-subscribes if [controller] is replaced and detaches on disposal.
-class AISessionBuilder extends StatefulWidget {
-  /// Creates an [AISessionBuilder].
-  const AISessionBuilder({super.key, required this.controller, required this.builder, this.child});
+class AgentSessionBuilder extends StatefulWidget {
+  /// Creates an [AgentSessionBuilder].
+  const AgentSessionBuilder({
+    super.key,
+    required this.controller,
+    required this.builder,
+    this.child,
+  });
 
   /// The session controller to observe.
-  final AISessionController controller;
+  final AgentSessionController controller;
 
-  /// Called with the latest [AISessionSnapshot] and optional static [child].
-  final Widget Function(BuildContext context, AISessionSnapshot snapshot, Widget? child) builder;
+  /// Called with the latest [AgentSessionSnapshot] and optional static [child].
+  final Widget Function(BuildContext context, AgentSessionSnapshot snapshot, Widget? child) builder;
 
   /// Optional static subtree passed through to [builder] unchanged across rebuilds.
   final Widget? child;
 
   @override
-  State<AISessionBuilder> createState() => _AISessionBuilderState();
+  State<AgentSessionBuilder> createState() => _AISessionBuilderState();
 }
 
-class _AISessionBuilderState extends State<AISessionBuilder> {
+class _AISessionBuilderState extends State<AgentSessionBuilder> {
   @override
   void initState() {
     super.initState();
@@ -171,7 +177,7 @@ class _AISessionBuilderState extends State<AISessionBuilder> {
   }
 
   @override
-  void didUpdateWidget(AISessionBuilder oldWidget) {
+  void didUpdateWidget(AgentSessionBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handleChanged);
@@ -191,5 +197,5 @@ class _AISessionBuilderState extends State<AISessionBuilder> {
 
   @override
   Widget build(BuildContext context) =>
-      widget.builder(context, AISessionSnapshot.fromController(widget.controller), widget.child);
+      widget.builder(context, AgentSessionSnapshot.fromController(widget.controller), widget.child);
 }

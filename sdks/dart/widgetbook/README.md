@@ -28,5 +28,5 @@ Serve `build/web/` from any static HTTP server, or pass `--base-href '/<subpath>
 
 - **6 catalog folders** covering all 32 visual public widgets + 2 headless builders + live theme token swatches across `stream_agents_ui` and `stream_agents_voice`.
 - **Addons:** `ViewportAddon` (Fluid, iPhone 13, Galaxy Note 20, iPad, MacBook Pro), `MaterialThemeAddon` (Stream Light, Stream Dark, Brand Emerald Light, Brand Violet Dark, Plain Material 3 Light), `TextScaleAddon` (`1.0×–2.0×`), and `InspectorAddon`.
-- **Zero network / WebRTC I/O:** Powered by `AISessionController.preview(...)`, `AIVoiceController.preview(...)`, and inline memory fixtures.
+- **Zero network / WebRTC I/O:** Powered by `AgentSessionController.preview(...)`, `VoiceController.preview(...)`, and inline memory fixtures.
 - **Smoke test:** `flutter test` walks every `WidgetbookUseCase` and pumps it in both Light and Dark themes.

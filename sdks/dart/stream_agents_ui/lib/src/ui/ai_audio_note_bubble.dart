@@ -5,9 +5,9 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 
 /// Typed representation of a recorded voice/audio note attachment.
 ///
-/// Serializes cleanly to and from [AIMessageAttachment] via [toAttachment] and
+/// Serializes cleanly to and from [MessageAttachment] via [toAttachment] and
 /// [tryFromAttachment], carrying duration and normalized waveform bars in
-/// [AIMessageAttachment.extraData].
+/// [MessageAttachment.extraData].
 @immutable
 final class AIAudioNote {
   /// Creates an [AIAudioNote].
@@ -54,11 +54,11 @@ final class AIAudioNote {
   /// Optional display title or file name.
   final String? title;
 
-  /// Converts this audio note into an [AIMessageAttachment] with kind [AIMessageAttachmentKind.audio].
-  AIMessageAttachment toAttachment({String? name}) {
+  /// Converts this audio note into an [MessageAttachment] with kind [MessageAttachmentKind.audio].
+  MessageAttachment toAttachment({String? name}) {
     final parsedUrl = url != null && url!.isNotEmpty ? Uri.tryParse(url!) : null;
-    return AIMessageAttachment(
-      kind: AIMessageAttachmentKind.audio,
+    return MessageAttachment(
+      kind: MessageAttachmentKind.audio,
       url: parsedUrl,
       name: name ?? title,
       mimeType: mimeType,
@@ -72,8 +72,8 @@ final class AIAudioNote {
   }
 
   /// Extracts an [AIAudioNote] from [attachment], or returns `null` if it is not an audio note.
-  static AIAudioNote? tryFromAttachment(AIMessageAttachment attachment) {
-    final isAudioKind = attachment.kind == AIMessageAttachmentKind.audio;
+  static AIAudioNote? tryFromAttachment(MessageAttachment attachment) {
+    final isAudioKind = attachment.kind == MessageAttachmentKind.audio;
     final isAudioMime = attachment.mimeType?.toLowerCase().startsWith('audio/') ?? false;
     if (!isAudioKind && !isAudioMime) return null;
 

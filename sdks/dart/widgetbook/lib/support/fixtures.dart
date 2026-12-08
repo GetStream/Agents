@@ -132,20 +132,20 @@ const AIAudioNote previewAudioNote = AIAudioNote(
   mimeType: 'audio/mp4',
 );
 
-final List<AIMessageAttachment> previewAttachments = [
-  AIMessageAttachment.image(
+final List<MessageAttachment> previewAttachments = [
+  MessageAttachment.image(
     bytes: previewSamplePngBytes,
     name: 'damaged-parcel.png',
     mimeType: 'image/png',
   ),
   previewAudioNote.toAttachment(),
-  AIMessageAttachment.file(
+  MessageAttachment.file(
     Uri.parse('https://example.com/files/invoice-1042.pdf'),
     name: 'invoice-1042.pdf',
     mimeType: 'application/pdf',
   ),
-  AIMessageAttachment(
-    kind: AIMessageAttachmentKind.video,
+  MessageAttachment(
+    kind: MessageAttachmentKind.video,
     url: Uri.parse('https://example.com/files/unboxing.mp4'),
     name: 'unboxing-clip.mp4',
     mimeType: 'video/mp4',
@@ -210,10 +210,10 @@ final AIToolAuthorization previewToolAuthorization = AIToolAuthorization(
   expiresAt: DateTime.now().toUtc().add(const Duration(minutes: 30)),
 );
 
-final List<AIMessagePart> previewRichParts = [
-  AIMessagePart(
+final List<MessagePart> previewRichParts = [
+  MessagePart(
     id: 'reason-1',
-    kind: AIMessagePartKind.reasoning,
+    kind: MessagePartKind.reasoning,
     payload: const {
       'id': 'reason-1',
       'status': 'completed',
@@ -224,9 +224,9 @@ final List<AIMessagePart> previewRichParts = [
       'duration_ms': 1420,
     },
   ),
-  AIMessagePart(
+  MessagePart(
     id: 'tool-1',
-    kind: AIMessagePartKind.toolCall,
+    kind: MessagePartKind.toolCall,
     payload: const {
       'id': 'tool-1',
       'name': 'lookup_order',
@@ -236,9 +236,9 @@ final List<AIMessagePart> previewRichParts = [
       'duration_ms': 380,
     },
   ),
-  AIMessagePart(
+  MessagePart(
     id: 'tool-2',
-    kind: AIMessagePartKind.toolCall,
+    kind: MessagePartKind.toolCall,
     payload: const {
       'id': 'tool-2',
       'name': 'issue_refund',
@@ -270,7 +270,7 @@ Your package is **out for delivery** and scheduled to arrive before **5:00 PM to
 Delivery confidence score: $\hat{p} = \frac{1}{1 + e^{-z}} \approx 0.96$
 
 ```dart
-final session = AISessionController(
+final session = AgentSessionController(
   agents: agents,
   agent: 'support',
 );
@@ -280,15 +280,13 @@ More details in the [Fulfillment SLA](https://getstream.io/agents/docs/sessions)
 ''';
 
 const String previewCodeDart = '''
-import 'package:flutter/material.dart';
-import 'package:stream_agents_voice/stream_agents_voice.dart';
 
-Widget buildSupportChat(AISessionController session) {
+Widget buildSupportChat(AgentSessionController session) {
   return StreamAgentsTheme(
     data: StreamAgentsThemeData.light(),
-    child: AIChatView(
+    child: AgentSessionView(
       controller: session,
-      starters: const ['Track my order', 'Start a return'],
+      suggestions: const ['Track my order', 'Start a return'],
       onVoicePressed: () => session.voice.start(),
     ),
   );
@@ -305,7 +303,7 @@ async def issue_refund(order_id: str, amount_cents: int) -> dict:
 
 final AIMessage previewRichAssistantMessage = AIMessage(
   id: 'msg-assistant-rich',
-  role: AIMessageRole.assistant,
+  role: MessageRole.assistant,
   text: previewSampleMarkdown,
   parts: previewRichParts,
   sources: previewSources,
@@ -320,10 +318,10 @@ final AIMessage previewRichAssistantMessage = AIMessage(
 final List<AIMessage> previewSeededMessages = [
   AIMessage(
     id: 'm1',
-    role: AIMessageRole.user,
+    role: MessageRole.user,
     text: 'Where is my order A-1042? One mug also arrived cracked.',
     attachments: [
-      AIMessageAttachment.image(
+      MessageAttachment.image(
         bytes: previewSamplePngBytes,
         name: 'mug-photo.png',
         mimeType: 'image/png',
@@ -334,17 +332,17 @@ final List<AIMessage> previewSeededMessages = [
 ];
 
 final List<AIMessage> previewLongConversation = [
-  AIMessage(id: 'l1', role: AIMessageRole.user, text: 'Can you check my last three orders?'),
+  AIMessage(id: 'l1', role: MessageRole.user, text: 'Can you check my last three orders?'),
   AIMessage(
     id: 'l2',
-    role: AIMessageRole.assistant,
+    role: MessageRole.assistant,
     text:
         'You have three orders from the last 30 days:\n\n'
         '1. **A-1042** — Out for delivery today\n'
         '2. **A-1019** — Delivered Nov 18\n'
         '3. **A-0994** — Delivered Nov 04',
   ),
-  AIMessage(id: 'l3', role: AIMessageRole.user, text: 'Where is my order A-1042 right now?'),
+  AIMessage(id: 'l3', role: MessageRole.user, text: 'Where is my order A-1042 right now?'),
   previewRichAssistantMessage,
 ];
 

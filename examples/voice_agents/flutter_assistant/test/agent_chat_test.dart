@@ -49,7 +49,7 @@ void main() {
       return chat;
     }
 
-    test('forwards Think harder reasoning effort through AISessionController', () async {
+    test('forwards Think harder reasoning effort through AgentSessionController', () async {
       final thinkHarder = ChatOption(id: AgentChat.thinkHarder, text: 'Think harder');
       final chat = closing(AgentChat(null, agents: sessions.agents));
 

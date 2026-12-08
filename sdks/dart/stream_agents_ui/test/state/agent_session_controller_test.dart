@@ -13,7 +13,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
-  group('AISessionController', () {
+  group('AgentSessionController', () {
     late FakeTestRouter router;
     late StreamAgents agents;
 
@@ -33,7 +33,7 @@ void main() {
       () async {
         final startedIds = <String>[];
         final ratings = <(String, AIMessageRating?)>[];
-        final controller = AISessionController(
+        final controller = AgentSessionController(
           agents: agents,
           agent: 'support',
           requestBuilder: (request) => const AgentRequestOptions(reasoningEffort: 'high'),
@@ -82,7 +82,7 @@ void main() {
         expect(router.deletedIds, isEmpty);
 
         // sendUIAction opens a lazy session, marks it used, and sends the ui_action payload.
-        final uiActionController = AISessionController(agents: agents, lazy: true);
+        final uiActionController = AgentSessionController(agents: agents, lazy: true);
         const action = AIUIAction(
           messageId: 'm1',
           format: AIUIFormat.openUI,
@@ -107,7 +107,7 @@ void main() {
       'lazy open pre-opens on draft and deletes unused session, or marks used on send and keeps it',
       () async {
         final unusedStarted = <String>[];
-        final unused = AISessionController(
+        final unused = AgentSessionController(
           agents: agents,
           agent: 'support',
           lazy: true,
@@ -135,7 +135,7 @@ void main() {
 
         // Sending marks a lazy session used and keeps it on close.
         final usedStarted = <String>[];
-        final used = AISessionController(
+        final used = AgentSessionController(
           agents: agents,
           agent: 'support',
           lazy: true,
@@ -157,7 +157,7 @@ void main() {
       'progressive attach supports retryOpen recovery and unreadable photos restore draft cleanly',
       () async {
         router.failGet = true;
-        final controller = AISessionController(agents: agents, sessionId: 'existing-42');
+        final controller = AgentSessionController(agents: agents, sessionId: 'existing-42');
 
         expect(controller.activeSessionId.value, 'existing-42');
         expect(controller.canSend, isFalse);
@@ -208,7 +208,7 @@ void main() {
           approval: const ToolApproval(title: 'Send email?'),
           run: (_) async => 'sent',
         );
-        final controller = AISessionController(
+        final controller = AgentSessionController(
           agents: agents,
           options: SessionOptions(tools: [tool]),
           onSignIn: (url) async {
@@ -399,10 +399,10 @@ void main() {
         name: 'search_docs',
         startedAt: startedAt,
       );
-      final preview = AISessionController.preview(
+      final preview = AgentSessionController.preview(
         messages: [
-          AIMessage(id: 'm-1', role: AIMessageRole.user, text: 'Hello agent'),
-          AIMessage(id: 'm-2', role: AIMessageRole.assistant, text: 'Hi! How can I help?'),
+          AIMessage(id: 'm-1', role: MessageRole.user, text: 'Hello agent'),
+          AIMessage(id: 'm-2', role: MessageRole.assistant, text: 'Hi! How can I help?'),
         ],
         onSend: (text) async => 'Echo: $text',
         isOffline: true,
@@ -449,8 +449,8 @@ void main() {
       expect(preview.activeToolCalls.value, isEmpty);
       preview.dispose();
 
-      // Live AISessionController tracks activeToolCalls & preserves toolCallStartTimes.
-      final live = AISessionController(agents: agents);
+      // Live AgentSessionController tracks activeToolCalls & preserves toolCallStartTimes.
+      final live = AgentSessionController(agents: agents);
       await live.open();
       router.latestSocket
         ..send({'type': 'responding', 'turn_id': 't-live'})

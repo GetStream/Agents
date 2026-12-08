@@ -8,25 +8,25 @@ import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 import 'demo.dart';
 
-/// A spoken conversation powered by [AIVoiceController] and [AIVoiceView].
+/// A spoken conversation powered by [VoiceController] and [VoiceView].
 ///
-/// Tapping talk starts a voice session and joins it over Stream Video. [AIVoiceView] drives
+/// Tapping talk starts a voice session and joins it over Stream Video. [VoiceView] drives
 /// the visualizer, status label, live closed captions, and inline tool approval cards.
-class VoiceView extends StatefulWidget {
-  const VoiceView({super.key, required this.style, this.voice});
+class DemoVoiceView extends StatefulWidget {
+  const DemoVoiceView({super.key, required this.style, this.voice});
 
-  final AIVoiceStyle style;
-  final AIVoiceController? voice;
+  final VoiceVisual style;
+  final VoiceController? voice;
 
   @override
-  State<VoiceView> createState() => _VoiceViewState();
+  State<DemoVoiceView> createState() => _DemoVoiceViewState();
 }
 
-class _VoiceViewState extends State<VoiceView> {
+class _DemoVoiceViewState extends State<DemoVoiceView> {
   late final bool _ownsVoice = widget.voice == null;
-  late final AIVoiceController _voice =
+  late final VoiceController _voice =
       widget.voice ??
-      AIVoiceController.standalone(
+      VoiceController.standalone(
         agents: Demo.agents,
         agent: Demo.agentName,
         options: SessionOptions(tools: Demo.tools),
@@ -62,9 +62,9 @@ class _VoiceViewState extends State<VoiceView> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return AIVoiceView(
+    return VoiceView(
       voice: _voice,
-      style: widget.style,
+      visual: widget.style,
       showCameraPreview: false,
       onClose: () => unawaited(_voice.end()),
       errorBuilder: (context, error, _) => Text(
@@ -92,8 +92,8 @@ class _VoiceControls extends StatelessWidget {
     required this.onStart,
   });
 
-  final AIVoiceController voice;
-  final AIVoiceSnapshot snapshot;
+  final VoiceController voice;
+  final VoiceSnapshot snapshot;
   final String? permissionFailure;
   final VoidCallback onStart;
 
@@ -160,12 +160,12 @@ class VoiceStyleSheet extends StatelessWidget {
     required this.onChanged,
   });
 
-  final AIVoiceStyle style;
-  final ValueChanged<AIVoiceStyle> onChanged;
+  final VoiceVisual style;
+  final ValueChanged<VoiceVisual> onChanged;
 
-  static String _label(AIVoiceStyle option) => switch (option) {
-    AIVoiceStyle.orb => 'Orb',
-    AIVoiceStyle.wave => 'Wave',
+  static String _label(VoiceVisual option) => switch (option) {
+    VoiceVisual.glow => 'Orb',
+    VoiceVisual.wave => 'Wave',
   };
 
   @override
@@ -185,7 +185,7 @@ class VoiceStyleSheet extends StatelessWidget {
             Row(
               spacing: 16,
               children: [
-                for (final option in AIVoiceStyle.values)
+                for (final option in VoiceVisual.values)
                   Expanded(
                     child: Semantics(
                       selected: option == style,
@@ -210,11 +210,11 @@ class VoiceStyleSheet extends StatelessWidget {
                               AspectRatio(
                                 aspectRatio: 1,
                                 child: switch (option) {
-                                  AIVoiceStyle.orb => const AIVoiceGlowView(
-                                    state: AIVoiceAgentState.speaking,
+                                  VoiceVisual.glow => const VoiceGlow(
+                                    state: VoiceAgentState.speaking,
                                   ),
-                                  AIVoiceStyle.wave => const AIVoiceWaveView(
-                                    state: AIVoiceAgentState.speaking,
+                                  VoiceVisual.wave => const VoiceWave(
+                                    state: VoiceAgentState.speaking,
                                   ),
                                 },
                               ),

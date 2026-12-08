@@ -4,9 +4,9 @@ import 'package:flutter/material.dart';
 import 'ai_theme.dart';
 
 /// Horizontal scrollable strip of quick-reply suggestion chips.
-class AISuggestionsView extends StatelessWidget {
-  /// Creates an [AISuggestionsView].
-  const AISuggestionsView({
+class SuggestionsView extends StatelessWidget {
+  /// Creates an [SuggestionsView].
+  const SuggestionsView({
     super.key,
     required this.suggestions,
     required this.onSuggestionSelected,

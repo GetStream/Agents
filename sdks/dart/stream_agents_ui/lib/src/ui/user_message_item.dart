@@ -7,9 +7,9 @@ import 'ai_theme.dart';
 
 /// Displays a user message bubble aligned to the trailing edge, with automatic rendering for image,
 /// audio-note ([AIAudioNoteBubble]), and file attachments.
-class AIUserMessageView extends StatelessWidget {
-  /// Creates an [AIUserMessageView].
-  const AIUserMessageView({
+class UserMessageItem extends StatelessWidget {
+  /// Creates an [UserMessageItem].
+  const UserMessageItem({
     super.key,
     required this.text,
     this.attachments = const [],
@@ -20,10 +20,10 @@ class AIUserMessageView extends StatelessWidget {
   final String text;
 
   /// Optional media and file attachments sent with the message.
-  final List<AIMessageAttachment> attachments;
+  final List<MessageAttachment> attachments;
 
   /// Optional tap handler for non-audio attachments (and audio attachments when supplied).
-  final ValueChanged<AIMessageAttachment>? onAttachmentTap;
+  final ValueChanged<MessageAttachment>? onAttachmentTap;
 
   @override
   Widget build(BuildContext context) {
@@ -45,7 +45,7 @@ class AIUserMessageView extends StatelessWidget {
           spacing: 8,
           children: [
             if (attachments.isNotEmpty)
-              AIAttachmentsView(attachments: attachments, onAttachmentTap: onAttachmentTap),
+              MessageAttachmentsView(attachments: attachments, onAttachmentTap: onAttachmentTap),
             if (text.trim().isNotEmpty)
               DecoratedBox(
                 decoration: BoxDecoration(
@@ -69,17 +69,17 @@ class AIUserMessageView extends StatelessWidget {
   }
 }
 
-/// Renders a list of [AIMessageAttachment] items (images, [AIAudioNoteBubble] for audio, and file
+/// Renders a list of [MessageAttachment] items (images, [AIAudioNoteBubble] for audio, and file
 /// chips).
-class AIAttachmentsView extends StatelessWidget {
-  /// Creates an [AIAttachmentsView].
-  const AIAttachmentsView({super.key, required this.attachments, this.onAttachmentTap});
+class MessageAttachmentsView extends StatelessWidget {
+  /// Creates an [MessageAttachmentsView].
+  const MessageAttachmentsView({super.key, required this.attachments, this.onAttachmentTap});
 
   /// Attachments to render.
-  final List<AIMessageAttachment> attachments;
+  final List<MessageAttachment> attachments;
 
   /// Optional tap callback for attachments.
-  final ValueChanged<AIMessageAttachment>? onAttachmentTap;
+  final ValueChanged<MessageAttachment>? onAttachmentTap;
 
   @override
   Widget build(BuildContext context) {
@@ -95,7 +95,7 @@ class AIAttachmentsView extends StatelessWidget {
     );
   }
 
-  Widget _buildAttachment(BuildContext context, AIMessageAttachment attachment, AITheme aiTheme) {
+  Widget _buildAttachment(BuildContext context, MessageAttachment attachment, AITheme aiTheme) {
     if (AIAudioNote.tryFromAttachment(attachment) case final audioNote?) {
       return AIAudioNoteBubble(
         note: audioNote,
@@ -103,7 +103,7 @@ class AIAttachmentsView extends StatelessWidget {
       );
     }
 
-    if (attachment.kind == AIMessageAttachmentKind.image) {
+    if (attachment.kind == MessageAttachmentKind.image) {
       final Widget image;
       if (attachment.bytes case final bytes?) {
         image = Image.memory(bytes, width: 140, height: 140, fit: BoxFit.cover);
@@ -145,7 +145,7 @@ class AIAttachmentsView extends StatelessWidget {
             spacing: 6,
             children: [
               Icon(
-                attachment.kind == AIMessageAttachmentKind.video
+                attachment.kind == MessageAttachmentKind.video
                     ? Icons.videocam_outlined
                     : Icons.insert_drive_file_outlined,
                 size: 16,

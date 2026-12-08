@@ -10,39 +10,39 @@ import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
-import 'ai_camera_preview.dart';
-import 'ai_caption_view.dart';
-import 'ai_voice_approval_banner.dart';
-import 'ai_voice_builder.dart';
-import 'ai_voice_theme.dart';
-import 'ai_voice_visualizations.dart';
+import 'voice_camera_preview.dart';
+import 'voice_captions.dart';
+import 'voice_tool_approval_card.dart';
+import 'voice_builder.dart';
+import 'voice_theme.dart';
+import 'voice_visualizations.dart';
 
-/// Visual style for the voice agent visualizer in [AIVoiceView] and [AIVoiceIndicator].
-enum AIVoiceStyle {
-  /// Soft drifting orb powered by [AIVoiceGlowView].
-  orb,
+/// Visual style for the voice agent visualizer in [VoiceView] and [VoiceIndicator].
+enum VoiceVisual {
+  /// Soft drifting orb powered by [VoiceGlow].
+  glow,
 
-  /// Flowing audio waveform powered by [AIVoiceWaveView].
+  /// Flowing audio waveform powered by [VoiceWave].
   wave,
 }
 
-/// Drop-in voice call view powered by an [AIVoiceController].
+/// Drop-in voice call view powered by an [VoiceController].
 ///
 /// Displays an optional top bar, local camera preview, an animated audio-reactive voice visualizer
-/// ([AIVoiceIndicator] in [AIVoiceStyle.orb] or [AIVoiceStyle.wave]) with live status label,
-/// closed captions ([AICaptionView]), optional live generative UI card ([uiBuilder]), pending
-/// tool approval cards ([AIVoiceApprovalBanner]), permission and error banners with retry, and a
-/// voice call control bar ([AIVoiceControls]).
+/// ([VoiceIndicator] in [VoiceVisual.glow] or [VoiceVisual.wave]) with live status label,
+/// closed captions ([VoiceCaptions]), optional live generative UI card ([uiBuilder]), pending
+/// tool approval cards ([VoiceToolApprovalCard]), permission and error banners with retry, and a
+/// voice call control bar ([VoiceControls]).
 ///
-/// Each slot subscribes narrowly to the [AIVoiceController] listenables it renders, so high-rate
+/// Each slot subscribes narrowly to the [VoiceController] listenables it renders, so high-rate
 /// audio-level updates never rebuild controls, camera preview, captions, or approval cards.
-class AIVoiceView extends StatefulWidget {
-  /// Creates an [AIVoiceView] bound to [voice].
-  const AIVoiceView({
+class VoiceView extends StatefulWidget {
+  /// Creates an [VoiceView] bound to [voice].
+  const VoiceView({
     super.key,
     required this.voice,
-    this.style = AIVoiceStyle.orb,
-    this.captionStyle = AICaptionStyle.pill,
+    this.visual = VoiceVisual.glow,
+    this.captionStyle = VoiceCaptionStyle.pill,
     this.autoStart = false,
     this.onRequestPermission,
     this.backgroundColor,
@@ -62,13 +62,13 @@ class AIVoiceView extends StatefulWidget {
   });
 
   /// Voice controller managing the call lifecycle, presence, captions, camera, and approvals.
-  final AIVoiceController voice;
+  final VoiceController voice;
 
   /// Built-in visualizer style when [visualizerBuilder] is `null`.
-  final AIVoiceStyle style;
+  final VoiceVisual visual;
 
-  /// Presentation style forwarded to the default [AICaptionView]. Defaults to [AICaptionStyle.pill].
-  final AICaptionStyle captionStyle;
+  /// Presentation style forwarded to the default [VoiceCaptions]. Defaults to [VoiceCaptionStyle.pill].
+  final VoiceCaptionStyle captionStyle;
 
   /// Whether to automatically start [voice] once on mount when idle. Defaults to `false`.
   final bool autoStart;
@@ -80,7 +80,7 @@ class AIVoiceView extends StatefulWidget {
   final Color? backgroundColor;
 
   /// Optional top bar widget placed above the camera preview and visualizer.
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot)? topBarBuilder;
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot)? topBarBuilder;
 
   /// Whether to display the local camera preview region.
   final bool showCameraPreview;
@@ -94,23 +94,23 @@ class AIVoiceView extends StatefulWidget {
   /// Whether to display the agent status label beneath the default visualizer.
   final bool showStatusLabel;
 
-  /// Optional replacement for the default [AIVoiceIndicator].
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot)? visualizerBuilder;
+  /// Optional replacement for the default [VoiceIndicator].
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot)? visualizerBuilder;
 
-  /// Optional replacement for the default [AICaptionView].
+  /// Optional replacement for the default [VoiceCaptions].
   final Widget Function(BuildContext context, VoiceCaption? caption)? captionBuilder;
 
-  /// Optional format-agnostic Generative UI builder rendered when [AIVoiceSnapshot.liveUITurn]
+  /// Optional format-agnostic Generative UI builder rendered when [VoiceSnapshot.liveUITurn]
   /// carries a live [TurnUI] during the voice call.
   final Widget? Function(BuildContext context, Turn turn, AIUIDocument document)? uiBuilder;
 
-  /// Optional replacement for the default [AIVoiceControls].
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot)? controlsBuilder;
+  /// Optional replacement for the default [VoiceControls].
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot)? controlsBuilder;
 
-  /// Optional replacement for the default [AICameraPreview].
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot)? cameraPreviewBuilder;
+  /// Optional replacement for the default [VoiceCameraPreview].
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot)? cameraPreviewBuilder;
 
-  /// Optional replacement for the default [AIToolApprovalCard].
+  /// Optional replacement for the default [ToolApprovalCard].
   final Widget Function(
     BuildContext context,
     ToolApprovalRequest request,
@@ -118,7 +118,7 @@ class AIVoiceView extends StatefulWidget {
   )?
   approvalBuilder;
 
-  /// Optional replacement for the default error banner when [AIVoiceSnapshot.failure] is non-null.
+  /// Optional replacement for the default error banner when [VoiceSnapshot.failure] is non-null.
   final Widget Function(BuildContext context, AgentsException error, VoidCallback retry)?
   errorBuilder;
 
@@ -126,10 +126,10 @@ class AIVoiceView extends StatefulWidget {
   final VoidCallback? onClose;
 
   @override
-  State<AIVoiceView> createState() => _AIVoiceViewState();
+  State<VoiceView> createState() => _VoiceViewState();
 }
 
-class _AIVoiceViewState extends State<AIVoiceView> {
+class _VoiceViewState extends State<VoiceView> {
   bool _permissionDenied = false;
 
   @override
@@ -141,7 +141,7 @@ class _AIVoiceViewState extends State<AIVoiceView> {
   }
 
   @override
-  void didUpdateWidget(AIVoiceView oldWidget) {
+  void didUpdateWidget(VoiceView oldWidget) {
     super.didUpdateWidget(oldWidget);
     final controllerChanged = !identical(oldWidget.voice, widget.voice);
     if (controllerChanged && _permissionDenied) {
@@ -201,14 +201,14 @@ class _AIVoiceViewState extends State<AIVoiceView> {
   Widget build(BuildContext context) {
     final voice = widget.voice;
     final aiTheme = AITheme.of(context);
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceTheme = VoiceTheme.of(context);
     final padding = voiceTheme.contentPadding ?? const EdgeInsets.all(16);
 
     final Widget? cameraWidget;
     if (!widget.showCameraPreview) {
       cameraWidget = null;
     } else if (widget.cameraPreviewBuilder case final buildCamera?) {
-      cameraWidget = AIVoiceBuilder(
+      cameraWidget = VoiceBuilder(
         controller: voice,
         builder: (context, snapshot, _) => buildCamera(context, snapshot),
       );
@@ -224,22 +224,22 @@ class _AIVoiceViewState extends State<AIVoiceView> {
           return SizedBox(
             height: 220,
             width: double.infinity,
-            child: AICameraPreview(voice: voice),
+            child: VoiceCameraPreview(voice: voice),
           );
         },
       );
     }
 
     final Widget visualizer = widget.visualizerBuilder != null
-        ? AIVoiceBuilder(
+        ? VoiceBuilder(
             controller: voice,
             builder: (context, snapshot, _) => widget.visualizerBuilder!(context, snapshot),
           )
         : ValueListenableBuilder<VoicePresence>(
             valueListenable: voice.presence,
-            builder: (context, presence, _) => AIVoiceIndicator(
+            builder: (context, presence, _) => VoiceIndicator(
               state: presence.agentState,
-              style: widget.style,
+              visual: widget.visual,
               audioLevel: presence.audioLevel,
               statusLabel: presence.statusLabel,
               isUserSpeaking: presence.isUserSpeaking,
@@ -254,7 +254,7 @@ class _AIVoiceViewState extends State<AIVoiceView> {
           spacing: 16,
           children: [
             if (widget.topBarBuilder case final buildTopBar?)
-              AIVoiceBuilder(
+              VoiceBuilder(
                 controller: voice,
                 builder: (context, snapshot, _) => buildTopBar(context, snapshot),
               ),
@@ -267,7 +267,7 @@ class _AIVoiceViewState extends State<AIVoiceView> {
                   builder: (context, caption, _) => buildCaption(context, caption),
                 )
               else
-                AICaptionView.controller(voice, style: widget.captionStyle),
+                VoiceCaptions.controller(voice, style: widget.captionStyle),
             if (widget.uiBuilder case final buildUI?)
               ValueListenableBuilder<Turn?>(
                 valueListenable: voice.liveUITurn,
@@ -292,7 +292,7 @@ class _AIVoiceViewState extends State<AIVoiceView> {
                   },
                 )
               else
-                AIVoiceApprovalBanner(voice: voice),
+                VoiceToolApprovalCard(voice: voice),
             if (_permissionDenied)
               AIStatusBanner(
                 icon: Icons.mic_off_rounded,
@@ -316,12 +316,12 @@ class _AIVoiceViewState extends State<AIVoiceView> {
               },
             ),
             if (widget.controlsBuilder case final buildControls?)
-              AIVoiceBuilder(
+              VoiceBuilder(
                 controller: voice,
                 builder: (context, snapshot, _) => buildControls(context, snapshot),
               )
             else
-              AIVoiceControls(
+              VoiceControls(
                 voice: voice,
                 onStart: _retry,
                 onClose: widget.onClose ?? () => unawaited(voice.leave()),
@@ -340,12 +340,12 @@ class _AIVoiceViewState extends State<AIVoiceView> {
 }
 
 /// Standalone audio-reactive voice visualizer with an animated status label.
-class AIVoiceIndicator extends StatelessWidget {
-  /// Creates an [AIVoiceIndicator].
-  const AIVoiceIndicator({
+class VoiceIndicator extends StatelessWidget {
+  /// Creates an [VoiceIndicator].
+  const VoiceIndicator({
     super.key,
     required this.state,
-    this.style = AIVoiceStyle.orb,
+    this.visual = VoiceVisual.glow,
     this.audioLevel,
     this.statusLabel,
     this.isUserSpeaking = false,
@@ -354,11 +354,11 @@ class AIVoiceIndicator extends StatelessWidget {
     this.size = 320,
   });
 
-  /// Creates an [AIVoiceIndicator] from an [AIVoiceSnapshot].
-  AIVoiceIndicator.fromSnapshot(
-    AIVoiceSnapshot snapshot, {
+  /// Creates an [VoiceIndicator] from an [VoiceSnapshot].
+  VoiceIndicator.fromSnapshot(
+    VoiceSnapshot snapshot, {
     super.key,
-    this.style = AIVoiceStyle.orb,
+    this.visual = VoiceVisual.glow,
     this.showStatusLabel = true,
     this.colors,
     this.size = 320,
@@ -368,10 +368,10 @@ class AIVoiceIndicator extends StatelessWidget {
        isUserSpeaking = snapshot.isUserSpeaking;
 
   /// Current voice agent state driving the visualizer animation.
-  final AIVoiceAgentState state;
+  final VoiceAgentState state;
 
-  /// Built-in visualizer style ([AIVoiceStyle.orb] or [AIVoiceStyle.wave]).
-  final AIVoiceStyle style;
+  /// Built-in visualizer style ([VoiceVisual.glow] or [VoiceVisual.wave]).
+  final VoiceVisual visual;
 
   /// Optional normalized audio level in `[0.0, 1.0]`.
   final double? audioLevel;
@@ -385,7 +385,7 @@ class AIVoiceIndicator extends StatelessWidget {
   /// Whether to show [statusLabel] beneath the visualizer. Defaults to `true`.
   final bool showStatusLabel;
 
-  /// Optional explicit color palette overriding [AIVoiceTheme].
+  /// Optional explicit color palette overriding [VoiceTheme].
   final List<Color>? colors;
 
   /// Maximum width and height of the square visualizer canvas. Defaults to `320`.
@@ -400,20 +400,20 @@ class AIVoiceIndicator extends StatelessWidget {
     final label = statusLabel?.trim() ?? '';
 
     final aiTheme = AITheme.of(context);
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceTheme = VoiceTheme.of(context);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final resolvedColors =
         colors ?? (isUserSpeaking ? voiceTheme.userColors : voiceTheme.agentColors);
 
     // VoiceVisualizationDriver smooths audioLevel internally at 60 Hz; pass directly without
     // spawning a redundant TweenAnimationBuilder.
-    final indicatorCanvas = switch (style) {
-      AIVoiceStyle.orb => AIVoiceGlowView(
+    final indicatorCanvas = switch (visual) {
+      VoiceVisual.glow => VoiceGlow(
         state: state,
         colors: resolvedColors,
         audioLevel: effectiveLevel,
       ),
-      AIVoiceStyle.wave => AIVoiceWaveView(
+      VoiceVisual.wave => VoiceWave(
         state: state,
         colors: resolvedColors,
         audioLevel: effectiveLevel,
@@ -457,10 +457,10 @@ class AIVoiceIndicator extends StatelessWidget {
   }
 }
 
-/// Standalone circular voice call controls bar bound to an [AIVoiceController].
-class AIVoiceControls extends StatelessWidget {
-  /// Creates an [AIVoiceControls] bar bound to [voice].
-  const AIVoiceControls({
+/// Standalone circular voice call controls bar bound to an [VoiceController].
+class VoiceControls extends StatelessWidget {
+  /// Creates an [VoiceControls] bar bound to [voice].
+  const VoiceControls({
     super.key,
     required this.voice,
     this.snapshot,
@@ -472,10 +472,10 @@ class AIVoiceControls extends StatelessWidget {
   });
 
   /// Voice controller receiving mute, camera, start, and leave actions.
-  final AIVoiceController voice;
+  final VoiceController voice;
 
-  /// Optional pre-captured [AIVoiceSnapshot].
-  final AIVoiceSnapshot? snapshot;
+  /// Optional pre-captured [VoiceSnapshot].
+  final VoiceSnapshot? snapshot;
 
   /// Optional callback invoked when the idle start button is tapped.
   final VoidCallback? onStart;
@@ -499,7 +499,7 @@ class AIVoiceControls extends StatelessWidget {
     required bool isMuted,
     required bool isCameraEnabled,
   }) {
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceTheme = VoiceTheme.of(context);
     final spacing = voiceTheme.controlSpacing ?? 24;
     final defaultBg = voiceTheme.controlBackgroundColor ?? Colors.grey.shade200;
     final defaultFg = voiceTheme.controlForegroundColor ?? Colors.black87;
