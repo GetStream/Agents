@@ -409,6 +409,121 @@ final class Responses {
       body: api.RewindSessionRequest(responseId: responseId),
     );
   }
+
+  /// Answers the question of [responseId] again as a new response beside it, in a conversation
+  /// kept in Stream Chat. The previous reply and everything after it are hidden and kept as a
+  /// branch that [siblings], [branch], and [activate] read and bring back.
+  Future<AgentResponse> regenerate(
+    String responseId, {
+    int? maxOutputTokens,
+    String? reasoningEffort,
+  }) => _replace(
+    responseId,
+    text: '',
+    maxOutputTokens: maxOutputTokens,
+    reasoningEffort: reasoningEffort,
+    action: 'regenerated',
+  );
+
+  /// Asks [text] in place of the question of [responseId] as a new branch beside it. The original
+  /// question, its reply, and everything after them are hidden and kept as a branch.
+  Future<AgentResponse> edit(
+    String responseId,
+    String text, {
+    int? maxOutputTokens,
+    String? reasoningEffort,
+  }) {
+    if (text.isEmpty) {
+      throw const ConfigurationException(
+        'an edit asks text in place of the question: regenerate answers it again as it was',
+      );
+    }
+    return _replace(
+      responseId,
+      text: text,
+      maxOutputTokens: maxOutputTokens,
+      reasoningEffort: reasoningEffort,
+      action: 'edited',
+    );
+  }
+
+  /// A page of the alternatives to [responseId], oldest first, itself among them.
+  ///
+  /// With [of] set to [ResponseBranchOf.reply] (the router default), lists regenerations of the
+  /// reply; with [ResponseBranchOf.question], lists edits of the question.
+  Future<ListPage<ResponseSibling>> siblings(
+    String responseId, {
+    ResponseBranchOf? of,
+    int? limit,
+    String? cursor,
+  }) async {
+    _requireRecorded(responseId, 'listed the siblings of');
+    final page = await _operations.listResponseSiblings(
+      id: sessionId,
+      responseId: responseId,
+      of: of,
+      limit: limit,
+      cursor: _named(cursor),
+    );
+    return ListPage(
+      [for (final sibling in page.items) siblingOf(sibling)],
+      hasMore: page.hasMore,
+      nextCursor: _named(page.nextCursor),
+    );
+  }
+
+  /// A page of the messages a hidden branch shows, oldest first, from where it leaves the
+  /// conversation down to the newest response under [responseId].
+  Future<BranchMessagePage> branch(String responseId, {int? limit, String? cursor}) async {
+    _requireRecorded(responseId, 'read the branch of');
+    return branchMessagePageOf(
+      await _operations.getResponseBranch(
+        id: sessionId,
+        responseId: responseId,
+        limit: limit,
+        cursor: _named(cursor),
+      ),
+    );
+  }
+
+  /// Makes the hidden branch of [responseId] the active conversation again. Call before asking
+  /// anything while viewing a hidden branch.
+  Future<ActivatedBranch> activate(String responseId) async {
+    _requireRecorded(responseId, 'activated');
+    return activatedBranchOf(
+      await _operations.activateResponse(id: sessionId, responseId: responseId),
+    );
+  }
+
+  Future<AgentResponse> _replace(
+    String responseId, {
+    required String text,
+    int? maxOutputTokens,
+    String? reasoningEffort,
+    required String action,
+  }) async {
+    _requireRecorded(responseId, action);
+    return responseOf(
+      await _operations.createResponse(
+        id: sessionId,
+        body: api.CreateResponseRequest(
+          text: text,
+          replaces: responseId,
+          maxOutputTokens: maxOutputTokens,
+          reasoningEffort: reasoningEffort,
+          requestId: _requestId(),
+        ),
+      ),
+    );
+  }
+
+  void _requireRecorded(String responseId, String action) {
+    if (responseId.isEmpty) {
+      throw ConfigurationException(
+        'a response that was never recorded cannot be $action: a session that records nothing hands back no id',
+      );
+    }
+  }
 }
 
 /// Opens a conversation on its call or in writing, whatever [options] say, as

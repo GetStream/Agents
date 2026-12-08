@@ -6,18 +6,28 @@
  * depend on the zone of the machine running it; an Error is thrown from there instead.
  */
 export function inPage<T>(zone: unknown, body: () => Promise<T>): Promise<T> {
-  return reporting(zone, true, body);
+  return reporting(zone, "page", body);
+}
+
+/** Runs `body` as a React Native device (`document` absent, `navigator.product === "ReactNative"`). */
+export function inReactNative<T>(zone: unknown, body: () => Promise<T>): Promise<T> {
+  return reporting(zone, "react-native", body);
 }
 
 /** Runs `body` off a page, on a machine whose `Intl` says it is in `zone`. */
 export function offPage<T>(zone: unknown, body: () => Promise<T>): Promise<T> {
-  return reporting(zone, false, body);
+  return reporting(zone, "server", body);
 }
 
-async function reporting<T>(zone: unknown, page: boolean, body: () => Promise<T>): Promise<T> {
-  const global = globalThis as { document?: unknown };
+async function reporting<T>(
+  zone: unknown,
+  runtime: "page" | "react-native" | "server",
+  body: () => Promise<T>,
+): Promise<T> {
+  const global = globalThis as { document?: unknown; navigator?: unknown };
   const hadDocument = "document" in global;
   const document = global.document;
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const format = Intl.DateTimeFormat;
   Intl.DateTimeFormat = function () {
     return {
@@ -29,10 +39,16 @@ async function reporting<T>(zone: unknown, page: boolean, body: () => Promise<T>
       },
     };
   } as unknown as typeof Intl.DateTimeFormat;
-  if (page) {
+  if (runtime === "page") {
     global.document = {};
   } else {
     delete global.document;
+  }
+  if (runtime === "react-native") {
+    Object.defineProperty(globalThis, "navigator", {
+      value: { product: "ReactNative" },
+      configurable: true,
+    });
   }
   try {
     return await body();
@@ -42,6 +58,13 @@ async function reporting<T>(zone: unknown, page: boolean, body: () => Promise<T>
       global.document = document;
     } else {
       delete global.document;
+    }
+    if (runtime === "react-native") {
+      if (navigatorDescriptor) {
+        Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      } else {
+        delete global.navigator;
+      }
     }
   }
 }

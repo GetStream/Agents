@@ -1,3 +1,20 @@
+public final class io/getstream/agents/android/core/ActivatedBranch {
+	public fun <init> (Ljava/lang/String;IZLio/getstream/agents/android/core/RewoundTo;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()Z
+	public final fun component4 ()Lio/getstream/agents/android/core/RewoundTo;
+	public final fun copy (Ljava/lang/String;IZLio/getstream/agents/android/core/RewoundTo;)Lio/getstream/agents/android/core/ActivatedBranch;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/ActivatedBranch;Ljava/lang/String;IZLio/getstream/agents/android/core/RewoundTo;ILjava/lang/Object;)Lio/getstream/agents/android/core/ActivatedBranch;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAlreadyActive ()Z
+	public final fun getLeafResponseId ()Ljava/lang/String;
+	public final fun getResent ()I
+	public final fun getRewoundTo ()Lio/getstream/agents/android/core/RewoundTo;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/Agent {
 	public final fun chat (Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun chat ([Lio/getstream/agents/android/core/AgentTool;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -262,7 +279,8 @@ public final class io/getstream/agents/android/core/AgentEvent$ToolCallState$Sta
 }
 
 public final class io/getstream/agents/android/core/AgentResponse {
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ResponseBranch;Lio/getstream/agents/android/core/RewoundTo;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ResponseBranch;Lio/getstream/agents/android/core/RewoundTo;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
@@ -270,13 +288,17 @@ public final class io/getstream/agents/android/core/AgentResponse {
 	public final fun component5 ()Ljava/lang/String;
 	public final fun component6 ()Lkotlin/time/Instant;
 	public final fun component7 ()Lkotlin/time/Instant;
-	public final fun copy-usfGd0c (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/AgentResponse;
-	public static synthetic fun copy-usfGd0c$default (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/AgentResponse;
+	public final fun component8 ()Lio/getstream/agents/android/core/ResponseBranch;
+	public final fun component9 ()Lio/getstream/agents/android/core/RewoundTo;
+	public final fun copy-shNyJWQ (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ResponseBranch;Lio/getstream/agents/android/core/RewoundTo;)Lio/getstream/agents/android/core/AgentResponse;
+	public static synthetic fun copy-shNyJWQ$default (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ResponseBranch;Lio/getstream/agents/android/core/RewoundTo;ILjava/lang/Object;)Lio/getstream/agents/android/core/AgentResponse;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBranch ()Lio/getstream/agents/android/core/ResponseBranch;
 	public final fun getCreatedAt ()Lkotlin/time/Instant;
 	public final fun getError ()Ljava/lang/String;
 	public final fun getFinishedAt ()Lkotlin/time/Instant;
 	public final fun getId ()Ljava/lang/String;
+	public final fun getRewoundTo ()Lio/getstream/agents/android/core/RewoundTo;
 	public final fun getSaid ()Ljava/lang/String;
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun getStatus-sQqi8yw ()Ljava/lang/String;
@@ -518,6 +540,46 @@ public final class io/getstream/agents/android/core/Backend : java/lang/AutoClos
 
 public final class io/getstream/agents/android/core/Backend$Companion {
 	public final fun regionUrl (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/BranchMessage {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Lkotlinx/serialization/json/JsonObject;
+	public final fun component7 ()Lkotlin/time/Instant;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/BranchMessage;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/BranchMessage;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/BranchMessage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttachments ()Ljava/util/List;
+	public final fun getCreatedAt ()Lkotlin/time/Instant;
+	public final fun getCustom ()Lkotlinx/serialization/json/JsonObject;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getRole ()Ljava/lang/String;
+	public final fun getText ()Ljava/lang/String;
+	public final fun getUserId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/BranchMessagePage {
+	public fun <init> (Ljava/util/List;ZZLjava/lang/String;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/util/List;ZZLjava/lang/String;)Lio/getstream/agents/android/core/BranchMessagePage;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/BranchMessagePage;Ljava/util/List;ZZLjava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/BranchMessagePage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActive ()Z
+	public final fun getHasMore ()Z
+	public final fun getItems ()Ljava/util/List;
+	public final fun getNextCursor ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class io/getstream/agents/android/core/CameraFrames {
@@ -779,6 +841,41 @@ public final class io/getstream/agents/android/core/Participant {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/getstream/agents/android/core/ResponseBranch {
+	public synthetic fun <init> (Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1-Kk_51sI ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun copy-7Uwk370 (Ljava/lang/String;II)Lio/getstream/agents/android/core/ResponseBranch;
+	public static synthetic fun copy-7Uwk370$default (Lio/getstream/agents/android/core/ResponseBranch;Ljava/lang/String;IIILjava/lang/Object;)Lio/getstream/agents/android/core/ResponseBranch;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCount ()I
+	public final fun getIndex ()I
+	public final fun getOf-Kk_51sI ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/ResponseBranch$Of {
+	public static final field Companion Lio/getstream/agents/android/core/ResponseBranch$Of$Companion;
+	public static final synthetic fun box-impl (Ljava/lang/String;)Lio/getstream/agents/android/core/ResponseBranch$Of;
+	public static fun constructor-impl (Ljava/lang/String;)Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public static fun equals-impl (Ljava/lang/String;Ljava/lang/Object;)Z
+	public static final fun equals-impl0 (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun getWire ()Ljava/lang/String;
+	public fun hashCode ()I
+	public static fun hashCode-impl (Ljava/lang/String;)I
+	public fun toString ()Ljava/lang/String;
+	public static fun toString-impl (Ljava/lang/String;)Ljava/lang/String;
+	public final synthetic fun unbox-impl ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/ResponseBranch$Of$Companion {
+	public final fun getQuestion-Kk_51sI ()Ljava/lang/String;
+	public final fun getReply-Kk_51sI ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/ResponseItem {
 	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Lkotlin/time/Instant;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
@@ -827,19 +924,69 @@ public final class io/getstream/agents/android/core/ResponseItem$Kind$Companion 
 	public final fun getToolResult-vpNJF4s ()Ljava/lang/String;
 }
 
+public final class io/getstream/agents/android/core/ResponseSibling {
+	public fun <init> (Ljava/lang/String;IZLjava/lang/String;Lkotlin/time/Instant;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Lkotlin/time/Instant;
+	public final fun copy (Ljava/lang/String;IZLjava/lang/String;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/ResponseSibling;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/ResponseSibling;Ljava/lang/String;IZLjava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/ResponseSibling;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActive ()Z
+	public final fun getCreatedAt ()Lkotlin/time/Instant;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getIndex ()I
+	public final fun getSaid ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/Responses {
+	public final fun activate (Lio/getstream/agents/android/core/AgentResponse;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun activate (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun branch (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun branch (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun branch$default (Lio/getstream/agents/android/core/Responses;Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun branch$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun create (Ljava/lang/String;Ljava/util/List;Lio/getstream/agents/android/core/AudioSource;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun create$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/util/List;Lio/getstream/agents/android/core/AudioSource;Ljava/lang/Integer;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun edit (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun edit (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun edit$default (Lio/getstream/agents/android/core/Responses;Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun edit$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun getSessionId ()Ljava/lang/String;
 	public final fun items (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun items$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun list (Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun list$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun regenerate (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun regenerate (Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun regenerate$default (Lio/getstream/agents/android/core/Responses;Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun regenerate$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun rewind (Lio/getstream/agents/android/core/AgentResponse;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rewind (Lio/getstream/agents/android/core/ResponseItem;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rewind (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun siblings-vcaOYkQ (Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun siblings-vcaOYkQ (Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun siblings-vcaOYkQ$default (Lio/getstream/agents/android/core/Responses;Lio/getstream/agents/android/core/AgentResponse;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun siblings-vcaOYkQ$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun unwind (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun unwind$default (Lio/getstream/agents/android/core/Responses;Ljava/lang/String;ILjava/lang/Object;)Lkotlinx/coroutines/flow/Flow;
+}
+
+public final class io/getstream/agents/android/core/RewoundTo {
+	public fun <init> (Ljava/lang/String;Z)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Z
+	public final fun copy (Ljava/lang/String;Z)Lio/getstream/agents/android/core/RewoundTo;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/RewoundTo;Ljava/lang/String;ZILjava/lang/Object;)Lio/getstream/agents/android/core/RewoundTo;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getInclusive ()Z
+	public final fun getMessageId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class io/getstream/agents/android/core/Router {
@@ -1294,6 +1441,17 @@ public final class io/getstream/agents/android/core/SessionFilter$ProjectIdIn : 
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class io/getstream/agents/android/core/SessionFilter$Text : io/getstream/agents/android/core/SessionFilter {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/getstream/agents/android/core/SessionFilter$Text;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/SessionFilter$Text;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/SessionFilter$Text;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getQuery ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class io/getstream/agents/android/core/SessionOptions {
 	public fun <init> ()V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/Boolean;ZLjava/util/List;ZLjava/lang/String;Lio/getstream/agents/android/core/SessionOptions$Memory;Ljava/lang/String;Ljava/lang/Boolean;Lkotlin/time/Duration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -1369,6 +1527,7 @@ public final class io/getstream/agents/android/core/SessionSort {
 public final class io/getstream/agents/android/core/SessionSortField : java/lang/Enum {
 	public static final field LastMessageAt Lio/getstream/agents/android/core/SessionSortField;
 	public static final field Pinned Lio/getstream/agents/android/core/SessionSortField;
+	public static final field Relevance Lio/getstream/agents/android/core/SessionSortField;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/core/SessionSortField;
 	public static fun values ()[Lio/getstream/agents/android/core/SessionSortField;

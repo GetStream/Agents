@@ -1,9 +1,12 @@
 package io.getstream.agents.android.core
 
+import io.getstream.agents.android.core.generated.ActivatedBranch as ActivatedBranchSchema
 import io.getstream.agents.android.core.generated.AgentResponse as ResponseSchema
 import io.getstream.agents.android.core.generated.AgentResponseItemPage
 import io.getstream.agents.android.core.generated.AgentResponsePage
+import io.getstream.agents.android.core.generated.BranchMessagePage as BranchMessagePageSchema
 import io.getstream.agents.android.core.generated.CreateResponseRequest
+import io.getstream.agents.android.core.generated.ResponseSiblingPage as ResponseSiblingPageSchema
 import io.getstream.agents.android.core.generated.RewindSessionRequest
 import io.ktor.http.HttpMethod
 import java.net.ConnectException
@@ -200,6 +203,160 @@ public class Responses internal constructor(
 
     /** Goes back to the response this item belongs to, which is what a transcript renders. */
     public suspend fun rewind(to: ResponseItem): Unit = rewind(to.responseId)
+
+    /**
+     * Answers the question of [responseId] again as a new response beside it, in a conversation
+     * kept in Stream Chat. The previous reply and everything after it are hidden and kept as a
+     * branch that [siblings], [branch], and [activate] read and bring back.
+     */
+    public suspend fun regenerate(
+        responseId: String,
+        maxOutputTokens: Int? = null,
+        reasoningEffort: String? = null,
+    ): AgentResponse = replace(
+        responseId = responseId,
+        text = "",
+        maxOutputTokens = maxOutputTokens,
+        reasoningEffort = reasoningEffort,
+        action = "regenerated",
+    )
+
+    /** Answers the question of [response] again as a new response beside it. */
+    public suspend fun regenerate(
+        response: AgentResponse,
+        maxOutputTokens: Int? = null,
+        reasoningEffort: String? = null,
+    ): AgentResponse = regenerate(response.id, maxOutputTokens = maxOutputTokens, reasoningEffort = reasoningEffort)
+
+    /**
+     * Asks [text] in place of the question of [responseId] as a new branch beside it. The original
+     * question, its reply, and everything after them are hidden and kept as a branch.
+     */
+    public suspend fun edit(
+        responseId: String,
+        text: String,
+        maxOutputTokens: Int? = null,
+        reasoningEffort: String? = null,
+    ): AgentResponse {
+        if (text.isEmpty()) {
+            throw AgentsException.Configuration(
+                "an edit asks text in place of the question: regenerate answers it again as it was",
+            )
+        }
+        return replace(
+            responseId = responseId,
+            text = text,
+            maxOutputTokens = maxOutputTokens,
+            reasoningEffort = reasoningEffort,
+            action = "edited",
+        )
+    }
+
+    /** Asks [text] in place of the question of [response]. */
+    public suspend fun edit(
+        response: AgentResponse,
+        text: String,
+        maxOutputTokens: Int? = null,
+        reasoningEffort: String? = null,
+    ): AgentResponse = edit(response.id, text = text, maxOutputTokens = maxOutputTokens, reasoningEffort = reasoningEffort)
+
+    /**
+     * A page of the alternatives to [responseId], oldest first, itself among them.
+     *
+     * With [of] set to [ResponseBranch.Of.Reply] (the router default), lists regenerations of the
+     * reply; with [ResponseBranch.Of.Question], lists edits of the question.
+     */
+    public suspend fun siblings(
+        responseId: String,
+        of: ResponseBranch.Of? = null,
+        limit: Int? = null,
+        cursor: String? = null,
+    ): Page<ResponseSibling> {
+        requireRecorded(responseId, "listed the siblings of")
+        val page = backend.get(
+            path(responseId, "siblings"),
+            ResponseSiblingPageSchema.serializer(),
+            queryOf("of" to of?.wire, "limit" to limit, "cursor" to cursor),
+        )
+        return Page(page.items.map(ResponseSibling::of), page.hasMore, page.nextCursor?.ifEmpty { null })
+    }
+
+    /** A page of the alternatives to [response]. */
+    public suspend fun siblings(
+        response: AgentResponse,
+        of: ResponseBranch.Of? = null,
+        limit: Int? = null,
+        cursor: String? = null,
+    ): Page<ResponseSibling> = siblings(response.id, of = of, limit = limit, cursor = cursor)
+
+    /**
+     * A page of the messages a hidden branch shows, oldest first, from where it leaves the
+     * conversation down to the newest response under [responseId].
+     */
+    public suspend fun branch(
+        responseId: String,
+        limit: Int? = null,
+        cursor: String? = null,
+    ): BranchMessagePage {
+        requireRecorded(responseId, "read the branch of")
+        val page = backend.get(
+            path(responseId, "branch"),
+            BranchMessagePageSchema.serializer(),
+            queryOf("limit" to limit, "cursor" to cursor),
+        )
+        return BranchMessagePage.of(page)
+    }
+
+    /** A page of the messages on the hidden branch of [response]. */
+    public suspend fun branch(
+        response: AgentResponse,
+        limit: Int? = null,
+        cursor: String? = null,
+    ): BranchMessagePage = branch(response.id, limit = limit, cursor = cursor)
+
+    /**
+     * Makes the hidden branch of [responseId] the active conversation again. Call before asking
+     * anything while viewing a hidden branch.
+     */
+    public suspend fun activate(responseId: String): ActivatedBranch {
+        requireRecorded(responseId, "activated")
+        val activated = backend.send(
+            HttpMethod.Post,
+            path(responseId, "activate"),
+            ActivatedBranchSchema.serializer(),
+        )!!
+        return ActivatedBranch.of(activated)
+    }
+
+    /** Makes the hidden branch of [response] the active conversation again. */
+    public suspend fun activate(response: AgentResponse): ActivatedBranch = activate(response.id)
+
+    private suspend fun replace(
+        responseId: String,
+        text: String,
+        maxOutputTokens: Int?,
+        reasoningEffort: String?,
+        action: String,
+    ): AgentResponse {
+        requireRecorded(responseId, action)
+        val request = CreateResponseRequest(
+            text = text,
+            replaces = responseId,
+            maxOutputTokens = maxOutputTokens,
+            reasoningEffort = reasoningEffort,
+            requestId = UUID.randomUUID().toString(),
+        )
+        val created = send(request) {}
+        return AgentResponse.of(created)
+    }
+
+    private fun requireRecorded(responseId: String, action: String) {
+        if (responseId.isEmpty()) {
+            throw AgentsException.Configuration(
+                "a response that was never recorded cannot be $action: a session that records nothing hands back no id",
+            )
+        }
+    }
 
     private fun path(vararg rest: String) = listOf("v1", "agents", "sessions", sessionId, "responses") + rest
 }

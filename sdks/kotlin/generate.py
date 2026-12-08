@@ -44,6 +44,7 @@ IMAGE = "openapitools/openapi-generator-cli:v7.25.0"
 # taking them back, becoming a guest, looking something up, and finding, moving, pausing and
 # cancelling the user's own scheduled tasks.
 OPERATIONS = [
+    "activateResponse",
     "addSessionTools",
     "createGuestUser",
     "createResponse",
@@ -51,9 +52,11 @@ OPERATIONS = [
     "deleteScheduledTask",
     "deleteSession",
     "forkSession",
+    "getResponseBranch",
     "getScheduledTask",
     "getSession",
     "listResponseItems",
+    "listResponseSiblings",
     "listResponses",
     "listScheduledTaskRuns",
     "listScheduledTasks",

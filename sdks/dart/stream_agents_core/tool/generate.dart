@@ -25,6 +25,7 @@ import 'package:yaml/yaml.dart';
 // one as, looking something up, and the user's own scheduled tasks. Everything else about an
 // agent is its backend's to ask for and hand down.
 const operations = [
+  'activateResponse',
   'addSessionTools',
   'createGuestUser',
   'createResponse',
@@ -32,9 +33,11 @@ const operations = [
   'deleteScheduledTask',
   'deleteSession',
   'forkSession',
+  'getResponseBranch',
   'getScheduledTask',
   'getSession',
   'listResponseItems',
+  'listResponseSiblings',
   'listResponses',
   'listScheduledTaskRuns',
   'listScheduledTasks',

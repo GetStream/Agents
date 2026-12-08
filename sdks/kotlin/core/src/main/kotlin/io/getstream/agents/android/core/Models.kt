@@ -1,10 +1,16 @@
 package io.getstream.agents.android.core
 
+import io.getstream.agents.android.core.generated.ActivatedBranch as ActivatedBranchSchema
 import io.getstream.agents.android.core.generated.AgentResponse as ResponseSchema
 import io.getstream.agents.android.core.generated.AgentResponseItem as ItemSchema
 import io.getstream.agents.android.core.generated.AudioSource as AudioSchema
+import io.getstream.agents.android.core.generated.BranchMessage as BranchMessageSchema
+import io.getstream.agents.android.core.generated.BranchMessagePage as BranchMessagePageSchema
 import io.getstream.agents.android.core.generated.GuestUser as GuestSchema
 import io.getstream.agents.android.core.generated.ImageSource as ImageSchema
+import io.getstream.agents.android.core.generated.ResponseBranch as ResponseBranchSchema
+import io.getstream.agents.android.core.generated.ResponseSibling as ResponseSiblingSchema
+import io.getstream.agents.android.core.generated.RewoundTo as RewoundToSchema
 import io.getstream.agents.android.core.generated.Session as SessionSchema
 import kotlin.time.Instant
 import kotlinx.serialization.KSerializer
@@ -146,6 +152,10 @@ public data class AgentResponse(
     val error: String,
     val createdAt: Instant,
     val finishedAt: Instant?,
+    /** Where a regenerate or an edit stands among its alternatives. */
+    val branch: ResponseBranch? = null,
+    /** Where a regenerate or an edit rewound the conversation's channel to. */
+    val rewoundTo: RewoundTo? = null,
 ) {
     /**
      * How answering the turn went. A status the router added after this SDK shipped keeps its
@@ -177,14 +187,151 @@ public data class AgentResponse(
     internal companion object {
         fun of(read: Read<ResponseSchema>): AgentResponse = of(read.schema, read)
 
-        private fun of(schema: ResponseSchema, read: Read<ResponseSchema>): AgentResponse = AgentResponse(
+        private fun of(schema: ResponseSchema, read: Read<ResponseSchema>): AgentResponse {
+            val branchJson = read.json["branch"] as? JsonObject
+            return AgentResponse(
+                id = schema.id,
+                sessionId = schema.sessionId,
+                said = schema.said.orEmpty(),
+                status = Status(read.wire("status")),
+                error = schema.error.orEmpty(),
+                createdAt = instant(schema.createdAt),
+                finishedAt = instantOrNull(schema.finishedAt),
+                branch = schema.branch?.let { ResponseBranch.of(it, branchJson) },
+                rewoundTo = schema.rewoundTo?.let(RewoundTo::of),
+            )
+        }
+    }
+}
+
+/** Where a regenerate or an edit stands among its alternatives (`‹ index/count ›`). */
+public data class ResponseBranch(
+    /** Whether this counts replies to one question (`reply`) or edits of a question (`question`). */
+    val of: Of,
+    /** Its place, from 1, oldest first. */
+    val index: Int,
+    /** How many alternatives there are. */
+    val count: Int,
+) {
+    /** Which axis of alternatives a branch counts. */
+    @JvmInline
+    public value class Of(public val wire: String) {
+        public companion object {
+            /** Answers to the same question (regenerations). */
+            public val Reply: Of = Of("reply")
+
+            /** Questions asked at the same point (edits). */
+            public val Question: Of = Of("question")
+        }
+    }
+
+    internal companion object {
+        fun of(schema: ResponseBranchSchema, json: JsonObject? = null): ResponseBranch {
+            val raw = (json?.get("of") as? JsonPrimitive)?.contentOrNull ?: schema.of.value
+            return ResponseBranch(of = Of(raw), index = schema.index, count = schema.count)
+        }
+    }
+}
+
+/** Where a regenerate, edit, or branch activation rewound the conversation's channel to. */
+public data class RewoundTo(
+    /** The message the channel was rewound to. Every message after it is hidden. */
+    val messageId: String,
+    /** Whether the message itself is hidden too. */
+    val inclusive: Boolean,
+) {
+    internal companion object {
+        fun of(schema: RewoundToSchema): RewoundTo = RewoundTo(
+            messageId = schema.messageId,
+            inclusive = schema.inclusive,
+        )
+    }
+}
+
+/** One alternative to a response, as returned by [Responses.siblings]. */
+public data class ResponseSibling(
+    /** The response id, which [Responses.branch] reads and [Responses.activate] brings back. */
+    val id: String,
+    /** Its place among the siblings, from 1, oldest first. */
+    val index: Int,
+    /** Whether the conversation goes through this sibling now. */
+    val active: Boolean,
+    /** The question the response answers. */
+    val said: String,
+    val createdAt: Instant,
+) {
+    internal companion object {
+        fun of(schema: ResponseSiblingSchema): ResponseSibling = ResponseSibling(
             id = schema.id,
-            sessionId = schema.sessionId,
+            index = schema.index,
+            active = schema.active,
             said = schema.said.orEmpty(),
-            status = Status(read.wire("status")),
-            error = schema.error.orEmpty(),
             createdAt = instant(schema.createdAt),
-            finishedAt = instantOrNull(schema.finishedAt),
+        )
+    }
+}
+
+/** One message of a hidden branch, shaped like a Stream Chat message for rendering. */
+public data class BranchMessage(
+    /** The id the message had in Stream Chat. */
+    val id: String,
+    /** Who wrote it: the person, or the agent's Stream user. */
+    val userId: String,
+    /** `"user"` or `"assistant"` for messages written by the router, or `null` otherwise. */
+    val role: String?,
+    val text: String,
+    val attachments: List<JsonObject>,
+    val custom: JsonObject,
+    val createdAt: Instant,
+) {
+    internal companion object {
+        fun of(schema: BranchMessageSchema): BranchMessage = BranchMessage(
+            id = schema.id,
+            userId = schema.userId,
+            role = schema.role,
+            text = schema.text,
+            attachments = schema.attachments.map(::JsonObject),
+            custom = JsonObject(schema.custom),
+            createdAt = instant(schema.createdAt),
+        )
+    }
+}
+
+/** One page of messages from a hidden branch, as returned by [Responses.branch]. */
+public data class BranchMessagePage(
+    val items: List<BranchMessage>,
+    /** Whether the response is already on the active conversation (so [items] is empty). */
+    val active: Boolean,
+    val hasMore: Boolean,
+    val nextCursor: String?,
+) {
+    internal companion object {
+        fun of(schema: BranchMessagePageSchema): BranchMessagePage = BranchMessagePage(
+            items = schema.items.map(BranchMessage::of),
+            active = schema.active,
+            hasMore = schema.hasMore,
+            nextCursor = schema.nextCursor?.ifEmpty { null },
+        )
+    }
+}
+
+/** Result of bringing a hidden branch back onto the active conversation via [Responses.activate]. */
+public data class ActivatedBranch(
+    /** The newest response of the branch, which the next question is answered after. */
+    val leafResponseId: String,
+    /** How many messages were sent again. */
+    val resent: Int,
+    /** Whether the branch was already active and nothing changed. */
+    val alreadyActive: Boolean,
+    /** Where the channel was rewound to before resending the branch, when applicable. */
+    val rewoundTo: RewoundTo?,
+) {
+    internal companion object {
+        fun of(schema: ActivatedBranchSchema): ActivatedBranch = ActivatedBranch(
+            leafResponseId = schema.leafResponseId,
+            resent = schema.resent,
+            alreadyActive = schema.alreadyActive,
+            rewoundTo = schema.rewoundTo?.let(RewoundTo::of),
         )
     }
 }

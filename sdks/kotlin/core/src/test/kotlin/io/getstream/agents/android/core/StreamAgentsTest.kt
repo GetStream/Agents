@@ -873,6 +873,97 @@ class VisionAgentsTest {
     }
 
     @Test
+    fun `text filter and relevance sort serialize as the router expects`() = runTest {
+        router.answer = { Reply(200, """{"items":[],"has_more":false}""") }
+
+        agents.sessions.query(
+            filter = SessionFilter.Text("refund"),
+            sort = listOf(SessionSort(SessionSortField.Relevance)),
+        )
+
+        val arrived = router.requests.single()
+        assertEquals("POST /v1/agents/sessions/query", "${arrived.method} ${arrived.path}")
+        assertEquals(
+            """{"filter":{"text":{"${'$'}q":"refund"}},"sort":[{"field":"relevance","direction":-1}]}""",
+            arrived.body,
+        )
+    }
+
+    @Test
+    fun `branching operations regenerate, edit, siblings, branch and activate match the router wire contract`() = runTest {
+        router.answer = { request ->
+            when {
+                request.method == "POST" && request.path == "/v1/agents/sessions/s1/responses" -> Reply(
+                    201,
+                    """{"id":"r2","session_id":"s1","status":"running","created_at":"2026-04-01T12:00:00Z","branch":{"of":"reply","index":2,"count":2},"rewound_to":{"message_id":"m-q1","inclusive":false}}""",
+                )
+                request.method == "GET" && request.path == "/v1/agents/sessions/s1/responses/r2/siblings" -> Reply(
+                    200,
+                    """{"items":[{"id":"r1","index":1,"active":false,"said":"Hi","created_at":"2026-04-01T11:59:00Z"},{"id":"r2","index":2,"active":true,"said":"Hi","created_at":"2026-04-01T12:00:00Z"}],"has_more":true,"next_cursor":"c2"}""",
+                )
+                request.method == "GET" && request.path == "/v1/agents/sessions/s1/responses/r1/branch" -> Reply(
+                    200,
+                    """{"active":false,"has_more":false,"items":[{"id":"m1","user_id":"agent-1","role":"assistant","text":"First answer","attachments":[],"custom":{"support_branch":{"index":1,"count":2}},"created_at":"2026-04-01T11:59:05Z"}]}""",
+                )
+                request.method == "POST" && request.path == "/v1/agents/sessions/s1/responses/r1/activate" -> Reply(
+                    200,
+                    """{"leaf_response_id":"r1","resent":2,"already_active":false,"rewound_to":{"message_id":"m-q1","inclusive":true}}""",
+                )
+                else -> Reply(404, envelope("not_found", "not_found", "unexpected ${request.method} ${request.path}"))
+            }
+        }
+
+        val responses = agents.sessions.responses("s1")
+        val regenerated = responses.regenerate("r1", maxOutputTokens = 256, reasoningEffort = "high")
+        assertEquals("r2", regenerated.id)
+        assertEquals(ResponseBranch(ResponseBranch.Of.Reply, index = 2, count = 2), regenerated.branch)
+        assertEquals(RewoundTo(messageId = "m-q1", inclusive = false), regenerated.rewoundTo)
+
+        val edited = responses.edit("r1", text = "Better question", reasoningEffort = "medium")
+        assertEquals("r2", edited.id)
+
+        val siblings = responses.siblings(edited, of = ResponseBranch.Of.Question, limit = 10, cursor = "c1")
+        assertEquals(2, siblings.items.size)
+        assertEquals("r1", siblings.items[0].id)
+        assertEquals(true, siblings.items[1].active)
+        assertEquals("c2", siblings.nextCursor)
+
+        val branch = responses.branch("r1", limit = 20)
+        assertFalse(branch.active)
+        assertEquals("First answer", branch.items.single().text)
+        assertEquals("assistant", branch.items.single().role)
+
+        val activated = responses.activate("r1")
+        assertEquals("r1", activated.leafResponseId)
+        assertEquals(2, activated.resent)
+        assertFalse(activated.alreadyActive)
+        assertEquals(RewoundTo("m-q1", inclusive = true), activated.rewoundTo)
+
+        val (regenReq, editReq, siblingsReq, branchReq, activateReq) = router.requests
+        val regenBody = Json.parseToJsonElement(regenReq.body).jsonObject
+        assertEquals("", regenBody["text"]?.jsonPrimitive?.content)
+        assertEquals("r1", regenBody["replaces"]?.jsonPrimitive?.content)
+        assertEquals("high", regenBody["reasoning_effort"]?.jsonPrimitive?.content)
+        assertTrue(!regenBody["request_id"]?.jsonPrimitive?.content.isNullOrEmpty())
+
+        val editBody = Json.parseToJsonElement(editReq.body).jsonObject
+        assertEquals("Better question", editBody["text"]?.jsonPrimitive?.content)
+        assertEquals("r1", editBody["replaces"]?.jsonPrimitive?.content)
+        assertEquals("medium", editBody["reasoning_effort"]?.jsonPrimitive?.content)
+
+        assertEquals(mapOf("of" to listOf("question"), "limit" to listOf("10"), "cursor" to listOf("c1")), siblingsReq.query)
+        assertEquals(mapOf("limit" to listOf("20")), branchReq.query)
+        assertEquals("POST /v1/agents/sessions/s1/responses/r1/activate", "${activateReq.method} ${activateReq.path}")
+
+        assertFailsWith<AgentsException.Configuration> { responses.regenerate("") }
+        assertFailsWith<AgentsException.Configuration> { responses.edit("", "hi") }
+        assertFailsWith<AgentsException.Configuration> { responses.edit("r1", "") }
+        assertFailsWith<AgentsException.Configuration> { responses.siblings("") }
+        assertFailsWith<AgentsException.Configuration> { responses.branch("") }
+        assertFailsWith<AgentsException.Configuration> { responses.activate("") }
+    }
+
+    @Test
     fun `a device that has used up its day is told when it can ask again`() = runTest {
         router.answer = { Reply(429, envelope("rate_limited", "rate_limited", "daily limit"), mapOf("Retry-After" to "3600")) }
 
