@@ -60,7 +60,7 @@ func (s *ShadowResponseBranchesSuite) SetupTest() {
 // In shadow a guest's regenerate is answered as before, and counted as the refusal enforce would
 // make.
 func (s *ShadowResponseBranchesSuite) TestAGuestsRegenerateIsAnsweredAndCounted() {
-	counted := permission.WouldRefuse.WithLabelValues("operation", string(auth.KindGuest), permission.ReplaceResponse)
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ReplaceResponse)
 	before := testutil.ToFloat64(counted)
 	opened := s.opens(s.guestClient)
 	asked := s.asks(s.guestClient, opened, "Is it raining?")

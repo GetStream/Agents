@@ -79,4 +79,4 @@ if err != nil {
 - Keep `ROUTER_AUTH_SIGNING_KEYS` and `ROUTER_AUTH_MANAGE_KEYS` disjoint (startup refuses overlap or secrets < 32 bytes).
 - Never fall back to anonymous when a caller sent invalid credentials — return `401`.
 - A new client-accessible operation gets a row in `permission.Operations`. An end-user device is refused every operation that has no row.
-- `ROUTER_PERMISSIONS_MODE` says what a missing permission does: `shadow` (the default) only counts and logs it, `enforce` refuses, `off` checks nothing. `ROUTER_PERMISSIONS_ENFORCE_APPS` lists apps that run in `enforce` whatever the mode is.
+- `ROUTER_PERMISSIONS_MODE` says what a missing permission does: `shadow` (the default) only counts and logs it, `enforce` refuses, `off` checks nothing. `ROUTER_PERMISSIONS_ENFORCE_APPS` lists apps that run in `enforce` when the mode is `shadow`. `off` wins over the list. The router reads both at start, so a change needs a restart.

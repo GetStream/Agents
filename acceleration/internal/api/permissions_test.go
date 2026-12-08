@@ -492,14 +492,15 @@ func (s *PermissionsSuite) TestTheBackendSessionIsNotChecked() {
 	})
 }
 
-// ShadowPermissionsSuite is the permissions suite's router with ROUTER_PERMISSIONS_MODE=shadow.
+// ShadowPermissionsSuite is the permissions suite's router with ROUTER_PERMISSIONS_MODE=shadow. It
+// runs before the parallel suites, since ShadowSocketSessionSuite moves the counters its tests read.
 type ShadowPermissionsSuite struct {
 	RouterSuite
 	logged *lockedLog
 }
 
 func TestShadowPermissionsSuite(t *testing.T) {
-	runSuite(t, new(ShadowPermissionsSuite))
+	runSerialSuite(t, new(ShadowPermissionsSuite))
 }
 
 func (s *ShadowPermissionsSuite) SetupSuite() {
@@ -555,26 +556,27 @@ func (s *ShadowPermissionsSuite) TestARouterMintedGuestIsCountedAsAGuest() {
 // feature enforce would have taken out or refused.
 func (s *ShadowPermissionsSuite) TestShadowDropsNothing() {
 	configID := s.schedulingConfig()
-	counted := func(name permission.Name) prometheus.Counter {
-		return permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(name))
+	counted := func(check string, name permission.Name) prometheus.Counter {
+		return permission.WouldRefuse.WithLabelValues(check, string(auth.KindGuest), string(name))
 	}
-	searches, schedules, voices := testutil.ToFloat64(counted(permission.SearchRun)),
-		testutil.ToFloat64(counted(permission.TaskManage)), testutil.ToFloat64(counted(permission.SessionVoice))
+	searches := testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.SearchRun))
+	schedules := testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.TaskManage))
+	voices := testutil.ToFloat64(counted(permission.CheckSessionRefuse, permission.SessionVoice))
 
 	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID}).Id)
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID, StartVoice: pointerTo(true)})
 
 	s.Contains(guests.Tools(), "search")
 	s.True(guests.Spec().Scheduling.Enabled)
-	s.Equal(2.0, testutil.ToFloat64(counted(permission.SearchRun))-searches)
-	s.Equal(2.0, testutil.ToFloat64(counted(permission.TaskManage))-schedules)
-	s.Equal(1.0, testutil.ToFloat64(counted(permission.SessionVoice))-voices)
+	s.Equal(2.0, testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.SearchRun))-searches)
+	s.Equal(2.0, testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.TaskManage))-schedules)
+	s.Equal(1.0, testutil.ToFloat64(counted(permission.CheckSessionRefuse, permission.SessionVoice))-voices)
 }
 
 // Shadow keeps the config's video in a guest's session, and counts it as the feature enforce would
 // take out.
 func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionVideo))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SessionVideo))
 	before := testutil.ToFloat64(counted)
 	configID := s.videoConfig()
 
@@ -587,7 +589,7 @@ func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
 // Shadow keeps the memory the backend chose in a guest's fork, and counts it as the feature enforce
 // would take out.
 func (s *ShadowPermissionsSuite) TestShadowKeepsTheMemoryOfABackendOpenedSessionInAGuestsFork() {
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionMemory))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SessionMemory))
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
 		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
@@ -606,15 +608,16 @@ func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {
 	var created AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 		AgentConfigRequest{Name: "agent-" + s.utils.uuid()}, &created))
-	counted := func(name permission.Name) prometheus.Counter {
-		return permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(name))
+	counted := func(check string, name permission.Name) prometheus.Counter {
+		return permission.WouldRefuse.WithLabelValues(check, string(auth.KindGuest), string(name))
 	}
-	searches, schedules := testutil.ToFloat64(counted(permission.SearchRun)), testutil.ToFloat64(counted(permission.TaskManage))
+	searches := testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.SearchRun))
+	schedules := testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.TaskManage))
 
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
 
-	s.Equal(1.0, testutil.ToFloat64(counted(permission.SearchRun))-searches)
-	s.Equal(0.0, testutil.ToFloat64(counted(permission.TaskManage))-schedules)
+	s.Equal(1.0, testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.SearchRun))-searches)
+	s.Equal(0.0, testutil.ToFloat64(counted(permission.CheckSessionDrop, permission.TaskManage))-schedules)
 }
 
 // An agent that names no search has no search tool, on a router that routes search too. If shadow
@@ -623,7 +626,7 @@ func (s *ShadowPermissionsSuite) TestAnAgentThatNamesNoSearchCountsNoSearch() {
 	var created AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
 		AgentConfigRequest{Name: "agent-" + s.utils.uuid(), Search: pointerTo("none")}, &created))
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SearchRun))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SearchRun))
 	before := testutil.ToFloat64(counted)
 
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
@@ -631,14 +634,14 @@ func (s *ShadowPermissionsSuite) TestAnAgentThatNamesNoSearchCountsNoSearch() {
 	s.Equal(0.0, testutil.ToFloat64(counted)-before)
 }
 
-// The line that shadow logs for a session names the app once, from the request.
+// The line that shadow logs for a session names the app once, though the line and the request both carry it.
 func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
 	s.useApp(s.data.createApp())
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})
 
 	var line string
 	for logged := range strings.Lines(s.logged.String()) {
-		if strings.Contains(logged, "would refuse a device a session feature") {
+		if strings.Contains(logged, "would take a feature out of a device's session") {
 			line = logged
 		}
 	}
@@ -671,7 +674,7 @@ func (s *ShadowCountsSuite) SetupTest() {
 func (s *ShadowCountsSuite) TestAGuestsToolsAreCountedOnlyOnTheCarryOnThatDeclaresThem() {
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{})
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionTools))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionRefuse, string(auth.KindGuest), string(permission.SessionTools))
 	before := testutil.ToFloat64(counted)
 	executor := SessionToolExecutorClient
 	tools := []SessionTool{{Name: "lookup", Description: "looks it up", Executor: &executor}}
@@ -688,8 +691,8 @@ func (s *ShadowCountsSuite) TestAGuestsToolsAreCountedOnlyOnTheCarryOnThatDeclar
 // A deployment that routes no search offers a guest no search tool, so there is nothing to take
 // out. If shadow counted it, every guest session would show a search it never had.
 func (s *ShadowCountsSuite) TestAGuestsSessionCountsNoSearch() {
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SearchRun))
-	schedules := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.TaskManage))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SearchRun))
+	schedules := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
 	searches, scheduled := testutil.ToFloat64(counted), testutil.ToFloat64(schedules)
 
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})

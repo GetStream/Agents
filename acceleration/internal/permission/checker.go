@@ -3,7 +3,6 @@ package permission
 import (
 	"context"
 	"log/slog"
-	"slices"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
@@ -14,16 +13,17 @@ import (
 // would have refused.
 type Checker struct {
 	mode config.PermissionsMode
-	// enforced are the apps checked in enforce whatever mode says.
+	// enforced are the apps checked in enforce when mode is shadow.
 	enforced map[string]bool
 	logger   *slog.Logger
-	// logs limits the shadow log lines to one a minute per app, and per operation for check 1,
-	// since every guest of an app would log the same line.
+	// logs limits each shadow log line to one a minute, since every guest of an app would log the same line.
+	// The key is app and operation for an operation, and app and outcome for a session, so frequent
+	// drops cannot hide a rare refusal.
 	logs quota.Throttle
 }
 
 // NewChecker returns the router's Checker. It logs a warning when the mode is shadow or off, since
-// end-user devices are then not refused, with how many apps are in enforce all the same.
+// end-user devices are then not refused, with the apps listed in enforce_apps.
 func NewChecker(settings config.Permissions, logger *slog.Logger) *Checker {
 	enforced := make(map[string]bool, len(settings.EnforceApps))
 	for _, app := range settings.EnforceApps {
@@ -31,12 +31,17 @@ func NewChecker(settings config.Permissions, logger *slog.Logger) *Checker {
 	}
 	warned := []any{"set", "ROUTER_PERMISSIONS_MODE"}
 	if len(enforced) > 0 {
-		warned = append(warned, "apps_in_enforce", len(enforced))
+		warned = append(warned, "enforce_apps", settings.EnforceApps)
 	}
-	switch settings.Mode {
-	case config.PermissionsOff:
+	switch {
+	case settings.Mode == config.PermissionsOff && len(enforced) > 0:
+		logger.Warn("permissions are off: end-user devices are refused nothing, in the listed apps too", warned...)
+	case settings.Mode == config.PermissionsOff:
 		logger.Warn("permissions are off: end-user devices are refused nothing", warned...)
-	case config.PermissionsShadow:
+	case settings.Mode == config.PermissionsShadow && len(enforced) > 0:
+		logger.Warn("permissions are in shadow, and in enforce for the listed apps: in the other apps refusals "+
+			"are logged as would refuse and the request is admitted", warned...)
+	case settings.Mode == config.PermissionsShadow:
 		logger.Warn("permissions are in shadow: refusals are logged as would refuse and "+
 			"the request is admitted", warned...)
 	}
@@ -49,9 +54,10 @@ func (c *Checker) Operation(ctx context.Context, set Set, operation, appID strin
 	if !result.Shadow {
 		return result
 	}
-	WouldRefuse.WithLabelValues("operation", string(set.CallerKind()), operation).Inc()
+	WouldRefuse.WithLabelValues(CheckOperation, string(set.CallerKind()), operation).Inc()
 	if c.logs.Due(appID+"\x00"+operation, time.Minute) {
-		c.logger.InfoContext(ctx, "would refuse a device an operation",
+		// app_id is named here, since the context of a relayed socket frame does not carry it.
+		c.logger.InfoContext(ctx, "would refuse a device an operation", "app_id", appID,
 			"kind", set.CallerKind(), "operation", operation, "listed", result.Listed, "missing", result.Missing)
 	}
 	return result
@@ -64,19 +70,28 @@ func (c *Checker) Session(ctx context.Context, set Set, asked, configured Featur
 	if !result.Shadow {
 		return result
 	}
-	for _, name := range slices.Concat(result.Dropped, result.Missing) {
-		WouldRefuse.WithLabelValues("session", string(set.CallerKind()), string(name)).Inc()
-	}
-	if c.logs.Due(appID, time.Minute) {
-		c.logger.InfoContext(ctx, "would refuse a device a session feature",
-			"session", sessionID, "kind", set.CallerKind(), "missing", result.Missing, "dropped", result.Dropped)
+	for _, outcome := range []struct {
+		check, message, key string
+		names               []Name
+	}{
+		{CheckSessionRefuse, "would refuse a device a session feature", "missing", result.Missing},
+		{CheckSessionDrop, "would take a feature out of a device's session", "dropped", result.Dropped},
+	} {
+		for _, name := range outcome.names {
+			WouldRefuse.WithLabelValues(outcome.check, string(set.CallerKind()), string(name)).Inc()
+		}
+		if len(outcome.names) > 0 && c.logs.Due(appID+"\x00"+outcome.check, time.Minute) {
+			c.logger.InfoContext(ctx, outcome.message, "app_id", appID, "session", sessionID,
+				"kind", set.CallerKind(), outcome.key, outcome.names)
+		}
 	}
 	return result
 }
 
 // modeOf is the mode the checks of appID run in.
 func (c *Checker) modeOf(appID string) config.PermissionsMode {
-	if c.enforced[appID] {
+	// off wins over the list, so that one setting stops every refusal in an incident.
+	if c.mode != config.PermissionsOff && c.enforced[appID] {
 		return config.PermissionsEnforce
 	}
 	return c.mode
