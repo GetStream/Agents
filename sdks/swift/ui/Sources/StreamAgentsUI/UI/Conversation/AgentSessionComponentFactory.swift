@@ -4,262 +4,136 @@
 
 import SwiftUI
 
-/// Parameters passed to ``AgentSessionComponentFactory/makeUserMessage(params:)``.
-@available(iOS 15.0, macOS 12.0, *)
-public struct UserMessageParams {
-    public let message: AIMessage?
-    public let text: String
-    public let attachments: [MessageAttachment]
-
-    public init(message: AIMessage?, text: String, attachments: [MessageAttachment] = []) {
-        self.message = message
-        self.text = text
-        self.attachments = attachments
-    }
-
-    public init(message: AIMessage) {
-        self.init(message: message, text: message.text, attachments: message.attachments)
-    }
-}
-
-/// Parameters passed to ``AgentSessionComponentFactory/makeAssistantMessage(params:)`` and
-/// ``AssistantMessageItem``.
-@available(iOS 15.0, macOS 12.0, *)
-public struct AssistantMessageParams {
-    public let message: AIMessage
-    public let text: String
-    public let isGenerating: Bool
-    public let parts: [MessagePart]
-    public let attachments: [MessageAttachment]
-    public let state: AgentSessionState?
-    public let onDecideTool: @MainActor @Sendable (_ toolCallID: String, _ allowed: Bool) -> Void
-    public let onConnectTool: @MainActor @Sendable (_ toolCallID: String, _ url: URL) -> Void
-    public let onDeclineAuthorization: @MainActor @Sendable (_ toolCallID: String) -> Void
-    public let onRetryAuthorization: @MainActor @Sendable (_ call: ToolCall) -> Void
-
-    public init(
-        message: AIMessage,
-        text: String? = nil,
-        isGenerating: Bool? = nil,
-        parts: [MessagePart]? = nil,
-        attachments: [MessageAttachment]? = nil,
-        state: AgentSessionState? = nil,
-        onDecideTool: (@MainActor @Sendable (_ toolCallID: String, _ allowed: Bool) -> Void)? = nil,
-        onConnectTool: (@MainActor @Sendable (_ toolCallID: String, _ url: URL) -> Void)? = nil,
-        onDeclineAuthorization: (@MainActor @Sendable (_ toolCallID: String) -> Void)? = nil,
-        onRetryAuthorization: (@MainActor @Sendable (_ call: ToolCall) -> Void)? = nil
-    ) {
-        self.message = message
-        self.text = text ?? message.text
-        self.isGenerating = isGenerating ?? message.isGenerating
-        self.parts = parts ?? message.parts
-        self.attachments = attachments ?? message.attachments
-        self.state = state
-        self.onDecideTool = onDecideTool ?? { id, allowed in state?.decideTool(id, allowed: allowed) }
-        self.onConnectTool = onConnectTool ?? { id, url in state?.connectTool(id, url: url) }
-        self.onDeclineAuthorization = onDeclineAuthorization ?? { id in state?.declineToolAuthorization(id) }
-        self.onRetryAuthorization = onRetryAuthorization ?? { call in state?.retryToolAuthorization(call) }
-    }
-}
-
-/// Parameters passed to ``AgentSessionComponentFactory/makeAttachment(params:)``.
-@available(iOS 15.0, macOS 12.0, *)
-public struct AttachmentParams {
-    public let attachment: MessageAttachment
-    public let role: MessageRole
-
-    public init(attachment: MessageAttachment, role: MessageRole) {
-        self.attachment = attachment
-        self.role = role
-    }
-}
-
-/// Parameters passed to ``AgentSessionComponentFactory/makeReplyActions(params:)``.
-@available(iOS 15.0, macOS 12.0, *)
-public struct ReplyActionsParams {
-    public let message: AIMessage
-    public let text: String
-    public let isLatestReply: Bool
-    public let actions: AIReplyActions?
-
-    public init(message: AIMessage, text: String? = nil, isLatestReply: Bool = false, actions: AIReplyActions? = nil) {
-        self.message = message
-        self.text = text ?? message.text
-        self.isLatestReply = isLatestReply
-        self.actions = actions
-    }
-}
-
-/// Parameters passed to ``AgentSessionComponentFactory/makeToolAuthorization(params:)``.
-@available(iOS 15.0, macOS 12.0, *)
-public struct ToolAuthorizationParams {
-    public let call: ToolCall
-    public let authorization: ToolAuthorization
-    public let onConnect: @MainActor @Sendable () -> Void
-    public let onDecline: @MainActor @Sendable () -> Void
-
-    public init(
-        call: ToolCall,
-        authorization: ToolAuthorization,
-        onConnect: @escaping @MainActor @Sendable () -> Void,
-        onDecline: @escaping @MainActor @Sendable () -> Void
-    ) {
-        self.call = call
-        self.authorization = authorization
-        self.onConnect = onConnect
-        self.onDecline = onDecline
-    }
-}
-
 /// Customizes every visual slot of ``AgentSessionView`` and ``MessageList``.
 ///
 /// Every method has a default implementation so you only override the slots you want to customize.
-/// ``makeReplyActions(params:)`` returns nothing by default; override it to render
+/// Each takes one options object, so a slot can be given more later without breaking your factory.
+/// ``makeReplyActions(options:)`` returns nothing by default; override it to render
 /// ``AIReplyActionsView`` or custom actions.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
 public protocol AgentSessionComponentFactory {
-    /// The generative-UI renderer list passed to ``makeMessageList(state:ui:showToolCalls:)``.
+    /// The generative-UI renderer list passed to ``makeMessageList(options:)``.
     associatedtype Renderers: AIUIRendererList = NoAIUIRenderers
 
     // MARK: - Screen & List Chrome
 
     associatedtype TopBarView: View
-    func makeTopBar(hasMessages: Bool) -> TopBarView
+    func makeTopBar(options: TopBarOptions) -> TopBarView
 
     associatedtype EmptyStateView: View
-    func makeEmptyView() -> EmptyStateView
+    func makeEmptyView(options: EmptyViewOptions) -> EmptyStateView
 
     associatedtype ConnectingView: View
-    func makeConnectingView() -> ConnectingView
+    func makeConnectingView(options: ConnectingViewOptions) -> ConnectingView
 
     associatedtype ConnectionFailedView: View
-    func makeConnectionFailedView(
-        failed: SessionConnectionState.Failed,
-        onRetry: @escaping @MainActor () -> Void
-    ) -> ConnectionFailedView
+    func makeConnectionFailedView(options: ConnectionFailedViewOptions) -> ConnectionFailedView
 
     associatedtype OfflineBannerView: View
-    func makeOfflineBanner(onRetry: @escaping @MainActor () -> Void) -> OfflineBannerView
+    func makeOfflineBanner(options: OfflineBannerOptions) -> OfflineBannerView
 
     associatedtype FooterView: View
-    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> FooterView
+    func makeFooter(options: FooterOptions) -> FooterView
 
     associatedtype SuggestionsContentView: View
-    func makeSuggestionsView(
-        suggestions: [String],
-        onSuggestionTap: @escaping @MainActor (String) -> Void
-    ) -> SuggestionsContentView
+    func makeSuggestionsView(options: SuggestionsViewOptions) -> SuggestionsContentView
 
     associatedtype MessageListView: View
-    func makeMessageList(
-        state: AgentSessionState,
-        ui: AIUIHost<Renderers>?,
-        showToolCalls: Bool?
-    ) -> MessageListView
+    func makeMessageList(options: MessageListOptions<Renderers>) -> MessageListView
 
     associatedtype MessageComposerView: View
-    func makeMessageComposer(state: AgentSessionState) -> MessageComposerView
+    func makeMessageComposer(options: MessageComposerOptions) -> MessageComposerView
 
     // MARK: - Message Components
 
     associatedtype UserMessageView: View
-    func makeUserMessage(params: UserMessageParams) -> UserMessageView
+    func makeUserMessage(options: UserMessageOptions) -> UserMessageView
 
     associatedtype AssistantMessageView: View
-    func makeAssistantMessage(params: AssistantMessageParams) -> AssistantMessageView
+    func makeAssistantMessage(options: AssistantMessageOptions) -> AssistantMessageView
 
     associatedtype AttachmentView: View
-    func makeAttachment(params: AttachmentParams) -> AttachmentView
+    func makeAttachment(options: AttachmentOptions) -> AttachmentView
 
     associatedtype ReplyActionsView: View
-    func makeReplyActions(params: ReplyActionsParams) -> ReplyActionsView
+    func makeReplyActions(options: ReplyActionsOptions) -> ReplyActionsView
 
     associatedtype ToolAuthorizationView: View
-    func makeToolAuthorization(params: ToolAuthorizationParams) -> ToolAuthorizationView
+    func makeToolAuthorization(options: ToolAuthorizationOptions) -> ToolAuthorizationView
 }
 
 @available(iOS 15.0, macOS 12.0, *)
 public extension AgentSessionComponentFactory {
-    func makeTopBar(hasMessages: Bool) -> some View {
+    func makeTopBar(options: TopBarOptions) -> some View {
         EmptyView()
     }
 
-    func makeEmptyView() -> some View {
+    func makeEmptyView(options: EmptyViewOptions) -> some View {
         DefaultSessionEmptyState()
     }
 
-    func makeConnectingView() -> some View {
+    func makeConnectingView(options: ConnectingViewOptions) -> some View {
         DefaultSessionConnectingState()
     }
 
-    func makeConnectionFailedView(
-        failed: SessionConnectionState.Failed,
-        onRetry: @escaping @MainActor () -> Void
-    ) -> some View {
-        SessionErrorState(failed: failed, onRetry: onRetry)
+    func makeConnectionFailedView(options: ConnectionFailedViewOptions) -> some View {
+        SessionErrorState(failed: options.failed, onRetry: options.onRetry)
     }
 
-    func makeOfflineBanner(onRetry: @escaping @MainActor () -> Void) -> some View {
-        OfflineBanner(onRetry: onRetry)
+    func makeOfflineBanner(options: OfflineBannerOptions) -> some View {
+        OfflineBanner(onRetry: options.onRetry)
     }
 
-    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> some View {
-        DefaultSessionFooter(state: state, showToolCalls: showToolCalls)
+    func makeFooter(options: FooterOptions) -> some View {
+        DefaultSessionFooter(state: options.state, showToolCalls: options.showToolCalls)
     }
 
-    func makeSuggestionsView(
-        suggestions: [String],
-        onSuggestionTap: @escaping @MainActor (String) -> Void
-    ) -> some View {
-        SuggestionsView(suggestions: suggestions) { onSuggestionTap($0.text) }
+    func makeSuggestionsView(options: SuggestionsViewOptions) -> some View {
+        SuggestionsView(suggestions: options.suggestions) { options.onSuggestionTap($0.text) }
     }
 
-    func makeMessageList(
-        state: AgentSessionState,
-        ui: AIUIHost<Renderers>?,
-        showToolCalls: Bool?
-    ) -> some View {
+    func makeMessageList(options: MessageListOptions<Renderers>) -> some View {
         MessageList(
-            state: state,
-            ui: ui,
-            showToolCalls: showToolCalls,
+            state: options.state,
+            ui: options.ui,
+            showToolCalls: options.showToolCalls,
             componentFactory: self
         )
     }
 
-    func makeMessageComposer(state: AgentSessionState) -> some View {
-        MessageComposer(state: state)
+    func makeMessageComposer(options: MessageComposerOptions) -> some View {
+        MessageComposer(state: options.state)
     }
 
-    func makeUserMessage(params: UserMessageParams) -> some View {
+    func makeUserMessage(options: UserMessageOptions) -> some View {
         UserMessageItem(
             factory: self,
-            text: params.text,
-            attachments: params.attachments
+            text: options.text,
+            attachments: options.attachments
         )
     }
 
-    func makeAssistantMessage(params: AssistantMessageParams) -> some View {
+    func makeAssistantMessage(options: AssistantMessageOptions) -> some View {
         AssistantMessageItem(
-            params: params,
+            options: options,
             factory: self
         )
     }
 
-    func makeAttachment(params: AttachmentParams) -> some View {
-        AIMessageAttachmentView(attachment: params.attachment)
+    func makeAttachment(options: AttachmentOptions) -> some View {
+        AIMessageAttachmentView(attachment: options.attachment)
     }
 
-    func makeReplyActions(params: ReplyActionsParams) -> some View {
+    func makeReplyActions(options: ReplyActionsOptions) -> some View {
         EmptyView()
     }
 
-    func makeToolAuthorization(params: ToolAuthorizationParams) -> some View {
+    func makeToolAuthorization(options: ToolAuthorizationOptions) -> some View {
         ToolAuthorizationCard(
-            authorization: params.authorization,
-            onConnect: params.onConnect,
-            onDecline: params.onDecline
+            authorization: options.authorization,
+            onConnect: options.onConnect,
+            onDecline: options.onDecline
         )
     }
 }

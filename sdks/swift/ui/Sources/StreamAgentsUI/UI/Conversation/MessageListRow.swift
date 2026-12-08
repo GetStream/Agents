@@ -30,7 +30,7 @@ struct MessageListRow<Factory: AgentSessionComponentFactory, Generated: View>: V
         if let message = entry.message {
             if message.role == .user {
                 factory.makeUserMessage(
-                    params: UserMessageParams(
+                    options: UserMessageOptions(
                         message: message,
                         text: message.text,
                         attachments: entry.sentAttachments.isEmpty ? message.attachments : entry.sentAttachments
@@ -39,7 +39,7 @@ struct MessageListRow<Factory: AgentSessionComponentFactory, Generated: View>: V
             } else {
                 VStack(alignment: .leading, spacing: layout.spacingXs) {
                     factory.makeAssistantMessage(
-                        params: AssistantMessageParams(
+                        options: AssistantMessageOptions(
                             message: message,
                             text: generated == nil ? message.text : "",
                             isGenerating: message.isGenerating,
@@ -53,7 +53,7 @@ struct MessageListRow<Factory: AgentSessionComponentFactory, Generated: View>: V
                     }
                     if showsActions(under: message) {
                         factory.makeReplyActions(
-                            params: ReplyActionsParams(
+                            options: ReplyActionsOptions(
                                 message: message,
                                 text: message.text,
                                 isLatestReply: entry.isLatestReply,
@@ -72,7 +72,7 @@ struct MessageListRow<Factory: AgentSessionComponentFactory, Generated: View>: V
             }
         } else if let pending = entry.pending {
             factory.makeUserMessage(
-                params: UserMessageParams(message: nil, text: pending.text, attachments: pending.attachments)
+                options: UserMessageOptions(message: nil, text: pending.text, attachments: pending.attachments)
             )
         }
     }

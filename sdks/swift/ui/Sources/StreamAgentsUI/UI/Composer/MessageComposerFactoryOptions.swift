@@ -6,9 +6,9 @@ import Foundation
 
 /// Configuration passed to ``MessageComposerFactory/makeLeadingComposerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposerLeadingViewOptions {
+public final class MessageComposerLeadingViewOptions {
     /// Called when the user taps the leading button to open the attachment picker.
-    public var onTap: () -> Void
+    public let onTap: () -> Void
 
     public init(onTap: @escaping () -> Void) {
         self.onTap = onTap
@@ -19,24 +19,24 @@ public struct MessageComposerLeadingViewOptions {
 ///
 /// Currently empty; reserved for future additions.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposerTrailingViewOptions {
+public final class MessageComposerTrailingViewOptions {
     public init() {}
 }
 
 /// Configuration passed to ``MessageComposerFactory/makeComposerInputView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposerInputViewOptions {
+public final class MessageComposerInputViewOptions {
     /// The shared state holding text, attachments, and chat-option state.
-    public var composerState: MessageComposerState
+    public let composerState: MessageComposerState
     /// The shared speech handler owned by ``MessageComposer``. Passing it through options
     /// rather than letting ``MessageComposerInputView`` own it keeps the handler alive at the
     /// outermost view level, preventing identity resets when the input area is recreated.
-    public var speechHandler: SpeechHandler
+    public let speechHandler: SpeechHandler
     /// Called with the composed ``MessageData`` when the user taps send.
-    public var onMessageSend: (MessageData) -> Void
+    public let onMessageSend: (MessageData) -> Void
     /// Called when the user taps the stop-generating button. `nil` if stopping is not
     /// supported by the host.
-    public var onStopGenerating: (() -> Void)?
+    public let onStopGenerating: (() -> Void)?
 
     public init(
         composerState: MessageComposerState,
@@ -53,11 +53,11 @@ public struct MessageComposerInputViewOptions {
 
 /// Configuration passed to ``MessageComposerFactory/makeComposerInputTrailingView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposerInputTrailingViewOptions {
+public final class MessageComposerInputTrailingViewOptions {
     /// The shared composer state; the default dictation button writes its transcript to `text`.
-    public var composerState: MessageComposerState
+    public let composerState: MessageComposerState
     /// The shared speech handler owned by ``MessageComposer``.
-    public var speechHandler: SpeechHandler
+    public let speechHandler: SpeechHandler
 
     public init(composerState: MessageComposerState, speechHandler: SpeechHandler) {
         self.composerState = composerState
@@ -67,9 +67,9 @@ public struct MessageComposerInputTrailingViewOptions {
 
 /// Configuration passed to ``MessageComposerFactory/makeComposerPickerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct MessageComposerPickerViewOptions {
+public final class MessageComposerPickerViewOptions {
     /// The shared composer state used to read and write attachment and chat-option state.
-    public var composerState: MessageComposerState
+    public let composerState: MessageComposerState
 
     public init(composerState: MessageComposerState) {
         self.composerState = composerState

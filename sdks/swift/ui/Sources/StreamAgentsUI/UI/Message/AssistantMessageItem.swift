@@ -14,7 +14,7 @@ import SwiftUI
 /// `showToolCalls` is `false`.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View {
-    public let params: AssistantMessageParams
+    public let options: AssistantMessageOptions
     public let showToolCalls: Bool?
     private let factory: Factory
 
@@ -25,34 +25,34 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
-        params: AssistantMessageParams,
+        options: AssistantMessageOptions,
         showToolCalls: Bool? = nil,
         factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared
     ) {
-        self.params = params
+        self.options = options
         self.showToolCalls = showToolCalls
         self.factory = factory
-        _writing = State(initialValue: params.isGenerating)
+        _writing = State(initialValue: options.isGenerating)
     }
 
     public var body: some View {
         let shouldShowToolCalls = showToolCalls ?? envShowToolCalls
-        let reasonings = params.parts.compactMap { part -> MessagePart.Reasoning? in
+        let reasonings = options.parts.compactMap { part -> MessagePart.Reasoning? in
             guard case .reasoning(let reasoning) = part else { return nil }
             return reasoning
         }
-        let toolCalls = params.parts.compactMap { part -> ToolCall? in
+        let toolCalls = options.parts.compactMap { part -> ToolCall? in
             guard case .tool(let call) = part else { return nil }
             return call
         }
-        let sources = params.parts.compactMap { part -> MessagePart.Source? in
+        let sources = options.parts.compactMap { part -> MessagePart.Source? in
             guard case .source(let source) = part else { return nil }
             return source
         }
         // Keep retryable failed/expired sign-in prompts visible even when passive tool calls are hidden.
         // Once the reply has words, its calls that are over go, but a failure stays in its history.
         let visibleToolCalls = shouldShowToolCalls
-            ? ToolCall.shown(toolCalls, saying: params.text, keepingFailures: true)
+            ? ToolCall.shown(toolCalls, saying: options.text, keepingFailures: true)
             : toolCalls.filter { $0.authorization?.canRetry == true }
         let actionRequiredCalls = toolCalls.filter { $0.status.requiresUserAction }
 
@@ -66,13 +66,13 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
                     toolCalls: visibleToolCalls,
                     showToolCalls: true,
                     onRetryAuthorization: { call in
-                        params.onRetryAuthorization(call)
+                        options.onRetryAuthorization(call)
                     }
                 )
             }
 
-            if !params.text.isEmpty {
-                StreamingMessageView(content: params.text, isGenerating: writing)
+            if !options.text.isEmpty {
+                StreamingMessageView(content: options.text, isGenerating: writing)
                     .foregroundStyle(Color(colors.assistantMessageText))
                     .tint(Color(colors.assistantMessageLink))
                     .markdownTableBorderStyle(TableBorderStyle(color: Color(colors.assistantMessageTableBorder)))
@@ -86,7 +86,7 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
             ForEach(actionRequiredCalls) { call in
                 if call.status == .awaitingApproval, let approval = call.approval {
                     ToolApprovalCard(approval: approval) { allowed in
-                        params.onDecideTool(call.id, allowed)
+                        options.onDecideTool(call.id, allowed)
                     }
                 }
                 if call.status == .awaitingAuthorization,
@@ -94,28 +94,28 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
                     let url = authorization.url
                 {
                     factory.makeToolAuthorization(
-                        params: ToolAuthorizationParams(
+                        options: ToolAuthorizationOptions(
                             call: call,
                             authorization: authorization,
-                            onConnect: { params.onConnectTool(call.id, url) },
-                            onDecline: { params.onDeclineAuthorization(call.id) }
+                            onConnect: { options.onConnectTool(call.id, url) },
+                            onDecline: { options.onDeclineAuthorization(call.id) }
                         )
                     )
                 }
             }
 
-            ForEach(params.attachments.indices, id: \.self) { index in
+            ForEach(options.attachments.indices, id: \.self) { index in
                 factory.makeAttachment(
-                    params: AttachmentParams(attachment: params.attachments[index], role: .assistant)
+                    options: AttachmentOptions(attachment: options.attachments[index], role: .assistant)
                 )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .transformPreference(AnswerWritingKey.self) { answerWriting in
-            answerWriting = (answerWriting ?? false) || params.isGenerating || writing
+            answerWriting = (answerWriting ?? false) || options.isGenerating || writing
         }
-        .task(id: params.isGenerating) {
-            guard !params.isGenerating else {
+        .task(id: options.isGenerating) {
+            guard !options.isGenerating else {
                 writing = true
                 return
             }

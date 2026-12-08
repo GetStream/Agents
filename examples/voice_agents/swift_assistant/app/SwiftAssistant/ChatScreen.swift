@@ -205,13 +205,13 @@ private final class DefaultAgentSessionComponentFactory: AgentSessionComponentFa
         self.isIncognito = isIncognito
     }
 
-    func makeEmptyView() -> some View {
+    func makeEmptyView(options: EmptyViewOptions) -> some View {
         Welcome(isIncognito: isIncognito)
     }
 
     @ViewBuilder
-    func makeFooter(state: AgentSessionState, showToolCalls: Bool?) -> some View {
-        if case .thinking(let label?) = state.status {
+    func makeFooter(options: FooterOptions) -> some View {
+        if case .thinking(let label?) = options.state.status {
             AITypingIndicatorView(text: label)
         }
     }
