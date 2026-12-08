@@ -865,12 +865,15 @@ func (s *SpecSuite) TestAGuestLosesTheCaptureOfAConfigWithAVideoSource() {
 	s.False(s.captures(manager, spec))
 }
 
-// Skills that capture no video turn no camera on, so a guest's session of such a config loses nothing.
+// Skills that capture no video turn no camera on, and neither does the built-in set a config that
+// names none gets. A guest's session of such a config loses nothing.
 func (s *SpecSuite) TestSkillsThatCaptureNoVideoAreNoVideo() {
-	config := store.AgentConfig{Skills: []string{"think", "recall"}}
-	_, spec := s.checkedFor(testPermissions, configFeature{config: config}, routing.Caller{UserID: "g"}, auth.KindGuest)
+	for _, names := range [][]string{nil, {"think", "recall"}} {
+		config := store.AgentConfig{Skills: names}
+		_, spec := s.checkedFor(testPermissions, configFeature{config: config}, routing.Caller{UserID: "g"}, auth.KindGuest)
 
-	s.Empty(spec.droppedFeatures)
+		s.Empty(spec.droppedFeatures, names)
+	}
 }
 
 // A guest carrying on a session the backend opened keeps what its config turned on, the camera of
@@ -900,14 +903,22 @@ func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
 	s.Equal(before, testutil.ToFloat64(counted))
 }
 
-// Only a text session offers its child agents. Counted in a voice session, shadow would show a
-// guest losing a feature it never had.
-func (s *SpecSuite) TestAVoiceSessionHasNoChildAgents() {
-	spec := FromConfig(store.AgentConfig{Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}}})
+// Only a text session whose config names child agents offers them. Counted in any other session,
+// shadow would show a guest losing a feature it never had.
+func (s *SpecSuite) TestOnlyATextSessionWithChildAgentsHasThem() {
+	children := []store.ChildAgent{{Config: "kid", Tool: "ask"}}
+	for name, row := range map[string]struct {
+		spec Spec
+		has  bool
+	}{
+		"text, no children":  {Spec{Text: true}, false},
+		"voice, children":    {Spec{Agents: children}, false},
+		"text with children": {Spec{Text: true, Agents: children}, true},
+	} {
+		_, configured := row.spec.features()
 
-	_, configured := spec.features()
-
-	s.NotContains(configured, permission.AgentDelegate)
+		s.Equal(row.has, slices.Contains(configured, permission.AgentDelegate), name)
+	}
 }
 
 // A permission that no operation and no feature needs refuses nothing, and a feature or operation
