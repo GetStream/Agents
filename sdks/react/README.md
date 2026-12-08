@@ -25,8 +25,22 @@ const state = AgentSessionState.create(client.agent("support"));
 ```
 
 `AgentSessionState` comes from `@stream-io/stream-agents/chat`, `AgentSessionView` from this
-package. Keep one state per conversation (in a `useState` initialiser or a store) and call
-`state.close()` when the screen goes away.
+package. Keep one state per conversation and call `state.close()` when the screen goes away.
+`create` opens the session at once, so in a component make it in an effect that closes the same
+state, not in a `useState` initialiser: React's Strict Mode can run an initialiser twice and drop
+one result, whose session nothing would close.
+
+```tsx
+function Conversation() {
+  const [state, setState] = useState<AgentSessionState>();
+  useEffect(() => {
+    const created = AgentSessionState.create(client.agent("support"));
+    setState(created);
+    return () => void created.close();
+  }, []);
+  return state ? <AgentSessionView state={state} /> : null;
+}
+```
 
 `AgentSessionView` takes:
 
@@ -165,7 +179,9 @@ The handoff token never sits in the popup's address: the launch page asks this w
 and only the popup at the page's origin is answered. A blocked popup fails on the card. The
 return page reports the connection, not which sign-in it ended, so a sign-in opened in the popup
 another is waiting in takes its place, and with sign-ins in popups of their own names, an
-outcome goes to the one whose popup the return page closes.
+outcome goes to the one whose popup the return page closes. The return page tells the window
+that opened it alone, so a sign-in waiting in another tab never takes its outcome; only when a
+provider's page severed the popup from its opener is every tab of the origin told.
 
 ## Theming
 

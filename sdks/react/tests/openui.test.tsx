@@ -275,6 +275,29 @@ describe("OpenUI actions", () => {
     expect(JSON.stringify(sent[0])).not.toContain("hunter2");
   });
 
+  it("leaves a password out of the words of the control the person pressed", async () => {
+    const { actOn } = await runtime();
+    const sent: AIUIAction[] = [];
+    actOn(
+      engineSending(sent),
+      "a1",
+      {
+        formName: "sign_in",
+        formState: { sign_in: { password: { componentType: "Input", value: "hunter2" } } },
+        humanFriendlyMessage: "",
+        params: {},
+        type: "continue_conversation",
+      },
+      {
+        pressed: { at: Date.now(), words: "Sign in with hunter2" },
+        secrets: { fields: new Set(["password"]), variables: new Set() },
+      },
+    );
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.label).toBe("Sign in with ");
+    expect(JSON.stringify(sent[0])).not.toContain("hunter2");
+  });
+
   it("keeps a password the person types out of the action and of what the host keeps", async () => {
     const { sent, ui } = setup();
     show(
@@ -392,6 +415,27 @@ describe("the app's tools in a program", () => {
     await waitFor(() => byText("Booking"));
     // The Query asked, and was refused.
     await waitFor(() => expect(errors.map(({ code }) => code)).toContain("tool-error"));
+    expect(booked).toEqual([]);
+  });
+
+  it("runs none that changes something for a Query, even one a press asks to run again", async () => {
+    const booked: unknown[] = [];
+    const ui = new AIUIHost({
+      renderers: [createOpenUIRenderer()],
+      send: () => undefined,
+      tools: [{ name: "book_table", run: (args) => (booked.push(args), { booked: true }) }],
+    });
+    show(
+      ui,
+      [
+        'booking = Query("book_table", {table: 4}, {booked: false})',
+        "root = Card([b])",
+        'b = Buttons([Button("Refresh", Action([@Run(booking)]), "secondary")])',
+      ].join("\n"),
+    );
+    click(await waitFor(() => byRole("button", "Refresh")));
+    // Long enough for the Query the press ran again to have run.
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(booked).toEqual([]);
   });
 

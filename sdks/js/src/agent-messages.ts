@@ -85,7 +85,10 @@ export function aiMessageOf(message: object & { readonly id: string }, reading: 
   if (text) {
     parts.push(Object.freeze({ type: "text", text }));
   }
-  const ui = assistant ? uiOf(messageField(message, "ai_ui")) : undefined;
+  // Generated UI can run the app's tools and mount its components, so only the agent's own reply
+  // shows it: anybody in the channel can mark a message of theirs `ai_generated`.
+  const fromAgent = reading.isTurn || writtenByAgent(message, reading.agentId);
+  const ui = assistant && fromAgent ? uiOf(messageField(message, "ai_ui")) : undefined;
   if (ui) {
     parts.push(ui);
   }

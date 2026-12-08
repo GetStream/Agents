@@ -504,25 +504,29 @@ export class VoiceState {
     let agentLevel = new AudioLevel(undefined);
     let personStream: MediaStream | undefined;
     let personLevel = new AudioLevel(undefined);
-    let remoteSpeaking = false;
+    let agentSpeaking = false;
     let personSpeaking = false;
     let agentSeen = false;
     let agentHere = false;
 
     const remote = call.state.remoteParticipants$.subscribe((participants: StreamVideoParticipant[]) => {
+      // The agent is the participant the session names as `user_id`, who the router joins the
+      // call as: on a call somebody else is on too, their voice is not the agent's.
+      const agent = voice.session.state.getLatestValue().session.user_id;
+      const theAgent = agent
+        ? participants.find((each) => each.userId === agent)
+        : participants.find((each) => each.audioStream);
       // The agent's track can change when the call resubscribes, so the level follows whichever
       // one is current.
-      const stream = participants.find((each) => each.audioStream)?.audioStream;
+      const stream = theAgent?.audioStream;
       if (stream !== agentStream) {
         agentLevel.stop();
         agentStream = stream;
         agentLevel = new AudioLevel(stream);
       }
-      remoteSpeaking = participants.some((each) => each.isSpeaking);
-      // The agent is the participant the session names as `user_id`, who the router joins the
-      // call as. Only the agent having been on the call and no longer being on it says it left.
-      const agent = voice.session.state.getLatestValue().session.user_id;
-      agentHere = participants.some((each) => each.userId === agent);
+      agentSpeaking = theAgent?.isSpeaking === true;
+      // Only the agent having been on the call and no longer being on it says it left.
+      agentHere = agent ? theAgent !== undefined : false;
       if (agentHere) {
         agentSeen = true;
       } else if (agentSeen && joinedNow(call)) {
@@ -554,7 +558,7 @@ export class VoiceState {
       const agent = agentMeter.read(agentRaw, now);
       const person = personMeter.read(personLevel.read(), now);
       // Without Web Audio the call's own word on who speaks is all there is.
-      const agentAudible = agentRaw === null ? remoteSpeaking : agent !== undefined;
+      const agentAudible = agentRaw === null ? agentSpeaking : agent !== undefined;
       const { activity, turns } = voice.session.state.getLatestValue();
       const latest = turns[turns.length - 1];
       const turn = latest && !before.has(latest.id) ? latest : undefined;

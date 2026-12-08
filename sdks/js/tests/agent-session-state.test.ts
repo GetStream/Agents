@@ -221,6 +221,31 @@ describe("AgentSessionState", () => {
     assert.deepEqual(source?.type === "source" && [source.id, source.title, source.url], ["s1", "Lisbon", "https://weather.example/lisbon"]);
   });
 
+  it("waits for the reply to a question asked before a listed conversation's channel loaded, not one already in it", async () => {
+    await channelOf([question("q0", 1), reply("r0", 2, "An earlier answer")]);
+    router.serve("GET", `${SESSIONS}/sess_1`, { body: KEPT });
+    const conversation = AgentSessionState.create((id) => api.agent("support").sessions.attach(id ?? "sess_1"));
+    const value = held(conversation);
+
+    conversation.createResponse("Where is my order?");
+    await router.socket();
+    await until(() => asked().length === 1, "the question was never asked");
+    await until(() => value().messages.some((message) => message.id === "r0"), "the channel never loaded");
+
+    assert.equal(value().status.kind, "thinking", "the earlier answer is not this question's");
+    assert.equal(value().messages.at(-1)?.text, "Where is my order?");
+  });
+
+  it("shows generated UI only on the agent's own reply, not on a message somebody else marked as one", async () => {
+    const ui = { ai_ui: { format: "openui", content: "<Card />", status: "completed" } };
+    const posted = { ...chatMessage("m1", 2, { ai_generated: true, ...ui }, "mallory"), text: "Look" };
+    const { value } = await opened([question("q0", 1), posted, reply("r1", 3, "Here", [], ui)]);
+
+    const uiParts = (id: string) => value().messages.find((message) => message.id === id)?.parts.filter((part) => part.type === "ui");
+    assert.equal(uiParts("m1")?.length, 0, "a channel member's message runs none of the app's UI");
+    assert.equal(uiParts("r1")?.length, 1);
+  });
+
   it("hands back the same message for one that did not change, and a new frozen one for one that did", async () => {
     const { streamChat, value } = await opened([question("q0", 1), reply("r0", 2, "Sunny")]);
     const [asking, answering] = value().messages;
@@ -726,6 +751,23 @@ describe("AgentSessionState", () => {
       await until(() => value().connection.kind === "ready" && value().messages.length === 1, "the channel was never read again");
       assert.equal(value().session, session);
       assert.equal(session.state.getLatestValue().connection.kind, "connected", "the handed session is still followed");
+    });
+
+    it("lets go of a session it was handed on close after its channel could not be read", async () => {
+      const streamChat = await chatClient(router.url);
+      api.use({ chat: streamChat as never });
+      router.serve("POST", QUERY_PATH, { status: 400, body: { code: 4, message: "The channel could not be read", StatusCode: 400 } });
+      const session = await api.agent("support").sessions.create();
+      const socket = await router.socket();
+      const handed = AgentSessionState.fromSession(session);
+      const value = held(handed);
+      await until(() => value().connection.kind === "failed", "the failure never showed");
+      const socketClosed = new Promise((resolve) => socket.socket.once("close", resolve));
+
+      await handed.close();
+
+      await socketClosed;
+      assert.notEqual(session.state.getLatestValue().connection.kind, "connected");
     });
 
     it("says the device is offline when the router could not be reached", async () => {

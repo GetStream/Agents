@@ -340,7 +340,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     connect(feed) {
       // The same message for each Stream message that didn't change, so only the messages an
       // update touched are made, and shown, afresh.
-      const adapted = new WeakMap<M, Message>();
+      let adapted = new WeakMap<M, Message>();
       const adapt = (message: M) => {
         let made = adapted.get(message);
         if (made === undefined) {
@@ -399,7 +399,13 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           .catch(() => undefined);
       };
       let previous:
-        | { messages: readonly M[]; reasoning: AgentChatState<M>["reasoning"]; activity: AgentActivity | undefined; hasOlderMessages: boolean }
+        | {
+            messages: readonly M[];
+            reasoning: AgentChatState<M>["reasoning"];
+            activity: AgentActivity | undefined;
+            hasOlderMessages: boolean;
+            session: Session | undefined;
+          }
         | undefined;
       // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
       // it is connected only once `connect` returns would otherwise miss the conversation as it
@@ -419,8 +425,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
             }
           }
         }
+        // Who is who in the conversation comes with its session: a message read before it opened,
+        // such as one of a listed conversation's, is read again with the agent known.
+        const reopened = previous !== undefined && previous.session !== state.session;
+        if (reopened) {
+          adapted = new WeakMap<M, Message>();
+        }
         const failedChanged = (previous?.activity?.kind === "failed") !== (state.activity?.kind === "failed");
-        if (previous?.messages !== state.messages || thought || failedChanged) {
+        if (previous?.messages !== state.messages || thought || failedChanged || reopened) {
           render(state.messages);
         }
         if (previous?.hasOlderMessages !== state.hasOlderMessages) {
@@ -434,6 +446,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           reasoning: state.reasoning,
           activity: state.activity,
           hasOlderMessages: state.hasOlderMessages,
+          session: state.session,
         };
       });
       return () => {

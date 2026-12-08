@@ -5,7 +5,7 @@ import type { Schemas, Session, SessionState, Tools } from "@stream-io/stream-ag
 
 import type { ChatScreenDeps } from "../src/chatScreen";
 
-export type Message = { id: string; text: string; custom: Record<string, unknown> };
+export type Message = { id: string; text: string; custom: Record<string, unknown>; user?: { id: string } };
 
 /** A stream-chat 10 channel: its messages are its paginator's. */
 export class FakeChannel {

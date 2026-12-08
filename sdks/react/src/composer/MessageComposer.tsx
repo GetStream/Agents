@@ -336,7 +336,7 @@ export const MessageComposer = ({
       .then((images) => {
         // Nothing that could be read is not sent, and the draft stays for the person to change.
         if (trimmed || images.length) {
-          composer.clearAfterSending();
+          composer.clearSent({ attachments, text });
           state.createResponse(trimmed, { images, reasoningEffort });
         }
       })

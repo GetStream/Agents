@@ -368,6 +368,25 @@ describe("VoiceState", () => {
     await until(() => value().phase.kind === "ready", "the agent never went back to ready");
   });
 
+  it("hears only the agent as the agent, not somebody else speaking on the call", async () => {
+    const { voice, value, connection } = await opened();
+    await onCall(voice, value, connection);
+
+    calls[0]!.state.remoteParticipants$.next([
+      { userId: "guest", isSpeaking: true },
+      { userId: "agent_user", isSpeaking: false },
+    ]);
+    // Longer than the phase takes to settle on the agent speaking.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    assert.notEqual(value().phase.kind, "speaking", "the guest's voice was taken for the agent's");
+
+    calls[0]!.state.remoteParticipants$.next([
+      { userId: "guest", isSpeaking: false },
+      { userId: "agent_user", isSpeaking: true },
+    ]);
+    await until(() => value().phase.kind === "speaking", "the agent never showed speaking");
+  });
+
   it("is a preview for a preview's state, which starts listening and hangs up to idle", async () => {
     const decided: [string, boolean][] = [];
     const voice = VoiceState.preview({ phase: { kind: "idle" }, onDecideTool: (id, allowed) => decided.push([id, allowed]) });

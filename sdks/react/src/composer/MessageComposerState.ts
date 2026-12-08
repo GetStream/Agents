@@ -53,6 +53,10 @@ const sameChatOptions = (a: readonly ChatOption[], b: readonly ChatOption[]) =>
  * to ask they chose. A composer makes its own unless handed one, such as to fill it from outside
  * or keep a draft across screens.
  */
+// Each picked file's key. A count rather than `crypto.randomUUID`, which a page served over
+// plain HTTP, such as one on a local network, doesn't have.
+let attachmentCount = 0;
+
 export class MessageComposerState {
   private value: MessageComposerStateValue;
   private readonly listeners = new Set<() => void>();
@@ -84,7 +88,7 @@ export class MessageComposerState {
 
   /** Adds the files the person picked. */
   addFiles(files: Iterable<File>): void {
-    const added = [...files].map((file) => ({ id: crypto.randomUUID(), file }));
+    const added = [...files].map((file) => ({ id: `attachment-${++attachmentCount}`, file }));
     if (added.length) {
       this.update({ attachments: [...this.value.attachments, ...added] });
     }
@@ -116,6 +120,19 @@ export class MessageComposerState {
   /** Empties the composer once a question is sent. The way to ask stays picked. */
   clearAfterSending(): void {
     this.update({ text: "", attachments: [] });
+  }
+
+  /**
+   * Takes out of the composer what was sent, `sent`, as it was when sending began, and keeps
+   * whatever the person wrote or added since: their photos are read before a question goes.
+   */
+  clearSent(sent: Pick<MessageComposerStateValue, "text" | "attachments">): void {
+    const { text } = this.value;
+    const ids = new Set(sent.attachments.map(({ id }) => id));
+    this.update({
+      text: text === sent.text ? "" : text.startsWith(sent.text) ? text.slice(sent.text.length).trimStart() : text,
+      attachments: this.value.attachments.filter(({ id }) => !ids.has(id)),
+    });
   }
 
   private update(change: Partial<MessageComposerStateValue>): void {

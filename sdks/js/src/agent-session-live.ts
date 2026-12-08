@@ -525,9 +525,12 @@ export class LiveDriver implements Driver {
       for (const stop of this.stops.splice(0)) {
         stop();
       }
+      // A session whose channel could not be read was handed to the chat but never opened by
+      // it, so the chat's close lets go of nothing.
+      const chatOpened = this.chat.state.getLatestValue().session !== undefined;
       // Ends the session, or detaches it, as `closeOnDispose` says (`release`).
       await this.chat.close();
-      if (!this.opened) {
+      if (!chatOpened) {
         await this.releaseUnopened?.().catch(() => undefined);
       }
       publishChanged(this.state, { ...this.state.getLatestValue(), session: undefined, isSwitchingBranch: false });
@@ -632,6 +635,7 @@ export class LiveDriver implements Driver {
           }
           return;
         }
+        exchange.isOut = true;
         await this.transport.send(request);
         this.requestSent(id);
       } catch (error) {
@@ -643,7 +647,9 @@ export class LiveDriver implements Driver {
   private receiveMessages(messages: readonly AIMessage[]): void {
     this.received = messages;
     const { exchange } = this;
-    if (exchange && this.switching) {
+    // What shows before the question goes out, such as a listed conversation's history arriving
+    // after it was asked, answers none of it.
+    if (exchange && (this.switching || !exchange.isOut)) {
       for (const message of messages) {
         exchange.known.add(message.id);
       }
@@ -1048,6 +1054,8 @@ class Exchange {
   readonly known: Set<string>;
   /** When it was asked, on this device's clock. */
   readonly at = Date.now();
+  /** Whether it is on its way to the router, or went: a reply can only follow that. */
+  isOut = false;
   readonly pending: { readonly text: string; readonly attachments: readonly MessageAttachment[] } | undefined;
   /** The messages a regenerate or an edit answers again, from its message to the end, as they were. */
   private readonly replaced: Map<string, AIMessage>;

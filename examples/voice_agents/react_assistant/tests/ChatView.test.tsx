@@ -175,6 +175,8 @@ describe("ChatView", () => {
 const CARD: Message = {
   id: "r2",
   text: "",
+  // Written by the agent, as the session names it: only its own reply shows UI.
+  user: { id: "juno" },
   custom: {
     ai_generated: true,
     ai_ui: {

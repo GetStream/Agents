@@ -825,6 +825,28 @@ describe("as StreamChatA2UI and the Compose renderer do", () => {
     expect(JSON.stringify(sent[0])).not.toContain("hunter2");
   });
 
+  it("keeps what the person types in an obscured field out of the button's words it sends", async () => {
+    const { sent, ui } = setup();
+    show(ui, [
+      line({ createSurface: { dataModel: { password: "" }, surfaceId: "s" } }),
+      line({
+        updateComponents: {
+          components: [
+            { children: ["password", "go"], component: "Column", id: "root" },
+            { component: "TextField", id: "password", label: "Password", value: { "@path": "/password" }, variant: "obscured" },
+            { action: { event: { name: "sign_in" } }, child: "go_label", component: "Button", id: "go" },
+            { component: "Text", id: "go_label", text: { "@path": "/password" } },
+          ],
+          surfaceId: "s",
+        },
+      }),
+    ]);
+    typeInto((await waitFor(() => byLabelText("Password"))) as HTMLInputElement, "hunter2");
+    click(await waitFor(() => byRole("button")));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(JSON.stringify(sent[0])).not.toContain("hunter2");
+  });
+
   it("keeps what the person types in an obscured field of a list's row out of the action", async () => {
     const { sent, ui } = setup();
     show(ui, [

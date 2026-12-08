@@ -141,6 +141,31 @@ describe("popupSignIn", () => {
     await expect(signingInFirst).resolves.toBe(true);
   });
 
+  it("takes an outcome told to this window only from its own popup, so another tab's never ends it", async () => {
+    const [first, second] = [new Popup(), new Popup()];
+    openingEach(first, second);
+    const signingInFirst = popupSignIn({ closedPollIntervalMs: 5, popupName: "first" })(handedOver);
+    const signingInSecond = popupSignIn({ closedPollIntervalMs: 5, popupName: "second" })(handedOver);
+    ready(first, "https://router.example");
+    ready(second, "https://router.example");
+    const told = (source: unknown, status: string) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: { connection_id: "conn_1", status, type: "va.connector.oauth.result" },
+          origin: window.location.origin,
+          source: source as Window,
+        }),
+      );
+
+    told(new Popup(), "connected");
+    told(second, "denied");
+
+    await expect(signingInSecond).resolves.toBe(false);
+    expect(await settledYet(signingInFirst)).toBe(PENDING);
+    told(first, "connected");
+    await expect(signingInFirst).resolves.toBe(true);
+  });
+
   it("ends a sign-in whose popup another one opens in, and gives the outcome to the newer only", async () => {
     const popup = new Popup();
     opening(popup);
@@ -182,6 +207,30 @@ describe("popupSignIn", () => {
 });
 
 describe("completeConnectorSignIn", () => {
+  it("tells the window that opened the sign-in alone, and every tab only when the popup lost it", async () => {
+    const opener = new Popup();
+    Object.defineProperty(window, "opener", { configurable: true, value: opener });
+    const heard: unknown[] = [];
+    const channel = new BroadcastChannel(CONNECTOR_SIGN_IN_CHANNEL);
+    channel.onmessage = (event) => heard.push(event.data);
+    try {
+      completeConnectorSignIn({ close: false, search: "?connection_id=conn_1&status=connected" });
+      expect(opener.posted).toEqual([
+        { data: { connection_id: "conn_1", status: "connected", type: "va.connector.oauth.result" }, origin: window.location.origin },
+      ]);
+
+      Object.defineProperty(window, "opener", { configurable: true, value: null });
+      const reported = nextOutcome();
+      completeConnectorSignIn({ close: false, search: "?connection_id=conn_2&status=denied" });
+      await reported;
+      expect(heard).toEqual([{ connection_id: "conn_2", status: "denied", type: "va.connector.oauth.result" }]);
+    } finally {
+      channel.close();
+      Object.defineProperty(window, "opener", { configurable: true, value: null });
+    }
+  });
+
+
   it("reads only an outcome the router sends, and reports nothing for another query", () => {
     expect(readConnectorSignInResult("?connection_id=conn_1&status=account_mismatch")).toEqual({
       connectionId: "conn_1",

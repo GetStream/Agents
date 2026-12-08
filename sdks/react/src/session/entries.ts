@@ -87,6 +87,8 @@ export class AIPendingMessageTracker {
   private lastSent: Set<string> | null = null;
   // The id the question on its way shows under, a new one for each question.
   private pendingId: { text: string; id: string } | undefined;
+  // How many questions have been on their way, which numbers their ids.
+  private pendingCount = 0;
 
   /** A conversation's messages apart from the person's question on its way, and that question. */
   split(messages: readonly AIMessage[]): { messages: readonly AIMessage[]; pending: AIPendingMessage | undefined } {
@@ -95,7 +97,8 @@ export class AIPendingMessageTracker {
       this.pendingId = undefined;
       return { messages, pending: undefined };
     }
-    const id = this.pendingId?.text === last.text ? this.pendingId.id : `pending-${crypto.randomUUID()}`;
+    // A count rather than `crypto.randomUUID`, which a page served over plain HTTP lacks.
+    const id = this.pendingId?.text === last.text ? this.pendingId.id : `pending-${++this.pendingCount}`;
     this.pendingId = { text: last.text, id };
     return { messages: messages.slice(0, -1), pending: { id, text: last.text, attachments: last.attachments, message: last } };
   }
@@ -132,8 +135,14 @@ export class AIPendingMessageTracker {
           this.copies.set(copy, awaited);
         }
         showsPending = false;
-      } else {
+      } else if (pending) {
         this.seen.set(awaited.id, new Set([...known, ...ids]));
+      }
+    }
+    // Only the question still on its way, whose copy hasn't arrived, needs what it has seen.
+    for (const id of this.seen.keys()) {
+      if (id !== pending?.id || !showsPending) {
+        this.seen.delete(id);
       }
     }
     this.lastPending = pending;

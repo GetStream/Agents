@@ -194,11 +194,18 @@ export const popupSignIn = ({
       stops.push(() => stopListening(signIn));
 
       const onMessage = (event: MessageEvent) => {
-        if (signIn.handedOff || event.source !== popup || event.origin !== target.origin) {
+        if (event.source !== popup) {
           return;
         }
-        const data = event.data as { type?: unknown } | null;
-        if (data?.type !== READY) {
+        const data = event.data as { status?: unknown; type?: unknown } | null;
+        // The return page tells this window, its opener, alone: no other tab's sign-in hears it.
+        if (event.origin === window.location.origin && data?.type === RESULT && signIn.handedOff) {
+          if (typeof data.status === "string" && OUTCOMES.includes(data.status)) {
+            finish(data.status === "connected");
+          }
+          return;
+        }
+        if (signIn.handedOff || event.origin !== target.origin || data?.type !== READY) {
           return;
         }
         signIn.handedOff = true;
@@ -277,9 +284,16 @@ export const completeConnectorSignIn = ({
   if (!result) {
     return null;
   }
-  if (typeof BroadcastChannel !== "undefined") {
+  const outcome = { connection_id: result.connectionId, status: result.status, type: RESULT };
+  // The window that opened the sign-in, when the popup still knows it: told alone, so a sign-in
+  // waiting in another tab doesn't take this one's outcome. A provider's page can sever the
+  // popup from it, and then every tab of this origin listening on the channel is told.
+  const opener = typeof window === "undefined" ? null : (window.opener as Window | null);
+  if (opener && !opener.closed) {
+    opener.postMessage(outcome, window.location.origin);
+  } else if (typeof BroadcastChannel !== "undefined") {
     const channel = new BroadcastChannel(channelName);
-    channel.postMessage({ connection_id: result.connectionId, status: result.status, type: RESULT });
+    channel.postMessage(outcome);
     channel.close();
   }
   if (close && typeof window !== "undefined") {

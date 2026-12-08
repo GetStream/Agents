@@ -446,10 +446,13 @@ export const actOn = (
     event.formName && event.formState ? withoutSecrets(event.formState, hidden) : {};
   // The agent's own words for what the person did, which may not be what they saw.
   const message = withoutSecretValues(event.humanFriendlyMessage ?? "", typed).trim();
-  const label =
+  // The control's words can show what was typed in a password field, as the message can.
+  const label = withoutSecretValues(
     pressed && Date.now() - pressed.at < PRESS_LASTS_MS
       ? pressed.words
-      : aiUIWords(event.formName || event.type);
+      : aiUIWords(event.formName || event.type),
+    typed,
+  );
   void engine.host.send({
     format: "openui",
     label,
@@ -478,22 +481,41 @@ type Asked = { at: number; output: Promise<unknown> };
 export const TOOL_PRESS_MS = 5_000;
 
 /**
+ * The tools a program's Mutation() statements name and no Query() does: the only ones a press
+ * can run as the person's. OpenUI asks for a Query's tool and a Mutation's alike, by name, so a
+ * tool a Query names, which runs on its own whenever it refreshes, never counts as the person's,
+ * nor does one named by anything but a plain string.
+ */
+const mutationToolsOf = (parsed: ParseResult | null): ReadonlySet<string> => {
+  // A statement's tool, or undefined for one not named by a plain string, which could be any.
+  const toolOf = ({ toolAST }: { toolAST: unknown }) =>
+    isRecord(toolAST) && toolAST.k === "Str" && typeof toolAST.v === "string" ? toolAST.v : undefined;
+  const queried = (parsed?.queryStatements ?? []).map(toolOf);
+  if (queried.includes(undefined)) return new Set();
+  return new Set(
+    (parsed?.mutationStatements ?? [])
+      .map(toolOf)
+      .filter((name): name is string => name !== undefined && !queried.includes(name)),
+  );
+};
+
+/**
  * The host's tools as a program's Query() and Mutation() run them: one that changes something
- * runs only while `isActing`, just after the person pressed a control in this reply's UI, and
- * the same question asked again within a few seconds, as a Query refreshing on its own does,
- * gets the answer it got. A press elsewhere on the page, such as sending a message, doesn't
- * count, as the browser's own activation would.
+ * runs only while `isActing` says its call is the person's, just after they pressed a control in
+ * this reply's UI that runs it, and the same question asked again within a few seconds, as a
+ * Query refreshing on its own does, gets the answer it got. A press elsewhere on the page, such
+ * as sending a message, doesn't count, as the browser's own activation would.
  */
 export const hostToolProvider = (
   engine: OpenUIEngine,
-  isActing: () => boolean = () => false,
+  isActing: (name: string) => boolean = () => false,
 ) => {
   const asked = new Map<string, Asked>();
   return Object.fromEntries(
     engine.host.toolNames.map((name) => [
       name,
       (args: Record<string, unknown>) => {
-        const userInitiated = isActing();
+        const userInitiated = isActing(name);
         if (userInitiated) return engine.host.runTool(name, args, { userInitiated });
         let key: string;
         try {
@@ -572,7 +594,12 @@ export const OpenUIReplyContent = ({
   const toolProvider = useMemo(
     () =>
       engine.options.toolProvider ??
-      hostToolProvider(engine, () => Date.now() - pressedAt.current < TOOL_PRESS_MS),
+      hostToolProvider(
+        engine,
+        (name) =>
+          Date.now() - pressedAt.current < TOOL_PRESS_MS &&
+          mutationToolsOf(parsed.current).has(name),
+      ),
     [engine],
   );
   // Once the reply is written: what is wrong with its program, and whether it draws anything,

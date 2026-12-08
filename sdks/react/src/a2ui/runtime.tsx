@@ -501,7 +501,8 @@ export class A2UIReplyState {
     const userMessage = withoutSecretValues(action.userMessage ?? "", secrets).trim();
     void this.engine.host.send({
       format: "a2ui",
-      label: this.buttonText(surface, action) ?? aiUIWords(action.name),
+      // The button's words can show what was typed in an obscured field, as its context can.
+      label: withoutSecretValues(this.buttonText(surface, action) ?? aiUIWords(action.name), secrets),
       messageId: this.messageId,
       name: action.name,
       payload: {
