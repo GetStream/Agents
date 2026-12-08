@@ -275,8 +275,8 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 }
 
 // TestAGuestsOwnSessionOffersNoChildAgent: a guest has no agent.delegate, so its session goes without
-// the child agents of its config. Offered, a child would run work the app pays for that the guest
-// may not ask for directly.
+// the child agents of its config. A child would otherwise run work for the guest that the guest may
+// not ask for itself.
 func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 	s.useAppBoundChild()
 	spec := Spec{
@@ -302,8 +302,8 @@ func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 }
 
 // TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox: a guest's session goes without the config's
-// sandbox, and a skill that runs scripts still loads, as it does past the sandbox limits. Refused, the
-// guest could open no session of the config at all.
+// sandbox, and a skill that runs scripts still loads, as it does past the sandbox limits. If the skill
+// refused the session, the guest could open no session of the config at all.
 func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"},

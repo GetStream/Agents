@@ -856,7 +856,8 @@ func (s *SpecSuite) TestAGuestKeepsTheVisionSkillButItCapturesNoVideo() {
 	s.False(vision.CaptureVideo)
 }
 
-// The config's video source is the camera too. Dropped alone, the vision skill would still capture it.
+// The config's video source is the camera too. If only the source were dropped, the vision skill would
+// still capture it.
 func (s *SpecSuite) TestAGuestLosesTheCaptureOfAConfigWithAVideoSource() {
 	config := store.AgentConfig{Skills: []string{"vision"}, Video: store.AgentVideo{Source: "camera"}}
 	manager, spec := s.checkedFor(testPermissions, configFeature{config: config}, routing.Caller{UserID: "g"}, auth.KindGuest)
@@ -877,7 +878,7 @@ func (s *SpecSuite) TestSkillsThatCaptureNoVideoAreNoVideo() {
 }
 
 // The check reads the config's skills, so a name no skill has fails the session there, as it would
-// once the skills load. Let through, the check would read no camera from a skill it never found.
+// once the skills load. If the check let it through, it would read no camera from a skill it never found.
 func (s *SpecSuite) TestAGuestsSessionNamingNoSuchSkillIsRefused() {
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"no-such-skill"}})
@@ -913,8 +914,8 @@ func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
 	s.Equal(before, testutil.ToFloat64(counted))
 }
 
-// Only a text session whose config names child agents offers them. Counted in any other session,
-// shadow would show a guest losing a feature it never had.
+// Only a text session whose config names child agents offers them. If shadow counted them in any other
+// session, it would show a guest losing a feature it never had.
 func (s *SpecSuite) TestOnlyATextSessionWithChildAgentsHasThem() {
 	children := []store.ChildAgent{{Config: "kid", Tool: "ask"}}
 	for name, row := range map[string]struct {
