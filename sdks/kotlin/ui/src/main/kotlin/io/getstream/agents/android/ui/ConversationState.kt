@@ -374,9 +374,20 @@ internal suspend fun connectChatEngine(
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
-    fun doSend(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
+    fun doSend(text: String, attachments: List<Uri>, sentAction: Map<String, Any?>?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+        // An empty action says nothing, so only the person's words go.
+        val uiAction = sentAction?.takeIf { it.isNotEmpty() }
+        val problem = uiAction?.let(::uiActionProblem)
+        if (problem != null) {
+            // The router would refuse it, and the person's message with it: nothing is sent, and
+            // Retry has nothing to send again.
+            lastAttempt = null
+            pendingAttemptFlow.value = null
+            sendErrorFlow.value = AgentsException.Configuration(problem)
+            return
+        }
 
         val attempt = PendingAttempt(text = trimmed, attachments = attachments, uiAction = uiAction)
         lastAttempt = attempt
