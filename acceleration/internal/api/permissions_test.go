@@ -102,12 +102,21 @@ func (s *PermissionsSuite) TestAGuestMintedByANodeWithoutAStoreIsAGuest() {
 // would refuse a signed-in user whose id only looks like one.
 func (s *PermissionsSuite) TestAUserWhoseIdOnlyLooksLikeAGuestsIsRefusedNothingByANodeWithoutAStore() {
 	other, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
-	mintedID := "guest-" + store.NewID()
+	mintedID := guestPrefix + store.NewID()
+	id := store.NewID()
 
-	for _, userID := range []string{mintedID + "-alice", "alice-" + mintedID} {
+	for _, userID := range []string{
+		mintedID + "-alice",
+		"alice-" + mintedID,
+		guestPrefix + id + store.NewID(),
+		guestPrefix + id[:31],
+		guestPrefix + id + "0",
+		guestPrefix + "3f2504e0-4f89-11d3-9a0c-0305e82c",
+		guestPrefix + strings.ToUpper(id),
+	} {
 		device := s.signedIn(auth.KindAuthenticated, userID, user).on(other)
 
-		s.NotEqual(http.StatusForbidden, device.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil), userID)
+		s.Equal(http.StatusOK, device.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil), userID)
 	}
 }
 
