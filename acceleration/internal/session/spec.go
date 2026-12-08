@@ -141,9 +141,9 @@ type Spec struct {
 	// anonymous caller may go by any name, so the name alone cannot be what one person's
 	// conversation is kept from another by. The API fills it in from the credential.
 	CallerKind auth.Kind
-	// OpenedByRequest is true for a session that a request opened or carried on. Only these
-	// sessions of an end-user device are checked, and the sessions a scheduled run opens for a
-	// device's task. The router's other sessions take their features from the agent config.
+	// OpenedByRequest is true for a session that a request opened or carried on. The router checks
+	// such a session when an end-user device made the request, and a session a scheduled run opens
+	// for a device's task. Other router sessions take their features from the agent config.
 	OpenedByRequest bool
 	// BackendOpened is true when the session was first opened by a kind that is not an end user's.
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
@@ -1018,11 +1018,9 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists the features a permission guards. configured is what the agent config turned on:
-// video source, connector bindings, search and scheduling. asked is every other feature. In a fork
-// of a backend's session, and in a scheduled run for a device, the video, memory and connections
-// count as configured too. The incognito that Manager.Run sets is in neither. Search also counts on
-// a spec that is not normalized yet.
+// features splits a spec into asked (what the caller chose) and configured (what the agent config
+// turned on). A fork of a backend's session and a scheduled run for a device count video, memory
+// and connections as configured.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
@@ -1072,10 +1070,9 @@ func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
 
-// CarriedOn readies an ended session's spec for a carry-on by caller. A session that a device
-// opened is checked in full. A session that the backend opened is checked only for what the
-// carry-on adds. A scheduled task run is checked the same way, with the permissions of the
-// task's device.
+// CarriedOn prepares an ended session's spec to continue under a new caller. A session a device
+// opened is checked in full. A session the backend opened is checked only for what the carry-on
+// adds. A scheduled run uses the permissions of its task's device.
 func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {

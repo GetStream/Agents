@@ -354,6 +354,21 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFo
 	s.NotContains(asked.tools, "crm__whoami")
 }
 
+// TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig: a run that places a call
+// navigates. The run is not refused for it, and its session still goes without what a guest may not use.
+func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig() {
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Navigating: true,
+		Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.False(run.Spec().Scheduling.Enabled)
+	s.Equal(noSearch, run.Spec().SearchTarget)
+}
+
 // TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn: a run that carries on a guest's
 // conversation keeps what the guest asked for there. The guest can send turns into the run, so
 // the run goes without the memory the guest may not use, and is not refused for it.
@@ -519,9 +534,4 @@ func (s *ChildConversationSuite) useAppBoundChild() {
 // asGuest makes the parent's session one that a guest's device opened.
 func asGuest(spec *Spec) {
 	spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1"}, auth.KindGuest, true
-}
-
-// asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
-func asGuestsRun(spec *Spec) {
-	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
 }

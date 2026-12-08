@@ -616,6 +616,49 @@ func (s *SpecSuite) TestTheCheckForgetsThatTheBackendChoseAForksFeatures() {
 	s.True(asked.Memory)
 }
 
+// A guest's run is refused nothing, whatever the guest lacks, so a phone run that the router
+// placed is not cut off after the user was rung.
+func (s *SpecSuite) TestAGuestsPhoneRunIsNotRefusedItsVoiceAndNavigation() {
+	spec := Spec{Text: false, Navigating: true, SearchTarget: noSearch, Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.False(spec.Scheduling.Enabled)
+}
+
+// The run carries on a guest's conversation, so the video and the connection the guest chose are in
+// its session. The guest can send turns into the run, so they go as the config's connectors do.
+func (s *SpecSuite) TestAGuestsRunDropsTheVideoAndConnectionTheGuestChose() {
+	spec := Spec{Text: true, SearchTarget: noSearch, VideoSource: "screen", ConnectorSelections: []ConnectorSelection{{Name: "crm"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.VideoSource)
+	s.Empty(spec.ConnectorSelections)
+}
+
+// An anonymous user's task is stored with that kind and no Guest flag. Its run drops what an
+// anonymous user may not use, as a guest's does.
+func (s *SpecSuite) TestAnAnonymousUsersRunDropsTheConfigsConnector() {
+	spec := Spec{Text: true, SearchTarget: noSearch, ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}
+	spec.Caller, spec.CallerKind = routing.Caller{UserID: "anon-1", ServerSide: true}, auth.KindAnonymous
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.ConnectorBindings)
+}
+
+// asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
+func asGuestsRun(spec *Spec) {
+	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
+}
+
+func (s *SpecSuite) enforcing() *Manager {
+	return &Manager{options: ManagerOptions{Permissions: testPermissions}}
+}
+
 // A fork of the backend's session copies features no config turns on. A permission check that
 // counted them as dropped while drop left them on would still offer them to the guest.
 func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {

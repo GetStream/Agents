@@ -3093,8 +3093,8 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 		return nil
 	}
 	if run {
-		// The run answers the task as the router, so it is refused nothing. The task's device can
-		// send turns into the session, so the session goes without what that device may not use.
+		// The run acts for the router, so it is never refused. A device's task can send turns into
+		// the session, so the session drops the features that device may not use.
 		caller.ServerSide, asked = false, permission.Features{}
 	}
 	set := permission.For(spec.CallerKind, caller)
@@ -3111,8 +3111,8 @@ func endUserKind(spec Spec) bool {
 	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
 }
 
-// runForDevice reports whether a scheduled task's run opened or carried on the session for a task of
-// an end user's device. No other caller is server-side and keeps a device's kind.
+// runForDevice reports whether a scheduled run opened this session for a device's task. Only a
+// scheduled run has a server-side caller with a device's kind.
 func (s Spec) runForDevice() bool {
 	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
 }
