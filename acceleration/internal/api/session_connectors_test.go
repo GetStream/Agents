@@ -334,6 +334,25 @@ func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnect
 	s.Contains(users.Tools(), connectorEcho)
 }
 
+// A connection the backend chose for a guest's session is the backend's choice. Refused, the guest
+// could never fork the session once it ended, so the fork, built from the parent's row, opens
+// without it.
+func (s *SessionConnectorsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsConnection() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	guest := s.data.createGuest()
+	mine, _ := s.connection(guest, connector)
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(s.session(config, map[string]string{"crm": mine}))
+	s.storedSelections(opened.Id)
+	acting.stopSession(opened.Id)
+
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Empty(s.heldSpec(forked.Id).ConnectorSelections)
+}
+
 // A connection a guest chooses in connector_bindings is what the guest asked for, so it is refused,
 // not taken out with the config's connectors.
 func (s *SessionConnectorsSuite) TestAGuestChoosingAConnectionIsRefused() {

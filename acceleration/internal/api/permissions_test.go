@@ -223,6 +223,58 @@ func (s *PermissionsSuite) TestAGuestsForkIsChecked() {
 	s.Contains(message, `"session.incognito"`)
 }
 
+// A video source the backend sent is the backend's choice, and a guest's fork copies it. Refused, the
+// guest could never fork the session, so the fork opens without it. The parent keeps it.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsVideo() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{Video: &SessionVideo{Source: pointerTo("screen")}})
+
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{})
+
+	s.Empty(s.heldSession(forked.Id).Spec().VideoSource)
+	s.Equal("screen", s.heldSession(opened.Id).Spec().VideoSource)
+}
+
+// The backend turned memory on for its session, so a guest's fork opens without it, as with video.
+// A signed-in user keeps it: a drop for every caller would take it from everyone.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsMemory() {
+	guest, user := s.data.createGuest(), s.data.createUser()
+	opened := func(client *testClient) string {
+		return s.serverClient.actingFor(client).createSession(CreateSessionRequest{
+			Memory: &SessionMemory{Enabled: true, UserId: &client.userID},
+		}).Id
+	}
+
+	guests := s.heldSession(guest.forkSession(opened(guest), ForkSessionRequest{}).Id)
+	users := s.heldSession(user.forkSession(opened(user), ForkSessionRequest{}).Id)
+
+	s.Empty(guests.Spec().Memory.UserID)
+	s.Equal(user.userID, users.Spec().Memory.UserID)
+}
+
+// What the fork request asks for is the guest's own asking, so it is still refused on a backend's
+// session. The refusal names only that: the memory the backend chose is dropped, not refused.
+func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionIsRefusedWhatItAsksFor() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
+		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
+	})
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork",
+		ForkSessionRequest{Incognito: pointerTo(true)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Equal(`a guest cannot use "session.incognito": sign the user in, or send the request from your server`, message)
+}
+
+// The control: a guest's fork of its own session asks for nothing new, so it is let in.
+func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+
+	s.guestClient.forkSession(opened.Id, ForkSessionRequest{})
+}
+
 // A resume carries an ended conversation the device opened on with the tools the device sends:
 // unchecked, a guest would give the model tools it may not declare.
 func (s *PermissionsSuite) TestAGuestsResumeIsChecked() {
