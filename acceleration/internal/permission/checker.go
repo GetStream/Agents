@@ -16,9 +16,9 @@ type Checker struct {
 	// enforced are the apps checked in enforce when mode is shadow.
 	enforced map[string]bool
 	logger   *slog.Logger
-	// logs limits the shadow log lines to one a minute per app and operation for check 1, and per
-	// app and outcome for check 2, since every guest of an app would log the same line. Refusals
-	// and drops are throttled apart, so frequent drops cannot hide a rare refusal.
+	// logs limits each shadow log line to one a minute, since every guest of an app would log the same line.
+	// The key is app and operation for an operation, and app and outcome for a session, so frequent
+	// drops cannot hide a rare refusal.
 	logs quota.Throttle
 }
 

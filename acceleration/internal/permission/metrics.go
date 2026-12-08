@@ -5,8 +5,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// The values of the check label of WouldRefuse. A session feature that enforce would refuse with a 403
-// and one it would take out are counted apart, so that shadow shows which apps would get a 403.
+// The values of the check label of WouldRefuse. session_refuse is a feature the device asked for, which enforce
+// refuses with a 403. session_drop is a feature of the agent config, which enforce removes from the session.
 const (
 	CheckOperation     = "operation"
 	CheckSessionRefuse = "session_refuse"

@@ -1066,8 +1066,6 @@ func (s *RouterStartSuite) TestARouterWithASlackChannelChecksCostAnomaliesUntilI
 	s.True(held, "the router kept the lock after it stopped")
 }
 
-// Defect: the warning of a router with no keyring names a variable the router no longer
-// reads, and sends an operator to set it.
 // Defect: the router built its permission check from the mode alone, so the apps listed in
 // ROUTER_PERMISSIONS_ENFORCE_APPS ran in shadow like every other app.
 func (s *RouterStartSuite) TestARouterStartedInShadowRefusesTheGuestsOfTheAppsInEnforce() {
@@ -1101,6 +1099,8 @@ func (s *RouterStartSuite) TestARouterStartedInShadowRefusesTheGuestsOfTheAppsIn
 	s.NotEqual(http.StatusForbidden, status, "an app not in the list is refused: %s", body)
 }
 
+// Defect: the warning of a router with no keyring names a variable the router no longer
+// reads, and sends an operator to set it.
 func (s *RouterStartSuite) TestARouterWithNoKeyringWarnsWhichVariablesToSet() {
 	for _, name := range []string{"ROUTER_DEV_KEK", "ROUTER_AUTH_KEK", "ROUTER_AUTH_KEK_V1", "ROUTER_AUTH_KEK_V1_WRAPPED"} {
 		s.T().Setenv(name, "")
