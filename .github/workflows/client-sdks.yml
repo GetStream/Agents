@@ -14,6 +14,8 @@ on:
       - 'examples/voice_agents/swift_demo/app/**'
       - 'examples/voice_agents/android_demo/**'
       - 'examples/voice_agents/android_assistant/**'
+      - 'examples/voice_agents/android_default/**'
+      - 'examples/voice_agents/android_lix/**'
       - 'acceleration/api/openapi.yaml'
       - '.github/workflows/client-sdks.yml'
   pull_request:
@@ -31,6 +33,8 @@ on:
       - 'examples/voice_agents/swift_demo/app/**'
       - 'examples/voice_agents/android_demo/**'
       - 'examples/voice_agents/android_assistant/**'
+      - 'examples/voice_agents/android_default/**'
+      - 'examples/voice_agents/android_lix/**'
       - 'acceleration/api/openapi.yaml'
       - '.github/workflows/client-sdks.yml'
 
@@ -60,6 +64,8 @@ jobs:
               - 'sdks/kotlin/**'
               - 'examples/voice_agents/android_demo/**'
               - 'examples/voice_agents/android_assistant/**'
+              - 'examples/voice_agents/android_default/**'
+              - 'examples/voice_agents/android_lix/**'
               - 'acceleration/api/openapi.yaml'
               - '.github/workflows/client-sdks.yml'
             dart:
@@ -108,17 +114,29 @@ jobs:
 
       # PostureTest reads acceleration/api/openapi.yaml, so a spec change that opens or
       # closes an operation the SDK calls fails here. apiCheck fails when the public API
-      # changed and core/api/core.api was not regenerated (./gradlew :core:apiDump).
-      - name: Test and build core
-        run: ./gradlew :core:testDebugUnitTest :core:apiCheck :core:assembleRelease
+      # changed and core/api/core.api or compose/api/compose.api was not regenerated
+      # (./gradlew :core:apiDump :compose:apiDump).
+      - name: Test and build core and compose
+        run: >-
+          ./gradlew
+          :core:testDebugUnitTest :core:apiCheck :core:assembleRelease
+          :compose:testDebugUnitTest :compose:apiCheck :compose:assembleRelease
 
-      # Against core as it is in this checkout, through an included build.
+      # Against core and compose as they are in this checkout, through an included build.
       - name: Build android_demo
         working-directory: examples/voice_agents/android_demo
         run: ./gradlew :app:assembleDebug
 
       - name: Build android_assistant
         working-directory: examples/voice_agents/android_assistant
+        run: ./gradlew :app:assembleDebug
+
+      - name: Build android_default
+        working-directory: examples/voice_agents/android_default
+        run: ./gradlew :app:assembleDebug
+
+      - name: Build android_lix
+        working-directory: examples/voice_agents/android_lix
         run: ./gradlew :app:assembleDebug
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
