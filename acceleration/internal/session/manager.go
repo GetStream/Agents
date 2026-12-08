@@ -3082,8 +3082,8 @@ func threadShaped(folded string) bool {
 // A feature that only the agent config turned on is taken out of the session instead. In shadow
 // mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
-	// The permissions that the carried-on session already used are not checked again. They are not
-	// stored, so a fork of this session is checked again, and drops what the backend chose (Forked).
+	// A permission the carried-on session already used is not checked again. Permissions are not
+	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
 	asked, configured := spec.features()
 	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
