@@ -49,10 +49,10 @@ func (c *Checker) Operation(ctx context.Context, set Set, operation, appID strin
 	if !result.Shadow {
 		return result
 	}
-	WouldRefuse.WithLabelValues("operation", string(set.Line()), operation).Inc()
+	WouldRefuse.WithLabelValues("operation", string(set.CallerKind()), operation).Inc()
 	if c.logs.Due(appID+"\x00"+operation, time.Minute) {
 		c.logger.InfoContext(ctx, "would refuse a device an operation",
-			"kind", set.Line(), "operation", operation, "listed", result.Listed, "missing", result.Missing)
+			"kind", set.CallerKind(), "operation", operation, "listed", result.Listed, "missing", result.Missing)
 	}
 	return result
 }
@@ -65,11 +65,11 @@ func (c *Checker) Session(ctx context.Context, set Set, asked, configured Featur
 		return result
 	}
 	for _, name := range slices.Concat(result.Dropped, result.Missing) {
-		WouldRefuse.WithLabelValues("session", string(set.Line()), string(name)).Inc()
+		WouldRefuse.WithLabelValues("session", string(set.CallerKind()), string(name)).Inc()
 	}
 	if c.logs.Due(appID, time.Minute) {
 		c.logger.InfoContext(ctx, "would refuse a device a session feature",
-			"session", sessionID, "kind", set.Line(), "missing", result.Missing, "dropped", result.Dropped)
+			"session", sessionID, "kind", set.CallerKind(), "missing", result.Missing, "dropped", result.Dropped)
 	}
 	return result
 }
