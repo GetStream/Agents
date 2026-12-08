@@ -68,7 +68,7 @@ stats, policies, provider keys, runs, OCR and classify. Folder sync does not rea
 - The SDK retries no HTTP request but one: it cannot know which of the caller's are safe to send twice.
   `RouterError.RetryAfter` says how long the router asked for. The exception is a 403 `wrong_region`
   (`stream/region.go`): the router refuses it before doing anything, so the request is sent once more to
-  the regional URL in `Stream-Region-URL`, and every later request of that backend goes there. Only
+  the regional URL in `Stream-Region-URL`, and every later request of that app goes there. Only
   a backend on `DefaultURL` follows it, and only to `stream.RegionURL(<region>)`, because the app's
   token goes with the request. A backend set to a region or a URL gets the 403 back as an error.
 - `Responses.Create` sends a fresh `request_id` per text question, so the router answers a
