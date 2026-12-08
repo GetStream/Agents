@@ -5,10 +5,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // PermissionsSuite is about what the kind of an end user's device lets it call, with
@@ -78,6 +82,75 @@ func (s *PermissionsSuite) TestARouterMintedGuestIsAGuest() {
 
 	s.Equal(http.StatusForbidden, status)
 	s.Equal(errcode.PermissionDenied, code)
+}
+
+// A node without a store has no row saying which guests it minted. A check that looked only for
+// the row would give such a guest every permission of a signed-in user.
+func (s *PermissionsSuite) TestAGuestMintedByANodeWithoutAStoreIsAGuest() {
+	other, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
+	var minted GuestUser
+	s.Require().Equal(http.StatusCreated, s.anonymousClient.on(other).do(http.MethodPost, "/v1/agents/guests", nil, &minted))
+	device := s.signedIn(auth.KindAuthenticated, minted.Id, user).on(other)
+
+	status, code, _ := s.refusedWith(device, http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+}
+
+// The control: a node without a store that took any id holding a minted guest's for a guest
+// would refuse a signed-in user whose id only looks like one.
+func (s *PermissionsSuite) TestAUserWhoseIdOnlyLooksLikeAGuestsIsRefusedNothingByANodeWithoutAStore() {
+	other, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
+	mintedID := guestPrefix + store.NewID()
+	id := store.NewID()
+
+	for _, userID := range []string{
+		mintedID + "-alice",
+		"alice-" + mintedID,
+		guestPrefix + id + store.NewID(),
+		guestPrefix + id[:31],
+		guestPrefix + id + "0",
+		guestPrefix + "3f2504e0-4f89-11d3-9a0c-0305e82c",
+		guestPrefix + strings.ToUpper(id),
+	} {
+		device := s.signedIn(auth.KindAuthenticated, userID, user).on(other)
+
+		s.Equal(http.StatusOK, device.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil), userID)
+	}
+}
+
+// Stream Chat's guest endpoint needs no credential and signs a token with the app's secret that
+// says no kind and never expires. The router takes no token without an expiry, so such a guest
+// cannot pass for a signed-in user.
+func (s *PermissionsSuite) TestAChatGuestTokenIsUnauthenticated() {
+	status, code, _ := s.refusedWith(s.chatGuest(nil), http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(apierr.ErrMissingCustomer.Code, code)
+}
+
+// The control: a token for a Chat guest's id that does expire is read like any token that names a
+// user and no kind.
+func (s *PermissionsSuite) TestAChatGuestsIdInATokenThatExpiresIsRefusedNothing() {
+	expires := time.Now().Add(time.Hour)
+
+	s.Equal(http.StatusOK, s.chatGuest(&expires).do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
+}
+
+// chatGuest is a device holding a token of the shape Stream Chat's guest endpoint signs: a guest
+// id, when it was issued and, when expires is set, when it expires.
+func (s *PermissionsSuite) chatGuest(expires *time.Time) *testClient {
+	userID := "guest-" + s.utils.uuid() + "-alice"
+	claims := jwt.MapClaims{"user_id": userID, "iat": time.Now().Unix()}
+	if expires != nil {
+		claims["exp"] = expires.Unix()
+	}
+	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.app.secret))
+	s.Require().NoError(err)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: s.app.key, secret: s.app.secret, kind: user, userID: userID, token: token}
 }
 
 // A server-side operation keeps its own refusal: a device is told the operation is for a
