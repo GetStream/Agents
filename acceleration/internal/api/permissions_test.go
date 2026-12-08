@@ -59,7 +59,7 @@ func (s *PermissionsSuite) TestAnAnonymousDeviceGetsTheGuestsAnswers() {
 
 	s.Equal(http.StatusForbidden, status)
 	s.Equal(errcode.PermissionDenied, code)
-	s.Contains(message, `"search.run"`)
+	s.Equal(`an anonymous user cannot use "search.run": sign the user in, or send the request from your server`, message)
 	s.Equal(http.StatusOK, s.anonymousClient.do(http.MethodGet, "/v1/prices", nil, nil))
 }
 
@@ -150,8 +150,39 @@ func (s *PermissionsSuite) TestAGuestIsRefusedVoiceAndKeepsText() {
 
 	s.Equal(http.StatusForbidden, status)
 	s.Equal(errcode.PermissionDenied, code)
-	s.Contains(message, `"session.voice"`)
+	s.Equal(`a guest cannot use "session.voice": sign the user in, or send the request from your server`, message)
 	s.guestClient.createSession(CreateSessionRequest{})
+}
+
+// A video source the agent config sets is the app's choice, which the guest cannot change: refused,
+// a guest could open no session of the config at all. Its session opens without video, and a
+// signed-in user keeps it.
+func (s *PermissionsSuite) TestAGuestsSessionOpensWithoutTheConfigsVideo() {
+	configID := s.videoConfig()
+
+	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID}).Id)
+	users := s.heldSession(s.data.createUser().createSession(CreateSessionRequest{ConfigId: &configID}).Id)
+
+	s.Empty(guests.Spec().VideoSource)
+	s.Equal("camera", users.Spec().VideoSource)
+}
+
+// A video source in the guest's own request is what the guest asked for, so it is refused, even
+// on a config with a video of its own: taken out, the guest would get a session without the video
+// it asked for and never learn why.
+func (s *PermissionsSuite) TestAGuestAskingForVideoIsRefused() {
+	configID := s.videoConfig()
+
+	for _, request := range []CreateSessionRequest{
+		{Video: &SessionVideo{Source: pointerTo("screen")}},
+		{ConfigId: &configID, Video: &SessionVideo{Source: pointerTo("screen")}},
+	} {
+		status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions", request)
+
+		s.Equal(http.StatusForbidden, status)
+		s.Equal(errcode.PermissionDenied, code)
+		s.Contains(message, `"session.video"`)
+	}
 }
 
 // A guest has no session.memory: without the check its session would recall and store memories
@@ -416,6 +447,19 @@ func (s *ShadowPermissionsSuite) TestShadowDropsNothing() {
 	s.Equal(1.0, testutil.ToFloat64(counted(permission.SessionVoice))-voices)
 }
 
+// Shadow keeps the config's video in a guest's session, and counts it as the feature enforce would
+// take out.
+func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionVideo))
+	before := testutil.ToFloat64(counted)
+	configID := s.videoConfig()
+
+	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID}).Id)
+
+	s.Equal("camera", guests.Spec().VideoSource)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // A feature the agent config never turned on is not one enforce would take out: counted anyway,
 // shadow would show every guest session losing scheduling.
 func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {
@@ -431,6 +475,15 @@ func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {
 
 	s.Equal(1.0, testutil.ToFloat64(counted(permission.SearchRun))-searches)
 	s.Equal(0.0, testutil.ToFloat64(counted(permission.TaskManage))-schedules)
+}
+
+// videoConfig is an agent config that shows the agent the camera.
+func (s *RouterSuite) videoConfig() string {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Video: &SessionVideo{Source: pointerTo("camera")},
+	}, &created))
+	return created.Id
 }
 
 // schedulingConfig is an agent config with the scheduling tools on, and search on by default.

@@ -26,6 +26,7 @@ import (
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -314,6 +315,39 @@ func (s *SessionConnectorsSuite) TestABindingWithoutAPolicyHasTheToolStartedOfBe
 	started := s.toolStartedOn(nil)
 
 	s.ElementsMatch([]string{"type", "tool_call_id", "tool", "turn_id", "started_at"}, slices.Collect(maps.Keys(started)))
+}
+
+// A connector the agent config binds is the app's choice, which a guest cannot change: refused, a
+// guest could open no session of the config at all. Its session opens without the config's
+// connectors, and a signed-in user keeps them.
+func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnectors() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+
+	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &config}).Id)
+	users := s.heldSession(s.client.createSession(CreateSessionRequest{ConfigId: &config}).Id)
+
+	s.Empty(guests.Spec().ConnectorBindings)
+	s.NotContains(guests.Tools(), connectorEcho)
+	s.Len(users.Spec().ConnectorBindings, 1)
+	s.Contains(users.Tools(), connectorEcho)
+}
+
+// A connection a guest chooses in connector_bindings is what the guest asked for, so it is refused,
+// not taken out with the config's connectors.
+func (s *SessionConnectorsSuite) TestAGuestChoosingAConnectionIsRefused() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	mine, _ := s.connection(s.guestClient, connector)
+
+	status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions",
+		s.session(config, map[string]string{"crm": mine}))
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.connectors"`)
 }
 
 func (s *SessionConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
