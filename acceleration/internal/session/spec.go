@@ -154,6 +154,9 @@ type Spec struct {
 	// backendChose is true for a fork of a session the backend opened. Forked sets it, and Create
 	// clears it after the check.
 	backendChose bool
+	// droppedFeatures are the permissions whose features the check took out. A feature that more than
+	// the spec turns on, such as the skills that capture video, reads it.
+	droppedFeatures []permission.Name
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
 	// own id. Create takes it from the context it is given when the spec names no key, which
@@ -408,6 +411,9 @@ type Spec struct {
 	// configVideo is the video source the agent config gave. The permission check reads it to
 	// tell a video the config turned on from one the device's request asked for.
 	configVideo string
+	// configCaptures is true when a skill the config names captures video. The check looks it up
+	// only for a device that may lose session.video, so it is false for everyone else.
+	configCaptures bool
 
 	// Memory scopes what the session recalls and remembers. Without it the agent starts
 	// the call knowing nothing but its instructions.
@@ -1026,6 +1032,9 @@ type guardedFeature struct {
 	configured func(Spec) bool
 	// drop takes the feature out. A feature the config or a fork can turn on needs one.
 	drop func(*Spec)
+	// served reports whether this deployment can give the feature. Nil means every deployment can.
+	// A feature the deployment cannot give is not counted, since the session never had it.
+	served func(*Manager, Spec) bool
 	// forkCopies is true for a feature a fork copies from its parent. In a fork of a backend's
 	// session, the backend chose it, so it counts as configured.
 	forkCopies bool
@@ -1035,10 +1044,14 @@ type guardedFeature struct {
 var guardedFeatures = []guardedFeature{
 	{name: permission.SessionVoice, asked: func(s Spec) bool { return !s.Text }},
 	{
-		name:       permission.SessionVideo,
-		asked:      func(s Spec) bool { return s.VideoSource != "" && s.VideoSource != s.configVideo },
-		configured: func(s Spec) bool { return s.VideoSource != "" && s.VideoSource == s.configVideo },
-		drop:       func(s *Spec) { s.VideoSource = "" },
+		name:  permission.SessionVideo,
+		asked: func(s Spec) bool { return s.VideoSource != "" && s.VideoSource != s.configVideo },
+		// A skill that captures video turns the camera on as a video source does.
+		configured: func(s Spec) bool {
+			return s.VideoSource != "" && s.VideoSource == s.configVideo || s.configCaptures
+		},
+		// Manager.skills reads droppedFeatures to stop the skills from capturing.
+		drop:       func(s *Spec) { s.VideoSource, s.configCaptures = "", false },
 		forkCopies: true,
 	},
 	// Manager.Run sets runIncognito itself, so only a device's request counts.
@@ -1063,11 +1076,29 @@ var guardedFeatures = []guardedFeature{
 		name:       permission.SearchRun,
 		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
 		drop:       func(s *Spec) { s.SearchTarget = noSearch },
+		served:     (*Manager).searching,
 	},
 	{
 		name:       permission.TaskManage,
 		configured: func(s Spec) bool { return s.Scheduling.Enabled },
 		drop:       func(s *Spec) { s.Scheduling.Enabled = false },
+	},
+	{
+		name:       permission.SandboxRun,
+		configured: func(s Spec) bool { return s.Sandbox != "" },
+		drop:       func(s *Spec) { s.Sandbox, s.SandboxOptions = "", sandbox.Config{} },
+	},
+	{
+		name:       permission.ImageGenerate,
+		configured: func(s Spec) bool { return s.ImageTarget != "" },
+		drop:       func(s *Spec) { s.ImageTarget = "" },
+		served:     func(m *Manager, _ Spec) bool { return m.options.Drawings != nil },
+	},
+	{
+		// Only a text session offers its child agents (Manager.childAgents).
+		name:       permission.AgentDelegate,
+		configured: func(s Spec) bool { return s.Text && len(s.Agents) > 0 },
+		drop:       func(s *Spec) { s.Agents = nil },
 	},
 }
 
@@ -1098,12 +1129,8 @@ func (s Spec) featuresIn(table []guardedFeature) (asked, configured permission.F
 	return asked, configured
 }
 
-// drop turns off each feature by the name of its permission. It returns an error for a name with
-// no drop, because that feature would stay on.
-func (s *Spec) drop(names []permission.Name) error {
-	return s.dropIn(guardedFeatures, names)
-}
-
+// dropIn turns off each feature of table by the name of its permission. It returns an error for a
+// name with no drop, because that feature would stay on.
 func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
 	for _, name := range names {
 		i := slices.IndexFunc(table, func(feature guardedFeature) bool { return feature.name == name })
@@ -1111,8 +1138,14 @@ func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
 			return fmt.Errorf("session: cannot drop the feature of permission %q", name)
 		}
 		table[i].drop(s)
+		s.droppedFeatures = append(s.droppedFeatures, name)
 	}
 	return nil
+}
+
+// dropped reports whether the check took out the feature of name.
+func (s Spec) dropped(name permission.Name) bool {
+	return slices.Contains(s.droppedFeatures, name)
 }
 
 // Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and

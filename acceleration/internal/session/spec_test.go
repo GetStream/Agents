@@ -17,6 +17,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -555,18 +557,16 @@ func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInK
 // A feature permission takes out of a session but drop leaves on would be counted as dropped and
 // still be offered.
 func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
-	spec := FromConfig(store.AgentConfig{
-		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
-		Scheduling: store.AgentScheduling{Enabled: true},
-	})
+	spec := FromConfig(everyConfiguredFeature)
+	spec.Text, spec.configCaptures = true, true
 	nothing := permission.For("", routing.Caller{})
 	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
 	asked, configured := spec.features()
 	dropped := checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
-	s.Require().Equal([]permission.Name{permission.SearchRun, permission.SessionConnectors, permission.SessionVideo,
-		permission.TaskManage}, dropped)
+	s.Require().Equal([]permission.Name{permission.AgentDelegate, permission.ImageGenerate, permission.SandboxRun,
+		permission.SearchRun, permission.SessionConnectors, permission.SessionVideo, permission.TaskManage}, dropped)
 
-	s.Require().NoError(spec.drop(dropped))
+	s.Require().NoError(spec.dropIn(guardedFeatures, dropped))
 
 	asked, configured = spec.features()
 	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
@@ -629,7 +629,7 @@ func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
 	s.Require().Equal([]permission.Name{permission.SessionConnectors, permission.SessionMemory,
 		permission.SessionVideo}, dropped)
 
-	s.Require().NoError(spec.drop(dropped))
+	s.Require().NoError(spec.dropIn(guardedFeatures, dropped))
 
 	asked, configured = spec.features()
 	s.Empty(slices.Concat(asked, configured))
@@ -701,10 +701,8 @@ func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigOrAForkCanTur
 // Each row's drop must take out the feature it names and leave the others. The spec turns on every
 // feature that can be dropped, so a new row fails here until it is added to the spec.
 func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
-	full := FromConfig(store.AgentConfig{
-		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
-		Scheduling: store.AgentScheduling{Enabled: true},
-	})
+	full := FromConfig(everyConfiguredFeature)
+	full.Text = true
 	full.Memory = MemorySpec{UserID: "u"}
 	full.Forked(true)
 	var droppable []permission.Name
@@ -718,7 +716,7 @@ func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
 
 	for _, name := range droppable {
 		spec := full
-		s.Require().NoError(spec.drop([]permission.Name{name}))
+		s.Require().NoError(spec.dropIn(guardedFeatures, []permission.Name{name}))
 
 		_, left := spec.features()
 		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), func(n permission.Name) bool { return n == name }),
@@ -731,9 +729,9 @@ func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
 func (s *SpecSuite) TestDropFailsOnANameNoRowCanDrop() {
 	spec := Spec{Text: true}
 
-	s.EqualError(spec.drop([]permission.Name{"no.such.feature"}),
+	s.EqualError(spec.dropIn(guardedFeatures, []permission.Name{"no.such.feature"}),
 		`session: cannot drop the feature of permission "no.such.feature"`)
-	s.EqualError(spec.drop([]permission.Name{permission.SessionVoice}),
+	s.EqualError(spec.dropIn(guardedFeatures, []permission.Name{permission.SessionVoice}),
 		`session: cannot drop the feature of permission "session.voice"`)
 }
 
@@ -763,6 +761,153 @@ func (s *SpecSuite) TestShadowCountsNoSearchOnAManagerThatRoutesNone() {
 
 	s.GreaterOrEqual(testutil.ToFloat64(scheduling)-schedulingBefore, 1.0)
 	s.Equal(searchBefore, testutil.ToFloat64(search))
+}
+
+// configFeature is a feature that only the agent config turns on, and that a device without its
+// permission goes without.
+type configFeature struct {
+	name   permission.Name
+	config store.AgentConfig
+	// on reports whether the session has the feature once checked.
+	on func(s *SpecSuite, manager *Manager, spec Spec) bool
+}
+
+var configFeatures = []configFeature{
+	{
+		name: permission.SessionVideo, config: store.AgentConfig{Skills: []string{"vision"}},
+		on: func(s *SpecSuite, manager *Manager, spec Spec) bool { return s.captures(manager, spec) },
+	},
+	{
+		name: permission.SandboxRun, config: store.AgentConfig{Sandbox: store.AgentSandbox{Provider: "daytona"}},
+		on: func(_ *SpecSuite, _ *Manager, spec Spec) bool { return spec.Sandbox != "" },
+	},
+	{
+		name: permission.ImageGenerate, config: store.AgentConfig{Models: store.AgentModels{Image: "image-fast"}},
+		on: func(_ *SpecSuite, _ *Manager, spec Spec) bool { return spec.ImageTarget != "" },
+	},
+	{
+		name: permission.AgentDelegate, config: store.AgentConfig{Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}}},
+		on: func(_ *SpecSuite, _ *Manager, spec Spec) bool { return len(spec.Agents) > 0 },
+	},
+}
+
+// checkedFor is the text session of feature's config for caller, after the check of a manager in
+// checker's mode that draws pictures.
+func (s *SpecSuite) checkedFor(checker *permission.Checker, feature configFeature, caller routing.Caller, kind auth.Kind) (*Manager, Spec) {
+	manager := &Manager{options: ManagerOptions{Permissions: checker, Drawings: &imagejobs.Service{}}}
+	spec := FromConfig(feature.config)
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, caller, kind
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+	return manager, spec
+}
+
+// captures reports whether a skill of spec's session captures video.
+func (s *SpecSuite) captures(manager *Manager, spec Spec) bool {
+	skills, err := manager.skills(s.T().Context(), spec)
+	s.Require().NoError(err)
+	return slices.ContainsFunc(skills.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo })
+}
+
+// A device without the permission loses each feature its config turned on, and the backend and a
+// signed-in user keep it. A drop for every caller would take it from them too.
+func (s *SpecSuite) TestOnlyADeviceWithoutThePermissionLosesWhatTheConfigTurnedOn() {
+	callers := []struct {
+		name   string
+		caller routing.Caller
+		kind   auth.Kind
+		keeps  bool
+	}{
+		{"guest", routing.Caller{UserID: "g"}, auth.KindGuest, false},
+		{"anonymous", routing.Caller{UserID: "a"}, auth.KindAnonymous, false},
+		{"minted guest", routing.Caller{UserID: "m", Guest: true}, auth.KindAuthenticated, false},
+		{"signed-in user", routing.Caller{UserID: "u"}, auth.KindAuthenticated, true},
+		{"backend", routing.Caller{UserID: "u", ServerSide: true}, auth.KindServer, true},
+	}
+	for _, feature := range configFeatures {
+		for _, caller := range callers {
+			manager, spec := s.checkedFor(testPermissions, feature, caller.caller, caller.kind)
+
+			s.Equal(caller.keeps, feature.on(s, manager, spec), "%s, %s", feature.name, caller.name)
+		}
+	}
+}
+
+// Shadow keeps each feature in a guest's session and counts it as the one enforce would take out.
+func (s *SpecSuite) TestShadowKeepsWhatTheConfigTurnedOnAndCountsIt() {
+	for _, feature := range configFeatures {
+		counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(feature.name))
+		before := testutil.ToFloat64(counted)
+
+		manager, spec := s.checkedFor(shadowPermissions, feature, routing.Caller{UserID: "g"}, auth.KindGuest)
+
+		s.True(feature.on(s, manager, spec), feature.name)
+		s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0, feature.name)
+	}
+}
+
+// A guest's session keeps the vision skill for the images it sends. Only the camera goes.
+func (s *SpecSuite) TestAGuestKeepsTheVisionSkillButItCapturesNoVideo() {
+	manager, spec := s.checkedFor(testPermissions, configFeatures[0], routing.Caller{UserID: "g"}, auth.KindGuest)
+
+	skills, err := manager.skills(s.T().Context(), spec)
+	s.Require().NoError(err)
+	vision, found := skills.Lookup("vision")
+	s.True(found)
+	s.False(vision.CaptureVideo)
+}
+
+// The config's video source is the camera too. Dropped alone, the vision skill would still capture it.
+func (s *SpecSuite) TestAGuestLosesTheCaptureOfAConfigWithAVideoSource() {
+	config := store.AgentConfig{Skills: []string{"vision"}, Video: store.AgentVideo{Source: "camera"}}
+	manager, spec := s.checkedFor(testPermissions, configFeature{config: config}, routing.Caller{UserID: "g"}, auth.KindGuest)
+
+	s.Empty(spec.VideoSource)
+	s.False(s.captures(manager, spec))
+}
+
+// Skills that capture no video turn no camera on, so a guest's session of such a config loses nothing.
+func (s *SpecSuite) TestSkillsThatCaptureNoVideoAreNoVideo() {
+	config := store.AgentConfig{Skills: []string{"think", "recall"}}
+	_, spec := s.checkedFor(testPermissions, configFeature{config: config}, routing.Caller{UserID: "g"}, auth.KindGuest)
+
+	s.Empty(spec.droppedFeatures)
+}
+
+// A guest carrying on a session the backend opened keeps what its config turned on, the camera of
+// its skills included.
+func (s *SpecSuite) TestAGuestCarryingOnABackendsSessionKeepsItsCapture() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+	spec.Text, spec.SearchTarget, spec.BackendOpened = true, noSearch, true
+	spec.CarriedOn(routing.Caller{UserID: "g"}, auth.KindGuest)
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.True(s.captures(manager, spec))
+}
+
+// A deployment that draws no pictures offers no drawing tool. If shadow counted the config's image
+// model, every guest session would show a drawing it never had.
+func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
+	manager := &Manager{options: ManagerOptions{Permissions: shadowPermissions}}
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindAnonymous), string(permission.ImageGenerate))
+	before := testutil.ToFloat64(counted)
+	spec := FromConfig(store.AgentConfig{Models: store.AgentModels{Image: "image-fast"}})
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "a"}, auth.KindAnonymous
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Equal(before, testutil.ToFloat64(counted))
+}
+
+// Only a text session offers its child agents. Counted in a voice session, shadow would show a
+// guest losing a feature it never had.
+func (s *SpecSuite) TestAVoiceSessionHasNoChildAgents() {
+	spec := FromConfig(store.AgentConfig{Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}}})
+
+	_, configured := spec.features()
+
+	s.NotContains(configured, permission.AgentDelegate)
 }
 
 // A permission that no operation and no feature needs refuses nothing, and a feature or operation
@@ -797,4 +942,12 @@ func TestAManagerNeedsAPermissionChecker(t *testing.T) {
 	_, err := NewManager(ManagerOptions{})
 
 	require.EqualError(t, err, "session: a permission checker is required")
+}
+
+// everyConfiguredFeature is an agent config that turns on every feature a permission can take out of
+// a text session.
+var everyConfiguredFeature = store.AgentConfig{
+	Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+	Scheduling: store.AgentScheduling{Enabled: true}, Sandbox: store.AgentSandbox{Provider: "daytona"},
+	Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}},
 }

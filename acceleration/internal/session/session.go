@@ -31,6 +31,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -2846,12 +2847,33 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 	if err != nil {
 		return harness.Skills{}, err
 	}
+	// The skills stay so that vision still looks at the images a caller sends.
+	if spec.dropped(permission.SessionVideo) {
+		for i := range named.Skills {
+			named.Skills[i].CaptureVideo = false
+		}
+	}
+	// A session that lost its sandbox runs a skill's scripts nowhere, as one past the sandbox limits does (box).
+	sandboxed := spec.Sandbox != "" || spec.dropped(permission.SandboxRun)
 	for _, skill := range named.Skills {
-		if err := harness.NeedsSandbox(skill.Name, skill.Files, spec.Sandbox != ""); err != nil {
+		if err := harness.NeedsSandbox(skill.Name, skill.Files, sandboxed); err != nil {
 			return harness.Skills{}, stack.Wrap(invalid(fmt.Errorf("session: %w", err)))
 		}
 	}
 	return named, nil
+}
+
+// capturing reports whether a skill the config names captures video. The built-in set the session
+// gets when the config names none leaves those skills out (skills).
+func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, error) {
+	if len(spec.SkillNames) == 0 {
+		return false, nil
+	}
+	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
+	if err != nil {
+		return false, stack.Wrap(err)
+	}
+	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), nil
 }
 
 // namedSkills looks up skills by name, against the config's own and the built-in set.

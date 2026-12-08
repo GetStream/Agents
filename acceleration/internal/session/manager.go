@@ -3091,17 +3091,24 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	asked, configured := spec.featuresIn(table)
-	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
-	if !endUserKind(*spec) {
-		return nil
-	}
+	device := endUserKind(*spec)
 	set := permission.For(spec.CallerKind, spec.Caller)
-	// The agent config can turn search on only when this deployment routes search.
-	if !m.searching(*spec) {
-		configured = slices.DeleteFunc(configured, func(name permission.Name) bool {
-			return name == permission.SearchRun
-		})
+	// The skills are read from the store, so only for a device that may lose them. A backend's session
+	// that a device carries on keeps what its config turned on (CarriedOn).
+	if device && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+		captures, err := m.capturing(ctx, *spec)
+		if err != nil {
+			return err
+		}
+		spec.configCaptures = captures
+	}
+	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
+		return feature.served != nil && !feature.served(m, *spec)
+	})
+	asked, configured := spec.featuresIn(served)
+	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
+	if !device {
+		return nil
 	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	if err := spec.dropIn(table, result.Drop()); err != nil {
