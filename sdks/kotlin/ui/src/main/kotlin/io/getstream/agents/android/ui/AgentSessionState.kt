@@ -64,7 +64,9 @@ public class AgentSessionState internal constructor(
     public val isOffline: StateFlow<Boolean>,
     /**
      * Tool calls for the turn currently thinking/running, including start timestamps and final
-     * durations so UIs can render live running timers during the thinking state.
+     * durations so UIs can render live running timers during the thinking state. All of them
+     * until the agent starts to talk; then only those running, waiting on the person, or failed;
+     * none once the answer is done.
      */
     public val activeToolCalls: StateFlow<List<ToolCall>>,
     /** Underlying core [AgentSession] once connected, or `null` while connecting. */

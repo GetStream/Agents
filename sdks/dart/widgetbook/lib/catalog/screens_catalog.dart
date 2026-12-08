@@ -72,7 +72,7 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
             ),
             builder: (context, controller) => AgentSessionView(
               controller: controller,
-              starterCards: previewStarters,
+              suggestions: previewSuggestionChips,
               showToolCalls: showToolCalls,
               showReplyActions: showReplyActions,
               useDollarDelimitersForMath: true,
@@ -85,22 +85,6 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
           ),
         );
       },
-    ),
-    WidgetbookUseCase(
-      name: 'Empty — Starter Cards',
-      builder: (context) => Scaffold(
-        appBar: AppBar(title: const Text('New Chat')),
-        body: PreviewControllerHost<AgentSessionController, String>(
-          config: 'empty-starter-cards',
-          create: (_) =>
-              AgentSessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
-          builder: (context, controller) => AgentSessionView(
-            controller: controller,
-            starterCards: previewStarters,
-            onVoicePressed: () => showPreviewAction(context, 'Voice handoff tapped'),
-          ),
-        ),
-      ),
     ),
     WidgetbookUseCase(
       name: 'Empty — Suggestion Chips',
@@ -230,12 +214,6 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
           initialOption: VoiceVisual.glow,
           labelBuilder: (value) => value.name,
         );
-        final captionStyle = context.knobs.object.segmented<VoiceCaptionStyle>(
-          label: 'Caption Style',
-          options: VoiceCaptionStyle.values,
-          initialOption: VoiceCaptionStyle.fading,
-          labelBuilder: (value) => value.name,
-        );
         final isUserSpeaking = context.knobs.boolean(label: 'User Speaking');
         final isCameraEnabled = context.knobs.boolean(label: 'Mock Camera Enabled');
         final isMuted = context.knobs.boolean(label: 'Muted');
@@ -301,7 +279,6 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
             builder: (context, voice) => VoiceView(
               voice: voice,
               visual: style,
-              captionStyle: captionStyle,
               cameraPreviewBuilder: (ctx, snap) => MockCameraSurface(voice: voice, snapshot: snap),
               uiBuilder: (ctx, _, doc) => buildMockGenerativeUICard(ctx, doc),
               onClose: () => showPreviewAction(context, 'End voice call tapped'),

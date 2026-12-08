@@ -12,10 +12,12 @@
     "test": "jest"
   },
   "dependencies": {
+    "@a2ui/web_core": "~0.15.0",
     "@react-native-community/netinfo": "12.0.1",
     "@shopify/react-native-skia": "^2.14.0",
     "@stream-io/state-store": "^1.4.0",
     "@stream-io/stream-agents": "workspace:*",
+    "@stream-io/stream-agents-react-native": "workspace:*",
     "@types/jest": "30.0.0",
     "babel-preset-expo": "~58.0.0",
     "expo": "^58.0.8",
@@ -64,6 +66,9 @@
   },
   "jest": {
     "preset": "jest-expo",
+    "moduleNameMapper": {
+      "^stream-chat$": "<rootDir>/node_modules/stream-chat/dist/cjs/index.browser.js"
+    },
     "resolver": "<rootDir>/jest.resolver.js",
     "testMatch": [
       "<rootDir>/tests/**/*.test.ts"

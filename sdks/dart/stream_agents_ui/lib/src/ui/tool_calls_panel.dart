@@ -2,12 +2,13 @@ import 'dart:async';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_agents_ui/src/state/state.dart';
+import 'package:stream_agents_ui/src/chat/chat.dart';
 
 import 'ai_theme.dart';
+import 'ai_tool_call_view.dart';
 
 /// Inherited scope controlling whether descendant [ToolCallsPanel] and non-approval
-/// `AIToolCallView` widgets are visible.
+/// [AIToolCallView] widgets are visible.
 ///
 /// Defaults to `true` when no [ShowToolCalls] ancestor is present.
 class ShowToolCalls extends InheritedWidget {
@@ -30,17 +31,18 @@ class ShowToolCalls extends InheritedWidget {
 /// Renders [SizedBox.shrink] when [toolCalls] is empty or when visibility is disabled via
 /// [showToolCalls] or an enclosing [ShowToolCalls] scope.
 class ToolCallsPanel extends StatefulWidget {
-  /// Creates an [ToolCallsPanel].
+  /// Creates a [ToolCallsPanel].
   const ToolCallsPanel({
     super.key,
     required this.toolCalls,
     this.showToolCalls,
     this.clock,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+    this.onRetryAuthorization,
   });
 
   /// Tool calls to display in order.
-  final List<AIToolCallUIState> toolCalls;
+  final List<AIToolCallPart> toolCalls;
 
   /// Optional visibility override. When `null`, inherits from [ShowToolCalls.of].
   final bool? showToolCalls;
@@ -50,6 +52,10 @@ class ToolCallsPanel extends StatefulWidget {
 
   /// Outer padding around the panel card.
   final EdgeInsetsGeometry padding;
+
+  /// Optional callback invoked when the user taps "Try again" on an expired or failed connector
+  /// sign-in.
+  final ValueChanged<AIToolCallPart>? onRetryAuthorization;
 
   @override
   State<ToolCallsPanel> createState() => _ToolCallsPanelState();
@@ -133,6 +139,7 @@ class _ToolCallsPanelState extends State<ToolCallsPanel> {
                   clock: clock,
                   tick: call.isRunning && call.startedAt != null ? _tick : null,
                   theme: aiTheme,
+                  onRetryAuthorization: widget.onRetryAuthorization,
                 ),
             ],
           ),
@@ -149,41 +156,17 @@ class _ToolCallRow extends StatelessWidget {
     required this.clock,
     required this.tick,
     required this.theme,
+    required this.onRetryAuthorization,
   });
 
-  final AIToolCallUIState call;
+  final AIToolCallPart call;
   final DateTime Function() clock;
   final ValueNotifier<int>? tick;
   final AITheme theme;
-
-  Widget _buildStatusIndicator() {
-    return switch (call.status) {
-      AIToolCallUIStatus.running => SizedBox.square(
-        dimension: 14,
-        child: CircularProgressIndicator(strokeWidth: 2, color: theme.primaryColor),
-      ),
-      AIToolCallUIStatus.awaitingApproval || AIToolCallUIStatus.awaitingAuthorization => Icon(
-        Icons.pending_actions_rounded,
-        size: 16,
-        color: theme.warningColor,
-      ),
-      AIToolCallUIStatus.completed => Icon(
-        Icons.check_rounded,
-        size: 16,
-        color: theme.successColor,
-      ),
-      AIToolCallUIStatus.failed => Icon(Icons.close_rounded, size: 16, color: theme.errorColor),
-      AIToolCallUIStatus.cancelled => Icon(
-        Icons.block_rounded,
-        size: 16,
-        color: theme.textTertiaryColor,
-      ),
-    };
-  }
+  final ValueChanged<AIToolCallPart>? onRetryAuthorization;
 
   @override
   Widget build(BuildContext context) {
-    final detail = call.detail?.trim();
     final elapsedStyle = TextStyle(
       color: theme.textTertiaryColor,
       fontSize: 12,
@@ -195,44 +178,21 @@ class _ToolCallRow extends StatelessWidget {
       style: elapsedStyle,
     );
 
-    return Row(
-      spacing: 10,
-      children: [
-        SizedBox.square(dimension: 18, child: Center(child: _buildStatusIndicator())),
-        Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            spacing: 2,
-            children: [
-              Text(
-                call.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: theme.textPrimaryColor,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              if (detail != null && detail.isNotEmpty)
-                Text(
-                  detail,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: theme.textSecondaryColor, fontSize: 12),
-                ),
-            ],
-          ),
-        ),
-        if (tick case final notifier?)
-          ValueListenableBuilder<int>(
-            valueListenable: notifier,
-            builder: (_, _, _) => buildElapsed(),
-          )
-        else
-          buildElapsed(),
-      ],
+    final showDuration = !call.isDeclined && (call.isRunning || call.duration != null);
+
+    return ToolCallRowContent(
+      call: call,
+      theme: theme,
+      expandTitle: true,
+      durationWidget: !showDuration
+          ? null
+          : tick != null
+          ? ValueListenableBuilder<int>(
+              valueListenable: tick!,
+              builder: (_, _, _) => buildElapsed(),
+            )
+          : buildElapsed(),
+      onRetryAuthorization: onRetryAuthorization,
     );
   }
 }

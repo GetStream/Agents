@@ -9,8 +9,9 @@ import 'package:stream_agents_ui/stream_agents_ui.dart';
 ///
 /// Registering [VoiceTheme] on [ThemeData.extensions] is completely optional: [VoiceTheme.of]
 /// derives defaults cleanly from the ambient [AITheme] and Material [ColorScheme] (so
-/// `StreamAgentsThemeData.brand(primary: ...).toThemeData()` automatically tints voice screens).
-/// Use [StreamAgentsVoiceThemeData.toVoiceThemeData] for explicit voice palette overrides.
+/// `AITheme.brand(primary: ...).toThemeData()` automatically tints voice screens). Pass an
+/// explicit [VoiceTheme] via `AITheme.light().toThemeData(extensions: const [VoiceTheme(...)])`
+/// or `ThemeData(extensions: [...])` for custom voice palettes.
 @immutable
 class VoiceTheme extends ThemeExtension<VoiceTheme> {
   /// Creates an [VoiceTheme].
@@ -112,9 +113,7 @@ class VoiceTheme extends ThemeExtension<VoiceTheme> {
     final aiTheme = AITheme.of(context);
     final override = theme.extension<VoiceTheme>();
 
-    final defaultAccent = isDark
-        ? StreamAgentsThemeData.streamBlueDark
-        : StreamAgentsThemeData.streamBlue;
+    final defaultAccent = isDark ? const Color(0xFF4586FF) : const Color(0xFF005FFF);
     final defaultSecondary = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF1A1B25);
     final customPrimary = aiThemeOverride?.primaryColor;
     final hasCustomPrimary = customPrimary != null && customPrimary != defaultAccent;
@@ -135,7 +134,7 @@ class VoiceTheme extends ThemeExtension<VoiceTheme> {
         aiThemeOverride?.errorColor ??
         (aiThemeOverride != null ? cs.error : null) ??
         aiTheme.errorColor ??
-        (isDark ? StreamAgentsThemeData.streamRedDark : StreamAgentsThemeData.streamRed);
+        (isDark ? const Color(0xFFFC526A) : const Color(0xFFD90D10));
 
     return VoiceTheme(
       agentColors: override?.agentColors ?? defaultAgent,
@@ -274,65 +273,3 @@ Color _contrastColor(Color background) =>
     ThemeData.estimateBrightnessForColor(background) == Brightness.dark
     ? Colors.white
     : Colors.black;
-
-/// Voice theming helpers on [StreamAgentsThemeData] for attaching explicit [VoiceTheme]
-/// overrides to a Material [ThemeData].
-extension StreamAgentsVoiceThemeData on StreamAgentsThemeData {
-  /// Builds a [ThemeData] via [toThemeData] and attaches an [VoiceTheme] extension derived from
-  /// this theme plus any explicit [voiceTheme], [agentColors], or [userColors] overrides.
-  ThemeData toVoiceThemeData({
-    ThemeData? base,
-    VoiceTheme? voiceTheme,
-    List<Color>? agentColors,
-    List<Color>? userColors,
-  }) {
-    final theme = toThemeData(base: base);
-    final isDark = brightness == Brightness.dark;
-    final defaultAccent = isDark
-        ? StreamAgentsThemeData.streamBlueDark
-        : StreamAgentsThemeData.streamBlue;
-    final effectivePrimary = primaryColor ?? defaultAccent;
-    final effectiveError =
-        errorColor ??
-        (isDark ? StreamAgentsThemeData.streamRedDark : StreamAgentsThemeData.streamRed);
-    final resolvedAgentColors =
-        agentColors ??
-        (secondaryColor != null
-            ? [effectivePrimary, secondaryColor!]
-            : (primaryColor != null && primaryColor != defaultAccent
-                  ? [
-                      primaryColor!,
-                      Color.lerp(primaryColor!, Colors.white, 0.35)!,
-                      Color.lerp(primaryColor!, Colors.white, 0.65)!,
-                    ]
-                  : (isDark ? VoiceTheme.defaultDarkAgentColors : VoiceTheme.defaultAgentColors)));
-
-    final resolved = voiceTheme != null
-        ? voiceTheme.copyWith(
-            agentColors: agentColors ?? voiceTheme.agentColors,
-            userColors: userColors ?? voiceTheme.userColors,
-          )
-        : VoiceTheme(
-            agentColors: resolvedAgentColors,
-            userColors:
-                userColors ??
-                (isDark ? VoiceTheme.defaultDarkUserColors : VoiceTheme.defaultUserColors),
-            captionBackgroundColor: isDark ? const Color(0xE01C1C1C) : const Color(0xC71A1B25),
-            controlBackgroundColor:
-                surfaceColor ?? (isDark ? const Color(0xFF323232) : const Color(0xFFEBEEF1)),
-            controlForegroundColor: isDark ? const Color(0xFFF8F8F8) : const Color(0xFF1A1B25),
-            activeControlBackgroundColor: effectivePrimary,
-            activeControlForegroundColor: _contrastColor(effectivePrimary),
-            endCallBackgroundColor: effectiveError,
-            endCallForegroundColor: _contrastColor(effectiveError),
-          );
-
-    return theme.copyWith(
-      extensions: [
-        for (final ext in theme.extensions.values)
-          if (ext.type != VoiceTheme) ext,
-        resolved,
-      ],
-    );
-  }
-}

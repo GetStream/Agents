@@ -5,23 +5,16 @@ import 'package:stream_agents_voice/src/state/state.dart';
 
 import 'voice_theme.dart';
 
-/// Visual presentation style for [VoiceCaptions].
-enum VoiceCaptionStyle {
-  /// Compact rounded dark pill container holding tail-fitted captions.
-  pill,
-
-  /// Borderless centered multi-line transcript with a smooth vertical fade toward the bottom edge.
-  fading,
-}
-
 /// Closed-caption overlay for spoken agent and user turns.
+///
+/// Renders a centered tail-fitted subtitle band (defaulting to two lines) with italicized user
+/// speech and animated fade transitions.
 class VoiceCaptions extends StatefulWidget {
-  /// Creates an [VoiceCaptions] displaying a single [caption].
+  /// Creates a [VoiceCaptions] displaying a single [caption].
   const VoiceCaptions({
     super.key,
     required this.caption,
-    this.style = VoiceCaptionStyle.pill,
-    int? maxLines,
+    this.maxLines = 2,
     this.textStyle,
     this.speakerStyle,
     this.backgroundColor,
@@ -30,15 +23,13 @@ class VoiceCaptions extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : voice = null,
-       maxLines = maxLines ?? (style == VoiceCaptionStyle.fading ? 4 : 2),
-       assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
+       assert(maxLines >= 1, 'maxLines must be at least 1');
 
-  /// Creates an [VoiceCaptions] bound directly to [voice]'s [VoiceController.caption].
+  /// Creates a [VoiceCaptions] bound directly to [voice]'s [VoiceController.caption].
   const VoiceCaptions.controller(
     VoiceController this.voice, {
     super.key,
-    this.style = VoiceCaptionStyle.pill,
-    int? maxLines,
+    this.maxLines = 2,
     this.textStyle,
     this.speakerStyle,
     this.backgroundColor,
@@ -47,8 +38,7 @@ class VoiceCaptions extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : caption = null,
-       maxLines = maxLines ?? (style == VoiceCaptionStyle.fading ? 4 : 2),
-       assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
+       assert(maxLines >= 1, 'maxLines must be at least 1');
 
   /// The caption to display when constructed directly.
   final VoiceCaption? caption;
@@ -57,10 +47,7 @@ class VoiceCaptions extends StatefulWidget {
   /// [VoiceCaptions.controller].
   final VoiceController? voice;
 
-  /// Presentation style for the caption transcript. Defaults to [VoiceCaptionStyle.pill].
-  final VoiceCaptionStyle style;
-
-  /// Maximum number of lines shown for the caption transcript.
+  /// Maximum number of lines shown for the caption transcript. Defaults to `2`.
   final int maxLines;
 
   /// Optional override for the caption transcript text style.
@@ -184,34 +171,25 @@ class _VoiceCaptionsState extends State<VoiceCaptions> {
       return const SizedBox.shrink();
     }
 
-    final voiceThemeOverride = VoiceTheme.maybeOf(context);
     final voiceTheme = VoiceTheme.of(context);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final isFading = widget.style == VoiceCaptionStyle.fading;
-    final onSurface = Theme.of(context).colorScheme.onSurface;
 
-    final baseTextStyle = isFading
-        ? (widget.textStyle ??
-              voiceThemeOverride?.captionTextStyle ??
-              TextStyle(color: onSurface, fontSize: 16, fontWeight: FontWeight.w500, height: 1.4))
-        : (widget.textStyle ??
-              voiceTheme.captionTextStyle ??
-              const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500));
+    final baseTextStyle =
+        widget.textStyle ??
+        voiceTheme.captionTextStyle ??
+        const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w500);
     final effectiveTextStyle = widget.textStyle?.fontStyle != null
         ? baseTextStyle
         : baseTextStyle.copyWith(fontStyle: caption.isUser ? FontStyle.italic : FontStyle.normal);
-    final effectiveSpeakerStyle = isFading
-        ? (widget.speakerStyle ??
-              voiceThemeOverride?.captionSpeakerStyle ??
-              TextStyle(
-                color: onSurface.withValues(alpha: 0.65),
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
-              ))
-        : (widget.speakerStyle ??
-              voiceTheme.captionSpeakerStyle ??
-              const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600));
+    final effectiveSpeakerStyle =
+        widget.speakerStyle ??
+        voiceTheme.captionSpeakerStyle ??
+        const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600);
     final speakerLabel = caption.isUser ? widget.userLabel : widget.agentLabel;
+    final background =
+        widget.backgroundColor ??
+        voiceTheme.captionBackgroundColor ??
+        Colors.black.withValues(alpha: 0.7);
 
     final content = LayoutBuilder(
       builder: (context, constraints) {
@@ -251,32 +229,11 @@ class _VoiceCaptionsState extends State<VoiceCaptions> {
       },
     );
 
-    final Widget surface;
-    if (isFading) {
-      surface = Padding(
-        padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 20, vertical: 6),
-        child: ShaderMask(
-          blendMode: BlendMode.dstIn,
-          shaderCallback: (bounds) => const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0x99FFFFFF), Color(0x33FFFFFF)],
-            stops: [0.0, 0.45, 0.78, 1.0],
-          ).createShader(bounds),
-          child: content,
-        ),
-      );
-    } else {
-      final background =
-          widget.backgroundColor ??
-          voiceTheme.captionBackgroundColor ??
-          Colors.black.withValues(alpha: 0.7);
-      surface = Container(
-        padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-        decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(10)),
-        child: content,
-      );
-    }
+    final surface = Container(
+      padding: widget.padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(10)),
+      child: content,
+    );
 
     return AnimatedOpacity(
       opacity: caption.isVisible ? 1 : 0,

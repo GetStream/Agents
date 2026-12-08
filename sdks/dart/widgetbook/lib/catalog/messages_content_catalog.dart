@@ -11,7 +11,6 @@ WidgetbookFolder buildMessagesContentFolder() => WidgetbookFolder(
   children: [
     _buildUserMessageComponent(),
     _buildAttachmentsComponent(),
-    _buildAudioNoteBubbleComponent(),
     _buildAssistantMessageComponent(),
     _buildMessagePartsComponent(),
     _buildStreamingMessageComponent(),
@@ -69,41 +68,6 @@ WidgetbookComponent _buildAttachmentsComponent() => WidgetbookComponent(
       builder: (context) => const WidgetbookSurface(
         child: MessageAttachmentsView(attachments: [MessageAttachment.image(name: 'missing.png')]),
       ),
-    ),
-  ],
-);
-
-WidgetbookComponent _buildAudioNoteBubbleComponent() => WidgetbookComponent(
-  name: 'AIAudioNoteBubble',
-  useCases: [
-    WidgetbookUseCase(
-      name: 'Interactive Playback',
-      builder: (context) {
-        final isPlaying = context.knobs.boolean(label: 'Playing');
-        final progress = context.knobs.double.slider(
-          label: 'Progress',
-          min: 0,
-          max: 1,
-          initialValue: 0.4,
-          precision: 2,
-        );
-        final showDuration = context.knobs.boolean(label: 'Show Duration', initialValue: true);
-        final seconds = context.knobs.int.slider(
-          label: 'Duration (s)',
-          min: 3,
-          max: 180,
-          initialValue: 24,
-        );
-        return WidgetbookSurface(
-          child: AIAudioNoteBubble(
-            note: previewAudioNote.copyWith(duration: Duration(seconds: seconds)),
-            isPlaying: isPlaying,
-            progress: progress,
-            showDuration: showDuration,
-            onPlayToggle: () => showPreviewAction(context, isPlaying ? 'Paused' : 'Playing'),
-          ),
-        );
-      },
     ),
   ],
 );

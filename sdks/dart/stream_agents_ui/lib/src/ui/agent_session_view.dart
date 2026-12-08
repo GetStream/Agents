@@ -23,13 +23,13 @@ import 'code_block_view.dart';
 /// [MessageComposer].
 ///
 /// Handles initial connection loading, full-screen connection failure and offline banners,
-/// reconnecting status banners, starter chips and rich [AIStarterGrid] onboarding cards, live
-/// [ToolCallsPanel] and [AITypingIndicatorView] footers, optional generative UI via [uiBuilder],
-/// custom code fences via [fenceBuilder], pluggable attachment/dictation hooks, and an optional
-/// voice handoff button — working out of the box inside any plain [MaterialApp].
+/// reconnecting status banners, quick-reply suggestion chips, live [ToolCallsPanel] and
+/// [AITypingIndicatorView] footers, optional generative UI via [uiBuilder], custom code fences via
+/// [fenceBuilder], pluggable attachment/dictation hooks, and an optional voice handoff button —
+/// working out of the box inside any plain [MaterialApp].
 ///
 /// Each region subscribes narrowly to the slice of [controller] state it renders, so streaming
-/// tokens never rebuild banners, starters, or [MessageComposer].
+/// tokens never rebuild banners, suggestions, or [MessageComposer].
 class AgentSessionView extends StatelessWidget {
   /// Creates an [AgentSessionView] driven by [controller].
   const AgentSessionView({
@@ -37,7 +37,6 @@ class AgentSessionView extends StatelessWidget {
     required this.controller,
     this.suggestions,
     this.suggestionsBuilder,
-    this.starterCards,
     this.backgroundColor,
     this.topBarBuilder,
     this.emptyBuilder,
@@ -85,10 +84,6 @@ class AgentSessionView extends StatelessWidget {
     ValueChanged<String> onSelect,
   )?
   suggestionsBuilder;
-
-  /// Optional rich onboarding starter cards rendered via [AIStarterGrid] when [emptyBuilder] is
-  /// `null`.
-  final List<AIStarter>? starterCards;
 
   /// Optional background color wrapping the chat view.
   final Color? backgroundColor;
@@ -214,23 +209,7 @@ class AgentSessionView extends StatelessWidget {
   Widget build(BuildContext context) {
     final aiTheme = AITheme.of(context);
     final effectiveSuggestions = suggestions;
-    final effectiveStarterCards = starterCards;
-
-    final Widget? emptyContent;
-    if (emptyBuilder case final buildEmpty?) {
-      emptyContent = buildEmpty(context);
-    } else if (effectiveStarterCards != null && effectiveStarterCards.isNotEmpty) {
-      emptyContent = Center(
-        child: SingleChildScrollView(
-          child: AIStarterGrid(
-            starters: effectiveStarterCards,
-            onSelected: (starter) => unawaited(controller.send(starter.prompt)),
-          ),
-        ),
-      );
-    } else {
-      emptyContent = null;
-    }
+    final emptyContent = emptyBuilder?.call(context);
 
     final Widget conversationFooter = footerBuilder != null
         ? AgentSessionBuilder(
@@ -405,7 +384,10 @@ class _DefaultConversationFooter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return _SessionSelector<({List<AIToolCallUIState> calls, String? typingText})>(
+    final retryAuth = controller.hasSignInHandler
+        ? (AIToolCallPart call) => unawaited(controller.authorizeTool(call))
+        : null;
+    return _SessionSelector<({List<AIToolCallPart> calls, String? typingText})>(
       controller: controller,
       equals: (a, b) => a.typingText == b.typingText && listEquals(a.calls, b.calls),
       select: (ctrl) {
@@ -427,13 +409,21 @@ class _DefaultConversationFooter extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              ToolCallsPanel(toolCalls: state.calls, padding: const EdgeInsets.only(bottom: 8)),
+              ToolCallsPanel(
+                toolCalls: state.calls,
+                padding: const EdgeInsets.only(bottom: 8),
+                onRetryAuthorization: retryAuth,
+              ),
               AITypingIndicatorView(text: typingText),
             ],
           );
         }
         if (hasCalls) {
-          return ToolCallsPanel(toolCalls: state.calls, padding: EdgeInsets.zero);
+          return ToolCallsPanel(
+            toolCalls: state.calls,
+            padding: EdgeInsets.zero,
+            onRetryAuthorization: retryAuth,
+          );
         }
         if (typingText != null) {
           return AITypingIndicatorView(text: typingText);
@@ -443,7 +433,7 @@ class _DefaultConversationFooter extends StatelessWidget {
     );
   }
 
-  List<AIToolCallUIState> _pendingFooterToolCalls(AgentSessionController ctrl) {
+  List<AIToolCallPart> _pendingFooterToolCalls(AgentSessionController ctrl) {
     final activeToolCalls = ctrl.activeToolCalls.value;
     if (!showToolCalls || activeToolCalls.isEmpty) return const [];
     final latestMessage = ctrl.messages.value.lastOrNull;

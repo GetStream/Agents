@@ -40,7 +40,8 @@ public final class AgentSessionState: ObservableObject {
     /// Whether the device lost the network, or the session failed for want of it.
     @Published public fileprivate(set) var isOffline = false
     /// The tool calls of the answer the agent is working on, every one since the person last
-    /// spoke, before they show on its reply. Empty once the agent is done.
+    /// spoke, before they show on its reply: all of them until it starts to write, then only those
+    /// not finished. Empty once the agent is done.
     @Published public fileprivate(set) var activeToolCalls: [ToolCall] = []
     /// The session, once it is open.
     @Published public fileprivate(set) var session: AgentSession?
@@ -562,10 +563,7 @@ private final class LiveChat: Driver {
 
     private func changed(_ conversation: Conversation) {
         chat.changed(conversation.state)
-        let isActive =
-            conversation.state.isAnswering
-            || conversation.turns.reversed().prefix { $0.speaker.isAgent }.contains { !$0.isDone }
-        let calls = ToolCall.active(in: conversation.turns, isActive: isActive, startedAt: &startedAt, now: Date())
+        let calls = ToolCall.latestAnswer(in: conversation, startedAt: &startedAt)
         if state?.activeToolCalls != calls {
             state?.activeToolCalls = calls
         }

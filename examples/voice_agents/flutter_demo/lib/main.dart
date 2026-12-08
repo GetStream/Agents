@@ -26,12 +26,8 @@ class FlutterDemoApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Larkspur support',
-      theme: StreamAgentsThemeData.light().toVoiceThemeData(
-        voiceTheme: _voiceTheme,
-      ),
-      darkTheme: StreamAgentsThemeData.dark().toVoiceThemeData(
-        voiceTheme: _voiceTheme,
-      ),
+      theme: AITheme.light().toThemeData(extensions: const [_voiceTheme]),
+      darkTheme: AITheme.dark().toThemeData(extensions: const [_voiceTheme]),
       home: const HomePage(),
     );
   }

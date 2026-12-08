@@ -3,7 +3,7 @@ module.exports = function (api) {
   return {
     presets: ['babel-preset-expo'],
     plugins: [
-      // Needed by `stream-chat-expo/ai-components`: its `zod` dependency ships `export * as`.
+      // Needed by `@a2ui/web_core`, the A2UI renderer's core: its `zod` dependency ships `export * as`.
       '@babel/plugin-transform-export-namespace-from',
       // react-native-worklets/plugin has to be the last one
       'react-native-worklets/plugin',

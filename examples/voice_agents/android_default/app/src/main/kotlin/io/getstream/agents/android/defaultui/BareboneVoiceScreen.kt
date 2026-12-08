@@ -53,7 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.voice.AgentVoiceScreen
+import io.getstream.agents.android.voice.VoiceScreen
 import io.getstream.agents.android.voice.CallConnectionState
 import io.getstream.agents.android.voice.LocalVoiceComponentFactory
 import io.getstream.agents.android.voice.VoiceCaption
@@ -67,7 +67,7 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Barebone voice screen built directly on top of [AgentVoiceScreen] and [VoiceState].
+ * Barebone voice screen built directly on top of [VoiceScreen] and [VoiceState].
  *
  * Mirrors the LIX voice screen flow (status subtitle, audio-reactive center visual, live
  * transcript, and three-button call controls) using plain Material 3 surfaces and minimal
@@ -162,7 +162,7 @@ internal fun BareboneVoiceScreen(
     }
 
     CompositionLocalProvider(LocalVoiceComponentFactory provides componentFactory) {
-        AgentVoiceScreen(
+        VoiceScreen(
             state = voiceState,
             modifier = modifier,
             autoStart = true,

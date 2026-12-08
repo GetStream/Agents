@@ -91,6 +91,6 @@ void main() {
 }
 
 Widget _testApp(Widget body) => MaterialApp(
-  theme: StreamAgentsThemeData.light().toThemeData(),
+  theme: AITheme.light().toThemeData(),
   home: Scaffold(body: body),
 );

@@ -2,11 +2,10 @@
 import 'package:flutter/material.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 
-import 'ai_audio_note_bubble.dart';
 import 'ai_theme.dart';
 
 /// Displays a user message bubble aligned to the trailing edge, with automatic rendering for image,
-/// audio-note ([AIAudioNoteBubble]), and file attachments.
+/// audio, video, and file attachments.
 class UserMessageItem extends StatelessWidget {
   /// Creates an [UserMessageItem].
   const UserMessageItem({
@@ -22,7 +21,7 @@ class UserMessageItem extends StatelessWidget {
   /// Optional media and file attachments sent with the message.
   final List<MessageAttachment> attachments;
 
-  /// Optional tap handler for non-audio attachments (and audio attachments when supplied).
+  /// Optional tap handler for attachments.
   final ValueChanged<MessageAttachment>? onAttachmentTap;
 
   @override
@@ -69,8 +68,7 @@ class UserMessageItem extends StatelessWidget {
   }
 }
 
-/// Renders a list of [MessageAttachment] items (images, [AIAudioNoteBubble] for audio, and file
-/// chips).
+/// Renders a list of [MessageAttachment] items (images, audio, video, and file chips).
 class MessageAttachmentsView extends StatelessWidget {
   /// Creates an [MessageAttachmentsView].
   const MessageAttachmentsView({super.key, required this.attachments, this.onAttachmentTap});
@@ -96,13 +94,6 @@ class MessageAttachmentsView extends StatelessWidget {
   }
 
   Widget _buildAttachment(BuildContext context, MessageAttachment attachment, AITheme aiTheme) {
-    if (AIAudioNote.tryFromAttachment(attachment) case final audioNote?) {
-      return AIAudioNoteBubble(
-        note: audioNote,
-        onPlayToggle: onAttachmentTap == null ? null : () => onAttachmentTap!(attachment),
-      );
-    }
-
     if (attachment.kind == MessageAttachmentKind.image) {
       final Widget image;
       if (attachment.bytes case final bytes?) {
@@ -125,9 +116,16 @@ class MessageAttachmentsView extends StatelessWidget {
       );
     }
 
+    final lastSegment = attachment.url?.pathSegments.lastOrNull?.trim();
     final label = attachment.name?.trim().isNotEmpty == true
         ? attachment.name!.trim()
-        : (attachment.url?.pathSegments.lastOrNull ?? 'Attachment');
+        : (lastSegment != null && lastSegment.isNotEmpty ? lastSegment : 'Attachment');
+
+    final icon = switch (attachment.kind) {
+      MessageAttachmentKind.video => Icons.videocam_outlined,
+      MessageAttachmentKind.audio => Icons.audiotrack_outlined,
+      _ => Icons.insert_drive_file_outlined,
+    };
 
     return Material(
       color: aiTheme.surfaceSubtleColor,
@@ -144,13 +142,7 @@ class MessageAttachmentsView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             spacing: 6,
             children: [
-              Icon(
-                attachment.kind == MessageAttachmentKind.video
-                    ? Icons.videocam_outlined
-                    : Icons.insert_drive_file_outlined,
-                size: 16,
-                color: aiTheme.textSecondaryColor,
-              ),
+              Icon(icon, size: 16, color: aiTheme.textSecondaryColor),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 180),
                 child: Text(

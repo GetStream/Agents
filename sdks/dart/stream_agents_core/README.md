@@ -174,8 +174,7 @@ voice and camera vision. Together they re-export `stream_agents_core` and provid
   `ToolApprovalCard`, `VoiceView`, `VoiceCameraPreview`, `VoiceCaptions`, `AITheme`, and
   `VoiceTheme`
 - Flutter state controllers: `AgentSessionController`, `VoiceController`,
-  `AIConversationListController`, `MessageComposerController`, `LiveValueBuilder`, and
-  `.toValueListenable()`
+  `AIConversationListController`, and `MessageComposerController`
 - Direct Stream Chat channel sync (`session.chat()`) and Stream Video voice calls (`VoiceSession`)
 - Automatic Flutter app-lifecycle and network-connectivity reconnection via
   `StreamAgentsFlutter.ensureInitialized()`

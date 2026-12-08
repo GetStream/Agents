@@ -31,7 +31,7 @@ import io.getstream.agents.android.ui.AgentSessionScreen
 import io.getstream.agents.android.ui.EmptyContentParams
 import io.getstream.agents.android.ui.MessageComposer
 import io.getstream.agents.android.ui.MessageComposerParams
-import io.getstream.agents.android.ui.SessionComponentFactory
+import io.getstream.agents.android.ui.AgentSessionComponentFactory
 import java.util.Calendar
 
 private val starters = listOf(
@@ -78,7 +78,7 @@ private class AssistantComponents(
     private val viewModel: ChatViewModel,
     private val isIncognito: Boolean,
     private val failure: String?,
-) : SessionComponentFactory {
+) : AgentSessionComponentFactory {
     @Composable
     override fun EmptyContent(params: EmptyContentParams) {
         Column(params.modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {

@@ -14,6 +14,7 @@ import {
   VoiceView,
   type VoiceVisual,
 } from "../src/voice.js";
+import { toolCall } from "./fixtures.js";
 import { SET_BY_THE_VIEWS } from "./glowProperties.js";
 import { buttonsNamed, byLabel, click, queryByLabel, render, waitFor } from "./render.js";
 
@@ -264,6 +265,23 @@ describe("VoiceView", () => {
 
     click(buttonsNamed(shown, "Share")[0]!);
     expect(told).toEqual(["start", "hang up", "call-1 true"]);
+  });
+
+  it("shows the tools the agent calls, as the chat does, and nothing for none", () => {
+    const calling = VoiceState.preview({
+      toolCalls: [
+        toolCall({ id: "c1", title: "Looking up your order", status: "completed", durationMs: 840 }),
+        toolCall({ id: "c2", title: "Checking stock", status: "failed", detail: "No network" }),
+      ],
+    });
+    const rows = render(<VoiceView voice={calling} />).container.querySelectorAll(".str-agents__voice__tool-calls .str-agents__tool-call");
+    expect([...rows].map((row) => [row.getAttribute("data-status"), row.textContent])).toEqual([
+      ["completed", "Looking up your order0.8s"],
+      ["failed", "Checking stockNo network"],
+    ]);
+
+    const quiet = render(<VoiceView voice={VoiceState.preview()} />).container;
+    expect(quiet.querySelector(".str-agents__voice__tool-calls")).toBeNull();
   });
 
   it("offers no call to start once its voice can start none", () => {

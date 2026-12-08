@@ -267,32 +267,6 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun theSignInPageIsTheOneTheNewestReplyAsksThisPersonToOpen() {
-        fun step(id: String, status: String, url: String, target: String? = null) =
-            "ai_tool_call" to buildMap<String, Any?> {
-                put("id", id)
-                put("status", status)
-                put("authorization", mapOf("url" to url, "handoff_token" to "h-$url"))
-                if (target != null) put("target_user_id", target)
-            }
-
-        val replies = listOf(
-            listOf(step("call-1", "awaiting_authorization", "https://old.example")),
-            listOf(step("call-1", "awaiting_authorization", "https://new.example")),
-            listOf(step("call-1", "awaiting_authorization", "https://other-user.example", target = "u2")),
-            listOf(step("call-2", "completed", "https://done.example")),
-        )
-
-        assertEquals("https://new.example#handoff_token=h-https://new.example", signInPageOf(replies, "call-1", "u1"))
-        assertNull(signInPageOf(replies, "call-2", "u1"))
-        assertNull(signInPageOf(replies, "call-3", "u1"))
-        assertEquals(
-            "https://other-user.example#handoff_token=h-https://other-user.example",
-            signInPageOf(replies, "call-1", "u2"),
-        )
-    }
-
-    @Test
     fun aUiActionTheRouterWouldRefuseIsNotSentAndRetryDoesNotResendIt() = runBlocking {
         val server = LocalAgentServer()
         val agents = StreamAgents(url = server.url, customerId = "acme")
