@@ -8,6 +8,6 @@ Swift and Kotlin now send their install id on every `responses.create`, the aske
 Still to do:
 
 - JavaScript, in the browser: the SDK has no install id of its own. `useAgentConversation` takes the app's `approver: { userId, clientId }`, which the README fills from stream-chat-react's `AIClientIdentity.installId()`. `createResponse` (`responses.ts`) should send that `clientId` as `client_id`, and `responses.create` should take one for an app not on the hook. A server asking for a person has no install and sends none.
-- Dart: `stream_agents_core` has no install id and does not depend on `stream_chat_flutter_ai`, whose `AIClientIdentity.installId()` (0.3.0) is the id the Flutter approver matches. `Responses.create` (`sessions.dart`, `asked`) should send it. The PR that added the field wrote it into Dart's generated client by hand, as the generator writes an optional string (no Flutter toolchain there): if `dart run tool/generate.dart --check` disagrees, regenerate first.
+- Dart: `stream_agents_core` has no install id and does not depend on `stream_chat_flutter_ai`, whose `AIClientIdentity.installId()` (0.3.0) is the id the Flutter approver matches. `Responses.create` (`sessions.dart`, `asked`) should send it. Dart's generated `CreateResponseRequest` already has `clientId`.
 
 The server-side SDKs need only the regenerated field.
