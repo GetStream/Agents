@@ -185,6 +185,21 @@ func (s *MemoriesSuite) TestAUsersMemoriesArePagedThrough() {
 	s.Nil(rest.NextCursor)
 }
 
+func (s *MemoriesSuite) TestACursorKeepsItsPageSize() {
+	user := s.utils.uuid()
+	for range 3 {
+		s.remembered(user)
+	}
+	first := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?limit=1")
+	s.Require().NotNil(first.NextCursor)
+
+	rest := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?cursor="+*first.NextCursor)
+
+	s.Len(rest.Items, 1, "the second page of one")
+	s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
+		"/v1/agents/users/"+user+"/memories?limit=2&cursor="+*first.NextCursor, nil, nil), "another size would skip memories")
+}
+
 func (s *MemoriesSuite) TestACursorTheListDidNotHandOutIsRefused() {
 	s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
 		"/v1/agents/users/"+s.utils.uuid()+"/memories?cursor=not-a-cursor", nil, nil))

@@ -82,9 +82,11 @@ type memoriesDeletedResponse struct {
 	Deleted int `header:"X-Deleted-Count" doc:"How many memories were deleted. 0 when nothing was remembered."`
 }
 
-// memoryCursor is the page a cursor goes on from.
+// memoryCursor is the page a cursor goes on from, and the size of its pages: the memory store
+// pages by number, so a page of another size would start somewhere else.
 type memoryCursor struct {
 	Page int `json:"p"`
+	Size int `json:"s"`
 }
 
 func (s *Server) registerMemories(route *apirouting.Router) {
@@ -222,11 +224,14 @@ func (s *Server) listMemories(ctx context.Context, customerID string, of memory.
 		return nil, invalidRequest(err.Error())
 	}
 	page := memory.Page{Number: 1, Size: memoryPageSize}
-	if position != nil {
-		page.Number = position.Page
-	}
 	if limit > 0 {
 		page.Size = limit
+	}
+	if position != nil {
+		if limit > 0 && limit != position.Size {
+			return nil, invalidRequest("limit must be the one the cursor was handed out with, or omitted")
+		}
+		page = memory.Page{Number: position.Page, Size: position.Size}
 	}
 	listed, err := s.sessions.ListMemories(ctx, customerID, of, page)
 	if err != nil {
@@ -241,7 +246,7 @@ func (s *Server) listMemories(ctx context.Context, customerID string, of memory.
 		})
 	}
 	if listed.More {
-		rendered.NextCursor = encodeCursor(memoryCursor{Page: page.Number + 1})
+		rendered.NextCursor = encodeCursor(memoryCursor{Page: page.Number + 1, Size: page.Size})
 	}
 	return &memoryPageResponse{Body: rendered}, nil
 }
