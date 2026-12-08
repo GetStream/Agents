@@ -12,7 +12,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
-  group('AIVoiceController', () {
+  group('VoiceController', () {
     late VoiceTestRouter router;
     late StreamAgents agents;
 
@@ -30,7 +30,7 @@ void main() {
     test('standalone start/leave lifecycle and open/start error capture into failure', () async {
       // Open/start router errors are captured into unified failure without throwing.
       router.failCreate = true;
-      final failing = AIVoiceController.standalone(agents: agents);
+      final failing = VoiceController.standalone(agents: agents);
       addTearDown(failing.dispose);
 
       await failing.start();
@@ -39,18 +39,18 @@ void main() {
       expect(failing.failure.value, isA<RouterException>());
       expect(
         failing.presence.value,
-        const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+        const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
       );
 
       router.failCreate = false;
 
       // Standalone start preserves pre-start mute, captures join config failure, and leave closes.
-      final controller = AIVoiceController.standalone(agents: agents, agent: 'voice-agent');
+      final controller = VoiceController.standalone(agents: agents, agent: 'voice-agent');
       addTearDown(controller.dispose);
 
       expect(
         controller.presence.value,
-        const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+        const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
       );
       expect(controller.isStarting.value, isFalse);
       expect(controller.isJoined.value, isFalse);
@@ -75,11 +75,11 @@ void main() {
       expect(controller.failure.value, isNull);
       expect(
         controller.presence.value,
-        const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+        const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
       );
 
       // Disposing an active standalone controller tears down its session automatically.
-      final active = AIVoiceController.standalone(agents: agents);
+      final active = VoiceController.standalone(agents: agents);
       await active.start();
       active.dispose();
       await waitUntil(() => router.commands.where((c) => c['type'] == 'close').length >= 2);
@@ -89,7 +89,7 @@ void main() {
       'attached session serializes leave before subsequent start and end() closes chat',
       () async {
         final chat = await agents.chat();
-        final controller = AIVoiceController.attached(openSession: () async => chat);
+        final controller = VoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
         await controller.start();
@@ -133,7 +133,7 @@ void main() {
         final chat = await keyed.chat();
         addTearDown(chat.close);
 
-        final controller = AIVoiceController.attached(openSession: () async => chat);
+        final controller = VoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
         final starting = controller.start();
@@ -198,7 +198,7 @@ void main() {
           });
         await waitUntil(() => chat.turns.any((t) => t.id == 'pre-voice-turn' && t.ui != null));
 
-        final controller = AIVoiceController.attached(openSession: () async => chat);
+        final controller = VoiceController.attached(openSession: () async => chat);
         addTearDown(controller.dispose);
 
         await controller.start();
@@ -289,9 +289,9 @@ void main() {
     );
 
     test(
-      'AIVoiceController.preview updates state and approvals interactively with zero network I/O',
+      'VoiceController.preview updates state and approvals interactively with zero network I/O',
       () async {
-        final initial = AIVoiceController.preview(
+        final initial = VoiceController.preview(
           isJoined: true,
           caption: const VoiceCaption(text: 'Hello from preview', isUser: false),
           isMuted: true,
@@ -300,7 +300,7 @@ void main() {
         addTearDown(initial.dispose);
 
         expect(initial.isJoined.value, isTrue);
-        expect(initial.presence.value.agentState, AIVoiceAgentState.speaking);
+        expect(initial.presence.value.agentState, VoiceAgentState.speaking);
         expect(initial.caption.value?.text, 'Hello from preview');
         expect(initial.isMuted.value, isTrue);
         expect(initial.failure.value, isA<TransportException>());
@@ -309,7 +309,7 @@ void main() {
         await initial.start(camera: true, facing: CameraFacing.front);
         expect(initial.isStarting.value, isFalse);
         expect(initial.isJoined.value, isTrue);
-        expect(initial.presence.value.agentState, AIVoiceAgentState.listening);
+        expect(initial.presence.value.agentState, VoiceAgentState.listening);
         expect(initial.failure.value, isNull);
         expect(initial.isCameraEnabled.value, isTrue);
         expect(initial.cameraFacing.value, CameraFacing.front);
@@ -338,14 +338,14 @@ void main() {
         expect(initial.isJoined.value, isFalse);
         expect(initial.isCameraEnabled.value, isFalse);
         expect(initial.caption.value, isNull);
-        expect(initial.presence.value.agentState, AIVoiceAgentState.idle);
+        expect(initial.presence.value.agentState, VoiceAgentState.idle);
 
         // end() also resets cleanly after re-starting.
         await initial.start();
         expect(initial.isJoined.value, isTrue);
         await initial.end();
         expect(initial.isJoined.value, isFalse);
-        expect(initial.presence.value.agentState, AIVoiceAgentState.idle);
+        expect(initial.presence.value.agentState, VoiceAgentState.idle);
 
         // Preview approve/decline clears pendingApproval with zero router commands.
         final approvalTool = AgentTool(
@@ -354,7 +354,7 @@ void main() {
           approval: const ToolApproval(title: 'Send email?'),
           run: (_) async => 'ok',
         );
-        final live = AISessionController(
+        final live = AgentSessionController(
           agents: agents,
           options: SessionOptions(tools: [approvalTool]),
         );
@@ -370,14 +370,14 @@ void main() {
         final request = live.pendingApprovals.value.single;
         final commandsBefore = router.commands.length;
 
-        final voicePreviewApprove = AIVoiceController.preview(pendingApproval: request);
+        final voicePreviewApprove = VoiceController.preview(pendingApproval: request);
         addTearDown(voicePreviewApprove.dispose);
         expect(voicePreviewApprove.pendingApproval.value, same(request));
         await voicePreviewApprove.approve(request);
         expect(voicePreviewApprove.pendingApproval.value, isNull);
         expect(voicePreviewApprove.approvalState.value, const AIToolApprovalIdle());
 
-        final voicePreviewDecline = AIVoiceController.preview(pendingApproval: request);
+        final voicePreviewDecline = VoiceController.preview(pendingApproval: request);
         addTearDown(voicePreviewDecline.dispose);
         await voicePreviewDecline.decline(request, summary: 'Not now');
         expect(voicePreviewDecline.pendingApproval.value, isNull);
@@ -389,11 +389,11 @@ void main() {
     );
 
     test(
-      'AISessionVoice lazily attaches session.voice, awaits voice.leave before close, and disposes '
+      'AgentSessionVoice lazily attaches session.voice, awaits voice.leave before close, and disposes '
       'safely during active or starting calls',
       () async {
         // 1. Lazy creation, identity caching, openAndMarkUsed, and chat-to-voice handoff.
-        final handoff = AISessionController(agents: agents, lazy: true);
+        final handoff = AgentSessionController(agents: agents, lazy: true);
         final voice = handoff.voice;
         expect(handoff.voice, same(voice));
 
@@ -434,13 +434,13 @@ void main() {
         expect(handoff.voice, same(voice));
 
         // 3. Accessing session.voice for the first time AFTER session.dispose() throws StateError.
-        final untouched = AISessionController(agents: agents, autoOpen: false);
+        final untouched = AgentSessionController(agents: agents, autoOpen: false);
         untouched.dispose();
         expect(() => untouched.voice, throwsStateError);
 
         // 4. Direct session.dispose() (without prior session.close()) while voice is active
         //    tears down cleanly without "used after dispose" errors and leaves voice before closing.
-        final directDisposeActive = AISessionController(agents: agents, lazy: true);
+        final directDisposeActive = AgentSessionController(agents: agents, lazy: true);
         await directDisposeActive.voice.start();
         expect(router.voiceStartedIds, contains('s2'));
 
@@ -456,7 +456,7 @@ void main() {
 
         // 5. Direct session.dispose() while voice is still starting (in-flight startVoice)
         //    aborts cleanly without crashing or leaking.
-        final directDisposeStarting = AISessionController(agents: agents, lazy: true);
+        final directDisposeStarting = AgentSessionController(agents: agents, lazy: true);
         final startGate = router.startVoiceGate = Completer<void>();
         final starting = directDisposeStarting.voice.start();
         await waitUntil(() => router.arrived.contains('POST /v1/agents/sessions/s3/voice'));
@@ -472,7 +472,7 @@ void main() {
 
         // 6. Manual voice.dispose() while active still delays a subsequent session.close() until
         //    voice stop finishes.
-        final manualVoiceDispose = AISessionController(agents: agents, lazy: true);
+        final manualVoiceDispose = AgentSessionController(agents: agents, lazy: true);
         await manualVoiceDispose.voice.start();
         expect(router.voiceStartedIds, contains('s4'));
 
@@ -491,7 +491,7 @@ void main() {
 
         // 7. Preview session returns a cached preview voice controller and handles close + direct
         //    dispose cleanly without crashing.
-        final previewSession = AISessionController.preview();
+        final previewSession = AgentSessionController.preview();
         final previewVoice = previewSession.voice;
         expect(previewSession.voice, same(previewVoice));
         await previewVoice.start();
@@ -500,13 +500,13 @@ void main() {
         expect(previewVoice.isJoined.value, isFalse);
         previewSession.dispose();
 
-        final previewDirectDispose = AISessionController.preview();
+        final previewDirectDispose = AgentSessionController.preview();
         await previewDirectDispose.voice.start();
         expect(previewDirectDispose.voice.isJoined.value, isTrue);
         previewDirectDispose.dispose();
 
         // 8. Closing an idle session whose .voice getter was accessed (never started) succeeds.
-        final idleSession = AISessionController(agents: agents, autoOpen: false);
+        final idleSession = AgentSessionController(agents: agents, autoOpen: false);
         expect(idleSession.voice.isJoined.value, isFalse);
         await idleSession.close();
         idleSession.dispose();

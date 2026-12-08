@@ -8,12 +8,11 @@ import 'package:stream_agents_core/internal.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-import 'ai_voice_agent_state.dart';
+import 'voice_agent_state.dart';
 import 'call_phase.dart';
 import 'camera_jpeg.dart';
 import 'camera_shots.dart';
 import 'connect_options.dart';
-import 'voice_agent_state.dart';
 import 'voice_captions.dart';
 import 'voice_presence.dart';
 import 'voice_speaker.dart';
@@ -139,14 +138,14 @@ final class VoiceSession {
   /// or the camera threw is a [TransportException] holding it.
   LiveValue<AgentsException?> get failure => _failure;
 
-  /// What the agent is doing on the call, for Stream Chat's `AIVoiceGlowView` or
-  /// `AIVoiceWaveView`.
+  /// What the agent is doing on the call, for Stream Chat's `VoiceGlow` or
+  /// `VoiceWave`.
   ///
   /// Connecting until this device has joined, then speaking or listening as the call's active
   /// speakers say, and between turns thinking while the session works on a reply. Speaking comes
   /// from the call, since a reply is written before it is spoken. Idle once this device has left
   /// the call, a join failed, or the session's socket stopped for good.
-  LiveValue<AIVoiceAgentState> get agentState {
+  LiveValue<VoiceAgentState> get agentState {
     final existing = _agentState;
     if (existing != null) return existing;
     final created = _agentState = LiveValueController(_agentNow());
@@ -198,7 +197,7 @@ final class VoiceSession {
     return created;
   }
 
-  LiveValueController<AIVoiceAgentState>? _agentState;
+  LiveValueController<VoiceAgentState>? _agentState;
   LiveValueController<VoicePresence>? _presence;
   LiveValueController<VoiceCaption?>? _caption;
 
@@ -652,7 +651,7 @@ final class VoiceSession {
         (_failure.value != null && _call.value == null);
   }
 
-  AIVoiceAgentState _agentNow() {
+  VoiceAgentState _agentNow() {
     final call = _call.value;
     return voiceAgentState(
       over: _isOver,

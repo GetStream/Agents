@@ -8,15 +8,15 @@ import 'package:flutter/scheduler.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 
-import 'ai_assistant_message_view.dart';
+import 'assistant_message_item.dart';
 import 'ai_markdown_body.dart';
 import 'ai_theme.dart';
-import 'ai_tool_calls_panel.dart';
+import 'tool_calls_panel.dart';
 import 'ai_typing_indicator_view.dart';
-import 'ai_user_message_view.dart';
+import 'user_message_item.dart';
 import 'code_block_view.dart';
 
-/// Top-down AI conversation transcript bound directly to an [AISessionController].
+/// Top-down AI conversation transcript bound directly to an [AgentSessionController].
 ///
 /// Groups messages into turns (each user message + the assistant replies following it), pins the
 /// newest turn to the viewport height so newly sent prompts scroll cleanly to the top and replies
@@ -24,9 +24,9 @@ import 'code_block_view.dart';
 /// pagination (`loadOlderMessages`) never shifts what is on screen, isolates completed turns and
 /// messages from streaming rebuilds, and displays a scroll-to-bottom FAB whenever the user scrolls
 /// away from the latest turn.
-class AIConversationView extends StatefulWidget {
-  /// Creates an [AIConversationView] observing [controller].
-  const AIConversationView({
+class MessageList extends StatefulWidget {
+  /// Creates an [MessageList] observing [controller].
+  const MessageList({
     super.key,
     required this.controller,
     this.uiBuilder,
@@ -50,7 +50,7 @@ class AIConversationView extends StatefulWidget {
 
   /// Session controller providing messages, pending message, activity, ratings, approvals, and
   /// upward pagination.
-  final AISessionController controller;
+  final AgentSessionController controller;
 
   /// Optional format-agnostic Generative UI builder for assistant replies carrying an
   /// [AIUIDocument].
@@ -68,10 +68,10 @@ class AIConversationView extends StatefulWidget {
   /// Whether `$…$` and `$$…$$` are recognized as math delimiters.
   final bool useDollarDelimitersForMath;
 
-  /// Optional custom builder replacing the default [AIUserMessageView].
+  /// Optional custom builder replacing the default [UserMessageItem].
   final Widget Function(BuildContext context, AIMessage message)? userMessageBuilder;
 
-  /// Optional custom builder replacing the default [AIAssistantMessageView].
+  /// Optional custom builder replacing the default [AssistantMessageItem].
   final Widget Function(BuildContext context, AIMessage message, Widget defaultView)?
   assistantMessageBuilder;
 
@@ -82,7 +82,7 @@ class AIConversationView extends StatefulWidget {
   final ValueChanged<AIMessage>? onShare;
 
   /// Optional attachment tap handler.
-  final ValueChanged<AIMessageAttachment>? onAttachmentTap;
+  final ValueChanged<MessageAttachment>? onAttachmentTap;
 
   /// Optional markdown link tap handler.
   final MarkdownTapLinkCallback? onTapLink;
@@ -106,10 +106,10 @@ class AIConversationView extends StatefulWidget {
   final ScrollController? scrollController;
 
   @override
-  State<AIConversationView> createState() => _AIConversationViewState();
+  State<MessageList> createState() => _MessageListState();
 }
 
-class _AIConversationViewState extends State<AIConversationView> {
+class _MessageListState extends State<MessageList> {
   late ScrollController _scrollController;
   late bool _ownsScrollController;
   late Listenable _transcriptListenable;
@@ -126,7 +126,7 @@ class _AIConversationViewState extends State<AIConversationView> {
   String? _lastTurnId;
   int _scrollGeneration = 0;
 
-  Listenable _buildTranscriptListenable(AISessionController ctrl) => Listenable.merge([
+  Listenable _buildTranscriptListenable(AgentSessionController ctrl) => Listenable.merge([
     ctrl.messages,
     ctrl.pendingMessage,
     ctrl.status,
@@ -150,7 +150,7 @@ class _AIConversationViewState extends State<AIConversationView> {
   }
 
   @override
-  void didUpdateWidget(AIConversationView oldWidget) {
+  void didUpdateWidget(MessageList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       _transcriptListenable.removeListener(_onTranscriptChanged);
@@ -177,7 +177,7 @@ class _AIConversationViewState extends State<AIConversationView> {
     }
   }
 
-  bool _configChanged(AIConversationView oldWidget) =>
+  bool _configChanged(MessageList oldWidget) =>
       oldWidget.uiBuilder != widget.uiBuilder ||
       oldWidget.fenceBuilder != widget.fenceBuilder ||
       oldWidget.mathBuilder != widget.mathBuilder ||
@@ -285,7 +285,7 @@ class _AIConversationViewState extends State<AIConversationView> {
   List<_TurnGroup> _groupTurns(List<AIMessage> messages, AIPendingMessage? pending) {
     final turns = <_TurnGroup>[];
     for (final message in messages) {
-      if (message.role == AIMessageRole.user) {
+      if (message.role == MessageRole.user) {
         turns.add(_TurnGroup(id: message.id, user: message, replies: []));
       } else {
         if (!message.hasVisibleContent && !message.isGenerating) continue;
@@ -302,7 +302,7 @@ class _AIConversationViewState extends State<AIConversationView> {
           id: pending.id,
           user: AIMessage(
             id: pending.id,
-            role: AIMessageRole.user,
+            role: MessageRole.user,
             text: pending.text,
             attachments: pending.attachments,
           ),
@@ -322,7 +322,7 @@ class _AIConversationViewState extends State<AIConversationView> {
       key: ValueKey<String>(userMsg.id),
       child:
           widget.userMessageBuilder?.call(context, userMsg) ??
-          AIUserMessageView(
+          UserMessageItem(
             text: userMsg.text,
             attachments: userMsg.attachments,
             onAttachmentTap: widget.onAttachmentTap,
@@ -332,11 +332,15 @@ class _AIConversationViewState extends State<AIConversationView> {
     return built;
   }
 
-  Widget _cachedAssistantMessage(BuildContext context, AIMessage reply, AISessionController ctrl) {
+  Widget _cachedAssistantMessage(
+    BuildContext context,
+    AIMessage reply,
+    AgentSessionController ctrl,
+  ) {
     final cached = _messageCache[reply.id];
     if (cached != null && cached.message == reply) return cached.widget;
 
-    final defaultView = AIAssistantMessageView(
+    final defaultView = AssistantMessageItem(
       message: reply,
       controller: ctrl,
       uiBuilder: widget.uiBuilder,
@@ -466,7 +470,7 @@ class _AIConversationViewState extends State<AIConversationView> {
     _messageCache.removeWhere((id, _) => !activeMessageIds.contains(id));
 
     if (turns.isEmpty) {
-      return AIShowToolCalls(
+      return ShowToolCalls(
         showToolCalls: widget.showToolCalls,
         child: Padding(
           padding: widget.padding,
@@ -489,7 +493,7 @@ class _AIConversationViewState extends State<AIConversationView> {
     final olderTurns = turns.sublist(0, split);
     final newerTurns = turns.sublist(split);
 
-    return AIShowToolCalls(
+    return ShowToolCalls(
       showToolCalls: widget.showToolCalls,
       child: LayoutBuilder(
         builder: (context, constraints) {

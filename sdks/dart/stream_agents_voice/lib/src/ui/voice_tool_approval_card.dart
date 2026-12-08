@@ -4,17 +4,17 @@ import 'package:flutter/widgets.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
-/// Displays an interactive tool-approval card bound to an [AIVoiceController].
+/// Displays an interactive tool-approval card bound to an [VoiceController].
 ///
-/// Observes [AIVoiceController.pendingApproval] and [AIVoiceController.approvalState] and submits
-/// user decisions through [AIVoiceController.approve] and [AIVoiceController.decline]. Renders
+/// Observes [VoiceController.pendingApproval] and [VoiceController.approvalState] and submits
+/// user decisions through [VoiceController.approve] and [VoiceController.decline]. Renders
 /// [SizedBox.shrink] whenever there is no active pending approval.
-class AIVoiceApprovalBanner extends StatelessWidget {
-  /// Creates an [AIVoiceApprovalBanner] observing [voice].
-  const AIVoiceApprovalBanner({super.key, required this.voice});
+class VoiceToolApprovalCard extends StatelessWidget {
+  /// Creates an [VoiceToolApprovalCard] observing [voice].
+  const VoiceToolApprovalCard({super.key, required this.voice});
 
   /// The voice controller whose pending approval and submission state are observed.
-  final AIVoiceController voice;
+  final VoiceController voice;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -22,7 +22,7 @@ class AIVoiceApprovalBanner extends StatelessWidget {
     builder: (context, _) {
       final request = voice.pendingApproval.value;
       if (request == null) return const SizedBox.shrink();
-      return AIToolApprovalCard.fromRequest(
+      return ToolApprovalCard.fromRequest(
         request: request,
         state: voice.approvalState.value,
         onApprove: (req) => unawaited(voice.approve(req)),

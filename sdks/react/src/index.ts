@@ -2,6 +2,7 @@
 // `@stream-io/stream-agents/chat`: the counterpart of iOS's StreamAgentsUI.
 
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView.js";
+export { useAgentSessionState } from "./session/useAgentSessionState.js";
 export {
   type AgentSessionComponentFactory,
   type AIReplyActions,

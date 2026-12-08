@@ -14,19 +14,19 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
-  group('AIChatView', () {
+  group('AgentSessionView', () {
     testWidgets(
       'renders in plain MaterialApp with empty state, starters, header/footer slots, and voice button',
       (tester) async {
         late FakeTestRouter router;
         late StreamAgents agents;
-        late AISessionController controller;
+        late AgentSessionController controller;
 
         await tester.runAsync(() async {
           router = await FakeTestRouter.start();
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-          controller = AISessionController(agents: agents);
+          controller = AgentSessionController(agents: agents);
           await controller.open();
         });
 
@@ -35,9 +35,9 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIChatView(
+              body: AgentSessionView(
                 controller: controller,
-                starters: const ['Check order A-1042', 'Return an item'],
+                suggestions: const ['Check order A-1042', 'Return an item'],
                 emptyBuilder: (_) => const Text('Welcome to Support'),
                 headerBuilder: (_, snapshot) => Text('Header:${snapshot.messages.length}'),
                 footerBuilder: (_, snapshot) => Text('Footer:${snapshot.status.name}'),
@@ -88,15 +88,18 @@ void main() {
     );
 
     testWidgets(
-      'shows errorBuilder with retry, AIErrorView fallback, and reconnectingBuilder states',
+      'shows errorBuilder with retry, SessionErrorState fallback, and reconnectingBuilder states',
       (tester) async {
         // Custom errorBuilder retries cleanly via preview controller without real-socket stalls.
-        final failed = AISessionController.preview(
+        final failed = AgentSessionController.preview(
           isConnected: false,
           error: const RouterException(503, 'get unavailable'),
         );
-        final reconnecting = AISessionController.preview(isConnected: false, isReconnecting: true);
-        final offlineFailed = AISessionController.preview(
+        final reconnecting = AgentSessionController.preview(
+          isConnected: false,
+          isReconnecting: true,
+        );
+        final offlineFailed = AgentSessionController.preview(
           isConnected: false,
           isOffline: true,
           error: const TransportException('offline'),
@@ -110,7 +113,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIChatView(
+              body: AgentSessionView(
                 controller: failed,
                 errorBuilder: (_, error, retry) => Row(
                   children: [
@@ -140,7 +143,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: AIChatView(
+              body: AgentSessionView(
                 controller: reconnecting,
                 reconnectingBuilder: (_, _) => const Text('ReconnectingCustom'),
               ),
@@ -154,26 +157,26 @@ void main() {
         await tester.pump();
         expect(find.text('ReconnectingCustom'), findsNothing);
 
-        // Default AIErrorView when no custom errorBuilder is provided.
+        // Default SessionErrorState when no custom errorBuilder is provided.
         await tester.pumpWidget(
           MaterialApp(
-            home: Scaffold(body: AIChatView(controller: offlineFailed)),
+            home: Scaffold(body: AgentSessionView(controller: offlineFailed)),
           ),
         );
         await tester.pump();
 
-        expect(find.byType(AIErrorView), findsOneWidget);
+        expect(find.byType(SessionErrorState), findsOneWidget);
         await tester.tap(find.text('Retry'));
         await tester.pump();
-        expect(find.byType(AIErrorView), findsNothing);
+        expect(find.byType(SessionErrorState), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
       },
     );
 
-    testWidgets('supports preview slots, cited sources, audio note bubbles, AISourcesRow, and '
-        'AISessionBuilder swaps', (tester) async {
-      final preview = AISessionController.preview(
+    testWidgets('supports preview slots, cited sources, audio note bubbles, SourcesRow, and '
+        'AgentSessionBuilder swaps', (tester) async {
+      final preview = AgentSessionController.preview(
         onSend: (text) async => 'Reply:$text',
         activeToolCalls: [
           AIToolCallUIState(
@@ -185,10 +188,10 @@ void main() {
           ),
         ],
       );
-      final previewB = AISessionController.preview(onSend: (text) async => 'ReplyB:$text');
+      final previewB = AgentSessionController.preview(onSend: (text) async => 'ReplyB:$text');
 
-      final voiceAttachment = AIMessageAttachment(
-        kind: AIMessageAttachmentKind.audio,
+      final voiceAttachment = MessageAttachment(
+        kind: MessageAttachmentKind.audio,
         name: 'Voice reply',
         url: Uri.parse('https://cdn.example.com/reply.m4a'),
         mimeType: 'audio/mp4',
@@ -201,17 +204,17 @@ void main() {
       expect(parsedNote?.duration, const Duration(seconds: 5));
       expect(parsedNote?.waveform, const [0.3, 0.7, 0.5]);
 
-      final citedController = AISessionController.preview(
+      final citedController = AgentSessionController.preview(
         messages: [
           AIMessage(
             id: 'u-voice',
-            role: AIMessageRole.user,
+            role: MessageRole.user,
             text: 'Listen to this note',
             attachments: [voiceAttachment],
           ),
           AIMessage(
             id: 'm-cited',
-            role: AIMessageRole.assistant,
+            role: MessageRole.assistant,
             text: 'Here is what I found.',
             attachments: [voiceAttachment],
             sources: const [
@@ -224,7 +227,7 @@ void main() {
               AISource(id: 'src-2', title: 'Flutter Docs', url: 'https://docs.flutter.dev'),
             ],
           ),
-          AIMessage(id: 'm-plain', role: AIMessageRole.assistant, text: 'No citations here.'),
+          AIMessage(id: 'm-plain', role: MessageRole.assistant, text: 'No citations here.'),
         ],
       );
       addTearDown(() {
@@ -244,7 +247,7 @@ void main() {
 
       Widget buildChat({bool showToolCalls = true}) => MaterialApp(
         home: Scaffold(
-          body: AIChatView(
+          body: AgentSessionView(
             controller: preview,
             backgroundColor: Colors.transparent,
             topBarBuilder: (_, snapshot) => Text('TopBar:${snapshot.hasMessages}'),
@@ -262,7 +265,7 @@ void main() {
       expect(find.text('Track package'), findsOneWidget);
       expect(find.text('Searching orders'), findsOneWidget);
 
-      // Toggle showToolCalls: false hides AIToolCallsPanel.
+      // Toggle showToolCalls: false hides ToolCallsPanel.
       await tester.pumpWidget(buildChat(showToolCalls: false));
       await tester.pump();
       expect(find.text('Searching orders'), findsNothing);
@@ -275,11 +278,11 @@ void main() {
       expect(find.text('TopBar:true'), findsOneWidget);
       expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
 
-      // startersBuilder, ChatComposer leading/trailing slots, standalone AIConversationView, and
-      // AISourcesRow unsafe-URL filtering.
+      // suggestionsBuilder, MessageComposer leading/trailing slots, standalone MessageList, and
+      // SourcesRow unsafe-URL filtering.
       final tappedSources = <AISource>[];
       var voiceTapped = false;
-      final slotPreview = AISessionController.preview(onSend: (text) async => 'Reply:$text');
+      final slotPreview = AgentSessionController.preview(onSend: (text) async => 'Reply:$text');
       addTearDown(slotPreview.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -287,10 +290,10 @@ void main() {
             body: Column(
               children: [
                 Expanded(
-                  child: AIChatView(
+                  child: AgentSessionView(
                     controller: slotPreview,
-                    starters: const ['Explain Dart patterns'],
-                    startersBuilder: (_, items, onSelect) => Row(
+                    suggestions: const ['Explain Dart patterns'],
+                    suggestionsBuilder: (_, items, onSelect) => Row(
                       children: [
                         for (final starter in items)
                           TextButton(
@@ -299,7 +302,7 @@ void main() {
                           ),
                       ],
                     ),
-                    composerBuilder: (_, _) => ChatComposer(
+                    messageComposerBuilder: (_, _) => MessageComposer(
                       session: slotPreview,
                       leading: const Icon(Icons.attach_file_rounded),
                       trailing: const Icon(Icons.bolt_rounded),
@@ -307,8 +310,8 @@ void main() {
                     ),
                   ),
                 ),
-                const AISourcesRow(sources: []),
-                AISourcesRow(
+                const SourcesRow(sources: []),
+                SourcesRow(
                   sources: const [
                     AISource(
                       id: 's1',
@@ -331,10 +334,7 @@ void main() {
       expect(find.byIcon(Icons.attach_file_rounded), findsOneWidget);
       expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
       expect(
-        find.descendant(
-          of: find.byType(AISourcesRow),
-          matching: find.byType(SingleChildScrollView),
-        ),
+        find.descendant(of: find.byType(SourcesRow), matching: find.byType(SingleChildScrollView)),
         findsOneWidget,
       );
 
@@ -348,7 +348,7 @@ void main() {
       expect(voiceTapped, isTrue);
       expect(find.text('Reply:Explain Dart patterns'), findsOneWidget);
 
-      // Cited sources + audio note bubbles in AIChatView & AIConversationView + custom builder.
+      // Cited sources + audio note bubbles in AgentSessionView & MessageList + custom builder.
       final opened = <String>[];
       void captureLink(String _, String? href, String _) {
         if (href != null) opened.add(href);
@@ -357,14 +357,14 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AIChatView(controller: citedController, onTapLink: captureLink),
+            body: AgentSessionView(controller: citedController, onTapLink: captureLink),
           ),
         ),
       );
       await tester.pump();
 
       expect(find.byType(AIAudioNoteBubble), findsNWidgets(2));
-      expect(find.byType(AISourcesRow), findsOneWidget);
+      expect(find.byType(SourcesRow), findsOneWidget);
       await tester.tap(find.text('Stream Agents'));
       await tester.tap(find.text('Flutter Docs'));
       await tester.pump();
@@ -374,12 +374,12 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AIConversationView(controller: citedController, onTapLink: captureLink),
+            body: MessageList(controller: citedController, onTapLink: captureLink),
           ),
         ),
       );
       await tester.pump();
-      expect(find.byType(AISourcesRow), findsOneWidget);
+      expect(find.byType(SourcesRow), findsOneWidget);
       await tester.tap(find.text('Flutter Docs'));
       await tester.pump();
       expect(opened, ['https://docs.flutter.dev']);
@@ -387,7 +387,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AIConversationView(
+            body: MessageList(
               controller: citedController,
               assistantMessageBuilder: (_, message, _) => Text('Custom:${message.id}'),
             ),
@@ -396,15 +396,15 @@ void main() {
       );
       await tester.pump();
       expect(find.text('Custom:m-cited'), findsOneWidget);
-      expect(find.byType(AISourcesRow), findsNothing);
+      expect(find.byType(SourcesRow), findsNothing);
 
-      // AISessionBuilder rebuilds on updates, verifies snapshot equality, swaps controllers via
+      // AgentSessionBuilder rebuilds on updates, verifies snapshot equality, swaps controllers via
       // didUpdateWidget, and ignores updates from the old controller.
-      final snapshots = <AISessionSnapshot>[];
+      final snapshots = <AgentSessionSnapshot>[];
       const staticChild = Text('static-child');
       await tester.pumpWidget(
         MaterialApp(
-          home: AISessionBuilder(
+          home: AgentSessionBuilder(
             controller: preview,
             child: staticChild,
             builder: (_, snapshot, child) {
@@ -416,8 +416,11 @@ void main() {
       );
       expect(find.text('msgs:2'), findsOneWidget);
       expect(find.text('static-child'), findsOneWidget);
-      expect(AISessionSnapshot.fromController(preview), equals(snapshots.first));
-      expect(AISessionSnapshot.fromController(preview).hashCode, equals(snapshots.first.hashCode));
+      expect(AgentSessionSnapshot.fromController(preview), equals(snapshots.first));
+      expect(
+        AgentSessionSnapshot.fromController(preview).hashCode,
+        equals(snapshots.first.hashCode),
+      );
 
       await preview.send('Another prompt');
       await tester.pump();
@@ -425,7 +428,7 @@ void main() {
 
       await tester.pumpWidget(
         MaterialApp(
-          home: AISessionBuilder(
+          home: AgentSessionBuilder(
             controller: previewB,
             child: staticChild,
             builder: (_, snapshot, _) {
@@ -449,18 +452,18 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    testWidgets('AIConversationView does not rebuild completed sibling turns while streaming', (
+    testWidgets('MessageList does not rebuild completed sibling turns while streaming', (
       tester,
     ) async {
       late FakeTestRouter router;
       late StreamAgents agents;
-      late AISessionController controller;
+      late AgentSessionController controller;
 
       await tester.runAsync(() async {
         router = await FakeTestRouter.start();
         agents = StreamAgents(url: router.url, customerId: 'acme')
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-        controller = AISessionController(agents: agents);
+        controller = AgentSessionController(agents: agents);
         await controller.open();
 
         await controller.send('First question');
@@ -475,7 +478,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AIConversationView(
+            body: MessageList(
               controller: controller,
               userMessageBuilder: (_, msg) {
                 buildsById[msg.id] = (buildsById[msg.id] ?? 0) + 1;

@@ -12,9 +12,9 @@ import 'ai_theme.dart';
 /// Renders nothing when [sources] is empty. Tapping a chip with an `http://` or `https://` URL
 /// invokes [onSourceTap] or falls back to opening the URL in the platform browser via
 /// `url_launcher`.
-class AISourcesRow extends StatelessWidget {
-  /// Creates an [AISourcesRow].
-  const AISourcesRow({
+class SourcesRow extends StatelessWidget {
+  /// Creates an [SourcesRow].
+  const SourcesRow({
     super.key,
     required this.sources,
     this.onSourceTap,

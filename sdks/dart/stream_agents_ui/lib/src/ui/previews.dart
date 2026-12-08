@@ -4,9 +4,9 @@ import 'package:flutter/widget_previews.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 
-import 'ai_chat_view.dart';
-import 'ai_suggestions_view.dart';
-import 'ai_tool_approval_card.dart';
+import 'agent_session_view.dart';
+import 'suggestions_view.dart';
+import 'tool_approval_card.dart';
 import 'stream_agents_theme.dart';
 
 class _PreviewHost<T extends ChangeNotifier> extends StatefulWidget {
@@ -74,36 +74,42 @@ const List<AIStarter> _previewStarters = <AIStarter>[
   ),
 ];
 
-/// Widget preview of a full [AIChatView] with seeded messages and [StreamAgentsThemeData.light].
+/// Widget preview of a full [AgentSessionView] with seeded messages and [StreamAgentsThemeData.light].
 @Preview(group: 'Chat View', name: 'Seeded Conversation', size: Size(390, 680))
-Widget aiChatViewSeededPreview() => _PreviewHost<AISessionController>(
-  create: () => AISessionController.preview(
+Widget aiChatViewSeededPreview() => _PreviewHost<AgentSessionController>(
+  create: () => AgentSessionController.preview(
     messages: [
-      AIMessage(id: 'm1', role: AIMessageRole.user, text: 'Where is my order A-1042?'),
+      AIMessage(id: 'm1', role: MessageRole.user, text: 'Where is my order A-1042?'),
       AIMessage(
         id: 'm2',
-        role: AIMessageRole.assistant,
+        role: MessageRole.assistant,
         text: 'Order **A-1042** is out for delivery and scheduled to arrive before 5:00 PM today.',
       ),
     ],
     onSend: (text) async => 'Preview reply to "$text".',
   ),
-  builder: (context, controller) =>
-      AIChatView(controller: controller, starterCards: _previewStarters, onVoicePressed: () {}),
+  builder: (context, controller) => AgentSessionView(
+    controller: controller,
+    starterCards: _previewStarters,
+    onVoicePressed: () {},
+  ),
 );
 
-/// Widget preview of an empty [AIChatView] displaying [AIStarterGrid] cards.
+/// Widget preview of an empty [AgentSessionView] displaying [AIStarterGrid] cards.
 @Preview(group: 'Chat View', name: 'Empty with Starter Cards', size: Size(390, 680))
-Widget aiChatViewStarterCardsPreview() => _PreviewHost<AISessionController>(
-  create: () => AISessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
-  builder: (context, controller) =>
-      AIChatView(controller: controller, starterCards: _previewStarters, onVoicePressed: () {}),
+Widget aiChatViewStarterCardsPreview() => _PreviewHost<AgentSessionController>(
+  create: () => AgentSessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
+  builder: (context, controller) => AgentSessionView(
+    controller: controller,
+    starterCards: _previewStarters,
+    onVoicePressed: () {},
+  ),
 );
 
-/// Widget preview of [AIToolApprovalCard] in the idle state.
+/// Widget preview of [ToolApprovalCard] in the idle state.
 @Preview(group: 'Approval Card', name: 'Idle', size: Size(360, 200))
 Widget aiToolApprovalCardIdlePreview() => _previewFrame(
-  child: AIToolApprovalCard(
+  child: ToolApprovalCard(
     approval: const AIToolApproval(
       title: 'Issue refund for order A-1042?',
       reason: 'to refund the damaged item from your delivery',
@@ -116,10 +122,10 @@ Widget aiToolApprovalCardIdlePreview() => _previewFrame(
   ),
 );
 
-/// Widget preview of [AIToolApprovalCard] while submitting an approval.
+/// Widget preview of [ToolApprovalCard] while submitting an approval.
 @Preview(group: 'Approval Card', name: 'Submitting', size: Size(360, 200))
 Widget aiToolApprovalCardSendingPreview() => _previewFrame(
-  child: AIToolApprovalCard(
+  child: ToolApprovalCard(
     approval: const AIToolApproval(
       title: 'Share your current location?',
       message: 'Only your city is shared with the agent.',
@@ -130,10 +136,10 @@ Widget aiToolApprovalCardSendingPreview() => _previewFrame(
   ),
 );
 
-/// Widget preview of [AIToolApprovalCard] after a failed submission.
+/// Widget preview of [ToolApprovalCard] after a failed submission.
 @Preview(group: 'Approval Card', name: 'Failed', size: Size(360, 220))
 Widget aiToolApprovalCardFailedPreview() => _previewFrame(
-  child: AIToolApprovalCard(
+  child: ToolApprovalCard(
     approval: const AIToolApproval(
       title: 'Create calendar reminder?',
       message: 'Adds "Call mum" at 6:00 PM today.',

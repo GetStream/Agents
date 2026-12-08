@@ -23,20 +23,20 @@ sdks/dart/stream_agents_core   Pure Dart: generated client, socket, conversation
 sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_core):
                                lib/src/chat     Stream Chat channel sync, AIMessage, Photos
                                lib/src/flutter  app lifecycle, connectivity, FileGuestStore
-                               lib/src/state    AISessionController, ChatComposerController,
+                               lib/src/state    AgentSessionController, MessageComposerController,
                                                 AIConversationListController
-                               lib/src/ui       AIChatView, AIConversationView, ChatComposer,
-                                                AISessionBuilder, AITheme, StreamAgentsTheme
+                               lib/src/ui       AgentSessionView, MessageList, MessageComposer,
+                                                AgentSessionBuilder, AITheme, StreamAgentsTheme
                                (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
                                 stream_core_flutter deps; exposes minimal lib/internal.dart)
 sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents_ui):
                                lib/src/rtc      VoiceSession over Stream Video, camera shots,
                                                 speaker/presence/caption trackers
-                               lib/src/state    AIVoiceController & AISessionVoice (session.voice)
-                               lib/src/ui       AIVoiceView, AIVoiceIndicator, AIVoiceControls,
-                                                AIVoiceBuilder, AIVoiceGlowView, AIVoiceWaveView,
-                                                AICameraPreview, AICaptionView,
-                                                AIVoiceApprovalBanner, AIVoiceTheme
+                               lib/src/state    VoiceController & AgentSessionVoice (session.voice)
+                               lib/src/ui       VoiceView, VoiceIndicator, VoiceControls,
+                                                VoiceBuilder, VoiceGlow, VoiceWave,
+                                                VoiceCameraPreview, VoiceCaptions,
+                                                VoiceToolApprovalCard, VoiceTheme
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
@@ -311,18 +311,18 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 ## Views
 
 `stream_agents_ui` and `stream_agents_voice` ship self-contained Material 3 Flutter widgets and
-headless builders (`AISessionBuilder`, `AIVoiceBuilder`) with zero dependency on
-`stream_chat_flutter_ai` or `stream_core_flutter`. `AISessionController` syncs directly with the
+headless builders (`AgentSessionBuilder`, `VoiceBuilder`) with zero dependency on
+`stream_chat_flutter_ai` or `stream_core_flutter`. `AgentSessionController` syncs directly with the
 session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`, exposing reactive
 `ValueListenable`s for `AIMessage`s, composer state, tool calls, and approvals:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done.
-- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `AIMessagePart.parseAll`
+- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `MessagePart.parseAll`
   over `(type: attachment.rawType, payload: {'id': attachment.id, ...attachment.extraData})`.
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
   `message.updated` events; `LiveReasoning` in `chat` puts it back together, and
   `AIMessage.reasoningText` reads it.
-- A tool that asks first is answered directly via `AISessionController.decideTool`, which asks
+- A tool that asks first is answered directly via `AgentSessionController.decideTool`, which asks
   `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
   calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
   `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
@@ -332,7 +332,7 @@ session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`,
   `Session.agentId` is empty. "This user" is
   `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
   the call as (`vision-agent` by default), for a text session too; on a call, by an
-  `AIVoiceApprovalBanner` / `AIToolApprovalCard` over `session.approvals`. A call the
+  `VoiceToolApprovalCard` / `ToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
@@ -345,8 +345,8 @@ session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`,
   it directly into `AIMessage.fromTurn`.
 - `said` (a line the agent says as written, a call's greeting) is a finished agent turn; an
   `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
-- `AIChatView` / `AIConversationView` lay the channel out in turns, `ChatComposer` asks and stops,
-  and `AIVoiceView` / `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
+- `AgentSessionView` / `MessageList` lay the channel out in turns, `MessageComposer` asks and stops,
+  and `VoiceView` / `VoiceGlow` / `VoiceWave` show the agent on a call.
 
 ## rtc
 

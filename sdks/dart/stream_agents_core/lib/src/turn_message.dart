@@ -40,7 +40,7 @@ final class TurnMessage {
 
   /// The reply's `ai_reasoning` and `ai_tool_call` steps, in order.
   ///
-  /// Each is the record `AIMessagePart.parseAll` reads. Rounds are numbered from `r1` across the
+  /// Each is the record `MessagePart.parseAll` reads. Rounds are numbered from `r1` across the
   /// reply.
   final List<({String type, Map<String, Object?> payload})> steps;
 

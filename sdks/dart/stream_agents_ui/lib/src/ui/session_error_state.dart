@@ -5,7 +5,7 @@ import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'ai_theme.dart';
 
-/// Shared compact inline status/error banner used by `AIChatView` and `AIVoiceView`.
+/// Shared compact inline status/error banner used by `AgentSessionView` and `VoiceView`.
 @internal
 class AIStatusBanner extends StatelessWidget {
   /// Creates an [AIStatusBanner].
@@ -78,9 +78,9 @@ class AIStatusBanner extends StatelessWidget {
 
 /// Compact rounded banner communicating an offline or connection-error state with an inline retry
 /// action.
-class AIOfflineBanner extends StatelessWidget {
-  /// Creates an [AIOfflineBanner].
-  const AIOfflineBanner({
+class OfflineBanner extends StatelessWidget {
+  /// Creates an [OfflineBanner].
+  const OfflineBanner({
     super.key,
     required this.onRetry,
     this.title,
@@ -185,9 +185,9 @@ class AIOfflineBanner extends StatelessWidget {
 }
 
 /// Centered full-screen connection failure view for empty or failed agent sessions.
-class AIErrorView extends StatelessWidget {
-  /// Creates an [AIErrorView].
-  const AIErrorView({
+class SessionErrorState extends StatelessWidget {
+  /// Creates an [SessionErrorState].
+  const SessionErrorState({
     super.key,
     required this.error,
     required this.onRetry,

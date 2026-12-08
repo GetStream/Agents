@@ -4,11 +4,11 @@ import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-/// Immutable point-in-time snapshot of an [AIVoiceController].
+/// Immutable point-in-time snapshot of an [VoiceController].
 @immutable
-final class AIVoiceSnapshot {
-  /// Creates an [AIVoiceSnapshot].
-  const AIVoiceSnapshot({
+final class VoiceSnapshot {
+  /// Creates an [VoiceSnapshot].
+  const VoiceSnapshot({
     required this.presence,
     required this.caption,
     required this.isStarting,
@@ -25,7 +25,7 @@ final class AIVoiceSnapshot {
   });
 
   /// Captures the current state of [controller].
-  factory AIVoiceSnapshot.fromController(AIVoiceController controller) => AIVoiceSnapshot(
+  factory VoiceSnapshot.fromController(VoiceController controller) => VoiceSnapshot(
     presence: controller.presence.value,
     caption: controller.caption.value,
     isStarting: controller.isStarting.value,
@@ -81,7 +81,7 @@ final class AIVoiceSnapshot {
   final AgentsException? failure;
 
   /// Convenience getter for [VoicePresence.agentState].
-  AIVoiceAgentState get agentState => presence.agentState;
+  VoiceAgentState get agentState => presence.agentState;
 
   /// Convenience getter for [VoicePresence.statusLabel].
   String get statusLabel => presence.statusLabel;
@@ -105,7 +105,7 @@ final class AIVoiceSnapshot {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AIVoiceSnapshot &&
+      other is VoiceSnapshot &&
           other.presence == presence &&
           other.caption == caption &&
           other.isStarting == isStarting &&
@@ -138,25 +138,25 @@ final class AIVoiceSnapshot {
   );
 }
 
-/// Headless builder widget that observes an [AIVoiceController].
-class AIVoiceBuilder extends StatefulWidget {
-  /// Creates an [AIVoiceBuilder].
-  const AIVoiceBuilder({super.key, required this.controller, required this.builder, this.child});
+/// Headless builder widget that observes an [VoiceController].
+class VoiceBuilder extends StatefulWidget {
+  /// Creates an [VoiceBuilder].
+  const VoiceBuilder({super.key, required this.controller, required this.builder, this.child});
 
   /// The voice controller to observe.
-  final AIVoiceController controller;
+  final VoiceController controller;
 
-  /// Called with the latest [AIVoiceSnapshot] and optional static [child].
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot, Widget? child) builder;
+  /// Called with the latest [VoiceSnapshot] and optional static [child].
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot, Widget? child) builder;
 
   /// Optional static subtree passed through to [builder] unchanged across rebuilds.
   final Widget? child;
 
   @override
-  State<AIVoiceBuilder> createState() => _AIVoiceBuilderState();
+  State<VoiceBuilder> createState() => _AIVoiceBuilderState();
 }
 
-class _AIVoiceBuilderState extends State<AIVoiceBuilder> {
+class _AIVoiceBuilderState extends State<VoiceBuilder> {
   @override
   void initState() {
     super.initState();
@@ -164,7 +164,7 @@ class _AIVoiceBuilderState extends State<AIVoiceBuilder> {
   }
 
   @override
-  void didUpdateWidget(AIVoiceBuilder oldWidget) {
+  void didUpdateWidget(VoiceBuilder oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
       oldWidget.controller.removeListener(_handleChanged);
@@ -184,6 +184,6 @@ class _AIVoiceBuilderState extends State<AIVoiceBuilder> {
 
   @override
   Widget build(BuildContext context) {
-    return widget.builder(context, AIVoiceSnapshot.fromController(widget.controller), widget.child);
+    return widget.builder(context, VoiceSnapshot.fromController(widget.controller), widget.child);
   }
 }

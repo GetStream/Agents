@@ -17,13 +17,13 @@ import 'trip_components.dart';
 
 /// Talking to Juno, full screen, in the conversation that was open.
 ///
-/// Backed by [AIVoiceController] (`chat.voice`), which starts voice on the chat's own session,
+/// Backed by [VoiceController] (`chat.voice`), which starts voice on the chat's own session,
 /// tracks smoothed speaker activity, speech-paced captions, live generated UI turns, camera feed,
 /// and tool approvals, and hands cleanly back to chat on leave.
 class VoiceScreen extends StatefulWidget {
   const VoiceScreen({super.key, required this.chat});
 
-  /// The open conversation whose attached [AIVoiceController] drives this call.
+  /// The open conversation whose attached [VoiceController] drives this call.
   final AgentChat chat;
 
   @override
@@ -36,7 +36,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   /// The permission [_permissionFailure] says the person denied, which they give in Settings.
   Permission? _refused;
 
-  AIVoiceController get _voice => widget.chat.voice;
+  VoiceController get _voice => widget.chat.voice;
 
   late final genui_ai.AIUIHost _voiceUI = genui_ai.AIUIHost(
     components: TripComponents.all,
@@ -170,12 +170,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceTheme = VoiceTheme.of(context);
     final reduceMotion = MediaQuery.disableAnimationsOf(context);
 
     return Scaffold(
       body: SafeArea(
-        child: AIVoiceBuilder(
+        child: VoiceBuilder(
           controller: _voice,
           builder: (context, snapshot, _) {
             final failure = _failureText(snapshot.failure);
@@ -203,7 +203,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                     child: SizedBox(
                       height: 260,
                       width: double.infinity,
-                      child: AICameraPreview(
+                      child: VoiceCameraPreview(
                         voice: _voice,
                         borderRadius: BorderRadius.all(context.streamRadius.xl),
                         placeholder: ColoredBox(color: colors.backgroundSurfaceSubtle),
@@ -225,7 +225,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                                 constraints: const BoxConstraints(maxWidth: 320, maxHeight: 320),
                                 child: AspectRatio(
                                   aspectRatio: 1,
-                                  child: AIVoiceGlowView(
+                                  child: VoiceGlow(
                                     state: snapshot.agentState,
                                     colors: snapshot.isUserSpeaking
                                         ? voiceTheme.userColors
@@ -257,7 +257,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                               alignment: Alignment.bottomCenter,
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                                child: AICaptionView(caption: snapshot.caption, showSpeaker: false),
+                                child: VoiceCaptions(caption: snapshot.caption, showSpeaker: false),
                               ),
                             ),
                           ),
@@ -311,7 +311,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                 if (snapshot.pendingApproval != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: AIVoiceApprovalBanner(voice: _voice),
+                    child: VoiceToolApprovalCard(voice: _voice),
                   ),
                 if (failure != null)
                   Padding(
@@ -357,8 +357,8 @@ class _CallControls extends StatelessWidget {
     required this.onHangUp,
   });
 
-  final AIVoiceController voice;
-  final AIVoiceSnapshot snapshot;
+  final VoiceController voice;
+  final VoiceSnapshot snapshot;
   final VoidCallback onCamera;
   final VoidCallback onHangUp;
 

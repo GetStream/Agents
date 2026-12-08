@@ -13,9 +13,9 @@ import 'voice_visualization_driver.dart';
 
 /// A soft, airy globe of drifting color rendered via GLSL fragment shader (`voice_glow.frag`)
 /// showing what a voice agent is doing.
-class AIVoiceGlowView extends StatelessWidget {
-  /// Creates an [AIVoiceGlowView].
-  const AIVoiceGlowView({
+class VoiceGlow extends StatelessWidget {
+  /// Creates an [VoiceGlow].
+  const VoiceGlow({
     super.key,
     required this.state,
     this.colors,
@@ -24,7 +24,7 @@ class AIVoiceGlowView extends StatelessWidget {
   });
 
   /// Current voice agent state driving motion.
-  final AIVoiceAgentState state;
+  final VoiceAgentState state;
 
   /// One to five colors to paint the orb with. Defaults to [AITheme.primaryColor].
   final List<Color>? colors;
@@ -47,9 +47,9 @@ class AIVoiceGlowView extends StatelessWidget {
 
 /// A flowing audio waveform line rendered via GLSL fragment shader (`voice_wave.frag`) showing
 /// what a voice agent is doing.
-class AIVoiceWaveView extends StatelessWidget {
-  /// Creates an [AIVoiceWaveView].
-  const AIVoiceWaveView({
+class VoiceWave extends StatelessWidget {
+  /// Creates an [VoiceWave].
+  const VoiceWave({
     super.key,
     required this.state,
     this.colors,
@@ -58,7 +58,7 @@ class AIVoiceWaveView extends StatelessWidget {
   });
 
   /// Current voice agent state driving motion.
-  final AIVoiceAgentState state;
+  final VoiceAgentState state;
 
   /// One to five colors to paint the wave with. Defaults to [AITheme.primaryColor].
   final List<Color>? colors;
@@ -128,7 +128,7 @@ class _VoiceVisualization extends StatefulWidget {
   });
 
   final _VoiceShaderStyle style;
-  final AIVoiceAgentState state;
+  final VoiceAgentState state;
   final List<Color>? colors;
   final double expressivity;
   final double? audioLevel;
@@ -235,11 +235,11 @@ class _VoiceVisualizationState extends State<_VoiceVisualization>
   }
 
   String _stateLabel() => switch (widget.state) {
-    AIVoiceAgentState.idle => 'Idle',
-    AIVoiceAgentState.connecting => 'Connecting',
-    AIVoiceAgentState.listening => 'Listening',
-    AIVoiceAgentState.thinking => 'Thinking',
-    AIVoiceAgentState.speaking => 'Speaking',
+    VoiceAgentState.idle => 'Idle',
+    VoiceAgentState.connecting => 'Connecting',
+    VoiceAgentState.listening => 'Listening',
+    VoiceAgentState.thinking => 'Thinking',
+    VoiceAgentState.speaking => 'Speaking',
   };
 
   @override

@@ -5,7 +5,7 @@ import 'package:widgetbook/widgetbook.dart';
 
 /// Curated themes wired into Widgetbook's [MaterialThemeAddon].
 ///
-/// Uses [StreamAgentsVoiceThemeData.toVoiceThemeData] so both [AITheme] and [AIVoiceTheme]
+/// Uses [StreamAgentsVoiceThemeData.toVoiceThemeData] so both [AITheme] and [VoiceTheme]
 /// stay synchronized whenever a reviewer switches themes, plus a plain Material 3 theme that
 /// verifies the SDK's zero-wrapper fallback contract.
 List<WidgetbookTheme<ThemeData>> buildWidgetbookThemes() => [

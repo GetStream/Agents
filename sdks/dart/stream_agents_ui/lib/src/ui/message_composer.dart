@@ -8,28 +8,28 @@ import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'ai_theme.dart';
 
-/// Callback invoked when the user taps the attachment button in [ChatComposer].
+/// Callback invoked when the user taps the attachment button in [MessageComposer].
 ///
 /// Return the attachments selected by your picker (e.g. `image_picker` or `file_picker`), or an
 /// empty list / `null` if cancelled.
 typedef AIAttachmentPicker = Future<List<ComposerAttachment>?> Function(BuildContext context);
 
-/// Callback invoked when the user submits a message from a standalone [ChatComposer].
+/// Callback invoked when the user submits a message from a standalone [MessageComposer].
 typedef AIComposerSendCallback =
     void Function(String text, List<ComposerAttachment> attachments, ChatOption? option);
 
-/// Self-contained Material 3 chat composer bound directly to an [AISessionController] (or a
-/// standalone [ChatComposerController]).
+/// Self-contained Material 3 chat composer bound directly to an [AgentSessionController] (or a
+/// standalone [MessageComposerController]).
 ///
 /// Supports multiline pill input, Send/Stop morphing, queued [ComposerAttachment] previews with
 /// removal chips, selectable [ChatOption] chips (such as `"Think harder"`), pluggable
 /// [onPickAttachments] and [onDictate] speech hooks (forcing zero native plugins), and optional
 /// [leading], [trailing], [onVoicePressed], and [inputWrapper] slots.
-class ChatComposer extends StatefulWidget {
-  /// Creates a [ChatComposer] bound directly to an [AISessionController].
-  const ChatComposer({
+class MessageComposer extends StatefulWidget {
+  /// Creates a [MessageComposer] bound directly to an [AgentSessionController].
+  const MessageComposer({
     super.key,
-    required AISessionController this.session,
+    required AgentSessionController this.session,
     this.onVoicePressed,
     this.onPickAttachments,
     this.onDictate,
@@ -52,10 +52,10 @@ class ChatComposer extends StatefulWidget {
        onSend = null,
        onStop = null;
 
-  /// Creates a standalone [ChatComposer] driven by a [ChatComposerController] and callbacks.
-  const ChatComposer.standalone({
+  /// Creates a standalone [MessageComposer] driven by a [MessageComposerController] and callbacks.
+  const MessageComposer.standalone({
     super.key,
-    required ChatComposerController this.controller,
+    required MessageComposerController this.controller,
     this.onSend,
     this.onStop,
     this.onVoicePressed,
@@ -78,24 +78,24 @@ class ChatComposer extends StatefulWidget {
     this.borderColor,
   }) : session = null;
 
-  /// Session controller whose [AISessionController.composer], [AISessionController.send], and
-  /// [AISessionController.stop] power this composer.
-  final AISessionController? session;
+  /// Session controller whose [AgentSessionController.composer], [AgentSessionController.send], and
+  /// [AgentSessionController.stop] power this composer.
+  final AgentSessionController? session;
 
-  /// Standalone composer controller when constructed via [ChatComposer.standalone].
-  final ChatComposerController? controller;
+  /// Standalone composer controller when constructed via [MessageComposer.standalone].
+  final MessageComposerController? controller;
 
-  /// Send callback when constructed via [ChatComposer.standalone].
+  /// Send callback when constructed via [MessageComposer.standalone].
   final AIComposerSendCallback? onSend;
 
-  /// Stop callback when constructed via [ChatComposer.standalone].
+  /// Stop callback when constructed via [MessageComposer.standalone].
   final VoidCallback? onStop;
 
   /// Optional voice handoff callback. Renders a circular waveform button when non-null.
   final VoidCallback? onVoicePressed;
 
   /// Optional pluggable attachment picker callback. Renders an add-attachment `+` button when
-  /// non-null (or when [ChatComposerController.chatOptions] is non-empty).
+  /// non-null (or when [MessageComposerController.chatOptions] is non-empty).
   final AIAttachmentPicker? onPickAttachments;
 
   /// Optional pluggable speech-to-text dictation callback. Renders a microphone button when
@@ -148,11 +148,11 @@ class ChatComposer extends StatefulWidget {
   final Color? borderColor;
 
   @override
-  State<ChatComposer> createState() => _ChatComposerState();
+  State<MessageComposer> createState() => _MessageComposerState();
 }
 
-class _ChatComposerState extends State<ChatComposer> {
-  ChatComposerController get _composer => widget.session?.composer ?? widget.controller!;
+class _MessageComposerState extends State<MessageComposer> {
+  MessageComposerController get _composer => widget.session?.composer ?? widget.controller!;
 
   bool get _isEnabled => widget.enabled ?? widget.session?.canSend ?? true;
 
@@ -184,7 +184,7 @@ class _ChatComposerState extends State<ChatComposer> {
   }
 
   @override
-  void didUpdateWidget(ChatComposer oldWidget) {
+  void didUpdateWidget(MessageComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     final oldComposer = oldWidget.session?.composer ?? oldWidget.controller!;
     final newComposer = _composer;
@@ -637,7 +637,7 @@ class _SelectedOptionChip extends StatelessWidget {
 class _AttachmentStrip extends StatelessWidget {
   const _AttachmentStrip({required this.composer, required this.attachments});
 
-  final ChatComposerController composer;
+  final MessageComposerController composer;
   final List<ComposerAttachment> attachments;
 
   @override

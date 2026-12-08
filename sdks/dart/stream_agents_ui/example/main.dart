@@ -31,7 +31,7 @@ class _ExampleState extends State<Example> {
     user: const StreamUser(id: 'demo-caller'),
     token: () async => const String.fromEnvironment('STREAM_TOKEN'),
   );
-  late final _session = AISessionController(agents: _agents);
+  late final _session = AgentSessionController(agents: _agents);
 
   @override
   void dispose() {
@@ -43,6 +43,6 @@ class _ExampleState extends State<Example> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Stream Agents')),
-    body: AIChatView(controller: _session, starters: const ['Where is order A-1042?']),
+    body: AgentSessionView(controller: _session, suggestions: const ['Where is order A-1042?']),
   );
 }

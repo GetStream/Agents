@@ -18,7 +18,7 @@ WidgetbookFolder buildScreensFolder() => WidgetbookFolder(
 );
 
 WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
-  name: 'AIChatView',
+  name: 'AgentSessionView',
   useCases: [
     WidgetbookUseCase(
       name: 'Interactive Playground',
@@ -50,9 +50,9 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
 
         return Scaffold(
           appBar: AppBar(title: const Text('Stream Support')),
-          body: PreviewControllerHost<AISessionController, Object>(
+          body: PreviewControllerHost<AgentSessionController, Object>(
             config: config,
-            create: (_) => AISessionController.preview(
+            create: (_) => AgentSessionController.preview(
               messages: previewSeededMessages,
               status: status,
               isReconnecting: isReconnecting,
@@ -70,7 +70,7 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
               onSend: (text) async => 'Preview reply to "$text".',
               onSignIn: (_) async => true,
             ),
-            builder: (context, controller) => AIChatView(
+            builder: (context, controller) => AgentSessionView(
               controller: controller,
               starterCards: previewStarters,
               showToolCalls: showToolCalls,
@@ -90,11 +90,11 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
       name: 'Empty — Starter Cards',
       builder: (context) => Scaffold(
         appBar: AppBar(title: const Text('New Chat')),
-        body: PreviewControllerHost<AISessionController, String>(
+        body: PreviewControllerHost<AgentSessionController, String>(
           config: 'empty-starter-cards',
           create: (_) =>
-              AISessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
-          builder: (context, controller) => AIChatView(
+              AgentSessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
+          builder: (context, controller) => AgentSessionView(
             controller: controller,
             starterCards: previewStarters,
             onVoicePressed: () => showPreviewAction(context, 'Voice handoff tapped'),
@@ -106,13 +106,13 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
       name: 'Empty — Suggestion Chips',
       builder: (context) => Scaffold(
         appBar: AppBar(title: const Text('Quick Prompts')),
-        body: PreviewControllerHost<AISessionController, String>(
+        body: PreviewControllerHost<AgentSessionController, String>(
           config: 'empty-suggestion-chips',
           create: (_) =>
-              AISessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
-          builder: (context, controller) => AIChatView(
+              AgentSessionController.preview(onSend: (text) async => 'Preview reply to "$text".'),
+          builder: (context, controller) => AgentSessionView(
             controller: controller,
-            starters: previewSuggestionChips,
+            suggestions: previewSuggestionChips,
             onVoicePressed: () => showPreviewAction(context, 'Voice handoff tapped'),
           ),
         ),
@@ -122,10 +122,10 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
       name: 'Connecting (Initial Open)',
       builder: (context) => Scaffold(
         appBar: AppBar(title: const Text('Opening Session')),
-        body: PreviewControllerHost<AISessionController, String>(
+        body: PreviewControllerHost<AgentSessionController, String>(
           config: 'connecting',
-          create: (_) => AISessionController.preview(isOpening: true, isConnected: false),
-          builder: (context, controller) => AIChatView(controller: controller),
+          create: (_) => AgentSessionController.preview(isOpening: true, isConnected: false),
+          builder: (context, controller) => AgentSessionView(controller: controller),
         ),
       ),
     ),
@@ -135,16 +135,16 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
         final offline = context.knobs.boolean(label: 'Offline Error', initialValue: true);
         return Scaffold(
           appBar: AppBar(title: const Text('Offline Session')),
-          body: PreviewControllerHost<AISessionController, bool>(
+          body: PreviewControllerHost<AgentSessionController, bool>(
             config: offline,
-            create: (isOff) => AISessionController.preview(
+            create: (isOff) => AgentSessionController.preview(
               isConnected: false,
               isOffline: isOff,
               error: isOff
                   ? const TransportException('Network unreachable')
                   : const RouterException(502, 'Upstream gateway timed out', requestId: 'req_404'),
             ),
-            builder: (context, controller) => AIChatView(controller: controller),
+            builder: (context, controller) => AgentSessionView(controller: controller),
           ),
         );
       },
@@ -153,7 +153,7 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
-  name: 'AIConversationView',
+  name: 'MessageList',
   useCases: [
     WidgetbookUseCase(
       name: 'Multi-Turn Transcript',
@@ -164,13 +164,13 @@ WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
           initialValue: true,
         );
         return Scaffold(
-          body: PreviewControllerHost<AISessionController, String>(
+          body: PreviewControllerHost<AgentSessionController, String>(
             config: 'conversation-long',
-            create: (_) => AISessionController.preview(
+            create: (_) => AgentSessionController.preview(
               messages: previewLongConversation,
               onSend: (text) async => 'Regenerated response for "$text".',
             ),
-            builder: (context, controller) => AIConversationView(
+            builder: (context, controller) => MessageList(
               controller: controller,
               showToolCalls: showToolCalls,
               showReplyActions: showReplyActions,
@@ -185,10 +185,10 @@ WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
     WidgetbookUseCase(
       name: 'Empty State Slot',
       builder: (context) => Scaffold(
-        body: PreviewControllerHost<AISessionController, String>(
+        body: PreviewControllerHost<AgentSessionController, String>(
           config: 'conversation-empty',
-          create: (_) => AISessionController.preview(),
-          builder: (context, controller) => AIConversationView(
+          create: (_) => AgentSessionController.preview(),
+          builder: (context, controller) => MessageList(
             controller: controller,
             emptyContent: Column(
               mainAxisSize: MainAxisSize.min,
@@ -213,27 +213,27 @@ WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
-  name: 'AIVoiceView',
+  name: 'VoiceView',
   useCases: [
     WidgetbookUseCase(
       name: 'Interactive Voice Call',
       builder: (context) {
-        final agentState = context.knobs.object.dropdown<AIVoiceAgentState>(
+        final agentState = context.knobs.object.dropdown<VoiceAgentState>(
           label: 'Agent State',
-          options: AIVoiceAgentState.values,
-          initialOption: AIVoiceAgentState.speaking,
+          options: VoiceAgentState.values,
+          initialOption: VoiceAgentState.speaking,
           labelBuilder: (value) => value.name,
         );
-        final style = context.knobs.object.segmented<AIVoiceStyle>(
+        final style = context.knobs.object.segmented<VoiceVisual>(
           label: 'Visualizer Style',
-          options: AIVoiceStyle.values,
-          initialOption: AIVoiceStyle.orb,
+          options: VoiceVisual.values,
+          initialOption: VoiceVisual.glow,
           labelBuilder: (value) => value.name,
         );
-        final captionStyle = context.knobs.object.segmented<AICaptionStyle>(
+        final captionStyle = context.knobs.object.segmented<VoiceCaptionStyle>(
           label: 'Caption Style',
-          options: AICaptionStyle.values,
-          initialOption: AICaptionStyle.fading,
+          options: VoiceCaptionStyle.values,
+          initialOption: VoiceCaptionStyle.fading,
           labelBuilder: (value) => value.name,
         );
         final isUserSpeaking = context.knobs.boolean(label: 'User Speaking');
@@ -262,21 +262,20 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
         );
 
         final statusLabel = switch (agentState) {
-          AIVoiceAgentState.idle => 'Ready',
-          AIVoiceAgentState.connecting => 'Connecting',
-          AIVoiceAgentState.listening => 'Listening',
-          AIVoiceAgentState.thinking => 'Thinking',
-          AIVoiceAgentState.speaking => 'Speaking',
+          VoiceAgentState.idle => 'Ready',
+          VoiceAgentState.connecting => 'Connecting',
+          VoiceAgentState.listening => 'Listening',
+          VoiceAgentState.thinking => 'Thinking',
+          VoiceAgentState.speaking => 'Speaking',
         };
 
         return Scaffold(
-          body: PreviewControllerHost<AIVoiceController, Object>(
+          body: PreviewControllerHost<VoiceController, Object>(
             config: config,
-            create: (_) => AIVoiceController.preview(
+            create: (_) => VoiceController.preview(
               isJoined:
-                  agentState != AIVoiceAgentState.idle &&
-                  agentState != AIVoiceAgentState.connecting,
-              isStarting: agentState == AIVoiceAgentState.connecting,
+                  agentState != VoiceAgentState.idle && agentState != VoiceAgentState.connecting,
+              isStarting: agentState == VoiceAgentState.connecting,
               isMuted: isMuted,
               isCameraEnabled: isCameraEnabled,
               presence: VoicePresence(
@@ -299,9 +298,9 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
                   ? const TransportException('Audio route disconnected. Tap retry to rejoin.')
                   : null,
             ),
-            builder: (context, voice) => AIVoiceView(
+            builder: (context, voice) => VoiceView(
               voice: voice,
-              style: style,
+              visual: style,
               captionStyle: captionStyle,
               cameraPreviewBuilder: (ctx, snap) => MockCameraSurface(voice: voice, snapshot: snap),
               uiBuilder: (ctx, _, doc) => buildMockGenerativeUICard(ctx, doc),
@@ -314,10 +313,10 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
     WidgetbookUseCase(
       name: 'Permission Denied Banner',
       builder: (context) => Scaffold(
-        body: PreviewControllerHost<AIVoiceController, String>(
+        body: PreviewControllerHost<VoiceController, String>(
           config: 'voice-permission-denied',
-          create: (_) => AIVoiceController.preview(),
-          builder: (context, voice) => AIVoiceView(
+          create: (_) => VoiceController.preview(),
+          builder: (context, voice) => VoiceView(
             voice: voice,
             autoStart: true,
             onRequestPermission: () async => false,
@@ -333,15 +332,15 @@ WidgetbookComponent _buildHeadlessBuildersComponent() => WidgetbookComponent(
   name: 'Headless Builders',
   useCases: [
     WidgetbookUseCase(
-      name: 'AISessionBuilder Snapshot',
+      name: 'AgentSessionBuilder Snapshot',
       builder: (context) => WidgetbookSurface(
-        child: PreviewControllerHost<AISessionController, String>(
+        child: PreviewControllerHost<AgentSessionController, String>(
           config: 'session-builder',
-          create: (_) => AISessionController.preview(
+          create: (_) => AgentSessionController.preview(
             messages: previewSeededMessages,
             activeToolCalls: previewActiveToolCalls,
           ),
-          builder: (context, controller) => AISessionBuilder(
+          builder: (context, controller) => AgentSessionBuilder(
             controller: controller,
             builder: (context, snapshot, _) {
               final aiTheme = AITheme.of(context);
@@ -359,7 +358,7 @@ WidgetbookComponent _buildHeadlessBuildersComponent() => WidgetbookComponent(
                     spacing: 6,
                     children: [
                       Text(
-                        'AISessionBuilder · Live Snapshot',
+                        'AgentSessionBuilder · Live Snapshot',
                         style: TextStyle(
                           color: aiTheme.textPrimaryColor,
                           fontWeight: FontWeight.w600,
@@ -379,19 +378,19 @@ WidgetbookComponent _buildHeadlessBuildersComponent() => WidgetbookComponent(
       ),
     ),
     WidgetbookUseCase(
-      name: 'AIVoiceBuilder Snapshot',
+      name: 'VoiceBuilder Snapshot',
       builder: (context) => WidgetbookSurface(
-        child: PreviewControllerHost<AIVoiceController, String>(
+        child: PreviewControllerHost<VoiceController, String>(
           config: 'voice-builder',
-          create: (_) => AIVoiceController.preview(
+          create: (_) => VoiceController.preview(
             isJoined: true,
             presence: const VoicePresence(
-              agentState: AIVoiceAgentState.listening,
+              agentState: VoiceAgentState.listening,
               statusLabel: 'Listening',
               speaker: VoiceSpeaker(isUser: true, level: 0.42),
             ),
           ),
-          builder: (context, voice) => AIVoiceBuilder(
+          builder: (context, voice) => VoiceBuilder(
             controller: voice,
             builder: (context, snapshot, _) {
               final aiTheme = AITheme.of(context);
@@ -409,7 +408,7 @@ WidgetbookComponent _buildHeadlessBuildersComponent() => WidgetbookComponent(
                     spacing: 6,
                     children: [
                       Text(
-                        'AIVoiceBuilder · Live Snapshot',
+                        'VoiceBuilder · Live Snapshot',
                         style: TextStyle(
                           color: aiTheme.textPrimaryColor,
                           fontWeight: FontWeight.w600,

@@ -5,13 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 import 'package:stream_video_flutter/stream_video_flutter.dart' as video;
 
-import 'ai_voice_builder.dart';
-import 'ai_voice_theme.dart';
+import 'voice_builder.dart';
+import 'voice_theme.dart';
 
-/// Displays the local camera preview for an active [AIVoiceController] call.
-class AICameraPreview extends StatelessWidget {
-  /// Creates an [AICameraPreview] bound to [voice].
-  const AICameraPreview({
+/// Displays the local camera preview for an active [VoiceController] call.
+class VoiceCameraPreview extends StatelessWidget {
+  /// Creates an [VoiceCameraPreview] bound to [voice].
+  const VoiceCameraPreview({
     super.key,
     required this.voice,
     this.borderRadius,
@@ -22,7 +22,7 @@ class AICameraPreview extends StatelessWidget {
   });
 
   /// The voice controller whose local video feed is displayed.
-  final AIVoiceController voice;
+  final VoiceController voice;
 
   /// Corner radius clipping applied around the preview surface. Defaults to `16`.
   final BorderRadiusGeometry? borderRadius;
@@ -34,7 +34,7 @@ class AICameraPreview extends StatelessWidget {
   final Widget? placeholder;
 
   /// Optional custom overlay placed above the live video feed inside a [Stack].
-  final Widget Function(BuildContext context, AIVoiceSnapshot snapshot)? overlayBuilder;
+  final Widget Function(BuildContext context, VoiceSnapshot snapshot)? overlayBuilder;
 
   /// Whether to show a default flip-camera button overlay when [overlayBuilder] is `null`.
   final bool showFlipButton;
@@ -42,7 +42,7 @@ class AICameraPreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final resolvedRadius = borderRadius ?? BorderRadius.circular(16);
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceTheme = VoiceTheme.of(context);
 
     Widget buildFeed(
       BuildContext context, {
@@ -79,7 +79,7 @@ class AICameraPreview extends StatelessWidget {
     }
 
     if (overlayBuilder case final buildOverlay?) {
-      return AIVoiceBuilder(
+      return VoiceBuilder(
         controller: voice,
         builder: (context, snapshot, _) => buildFeed(
           context,

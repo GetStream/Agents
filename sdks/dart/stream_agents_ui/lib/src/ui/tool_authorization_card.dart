@@ -6,9 +6,9 @@ import 'ai_theme.dart';
 
 /// Interactive Material 3 card prompting the user to connect an external OAuth provider for a tool
 /// call (e.g. `"Connect Gmail"` / `"Not now"`), with expiry awareness.
-class AIToolAuthorizationCard extends StatelessWidget {
-  /// Creates an [AIToolAuthorizationCard].
-  const AIToolAuthorizationCard({
+class ToolAuthorizationCard extends StatelessWidget {
+  /// Creates an [ToolAuthorizationCard].
+  const ToolAuthorizationCard({
     super.key,
     required this.authorization,
     this.state = const AIToolAuthorizationIdle(),

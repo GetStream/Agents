@@ -42,21 +42,21 @@ backend's to choose, and the router refuses a device that names one.
 - **Chat** is a text session: no call is joined, nothing is transcribed or spoken, and the
   replies still come through the same model with the same instructions, skills and knowledge a
   call would have had. The session is kept in a Stream Chat channel, which the router writes and
-  the app shows with `stream_agents_ui`'s self-contained Material 3 UI (`AIChatView`):
-  - `AIConversationView` lays the conversation out in turns. The reply streams in below the
+  the app shows with `stream_agents_ui`'s self-contained Material 3 UI (`AgentSessionView`):
+  - `MessageList` lays the conversation out in turns. The reply streams in below the
     question without moving it, and `AIReplyActionsView` copies, shares, and rates each finished
     reply.
   - The model's reasoning shows as it thinks (`StreamingReasoningView`), reassembled from the
     live updates by `LiveReasoning`.
   - Each tool call shows as it runs (`AIToolCallView`).
   - What the agent is working on before it answers shows as `AITypingIndicatorView`.
-  - `ChatComposer` asks and stops a reply, and `AISuggestionsView` starts a conversation.
-- The app is styled with Material 3 and `StreamAgentsThemeData` (`AITheme` + `AIVoiceTheme`) in
+  - `MessageComposer` asks and stops a reply, and `SuggestionsView` starts a conversation.
+- The app is styled with Material 3 and `StreamAgentsThemeData` (`AITheme` + `VoiceTheme`) in
   light and dark mode.
 - **Voice** starts a session, which puts the agent on a call, and joins it over Stream Video as
   the same user, with the token `backend` signed. On Android the app asks for the microphone
   first; on iOS the system asks when the call first uses it.
-  - The agent is Stream's voice glow (`AIVoiceGlowView`). It moves with the agent's voice in
+  - The agent is Stream's voice glow (`VoiceGlow`). It moves with the agent's voice in
     Stream's blue and with yours in red. Who is talking comes from the call's audio levels:
     the agent first, and you only after a moment of talking and once the agent's echo has died
     away. Stream Video for Flutter has no per-frame audio level, so these are the levels the
@@ -64,7 +64,7 @@ backend's to choose, and the router refuses a device that names one.
     behind them.
   - Underneath it, a word says what the agent is doing: "Listening", "Thinking", "Working on
     refund decision", "Speaking".
-  - The button at the top right picks the glow or Stream's voice wave (`AIVoiceWaveView`).
+  - The button at the top right picks the glow or Stream's voice wave (`VoiceWave`).
   - What is being said is captioned at the bottom, a sentence at a time: the agent's reply at
     the pace of its voice, what you said in italics once it is transcribed.
   - The call carries on while the Chat tab is shown, and ends with the hang-up button or when
@@ -74,8 +74,8 @@ backend's to choose, and the router refuses a device that names one.
   `A-1043`.
 - **`issue_refund`** asks first. Ask for a refund on `A-1042`: once the refund skill says it is
   owed, the agent calls it, and the call waits for you.
-  - In Chat the question is rendered inline on the reply's step (`AIToolApprovalCard`), answered
-    directly through `AISessionController.decideTool`.
-  - On a call it is a card above the controls (`AIVoiceApprovalBanner` / `AIToolApprovalCard`),
+  - In Chat the question is rendered inline on the reply's step (`ToolApprovalCard`), answered
+    directly through `AgentSessionController.decideTool`.
+  - On a call it is a card above the controls (`VoiceToolApprovalCard` / `ToolApprovalCard`),
     which shows the answer sending until the call moves on.
   - Choosing Refund runs the tool; choosing Not now tells the agent you declined.

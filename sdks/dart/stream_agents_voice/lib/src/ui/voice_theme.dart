@@ -5,16 +5,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
 
-/// Theme overrides for Stream Agents voice UI widgets such as `AIVoiceView` and `AICaptionView`.
+/// Theme overrides for Stream Agents voice UI widgets such as `VoiceView` and `VoiceCaptions`.
 ///
-/// Registering [AIVoiceTheme] on [ThemeData.extensions] is completely optional: [AIVoiceTheme.of]
+/// Registering [VoiceTheme] on [ThemeData.extensions] is completely optional: [VoiceTheme.of]
 /// derives defaults cleanly from the ambient [AITheme] and Material [ColorScheme] (so
 /// `StreamAgentsThemeData.brand(primary: ...).toThemeData()` automatically tints voice screens).
 /// Use [StreamAgentsVoiceThemeData.toVoiceThemeData] for explicit voice palette overrides.
 @immutable
-class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
-  /// Creates an [AIVoiceTheme].
-  const AIVoiceTheme({
+class VoiceTheme extends ThemeExtension<VoiceTheme> {
+  /// Creates an [VoiceTheme].
+  const VoiceTheme({
     this.agentColors,
     this.userColors,
     this.captionBackgroundColor,
@@ -98,19 +98,19 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
   /// Horizontal spacing between voice control buttons.
   final double? controlSpacing;
 
-  /// Returns the registered [AIVoiceTheme] on the nearest [Theme], or `null` if none was
+  /// Returns the registered [VoiceTheme] on the nearest [Theme], or `null` if none was
   /// registered.
-  static AIVoiceTheme? maybeOf(BuildContext context) => Theme.of(context).extension<AIVoiceTheme>();
+  static VoiceTheme? maybeOf(BuildContext context) => Theme.of(context).extension<VoiceTheme>();
 
-  /// Returns a resolved [AIVoiceTheme] from the nearest [Theme], filling unset fields from the
+  /// Returns a resolved [VoiceTheme] from the nearest [Theme], filling unset fields from the
   /// ambient [AITheme] and Material [ColorScheme].
-  static AIVoiceTheme of(BuildContext context) {
+  static VoiceTheme of(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final cs = theme.colorScheme;
     final aiThemeOverride = AITheme.maybeOf(context);
     final aiTheme = AITheme.of(context);
-    final override = theme.extension<AIVoiceTheme>();
+    final override = theme.extension<VoiceTheme>();
 
     final defaultAccent = isDark
         ? StreamAgentsThemeData.streamBlueDark
@@ -137,7 +137,7 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
         aiTheme.errorColor ??
         (isDark ? StreamAgentsThemeData.streamRedDark : StreamAgentsThemeData.streamRed);
 
-    return AIVoiceTheme(
+    return VoiceTheme(
       agentColors: override?.agentColors ?? defaultAgent,
       userColors: override?.userColors ?? (isDark ? defaultDarkUserColors : defaultUserColors),
       captionBackgroundColor:
@@ -168,7 +168,7 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
   }
 
   @override
-  AIVoiceTheme copyWith({
+  VoiceTheme copyWith({
     List<Color>? agentColors,
     List<Color>? userColors,
     Color? captionBackgroundColor,
@@ -182,7 +182,7 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
     Color? endCallForegroundColor,
     EdgeInsetsGeometry? contentPadding,
     double? controlSpacing,
-  }) => AIVoiceTheme(
+  }) => VoiceTheme(
     agentColors: agentColors ?? this.agentColors,
     userColors: userColors ?? this.userColors,
     captionBackgroundColor: captionBackgroundColor ?? this.captionBackgroundColor,
@@ -199,9 +199,9 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
   );
 
   @override
-  AIVoiceTheme lerp(covariant AIVoiceTheme? other, double t) {
+  VoiceTheme lerp(covariant VoiceTheme? other, double t) {
     if (other == null || identical(this, other)) return this;
-    return AIVoiceTheme(
+    return VoiceTheme(
       agentColors: _lerpColorList(agentColors, other.agentColors, t),
       userColors: _lerpColorList(userColors, other.userColors, t),
       captionBackgroundColor: Color.lerp(captionBackgroundColor, other.captionBackgroundColor, t),
@@ -229,7 +229,7 @@ class AIVoiceTheme extends ThemeExtension<AIVoiceTheme> {
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    return other is AIVoiceTheme &&
+    return other is VoiceTheme &&
         listEquals(other.agentColors, agentColors) &&
         listEquals(other.userColors, userColors) &&
         other.captionBackgroundColor == captionBackgroundColor &&
@@ -275,14 +275,14 @@ Color _contrastColor(Color background) =>
     ? Colors.white
     : Colors.black;
 
-/// Voice theming helpers on [StreamAgentsThemeData] for attaching explicit [AIVoiceTheme]
+/// Voice theming helpers on [StreamAgentsThemeData] for attaching explicit [VoiceTheme]
 /// overrides to a Material [ThemeData].
 extension StreamAgentsVoiceThemeData on StreamAgentsThemeData {
-  /// Builds a [ThemeData] via [toThemeData] and attaches an [AIVoiceTheme] extension derived from
+  /// Builds a [ThemeData] via [toThemeData] and attaches an [VoiceTheme] extension derived from
   /// this theme plus any explicit [voiceTheme], [agentColors], or [userColors] overrides.
   ThemeData toVoiceThemeData({
     ThemeData? base,
-    AIVoiceTheme? voiceTheme,
+    VoiceTheme? voiceTheme,
     List<Color>? agentColors,
     List<Color>? userColors,
   }) {
@@ -305,20 +305,18 @@ extension StreamAgentsVoiceThemeData on StreamAgentsThemeData {
                       Color.lerp(primaryColor!, Colors.white, 0.35)!,
                       Color.lerp(primaryColor!, Colors.white, 0.65)!,
                     ]
-                  : (isDark
-                        ? AIVoiceTheme.defaultDarkAgentColors
-                        : AIVoiceTheme.defaultAgentColors)));
+                  : (isDark ? VoiceTheme.defaultDarkAgentColors : VoiceTheme.defaultAgentColors)));
 
     final resolved = voiceTheme != null
         ? voiceTheme.copyWith(
             agentColors: agentColors ?? voiceTheme.agentColors,
             userColors: userColors ?? voiceTheme.userColors,
           )
-        : AIVoiceTheme(
+        : VoiceTheme(
             agentColors: resolvedAgentColors,
             userColors:
                 userColors ??
-                (isDark ? AIVoiceTheme.defaultDarkUserColors : AIVoiceTheme.defaultUserColors),
+                (isDark ? VoiceTheme.defaultDarkUserColors : VoiceTheme.defaultUserColors),
             captionBackgroundColor: isDark ? const Color(0xE01C1C1C) : const Color(0xC71A1B25),
             controlBackgroundColor:
                 surfaceColor ?? (isDark ? const Color(0xFF323232) : const Color(0xFFEBEEF1)),
@@ -332,7 +330,7 @@ extension StreamAgentsVoiceThemeData on StreamAgentsThemeData {
     return theme.copyWith(
       extensions: [
         for (final ext in theme.extensions.values)
-          if (ext.type != AIVoiceTheme) ext,
+          if (ext.type != VoiceTheme) ext,
         resolved,
       ],
     );

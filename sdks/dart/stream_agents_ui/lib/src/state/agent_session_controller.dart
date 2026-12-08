@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-import 'chat_composer_controller.dart';
+import 'message_composer_controller.dart';
 import 'offline_error.dart';
 import 'tool_call_state.dart';
 
@@ -19,7 +19,7 @@ typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback?
 /// pagination, tool-call tracking, tool approvals, connector authorizations, and [composer] —
 /// with zero transport-wrapper indirection.
 ///
-/// Supports three connection modes plus zero-network [AISessionController.preview]:
+/// Supports three connection modes plus zero-network [AgentSessionController.preview]:
 ///
 /// * **Eager** (`lazy: false`, `sessionId: null`): opens immediately on construction (unless
 ///   `autoOpen: false`).
@@ -29,16 +29,16 @@ typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback?
 /// * **Progressive attach** (`sessionId != null`): attaches with `start: false`, opens the Stream
 ///   Chat channel immediately so history renders right away, and connects the session socket in
 ///   parallel.
-final class AISessionController extends ChangeNotifier {
+final class AgentSessionController extends ChangeNotifier {
   /// Creates a session controller backed by [agents].
-  AISessionController({
+  AgentSessionController({
     required StreamAgents this._agents,
     this._agent,
     this._sessionId,
     this._options = const SessionOptions(),
     this._lazy = false,
     bool? autoOpen,
-    ChatComposerController? composer,
+    MessageComposerController? composer,
     this._onSignIn,
     this._requestBuilder,
     this._onRate,
@@ -46,7 +46,7 @@ final class AISessionController extends ChangeNotifier {
   }) : _ownsComposer = composer == null,
        _isPreview = false,
        _previewOnSend = null,
-       _composer = composer ?? ChatComposerController() {
+       _composer = composer ?? MessageComposerController() {
     final shouldAutoOpen = autoOpen ?? (!_lazy || _sessionId != null);
     _activeSessionId = ValueNotifier<String?>(_sessionId);
     _isOpening = ValueNotifier<bool>(shouldAutoOpen);
@@ -65,7 +65,7 @@ final class AISessionController extends ChangeNotifier {
   ///
   /// Seeds [messages] synchronously and uses [onSend] (when supplied) to answer user messages
   /// locally without touching any backend, router, or WebSocket.
-  AISessionController.preview({
+  AgentSessionController.preview({
     List<AIMessage> messages = const [],
     Future<String> Function(String text)? onSend,
     bool isOpening = false,
@@ -77,7 +77,7 @@ final class AISessionController extends ChangeNotifier {
     AIConversationStatus status = AIConversationStatus.ready,
     List<AIToolCallUIState> activeToolCalls = const [],
     List<ToolApprovalRequest> pendingApprovals = const [],
-    ChatComposerController? composer,
+    MessageComposerController? composer,
     this._onSignIn,
     this._onRate,
   }) : _agents = null,
@@ -90,7 +90,7 @@ final class AISessionController extends ChangeNotifier {
        _ownsComposer = composer == null,
        _isPreview = true,
        _previewOnSend = onSend,
-       _composer = composer ?? ChatComposerController() {
+       _composer = composer ?? MessageComposerController() {
     _previewConnected = isConnected;
     _previewReconnecting = isReconnecting;
     _previewOffline = isOffline;
@@ -129,7 +129,7 @@ final class AISessionController extends ChangeNotifier {
   final bool _ownsComposer;
   final bool _isPreview;
   final Future<String> Function(String text)? _previewOnSend;
-  final ChatComposerController _composer;
+  final MessageComposerController _composer;
 
   final _lifecycleHooks = <_LifecycleHook>[];
 
@@ -182,7 +182,7 @@ final class AISessionController extends ChangeNotifier {
   bool _disposed = false;
 
   /// The composer controller associated with this session.
-  ChatComposerController get composer => _composer;
+  MessageComposerController get composer => _composer;
 
   /// The underlying [AgentSession], once opened, or `null`.
   AgentSession? get session => _session;
@@ -441,7 +441,7 @@ final class AISessionController extends ChangeNotifier {
     if (index <= 0) return;
     for (var i = index - 1; i >= 0; i--) {
       final candidate = current[i];
-      if (candidate.role == AIMessageRole.user && candidate.text.trim().isNotEmpty) {
+      if (candidate.role == MessageRole.user && candidate.text.trim().isNotEmpty) {
         await send(candidate.text, chatOption: _composer.selectedChatOption, isRegenerate: true);
         return;
       }
@@ -602,7 +602,7 @@ final class AISessionController extends ChangeNotifier {
     final stops = _stops;
     final userMsg = AIMessage(
       id: _allocatePreviewId('preview-user'),
-      role: AIMessageRole.user,
+      role: MessageRole.user,
       text: request.text,
       attachments: [for (final item in request.attachments) item.toMessageAttachment()],
     );
@@ -634,7 +634,7 @@ final class AISessionController extends ChangeNotifier {
       _previewMessages.add(
         AIMessage(
           id: _allocatePreviewId('preview-assistant'),
-          role: AIMessageRole.assistant,
+          role: MessageRole.assistant,
           text: replyText,
         ),
       );
@@ -769,7 +769,7 @@ final class AISessionController extends ChangeNotifier {
 
     // Clear awaitingReply once a reply has appeared or settled.
     final last = nextMessages.lastOrNull;
-    if (_awaitingReply && last != null && last.role == AIMessageRole.assistant) {
+    if (_awaitingReply && last != null && last.role == MessageRole.assistant) {
       if (last.isGenerating || nextMessages.length > _messageCountAtSubmit) {
         _awaitingReply = false;
       }
@@ -1006,7 +1006,7 @@ final class AISessionController extends ChangeNotifier {
     final current = _messages.value;
     for (var i = current.length - 1; i >= 0; i--) {
       final m = current[i];
-      if (m.role == AIMessageRole.assistant && m.isGenerating) {
+      if (m.role == MessageRole.assistant && m.isGenerating) {
         return AIConversationStatus.streaming;
       }
     }
@@ -1180,11 +1180,11 @@ final class AISessionController extends ChangeNotifier {
 
 /// Internal lifecycle and preview hooks for sibling packages such as `stream_agents_voice`.
 @internal
-extension AISessionControllerInternal on AISessionController {
-  /// Whether this session controller was created via [AISessionController.preview].
+extension AgentSessionControllerInternal on AgentSessionController {
+  /// Whether this session controller was created via [AgentSessionController.preview].
   bool get isPreview => _isPreview;
 
-  /// Whether [AISessionController.dispose] has already been called.
+  /// Whether [AgentSessionController.dispose] has already been called.
   bool get isDisposed => _disposed;
 
   /// Opens the session, verifies it has not been closed, and marks a lazy session as used.

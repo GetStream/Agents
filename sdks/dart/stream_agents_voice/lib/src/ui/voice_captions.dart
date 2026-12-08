@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
 import 'package:stream_agents_voice/src/state/state.dart';
 
-import 'ai_voice_theme.dart';
+import 'voice_theme.dart';
 
-/// Visual presentation style for [AICaptionView].
-enum AICaptionStyle {
+/// Visual presentation style for [VoiceCaptions].
+enum VoiceCaptionStyle {
   /// Compact rounded dark pill container holding tail-fitted captions.
   pill,
 
@@ -15,12 +15,12 @@ enum AICaptionStyle {
 }
 
 /// Closed-caption overlay for spoken agent and user turns.
-class AICaptionView extends StatefulWidget {
-  /// Creates an [AICaptionView] displaying a single [caption].
-  const AICaptionView({
+class VoiceCaptions extends StatefulWidget {
+  /// Creates an [VoiceCaptions] displaying a single [caption].
+  const VoiceCaptions({
     super.key,
     required this.caption,
-    this.style = AICaptionStyle.pill,
+    this.style = VoiceCaptionStyle.pill,
     int? maxLines,
     this.textStyle,
     this.speakerStyle,
@@ -30,14 +30,14 @@ class AICaptionView extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : voice = null,
-       maxLines = maxLines ?? (style == AICaptionStyle.fading ? 4 : 2),
+       maxLines = maxLines ?? (style == VoiceCaptionStyle.fading ? 4 : 2),
        assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
 
-  /// Creates an [AICaptionView] bound directly to [voice]'s [AIVoiceController.caption].
-  const AICaptionView.controller(
-    AIVoiceController this.voice, {
+  /// Creates an [VoiceCaptions] bound directly to [voice]'s [VoiceController.caption].
+  const VoiceCaptions.controller(
+    VoiceController this.voice, {
     super.key,
-    this.style = AICaptionStyle.pill,
+    this.style = VoiceCaptionStyle.pill,
     int? maxLines,
     this.textStyle,
     this.speakerStyle,
@@ -47,18 +47,18 @@ class AICaptionView extends StatefulWidget {
     this.userLabel = 'You',
     this.agentLabel = 'Agent',
   }) : caption = null,
-       maxLines = maxLines ?? (style == AICaptionStyle.fading ? 4 : 2),
+       maxLines = maxLines ?? (style == VoiceCaptionStyle.fading ? 4 : 2),
        assert(maxLines == null || maxLines >= 1, 'maxLines must be at least 1');
 
   /// The caption to display when constructed directly.
   final VoiceCaption? caption;
 
-  /// The voice controller whose [AIVoiceController.caption] is observed when constructed via
-  /// [AICaptionView.controller].
-  final AIVoiceController? voice;
+  /// The voice controller whose [VoiceController.caption] is observed when constructed via
+  /// [VoiceCaptions.controller].
+  final VoiceController? voice;
 
-  /// Presentation style for the caption transcript. Defaults to [AICaptionStyle.pill].
-  final AICaptionStyle style;
+  /// Presentation style for the caption transcript. Defaults to [VoiceCaptionStyle.pill].
+  final VoiceCaptionStyle style;
 
   /// Maximum number of lines shown for the caption transcript.
   final int maxLines;
@@ -136,10 +136,10 @@ class AICaptionView extends StatefulWidget {
   }
 
   @override
-  State<AICaptionView> createState() => _AICaptionViewState();
+  State<VoiceCaptions> createState() => _VoiceCaptionsState();
 }
 
-class _AICaptionViewState extends State<AICaptionView> {
+class _VoiceCaptionsState extends State<VoiceCaptions> {
   ({
     String text,
     TextStyle style,
@@ -169,7 +169,7 @@ class _AICaptionViewState extends State<AICaptionView> {
     );
     if (_cachedKey == key) return _cachedText;
     _cachedKey = key;
-    return _cachedText = AICaptionView.fitTail(
+    return _cachedText = VoiceCaptions.fitTail(
       text,
       style: style,
       maxWidth: width,
@@ -184,10 +184,10 @@ class _AICaptionViewState extends State<AICaptionView> {
       return const SizedBox.shrink();
     }
 
-    final voiceThemeOverride = AIVoiceTheme.maybeOf(context);
-    final voiceTheme = AIVoiceTheme.of(context);
+    final voiceThemeOverride = VoiceTheme.maybeOf(context);
+    final voiceTheme = VoiceTheme.of(context);
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final isFading = widget.style == AICaptionStyle.fading;
+    final isFading = widget.style == VoiceCaptionStyle.fading;
     final onSurface = Theme.of(context).colorScheme.onSurface;
 
     final baseTextStyle = isFading

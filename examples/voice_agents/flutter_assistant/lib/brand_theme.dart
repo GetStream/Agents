@@ -53,8 +53,8 @@ enum BrandProfile {
     smallCornerRadius: cornerRadius / 2,
   );
 
-  AIVoiceTheme get voiceTheme =>
-      AIVoiceTheme(agentColors: [accent], userColors: AIVoiceTheme.defaultUserColors);
+  VoiceTheme get voiceTheme =>
+      VoiceTheme(agentColors: [accent], userColors: VoiceTheme.defaultUserColors);
 
   /// The brand chosen in Settings, kept between launches once [load] has run.
   static final ValueNotifier<BrandProfile> active = ValueNotifier(BrandProfile.stream);

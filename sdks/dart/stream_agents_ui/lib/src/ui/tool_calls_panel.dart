@@ -6,32 +6,32 @@ import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'ai_theme.dart';
 
-/// Inherited scope controlling whether descendant [AIToolCallsPanel] and non-approval
+/// Inherited scope controlling whether descendant [ToolCallsPanel] and non-approval
 /// `AIToolCallView` widgets are visible.
 ///
-/// Defaults to `true` when no [AIShowToolCalls] ancestor is present.
-class AIShowToolCalls extends InheritedWidget {
-  /// Creates an [AIShowToolCalls] scope around [child].
-  const AIShowToolCalls({super.key, required this.showToolCalls, required super.child});
+/// Defaults to `true` when no [ShowToolCalls] ancestor is present.
+class ShowToolCalls extends InheritedWidget {
+  /// Creates an [ShowToolCalls] scope around [child].
+  const ShowToolCalls({super.key, required this.showToolCalls, required super.child});
 
   /// Whether descendant tool-call panels should render.
   final bool showToolCalls;
 
   /// Returns the nearest [showToolCalls] value, defaulting to `true` when absent.
   static bool of(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<AIShowToolCalls>()?.showToolCalls ?? true;
+      context.dependOnInheritedWidgetOfExactType<ShowToolCalls>()?.showToolCalls ?? true;
 
   @override
-  bool updateShouldNotify(AIShowToolCalls oldWidget) => showToolCalls != oldWidget.showToolCalls;
+  bool updateShouldNotify(ShowToolCalls oldWidget) => showToolCalls != oldWidget.showToolCalls;
 }
 
 /// Compact rounded card displaying live and completed agent tool calls with elapsed durations.
 ///
 /// Renders [SizedBox.shrink] when [toolCalls] is empty or when visibility is disabled via
-/// [showToolCalls] or an enclosing [AIShowToolCalls] scope.
-class AIToolCallsPanel extends StatefulWidget {
-  /// Creates an [AIToolCallsPanel].
-  const AIToolCallsPanel({
+/// [showToolCalls] or an enclosing [ShowToolCalls] scope.
+class ToolCallsPanel extends StatefulWidget {
+  /// Creates an [ToolCallsPanel].
+  const ToolCallsPanel({
     super.key,
     required this.toolCalls,
     this.showToolCalls,
@@ -42,7 +42,7 @@ class AIToolCallsPanel extends StatefulWidget {
   /// Tool calls to display in order.
   final List<AIToolCallUIState> toolCalls;
 
-  /// Optional visibility override. When `null`, inherits from [AIShowToolCalls.of].
+  /// Optional visibility override. When `null`, inherits from [ShowToolCalls.of].
   final bool? showToolCalls;
 
   /// Optional clock returning the current timestamp for deterministic duration rendering in tests.
@@ -52,10 +52,10 @@ class AIToolCallsPanel extends StatefulWidget {
   final EdgeInsetsGeometry padding;
 
   @override
-  State<AIToolCallsPanel> createState() => _AIToolCallsPanelState();
+  State<ToolCallsPanel> createState() => _ToolCallsPanelState();
 }
 
-class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
+class _ToolCallsPanelState extends State<ToolCallsPanel> {
   Timer? _ticker;
   final _tick = ValueNotifier<int>(0);
   bool _effectiveShow = true;
@@ -67,15 +67,15 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _effectiveShow = widget.showToolCalls ?? AIShowToolCalls.of(context);
+    _effectiveShow = widget.showToolCalls ?? ShowToolCalls.of(context);
     _tickerEnabled = TickerMode.valuesOf(context).enabled;
     _syncTicker();
   }
 
   @override
-  void didUpdateWidget(AIToolCallsPanel oldWidget) {
+  void didUpdateWidget(ToolCallsPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _effectiveShow = widget.showToolCalls ?? AIShowToolCalls.of(context);
+    _effectiveShow = widget.showToolCalls ?? ShowToolCalls.of(context);
     _syncTicker();
   }
 
@@ -103,7 +103,7 @@ class _AIToolCallsPanelState extends State<AIToolCallsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveShow = widget.showToolCalls ?? AIShowToolCalls.of(context);
+    final effectiveShow = widget.showToolCalls ?? ShowToolCalls.of(context);
     if (!effectiveShow || widget.toolCalls.isEmpty) {
       return const SizedBox.shrink();
     }

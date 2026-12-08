@@ -2,13 +2,13 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-/// What kind of step an [AIMessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
-extension type const AIMessagePartKind(String _) implements String {
+/// What kind of step an [MessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
+extension type const MessagePartKind(String _) implements String {
   /// A round of the model's reasoning (`ai_reasoning`).
-  static const reasoning = AIMessagePartKind('ai_reasoning');
+  static const reasoning = MessagePartKind('ai_reasoning');
 
   /// A tool the agent called (`ai_tool_call`).
-  static const toolCall = AIMessagePartKind('ai_tool_call');
+  static const toolCall = MessagePartKind('ai_tool_call');
 }
 
 /// Where a round of reasoning is — the `status` of an `ai_reasoning` step.
@@ -630,31 +630,31 @@ final class AIToolCallPart {
 
 /// One step an agent took while replying, such as a round of reasoning or a tool call.
 @immutable
-final class AIMessagePart {
-  /// Creates an [AIMessagePart], decoding [reasoning] or [toolCall] when supported.
-  factory AIMessagePart({
+final class MessagePart {
+  /// Creates an [MessagePart], decoding [reasoning] or [toolCall] when supported.
+  factory MessagePart({
     required String id,
-    required AIMessagePartKind kind,
+    required MessagePartKind kind,
     int version = supportedVersion,
     Map<String, Object?> payload = const {},
   }) {
     final copy = deepUnmodifiableJson(payload)! as Map<String, Object?>;
     final readable = version >= 1 && version <= supportedVersion;
-    return AIMessagePart._(
+    return MessagePart._(
       id: id,
       kind: kind,
       version: version,
       payload: copy,
-      reasoning: readable && kind == AIMessagePartKind.reasoning
+      reasoning: readable && kind == MessagePartKind.reasoning
           ? AIReasoningPart.fromJson(copy, id: id)
           : null,
-      toolCall: readable && kind == AIMessagePartKind.toolCall
+      toolCall: readable && kind == MessagePartKind.toolCall
           ? AIToolCallPart.fromJson(copy, id: id)
           : null,
     );
   }
 
-  const AIMessagePart._({
+  const MessagePart._({
     required this.id,
     required this.kind,
     required this.version,
@@ -670,29 +670,29 @@ final class AIMessagePart {
   static const supportedVersion = 1;
 
   /// Decodes one step attachment, or returns `null` when [type] does not start with [typePrefix].
-  static AIMessagePart? tryParse(String type, Map<String, Object?> payload, {int position = 0}) {
+  static MessagePart? tryParse(String type, Map<String, Object?> payload, {int position = 0}) {
     if (!type.startsWith(typePrefix)) return null;
     final payloadId = _PartFields(payload).string('id');
     final id = payloadId ?? '$type-$position';
-    return AIMessagePart(
+    return MessagePart(
       id: id,
-      kind: AIMessagePartKind(type),
+      kind: MessagePartKind(type),
       version: _readVersion(payload),
       payload: payload,
     );
   }
 
   /// Decodes all AI step attachments in order, skipping non-AI attachments.
-  static List<AIMessagePart> parseAll(
+  static List<MessagePart> parseAll(
     Iterable<({String type, Map<String, Object?> payload})> attachments,
   ) {
-    final parts = <AIMessagePart>[];
+    final parts = <MessagePart>[];
     for (final attachment in attachments) {
       if (tryParse(attachment.type, attachment.payload, position: parts.length) case final part?) {
         parts.add(part);
       }
     }
-    return parts.isEmpty ? const [] : List<AIMessagePart>.unmodifiable(parts);
+    return parts.isEmpty ? const [] : List<MessagePart>.unmodifiable(parts);
   }
 
   static int _readVersion(Map<String, Object?> payload) {
@@ -711,7 +711,7 @@ final class AIMessagePart {
   final String id;
 
   /// Step kind (`ai_reasoning`, `ai_tool_call`, or a custom kind).
-  final AIMessagePartKind kind;
+  final MessagePartKind kind;
 
   /// Step format version (`v`).
   final int version;
@@ -719,16 +719,16 @@ final class AIMessagePart {
   /// Deeply unmodifiable raw payload map.
   final Map<String, Object?> payload;
 
-  /// Typed reasoning view when [kind] is [AIMessagePartKind.reasoning] and version is supported.
+  /// Typed reasoning view when [kind] is [MessagePartKind.reasoning] and version is supported.
   final AIReasoningPart? reasoning;
 
-  /// Typed tool-call view when [kind] is [AIMessagePartKind.toolCall] and version is supported.
+  /// Typed tool-call view when [kind] is [MessagePartKind.toolCall] and version is supported.
   final AIToolCallPart? toolCall;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AIMessagePart &&
+      other is MessagePart &&
           other.id == id &&
           other.kind == kind &&
           other.version == version &&
@@ -738,7 +738,7 @@ final class AIMessagePart {
   int get hashCode => Object.hash(id, kind, version, deepJsonHash(payload));
 
   @override
-  String toString() => 'AIMessagePart(id: $id, kind: $kind, version: $version)';
+  String toString() => 'MessagePart(id: $id, kind: $kind, version: $version)';
 }
 
 /// Lenient reader for step JSON fields.
