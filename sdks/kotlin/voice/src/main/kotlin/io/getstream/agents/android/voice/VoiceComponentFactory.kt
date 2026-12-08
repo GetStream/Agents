@@ -53,7 +53,7 @@ public data class VoiceToolApprovalParams(
  * captions, the call controls, and the tool approval prompt.
  *
  * Every method has a default; override only the ones you want to replace, and provide the factory
- * with [LocalVoiceComponentFactory].
+ * with `AgentVoiceScreen(componentFactory = ...)` or [LocalVoiceComponentFactory].
  */
 @Stable
 public interface VoiceComponentFactory {

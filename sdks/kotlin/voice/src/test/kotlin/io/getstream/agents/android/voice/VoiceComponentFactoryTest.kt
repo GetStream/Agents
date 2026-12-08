@@ -85,4 +85,20 @@ class VoiceComponentFactoryTest {
         assertEquals(listOf(approval), drawn)
         assertEquals(listOf("call-1" to true), decided)
     }
+
+    @Test
+    fun `the screen's componentFactory wins over the local one, which stays when it is null`() {
+        val local = object : VoiceComponentFactory {}
+        val given = object : VoiceComponentFactory {}
+        val seen = mutableListOf<VoiceComponentFactory>()
+
+        compose {
+            CompositionLocalProvider(LocalVoiceComponentFactory provides local) {
+                WithVoiceComponentFactory(given) { seen += LocalVoiceComponentFactory.current }
+                WithVoiceComponentFactory(null) { seen += LocalVoiceComponentFactory.current }
+            }
+        }
+
+        assertEquals(listOf(given, local), seen)
+    }
 }

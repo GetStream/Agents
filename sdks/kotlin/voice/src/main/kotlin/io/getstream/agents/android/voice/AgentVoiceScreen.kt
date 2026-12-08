@@ -44,6 +44,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,9 +72,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  *
  * The top bar, indicator, captions, controls, and tool approval prompt come from
- * [LocalVoiceComponentFactory]; override the [VoiceComponentFactory] methods you want to replace.
- * [visual], [indicatorColors], and [listeningColors] reach the indicator through
- * [VoiceIndicatorParams].
+ * [componentFactory], or [LocalVoiceComponentFactory] when it is `null`; override the
+ * [VoiceComponentFactory] methods you want to replace. [visual], [indicatorColors], and
+ * [listeningColors] reach the indicator through [VoiceIndicatorParams].
  */
 @Composable
 public fun AgentVoiceScreen(
@@ -81,6 +82,7 @@ public fun AgentVoiceScreen(
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,
     autoStart: Boolean = false,
+    componentFactory: VoiceComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
     indicatorColors: List<Color> = VoiceVisualizationDefaults.colors(),
@@ -119,51 +121,65 @@ public fun AgentVoiceScreen(
         }
     }
 
-    val factory = LocalVoiceComponentFactory.current
-    Scaffold(
-        modifier = modifier,
-        containerColor = containerColor,
-        contentWindowInsets = contentWindowInsets,
-        topBar = { factory.TopBar(VoiceTopBarParams(state = state)) },
-        bottomBar = {
-            factory.Controls(VoiceControlsParams(state = state, onStart = startWithPermission))
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.weight(1f))
+    WithVoiceComponentFactory(componentFactory) {
+        val factory = LocalVoiceComponentFactory.current
+        Scaffold(
+            modifier = modifier,
+            containerColor = containerColor,
+            contentWindowInsets = contentWindowInsets,
+            topBar = { factory.TopBar(VoiceTopBarParams(state = state)) },
+            bottomBar = {
+                factory.Controls(VoiceControlsParams(state = state, onStart = startWithPermission))
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.weight(1f))
 
-            VoiceIndicatorSlot(
-                state = state,
-                readAudioLevel = readAudioLevel,
-                factory = factory,
-                visual = visual,
-                colors = indicatorColors,
-                listeningColors = listeningColors,
-            )
-
-            if (permissionDenied) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(R.string.stream_ai_voice_mic_permission_required),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                VoiceIndicatorSlot(
+                    state = state,
+                    readAudioLevel = readAudioLevel,
+                    factory = factory,
+                    visual = visual,
+                    colors = indicatorColors,
+                    listeningColors = listeningColors,
                 )
+
+                if (permissionDenied) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.stream_ai_voice_mic_permission_required),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+
+                VoiceFeedbackSlot(state = state, factory = factory)
+
+                Spacer(Modifier.weight(1f))
+                VoiceCaptionsSlot(state = state, factory = factory)
             }
-
-            VoiceFeedbackSlot(state = state, factory = factory)
-
-            Spacer(Modifier.weight(1f))
-            VoiceCaptionsSlot(state = state, factory = factory)
         }
     }
+}
+
+/** Provides [factory] as [LocalVoiceComponentFactory] to [content], or the current one when it is `null`. */
+@Composable
+internal fun WithVoiceComponentFactory(
+    factory: VoiceComponentFactory?,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalVoiceComponentFactory provides (factory ?: LocalVoiceComponentFactory.current),
+        content = content,
+    )
 }
 
 @Composable
