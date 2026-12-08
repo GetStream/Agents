@@ -103,15 +103,15 @@ import Testing
         let tokens = DesignSystemTokens()
         tokens.colors.accentWarning = .systemPurple
         tokens.colors.accentError = .systemPink
-        tokens.colors.backgroundCoreApp = .systemTeal
+        tokens.colors.accentPrimary = .systemTeal
 
         let appearance = AIAppearance(tokens: tokens)
-        #expect(appearance.colors.toolCallWarning == .systemPurple)
-        #expect(appearance.colors.toolCallBackground == tokens.colors.backgroundCoreSurfaceSubtle)
-        #expect(appearance.colors.sessionBackground == .systemTeal)
-        #expect(appearance.colors.voiceBackground == .systemTeal)
-        #expect(appearance.colors.voiceErrorText == .systemPink)
-        #expect(appearance.colors.voiceHangUpButtonBackground == .systemPink)
+        #expect(appearance.tokens.colors.accentWarning == .systemPurple)
+        #expect(appearance.tokens.colors.buttonPrimaryBackground == .systemTeal)
+        #expect(appearance.tokens.colors.buttonDestructiveBackground == .systemPink)
+        #expect(appearance.colors.toolCallFailure == .systemPink)
+        #expect(appearance.colors.toolCallAccent == .systemTeal)
+        #expect(appearance.colors.voiceVisualization == [.systemTeal])
         #expect(appearance.colors.voiceListeningVisualization == [.systemPink, .systemPurple])
         #expect(!VoiceIndicator.defaultListeningColors.isEmpty)
     }

@@ -11,8 +11,8 @@ import SwiftUI
 public struct SourcesRow: View {
     public let sources: [MessagePart.Source]
 
-    @Injected(\.aiAppearance.colors) private var colors
-    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(sources: [MessagePart.Source]) {
@@ -30,17 +30,17 @@ public struct SourcesRow: View {
                         Link(destination: source.url) {
                             HStack(spacing: layout.spacingXxs) {
                                 Image(systemName: "link")
-                                    .font(fonts.sourceHost.weight(.semibold))
-                                    .foregroundStyle(Color(colors.sourceIcon))
+                                    .font(tokenFonts.caption1.weight(.semibold))
+                                    .foregroundStyle(Color(tokenColors.accentPrimary))
                                 VStack(alignment: .leading, spacing: layout.spacingXxxs) {
                                     Text(source.title)
-                                        .font(fonts.sourceTitle)
-                                        .foregroundStyle(Color(colors.sourceTitle))
+                                        .font(tokenFonts.caption1.weight(.medium))
+                                        .foregroundStyle(Color(tokenColors.textPrimary))
                                         .lineLimit(1)
                                     if let host = source.url.host {
                                         Text(host)
-                                            .font(fonts.sourceHost)
-                                            .foregroundStyle(Color(colors.sourceHost))
+                                            .font(tokenFonts.caption1)
+                                            .foregroundStyle(Color(tokenColors.textSecondary))
                                             .lineLimit(1)
                                     }
                                 }
@@ -48,12 +48,12 @@ public struct SourcesRow: View {
                             .padding(.horizontal, layout.spacingSm)
                             .padding(.vertical, layout.buttonPaddingYSm)
                             .background(
-                                Color(colors.sourceBackground),
+                                Color(tokenColors.backgroundCoreSurfaceDefault),
                                 in: RoundedRectangle(cornerRadius: layout.radiusMd, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: layout.radiusMd, style: .continuous)
-                                    .strokeBorder(Color(colors.sourceBorder), lineWidth: 1)
+                                    .strokeBorder(Color(tokenColors.borderCoreDefault), lineWidth: 1)
                             )
                         }
                     }

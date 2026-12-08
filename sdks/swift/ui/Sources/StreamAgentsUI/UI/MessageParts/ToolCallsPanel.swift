@@ -35,7 +35,7 @@ public struct ToolCallsPanel: View {
     public let onRetryAuthorization: (@MainActor (ToolCall) -> Void)?
 
     @Environment(\.showToolCalls) private var envShowToolCalls
-    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -55,8 +55,8 @@ public struct ToolCallsPanel: View {
     public var body: some View {
         let visible = showToolCalls ?? envShowToolCalls
         if visible, !toolCalls.isEmpty {
-            let bg = containerColor ?? Color(colors.toolCallBackground)
-            let border = borderColor ?? Color(colors.toolCallBorder)
+            let bg = containerColor ?? Color(tokenColors.backgroundCoreSurfaceSubtle)
+            let border = borderColor ?? Color(tokenColors.borderCoreDefault)
             VStack(alignment: .leading, spacing: layout.spacingXs) {
                 ForEach(toolCalls) { call in
                     ToolCallStatusRow(
@@ -82,6 +82,8 @@ private struct ToolCallStatusRow: View {
 
     @Injected(\.aiAppearance.colors) private var colors
     @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     var body: some View {
@@ -90,7 +92,7 @@ private struct ToolCallStatusRow: View {
                 .frame(width: layout.iconSizeSm, height: layout.iconSizeSm)
             VStack(alignment: .leading, spacing: layout.spacingXxxs) {
                 Text(call.title)
-                    .font(fonts.toolCallTitle)
+                    .font(tokenFonts.footnote.weight(.medium))
                     .foregroundStyle(Color(colors.toolCallTitle))
                     .lineLimit(1)
                 if let detail = resolvedDetail {
@@ -105,7 +107,7 @@ private struct ToolCallStatusRow: View {
                 Button("Try again") {
                     onRetryAuthorization(call)
                 }
-                .font(fonts.toolCallAction)
+                .font(fonts.toolCallDetail.weight(.semibold))
                 .foregroundStyle(Color(colors.toolCallAccent))
             }
             ToolCallElapsedLabel(
@@ -157,7 +159,7 @@ private struct ToolCallStatusRow: View {
                 .foregroundStyle(Color(colors.toolCallDetail))
         case .awaitingApproval, .awaitingAuthorization:
             Circle()
-                .fill(Color(colors.toolCallWarning))
+                .fill(Color(tokenColors.accentWarning))
                 .frame(width: layout.spacingXs, height: layout.spacingXs)
         default:
             ProgressView()

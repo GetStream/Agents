@@ -14,8 +14,8 @@ public struct SessionErrorState: View {
     public let onRetry: @MainActor () -> Void
     public let isOffline: Bool
 
-    @Injected(\.aiAppearance.colors) private var colors
-    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -45,26 +45,26 @@ public struct SessionErrorState: View {
         VStack(spacing: layout.spacingSm) {
             ZStack {
                 Circle()
-                    .fill(Color(colors.sessionErrorBadgeBackground))
+                    .fill(Color(tokenColors.backgroundCoreSurfaceSubtle))
                     .frame(width: 56, height: 56)
                 Image(systemName: isOffline ? "wifi.slash" : "exclamationmark.triangle")
-                    .font(fonts.sessionErrorIcon)
-                    .foregroundStyle(Color(isOffline ? colors.sessionOfflineIcon : colors.sessionErrorIcon))
+                    .font(tokenFonts.title2.weight(.medium))
+                    .foregroundStyle(Color(isOffline ? tokenColors.textSecondary : tokenColors.accentError))
             }
             Text(isOffline ? "You're offline" : "Couldn't connect")
-                .font(fonts.sessionErrorTitle)
-                .foregroundStyle(Color(colors.sessionErrorText))
+                .font(tokenFonts.headline)
+                .foregroundStyle(Color(tokenColors.textPrimary))
             Text(failed.message)
-                .font(fonts.sessionErrorMessage)
-                .foregroundStyle(Color(colors.sessionEmptySubtitle))
+                .font(tokenFonts.subheadline)
+                .foregroundStyle(Color(tokenColors.textSecondary))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Retry", action: onRetry)
-                .font(fonts.sessionErrorButton)
-                .foregroundStyle(Color(colors.sessionRetryButtonText))
+                .font(tokenFonts.subheadline.weight(.semibold))
+                .foregroundStyle(Color(tokenColors.buttonPrimaryTextOnAccent))
                 .padding(.horizontal, layout.spacingXl)
                 .padding(.vertical, layout.buttonPaddingYMd)
-                .background(Color(colors.sessionRetryButtonBackground), in: Capsule())
+                .background(Color(tokenColors.buttonPrimaryBackground), in: Capsule())
                 .padding(.top, layout.spacingXxs)
         }
         .padding(layout.spacing2xl)
@@ -81,8 +81,8 @@ public struct OfflineBanner: View {
     public let message: String
     public let retryLabel: String
 
-    @Injected(\.aiAppearance.colors) private var colors
-    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -101,30 +101,30 @@ public struct OfflineBanner: View {
         HStack(spacing: layout.spacingSm) {
             Image(systemName: "wifi.slash")
                 .font(.system(size: layout.iconSizeSm, weight: .semibold))
-                .foregroundStyle(Color(colors.sessionErrorIcon))
+                .foregroundStyle(Color(tokenColors.accentError))
             VStack(alignment: .leading, spacing: layout.spacingXxxs) {
                 Text(title)
-                    .font(fonts.sessionBannerTitle)
-                    .foregroundStyle(Color(colors.sessionErrorText))
+                    .font(tokenFonts.subheadline.weight(.semibold))
+                    .foregroundStyle(Color(tokenColors.textPrimary))
                 Text(message)
-                    .font(fonts.sessionBannerMessage)
-                    .foregroundStyle(Color(colors.sessionEmptySubtitle))
+                    .font(tokenFonts.caption1)
+                    .foregroundStyle(Color(tokenColors.textSecondary))
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: layout.spacingXs)
             Button(retryLabel, action: onRetry)
-                .font(fonts.sessionBannerAction)
-                .foregroundStyle(Color(colors.sessionErrorAction))
+                .font(tokenFonts.caption1.weight(.semibold))
+                .foregroundStyle(Color(tokenColors.accentPrimary))
         }
         .padding(.horizontal, layout.spacingSm)
         .padding(.vertical, layout.spacingXs)
         .background(
-            Color(colors.sessionErrorBackground),
+            Color(tokenColors.accentError).opacity(0.10),
             in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
-                .strokeBorder(Color(colors.sessionErrorBorder), lineWidth: 1)
+                .strokeBorder(Color(tokenColors.accentError).opacity(0.28), lineWidth: 1)
         )
         .padding(.horizontal, layout.spacingMd)
         .padding(.vertical, layout.spacingXxs)

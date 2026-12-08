@@ -25,7 +25,8 @@ public struct VoiceIndicator: View {
     public let showStatusLabel: Bool
 
     @Injected(\.aiAppearance.colors) private var appearanceColors
-    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -62,8 +63,8 @@ public struct VoiceIndicator: View {
 
             if showStatusLabel {
                 Text(phase.statusLabel.isEmpty ? " " : phase.statusLabel)
-                    .font(fonts.voiceStatus)
-                    .foregroundStyle(Color(appearanceColors.voiceStatusText))
+                    .font(tokenFonts.subheadline.weight(.medium))
+                    .foregroundStyle(Color(tokenColors.textSecondary))
                     .opacity(phase.statusLabel.isEmpty ? 0 : 1)
                     .animation(.easeInOut(duration: 0.2), value: phase.statusLabel)
                     .frame(minHeight: layout.buttonVisualHeightXs)

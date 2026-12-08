@@ -28,8 +28,8 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
     @State private var permissionError: String?
     @State private var didAutoStart = false
 
-    @Injected(\.aiAppearance.colors) private var colors
-    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -51,7 +51,7 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
     }
 
     public var body: some View {
-        let bg = containerColor ?? Color(colors.voiceBackground)
+        let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
         let displayedError = permissionError ?? state.error
 
         VStack(spacing: 0) {
@@ -71,8 +71,8 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
 
             if let displayedError, !displayedError.isEmpty {
                 Text(displayedError)
-                    .font(fonts.voiceError)
-                    .foregroundStyle(Color(colors.voiceErrorText))
+                    .font(tokenFonts.footnote)
+                    .foregroundStyle(Color(tokenColors.accentError))
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, layout.spacingXl)
                     .padding(.bottom, layout.spacingXs)
