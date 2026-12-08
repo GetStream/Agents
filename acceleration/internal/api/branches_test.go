@@ -12,13 +12,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 )
 
 // ResponseBranchesSuite covers regenerating and editing an earlier response of a conversation
 // kept in Stream Chat, reading the branches that leaves behind, and bringing one back.
 type ResponseBranchesSuite struct {
+	branching
+}
+
+// branching is a router whose sessions keep their conversation in Stream Chat, with the helpers
+// that ask, regenerate and read it.
+type branching struct {
 	RouterSuite
 	// lastRequest is the request id asks sent last, which is its question's message id.
 	lastRequest string
@@ -26,6 +37,40 @@ type ResponseBranchesSuite struct {
 
 func TestResponseBranchesSuite(t *testing.T) {
 	runSuite(t, new(ResponseBranchesSuite))
+}
+
+// ShadowResponseBranchesSuite is the branches suite's router with ROUTER_PERMISSIONS_MODE=shadow.
+type ShadowResponseBranchesSuite struct {
+	branching
+}
+
+func TestShadowResponseBranchesSuite(t *testing.T) {
+	runSuite(t, new(ShadowResponseBranchesSuite))
+}
+
+func (s *ShadowResponseBranchesSuite) SetupSuite() {
+	s.permissionsMode = config.PermissionsShadow
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *ShadowResponseBranchesSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+// In shadow a guest's regenerate is answered as before, and counted as the refusal enforce would
+// make.
+func (s *ShadowResponseBranchesSuite) TestAGuestsRegenerateIsAnsweredAndCounted() {
+	counted := permission.WouldRefuse.WithLabelValues("operation", string(auth.KindGuest), permission.ReplaceResponse)
+	before := testutil.ToFloat64(counted)
+	opened := s.opens(s.guestClient)
+	asked := s.asks(s.guestClient, opened, "Is it raining?")
+
+	regenerated := s.replaces(s.guestClient, opened, asked, "")
+
+	s.NotEmpty(regenerated.Id)
+	s.Equal("Is it raining?", value(regenerated.Said))
+	s.Equal(&ResponseBranch{Of: "reply", Index: 2, Count: 2}, regenerated.Branch)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
 func (s *ResponseBranchesSuite) SetupTest() {
@@ -447,13 +492,13 @@ func (s *ResponseBranchesSuite) TestATurnSentThroughRespondCanBeRewoundTo() {
 }
 
 // opens a conversation kept in Stream Chat, for as.
-func (s *ResponseBranchesSuite) opens(as *testClient) Session {
+func (s *branching) opens(as *testClient) Session {
 	return as.createSession(CreateSessionRequest{ConfigId: pointerTo(s.config("noted/noted-model"))})
 }
 
 // asks text of the session under a new request id, which lastRequest keeps, waits for the
 // answer and returns the response it was recorded as.
-func (s *ResponseBranchesSuite) asks(as *testClient, opened Session, text string) string {
+func (s *branching) asks(as *testClient, opened Session, text string) string {
 	request := s.utils.uuid()
 	var answering AgentResponse
 	s.Require().Equal(http.StatusAccepted, as.do(http.MethodPost, responsesPath(opened),
@@ -465,7 +510,7 @@ func (s *ResponseBranchesSuite) asks(as *testClient, opened Session, text string
 }
 
 // replaces regenerates, with no text, or edits the response replaced, and returns the answer.
-func (s *ResponseBranchesSuite) replaces(as *testClient, opened Session, replaced, text string) AgentResponse {
+func (s *branching) replaces(as *testClient, opened Session, replaced, text string) AgentResponse {
 	request := s.utils.uuid()
 	var answering AgentResponse
 	status, body := as.call(http.MethodPost, responsesPath(opened),
@@ -480,7 +525,7 @@ func (s *ResponseBranchesSuite) replaces(as *testClient, opened Session, replace
 
 // settled waits until the reply of response is written out in the conversation, and the
 // responses behind it are in the store.
-func (s *ResponseBranchesSuite) settled(opened Session, response string) {
+func (s *branching) settled(opened Session, response string) {
 	s.Require().Eventually(func() bool {
 		for _, m := range s.visible(opened) {
 			marked, _ := m.custom["support_branch"].(map[string]any)
@@ -500,7 +545,7 @@ type onScreen struct {
 }
 
 // visible are the messages a read of the session's channel returns, oldest first.
-func (s *ResponseBranchesSuite) visible(opened Session) []onScreen {
+func (s *branching) visible(opened Session) []onScreen {
 	channel := strings.TrimPrefix(value(opened.ConversationId), "agent:")
 	shown := map[string]bool{}
 	for _, id := range s.chat.Visible(channel) {
