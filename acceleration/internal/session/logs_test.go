@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -36,34 +35,48 @@ func (s *SessionSuite) TestAJoinedRowWithoutAnSFUHasNoSFUKeys() {
 	s.Empty(row.Details)
 }
 
-// toolRow is the agent log row of one finished call of tool whose result the model was told.
-func (s *SessionSuite) toolRow(tool, result string) store.AgentLog {
+// toolRow is the agent log row of one finished call of tool, with what the model was told and
+// what its sandbox refused.
+func (s *SessionSuite) toolRow(tool, result string, refused *sandbox.Refusal) store.AgentLog {
 	queue := make(chan store.AgentLog, 1)
 	sess := &Session{spec: Spec{CustomerID: "customer-1"}}
-	queuedLog(queue)(sess).Publish(agent.ToolRan{ID: "call-1", TurnID: "turn-1", Tool: tool, Result: result})
+	queuedLog(queue)(sess).Publish(agent.ToolRan{ID: "call-1", TurnID: "turn-1", Tool: tool, Result: result, Refused: refused})
 	return <-queue
 }
 
-func (s *SessionSuite) TestARunWhoseHostTheSandboxRefusedWarnsInTheAgentLog() {
-	said, _ := harness.HandBack(s.ctx, nil, sandbox.Result{Output: "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>\n",
-		ExitCode: 1, Refused: true, Reachable: []string{"example.com"}}, slog.New(slog.DiscardHandler))
-
-	row := s.toolRow(sandbox.ToolName, said)
+func (s *SessionSuite) TestARunWhoseConnectionDaytonaRefusedWarnsWithTheHostsItReaches() {
+	row := s.toolRow(sandbox.ToolName, "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>",
+		&sandbox.Refusal{Reachable: []string{"example.com"}})
 
 	s.Equal("tool_finished", row.EventType)
-	s.Equal("warn", row.Severity, "a filter for warnings finds the refused host")
-	s.Contains(row.Message, "allowed_domains")
+	s.Equal("warn", row.Severity, "a filter for warnings finds it")
 	s.Equal(true, row.Details["egress_refused"])
+	s.Equal([]string{"example.com"}, row.Details["reachable_hosts"])
+	s.Equal("Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains. To allow a host, add it to "+
+		"sandbox_options.allowed_domains and run `getstream agents sync`.", row.Details["hint"])
 }
 
-func (s *SessionSuite) TestARunTheSandboxLetThroughIsInfoInTheAgentLog() {
-	said, _ := harness.HandBack(s.ctx, nil, sandbox.Result{Output: "HTTP status 200, title Example Domain\n"}, slog.New(slog.DiscardHandler))
+func (s *SessionSuite) TestARunTheRoutersProxyRefusedNamesThePortAndAddressRules() {
+	row := s.toolRow(sandbox.ToolName, "curl: (56) CONNECT tunnel failed, response 403",
+		&sandbox.Refusal{Reachable: []string{"pypi.org", "api.github.com"}, Router: true})
 
-	row := s.toolRow(sandbox.ToolName, said)
+	s.Equal("warn", row.Severity)
+	s.Contains(row.Details["hint"], "on port 443", "a port other than 443 is refused too")
+	s.Contains(row.Details["hint"], "no IP address", "an IP address is refused too")
+}
+
+func (s *SessionSuite) TestARunWhoseOutputMerelyPrintsARefusalIsInfo() {
+	row := s.toolRow(sandbox.ToolName, "The output suggests the sandbox refused a connection this code opened", nil)
 
 	s.Equal("info", row.Severity)
 	s.Equal(sandbox.ToolName+" completed", row.Message)
 	s.NotContains(row.Details, "egress_refused")
+}
+
+func (s *SessionSuite) TestAnotherToolIsNeverTakenForARefusedRun() {
+	row := s.toolRow("search", "Tunnel connection failed: 403 Forbidden", &sandbox.Refusal{})
+
+	s.Equal("info", row.Severity, "only run_code runs code in the sandbox")
 }
 
 // Close used to wait forever without Start, because only the writer closes done, and a second

@@ -694,8 +694,9 @@ func (s *SecretsSuite) TestARefusedConnectInAGrantOnlySandboxNamesTheGrantsHosts
 	result, err := s.box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
 
 	s.Require().NoError(err)
-	s.True(result.Refused)
-	s.Equal([]string{"api.github.com", "uploads.github.com"}, result.Reachable)
+	s.Require().NotNil(result.Refused)
+	s.Equal([]string{"api.github.com", "uploads.github.com"}, result.Refused.Reachable)
+	s.False(result.Refused.Router)
 }
 
 func (s *SecretsSuite) TestAGrantAddsItsHostsToTheConfigsDomains() {

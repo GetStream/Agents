@@ -100,8 +100,32 @@ func (s *ProxySuite) TestARefusedConnectBehindTheProxyNamesTheAllowedDomainsAndH
 	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://api.linear.app')", nil)
 
 	s.Require().NoError(err)
-	s.True(result.Refused)
-	s.Equal(append([]string{"pypi.org"}, github.Hosts...), result.Reachable, "linear has no credential, so it is not reachable")
+	s.Require().NotNil(result.Refused)
+	s.Equal(append([]string{"pypi.org"}, github.Hosts...), result.Refused.Reachable, "linear has no credential, so it is not reachable")
+	s.True(result.Refused.Router)
+}
+
+// TestAPortOrAnAddressTheProxyRefusesIsARefusalOfTheRouters: the router's egress proxy refuses
+// a port other than 443 and an IP address with the same bare 403 as a host, so the refusal says
+// it is the router's, whose hint names the port and the address rule as well as the hosts.
+func (s *ProxySuite) TestAPortOrAnAddressTheProxyRefusesIsARefusalOfTheRouters() {
+	for _, refused := range []string{
+		"curl: (56) CONNECT tunnel failed, response 403",                    // curl https://pypi.org:8443
+		"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>", // urlopen('https://93.184.215.14')
+	} {
+		box := s.proxied(sandbox.Config{AllowedDomains: []string{"pypi.org"}}, "http://203.0.113.7:8091")
+		printed, err := json.Marshal(map[string]any{"result": refused, "exitCode": 1})
+		s.Require().NoError(err)
+		s.platform.mu.Lock()
+		s.platform.runBody = string(printed)
+		s.platform.mu.Unlock()
+
+		result, err := box.Run(s.ctx, "fetch()", nil)
+
+		s.Require().NoError(err)
+		s.Require().NotNil(result.Refused, refused)
+		s.True(result.Refused.Router, refused)
+	}
 }
 
 // TestTheSandboxReachesTheProxyAlone: Daytona's network allow list is the proxy's address

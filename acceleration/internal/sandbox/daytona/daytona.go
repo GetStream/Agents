@@ -368,7 +368,7 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 	defer cancel()
 	result := sandbox.Result{Output: cutText(ran.Result), ExitCode: ran.ExitCode}
 	if reachable, limited := s.reachable(); limited && refusedConnect(ran.Result) {
-		result.Refused, result.Reachable = true, reachable
+		result.Refused = &sandbox.Refusal{Reachable: reachable, Router: s.mount.Proxy != nil}
 	}
 	outputs = distinct(outputs)
 	for i, wanted := range outputs {
@@ -1185,15 +1185,18 @@ func (s *Sandbox) Grants() []sandbox.Grant {
 	return s.grants
 }
 
-// refusedConnects are what the usual HTTP clients say when a proxy answers their CONNECT with
-// 403: Python's http.client (urllib, requests, httpx), curl, and Node's undici. Daytona's own
-// proxy answers a host outside the allowed domains with a bare "403 Forbidden" (probed from a
-// sandbox, 2026-12-08), as the router's egress proxy does a host outside its grants and the
-// allowed domains. A 403 from a host the proxy let through reads differently ("HTTP Error
-// 403" in urllib), so it is not taken for one.
+// refusedConnects are what some HTTP clients print when a proxy answers their CONNECT with 403,
+// each checked against a proxy that answers a bare "403 Forbidden" as Daytona's does (probed
+// from a sandbox, 2026-12-08) or against the client's source: Python's http.client (urllib,
+// requests), httpx, curl from 7.82 and before it, and Node's undici. Other clients (wget,
+// aiohttp, Go, plain http:// through the proxy) are not recognised. A 403 from a host the proxy
+// let through reads differently ("HTTP Error 403" in urllib), so it is not taken for one. It is
+// a guess from text the code printed, which the code can also print on its own.
 var refusedConnects = []string{
 	"Tunnel connection failed: 403",
+	"ProxyError: 403",
 	"CONNECT tunnel failed, response 403",
+	"Received HTTP code 403 from proxy after CONNECT",
 	"Proxy response (403) !== 200 when HTTP Tunneling",
 }
 

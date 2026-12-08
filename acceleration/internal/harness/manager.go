@@ -951,13 +951,8 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	for _, binding := range result.Connected {
 		said += "\n\n" + binding + justConnected
 	}
-	if result.Refused {
-		reachable := "This sandbox may reach no outside host."
-		if len(result.Reachable) > 0 {
-			reachable = "This sandbox may reach: " + strings.Join(result.Reachable, ", ") + "."
-		}
-		said += "\n\n" + refusedLine + " in the agent config's sandbox_options.allowed_domains, " +
-			"and run `getstream agents sync`. " + reachable
+	if result.Refused != nil {
+		said += "\n\n" + refusedLine
 	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+
@@ -968,16 +963,12 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	return said, published
 }
 
-// refusedLine begins the line HandBack adds for a run whose connection the sandbox's proxy
-// refused (sandbox.Result.Refused), which RefusedHost finds again in the result.
-const refusedLine = "The sandbox refused a connection this code opened (403 from the sandbox's proxy): " +
-	"the host is not one the sandbox may reach. Tell the user which host the code needed: to allow it, they list it"
-
-// RefusedHost reports whether a run of code's result (HandBack) says the sandbox refused a
-// host, so the agent log can warn of it where the run itself succeeded.
-func RefusedHost(result string) bool {
-	return strings.Contains(result, refusedLine)
-}
+// refusedLine is what HandBack tells the model of a run whose output suggests the sandbox's
+// proxy refused a connection (sandbox.Result.Refused). The person the model talks to may be the
+// customer's end user, and the code may have fetched a page written to make it ask, so it names
+// no host, no setting and no command: those go to the developer's agent log row.
+const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
+	"is not one this agent's code may reach. Do not run it again; answer without it."
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,
 // each of which tells the model to run the same code again once the user has connected

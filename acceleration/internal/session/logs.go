@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"log/slog"
 	"sync"
@@ -182,12 +183,14 @@ func (p logPublisher) Publish(event Event) {
 			row.Severity = "error"
 			row.Details["error_message"] = e.Err.Error()
 			row.Message = e.Tool + " failed"
-		} else if harness.RefusedHost(e.Result) {
-			// The code ran, so the call succeeded, but what it asked for was refused: a
-			// developer filtering for warnings finds the host to allow.
+		} else if e.Tool == sandbox.ToolName && e.Refused != nil {
+			// The code ran, so the call succeeded, but a connection it opened was likely
+			// refused: a developer filtering for warnings finds what the sandbox may reach.
 			row.Severity = "warn"
-			row.Message = e.Tool + " completed, but the sandbox refused a host that is not in sandbox_options.allowed_domains"
+			row.Message = e.Tool + " completed, but its output suggests the sandbox refused a connection"
 			row.Details["egress_refused"] = true
+			row.Details["reachable_hosts"] = e.Refused.Reachable
+			row.Details["hint"] = refusalHint(*e.Refused)
 		}
 		row.Details["tool_call_id"] = e.ID
 		row.Details["turn_id"] = e.TurnID
@@ -260,6 +263,17 @@ func (p logPublisher) Publish(event Event) {
 		p.logs.store.LogDrops.Add(1)
 		s.logger.Warn("agent log buffer full")
 	}
+}
+
+// refusalHint tells the developer what the sandbox's proxy lets code reach, and how to allow a
+// host.
+func refusalHint(refused sandbox.Refusal) string {
+	reaches := "only the hosts in sandbox_options.allowed_domains"
+	if refused.Router {
+		reaches = "only the hosts in sandbox_options.allowed_domains and its connectors' hosts, by name (no IP address), on port 443"
+	}
+	return "Code in this sandbox reaches " + reaches + ". To allow a host, add it to sandbox_options.allowed_domains " +
+		"and run `getstream agents sync`."
 }
 
 // failureText is what an agent log row says of err for the customer's backend that reads it:

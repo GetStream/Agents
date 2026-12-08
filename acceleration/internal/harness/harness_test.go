@@ -2684,28 +2684,20 @@ func shown(params llm.ResponseParams) string {
 // pythonRefusal is what Python's urllib prints when the sandbox's proxy answers its CONNECT 403.
 const pythonRefusal = "URLError: <urlopen error Tunnel connection failed: 403 Forbidden>\n"
 
-func (s *HarnessSuite) TestARunWhoseHostWasRefusedSaysWhereToAllowItAndWhatTheSandboxReaches() {
-	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: pythonRefusal, ExitCode: 1, Refused: true,
-		Reachable: []string{"example.com", "api.github.com"}}, slog.New(slog.DiscardHandler))
+func (s *HarnessSuite) TestARefusedRunTellsTheModelNoHostSettingOrCommand() {
+	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: pythonRefusal, ExitCode: 1,
+		Refused: &sandbox.Refusal{Reachable: []string{"example.com", "internal.acme.dev"}, Router: true}}, slog.New(slog.DiscardHandler))
 
 	s.Contains(said, pythonRefusal, "what the code printed is kept")
-	s.Contains(said, "sandbox_options.allowed_domains")
-	s.Contains(said, "This sandbox may reach: example.com, api.github.com.")
-	s.True(RefusedHost(said))
-}
-
-func (s *HarnessSuite) TestARefusedRunInASandboxThatReachesNothingSaysSo() {
-	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: pythonRefusal, ExitCode: 1, Refused: true},
-		slog.New(slog.DiscardHandler))
-
-	s.Contains(said, "This sandbox may reach no outside host.")
-	s.NotContains(said, "may reach: .")
+	s.Contains(said, "The output suggests the sandbox refused a connection")
+	for _, private := range []string{"example.com", "internal.acme.dev", "allowed_domains", "getstream", "sync"} {
+		s.NotContains(said, private, "the person the model talks to may be an end user")
+	}
 }
 
 func (s *HarnessSuite) TestARunNoProxyRefusedIsNoRefusedHost() {
 	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: "urllib.error.HTTPError: HTTP Error 403: Forbidden\n", ExitCode: 1},
 		slog.New(slog.DiscardHandler))
 
-	s.NotContains(said, "allowed_domains")
-	s.False(RefusedHost(said))
+	s.NotContains(said, "refused a connection")
 }

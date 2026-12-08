@@ -726,6 +726,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	hold := a.holdOnInterrupt(ctx, requested.Call)
 	var parts []llm.ContentPart
 	var files []sandbox.Attachment
+	var egressRefused *sandbox.Refusal
 	var left bool
 	var err error
 	// The tool as the call was offered it, so a change of tools since cannot take its
@@ -776,7 +777,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	} else if requested.Call.Name == sandbox.ToolName && a.runsCode() {
 		var said string
 		ran = true
-		said, files, err = a.runCode(ctx, requested.Call)
+		said, files, egressRefused, err = a.runCode(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if requested.Call.Name == GenerateImageTool && a.draws() {
 		var said string
@@ -848,6 +849,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 			Arguments: requested.Call.Arguments,
 			Result:    result,
 			Files:     files,
+			Refused:   egressRefused,
 			Err:       reported,
 			Asked:     asked,
 		})
@@ -1272,23 +1274,23 @@ func (a *Agent) connected() []string {
 //
 // Code that ran and failed is described rather than returned as an error: the model can
 // only do something sensible about it if it is told how it failed.
-func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, error) {
+func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, *sandbox.Refusal, error) {
 	var arguments struct {
 		Code  string   `json:"code"`
 		Files []string `json:"files"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
+		return "", nil, nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
 	}
 	if err := a.writeSkillFiles(ctx); err != nil {
-		return "", nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
 	}
 	result, err := a.options.Sandbox.Run(ctx, arguments.Code, arguments.Files)
 	if err != nil {
-		return "", nil, fmt.Errorf("agent: could not run the code: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not run the code: %w", err)
 	}
 	said, files := harness.HandBack(ctx, a.options.Publish, result, a.logger)
-	return said, files, nil
+	return said, files, result.Refused, nil
 }
 
 // writeSkillFiles puts the files of each skill loaded so far that brought scripts into the

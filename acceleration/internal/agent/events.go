@@ -497,7 +497,10 @@ type ToolRan struct {
 	Result string
 	// Files are what code the tool ran handed back, published where the person sees them.
 	Files []sandbox.Attachment
-	Err   error
+	// Refused is set when the code the tool ran was likely refused a connection by its
+	// sandbox's proxy (sandbox.Result.Refused).
+	Refused *sandbox.Refusal
+	Err     error
 	// Asked says the call was answered with its approval question and not run: it runs, if
 	// at all, once the caller says yes (ToolApprovalDecided).
 	Asked bool
