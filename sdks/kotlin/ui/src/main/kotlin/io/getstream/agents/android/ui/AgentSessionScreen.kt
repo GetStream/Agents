@@ -59,6 +59,7 @@ public fun AgentSessionScreen(
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
     ui: AIUIHost? = null,
+    reasoningEffort: String? = null,
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
     val hasMessages by state.hasMessages.collectAsStateWithLifecycle()
@@ -77,22 +78,13 @@ public fun AgentSessionScreen(
                 topBar = { factory.TopBar(TopBarParams(state = state, hasMessages = hasMessages)) },
                 bottomBar = {
                     if (connection is SessionConnectionState.Ready) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .navigationBarsPadding()
-                                .imePadding(),
-                        ) {
-                            if (suggestions.isNotEmpty() && !hasMessages) {
-                                val onSuggestionClick = remember(state) {
-                                    { text: String -> state.createResponse(text) }
-                                }
-                                factory.Suggestions(
-                                    SuggestionsParams(suggestions = suggestions, onSuggestionClick = onSuggestionClick),
-                                )
-                            }
-                            factory.MessageComposer(MessageComposerParams(state = state))
-                        }
+                        SessionBottomBar(
+                            state = state,
+                            hasMessages = hasMessages,
+                            suggestions = suggestions,
+                            reasoningEffort = reasoningEffort,
+                            factory = factory,
+                        )
                     }
                 },
             ) { innerPadding ->
@@ -120,6 +112,35 @@ public fun AgentSessionScreen(
                 }
             }
         }
+    }
+}
+
+/** The [factory]'s suggestions (before the first message) and composer, both carrying [reasoningEffort]. */
+@Composable
+internal fun SessionBottomBar(
+    state: AgentSessionState,
+    hasMessages: Boolean,
+    suggestions: List<String>,
+    reasoningEffort: String?,
+    factory: SessionComponentFactory,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .imePadding(),
+    ) {
+        if (suggestions.isNotEmpty() && !hasMessages) {
+            val onSuggestionClick = remember(state, reasoningEffort) {
+                { text: String -> state.createResponse(text, reasoningEffort = reasoningEffort) }
+            }
+            factory.Suggestions(
+                SuggestionsParams(suggestions = suggestions, onSuggestionClick = onSuggestionClick),
+            )
+        }
+        factory.MessageComposer(
+            MessageComposerParams(state = state, reasoningEffort = reasoningEffort),
+        )
     }
 }
 

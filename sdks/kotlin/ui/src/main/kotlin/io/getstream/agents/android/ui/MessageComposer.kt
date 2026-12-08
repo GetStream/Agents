@@ -82,6 +82,7 @@ public fun MessageComposer(
     enableVoiceDictation: Boolean = true,
     leadingActions: (@Composable RowScope.() -> Unit)? = null,
     trailingActions: (@Composable RowScope.() -> Unit)? = null,
+    reasoningEffort: String? = null,
 ) {
     val context = LocalContext.current
     val isPreview = LocalInspectionMode.current
@@ -237,7 +238,7 @@ public fun MessageComposer(
         if (isListening) stopDictation()
         draft = ""
         attachedUris = emptyList()
-        state.createResponse(textToSend, attachmentsToSend)
+        state.createResponse(textToSend, attachmentsToSend, reasoningEffort = reasoningEffort)
     }
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant

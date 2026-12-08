@@ -69,6 +69,8 @@ import Testing
                 AgentSessionView(state: sessionState)
             let _: AgentSessionView<CustomSessionFactory> =
                 AgentSessionView(state: sessionState, componentFactory: CustomSessionFactory())
+            let _: AgentSessionView<LegacyComposerSessionFactory> =
+                AgentSessionView(state: sessionState, componentFactory: LegacyComposerSessionFactory())
 
             let _: MessageList<DefaultAgentSessionComponentFactory<NoAIUIRenderers>, NoAIUIRenderers> =
                 MessageList(state: sessionState)
@@ -115,6 +117,69 @@ import Testing
         #expect(appearance.colors.voiceListeningVisualization == [.systemPink, .systemPurple])
         #expect(!VoiceIndicator.defaultListeningColors.isEmpty)
     }
+
+    @Test func suggestionTapForwardsSelectedComposerReasoningEffort() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let address = try await server.url()
+        let agents = StreamAgents(url: address, customerID: "acme")
+        let state = AgentSessionState.create { try await agents.agent("concierge").sessions.create() }
+
+        #expect(await until { state.connection == .ready })
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+
+        let thinkHard = ChatOption(
+            id: "think",
+            title: "Think",
+            description: "Think longer",
+            icon: "brain",
+            shortTitle: "Think",
+            reasoningEffort: "high"
+        )
+        let composerState = MessageComposerState(
+            selectedChatOption: thinkHard,
+            chatOptions: [thinkHard]
+        )
+        let factory = SuggestionCaptureSessionFactory()
+        let view = AgentSessionView(
+            state: state,
+            suggestions: ["Plan a trip"],
+            composerState: composerState,
+            componentFactory: factory
+        )
+
+        #if canImport(UIKit)
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        host.view.layoutIfNeeded()
+        #else
+        _ = view.body
+        #endif
+
+        #expect(await until { factory.onSuggestionTap != nil })
+        #expect(factory.receivedComposerState === composerState)
+        let onTap = try #require(factory.onSuggestionTap)
+        onTap("Plan a trip")
+
+        let first = try #require(try await requests.next())
+        #expect(first.path == "/v1/agents/sessions/s1/responses")
+        #expect(first.body["text"] == .string("Plan a trip"))
+        #expect(first.body["reasoning_effort"] == .string("high"))
+
+        composerState.selectedChatOption = nil
+        onTap("Quick check")
+
+        let second = try #require(try await requests.next())
+        #expect(second.path == "/v1/agents/sessions/s1/responses")
+        #expect(second.body["text"] == .string("Quick check"))
+        #expect(second.body["reasoning_effort"] == nil)
+
+        await state.close()
+    }
 }
 
 @MainActor
@@ -125,6 +190,35 @@ private final class CustomSessionFactory: AgentSessionComponentFactory {
 
     func makeEmptyView() -> some View {
         Text("Empty")
+    }
+}
+
+@MainActor
+private final class LegacyComposerSessionFactory: AgentSessionComponentFactory {
+    func makeMessageComposer(state: AgentSessionState) -> some View {
+        Text("Custom composer")
+    }
+}
+
+@MainActor
+private final class SuggestionCaptureSessionFactory: AgentSessionComponentFactory {
+    var onSuggestionTap: (@MainActor (String) -> Void)?
+    var receivedComposerState: MessageComposerState?
+
+    func makeSuggestionsView(
+        suggestions: [String],
+        onSuggestionTap: @escaping @MainActor (String) -> Void
+    ) -> some View {
+        self.onSuggestionTap = onSuggestionTap
+        return EmptyView()
+    }
+
+    func makeMessageComposer(
+        state: AgentSessionState,
+        composerState: MessageComposerState
+    ) -> some View {
+        self.receivedComposerState = composerState
+        return EmptyView()
     }
 }
 

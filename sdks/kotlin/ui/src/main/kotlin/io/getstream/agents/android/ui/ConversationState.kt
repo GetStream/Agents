@@ -77,7 +77,7 @@ internal class ChatEngine(
     val messages: StateFlow<List<AIMessage>>,
     val status: StateFlow<ThinkingStatus>,
     val hasOlderMessages: StateFlow<Boolean>,
-    val send: (String, List<Uri>, Map<String, Any?>?) -> Unit,
+    val send: (String, List<Uri>, Map<String, Any?>?, String?) -> Unit,
     val stop: () -> Unit,
     val retry: () -> Unit,
     val clearError: () -> Unit,
@@ -91,6 +91,7 @@ private data class PendingAttempt(
     val text: String,
     val attachments: List<Uri> = emptyList(),
     val uiAction: Map<String, Any?>? = null,
+    val reasoningEffort: String? = null,
 )
 
 private data class ToolDecisionState(
@@ -379,7 +380,7 @@ internal suspend fun connectChatEngine(
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
-    fun doSend(text: String, attachments: List<Uri>, sentAction: Map<String, Any?>?) {
+    fun doSend(text: String, attachments: List<Uri>, sentAction: Map<String, Any?>?, reasoningEffort: String?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
         // An empty action says nothing, so only the person's words go.
@@ -394,7 +395,12 @@ internal suspend fun connectChatEngine(
             return
         }
 
-        val attempt = PendingAttempt(text = trimmed, attachments = attachments, uiAction = uiAction)
+        val attempt = PendingAttempt(
+            text = trimmed,
+            attachments = attachments,
+            uiAction = uiAction,
+            reasoningEffort = reasoningEffort,
+        )
         lastAttempt = attempt
         pendingAnchor = baseMessagesFlow.value.lastOrNull()?.id
         sendErrorFlow.value = null
@@ -410,7 +416,11 @@ internal suspend fun connectChatEngine(
         sendJob = scope.launch {
             try {
                 if (attachments.isEmpty()) {
-                    session.responses.create(text = trimmed, uiAction = uiAction)
+                    session.responses.create(
+                        text = trimmed,
+                        uiAction = uiAction,
+                        reasoningEffort = reasoningEffort,
+                    )
                 } else {
                     val attachmentContext = checkNotNull(app) {
                         "StreamAgents needs an Android Context to send photo or audio attachments."
@@ -418,7 +428,13 @@ internal suspend fun connectChatEngine(
                     val (audioUris, imageUris) = attachments.partition { AudioNotes.isAudioUri(attachmentContext, it) }
                     val images = encodeImageSources(attachmentContext, imageUris)
                     val audio = audioUris.firstOrNull()?.let { AudioNotes.source(attachmentContext, it) }
-                    session.responses.create(text = trimmed, images = images, audio = audio, uiAction = uiAction)
+                    session.responses.create(
+                        text = trimmed,
+                        images = images,
+                        audio = audio,
+                        uiAction = uiAction,
+                        reasoningEffort = reasoningEffort,
+                    )
                 }
                 // Sent: nothing is left for retry() to ask again.
                 if (lastAttempt === attempt) lastAttempt = null
@@ -476,7 +492,7 @@ internal suspend fun connectChatEngine(
         }
         val attempt = lastAttempt
         if (attempt != null) {
-            doSend(attempt.text, attempt.attachments, attempt.uiAction)
+            doSend(attempt.text, attempt.attachments, attempt.uiAction, attempt.reasoningEffort)
         } else {
             doClearError()
         }
@@ -683,7 +699,7 @@ internal fun createPreviewChatEngine(
         messages = messagesFlow.asStateFlow(),
         status = statusFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
-        send = { text, attachments, _ -> doSend(text, attachments) },
+        send = { text, attachments, _, _ -> doSend(text, attachments) },
         stop = ::doStop,
         retry = ::doRetry,
         clearError = ::doClearError,

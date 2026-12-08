@@ -63,7 +63,7 @@ class AgentSessionStateTest {
             isOffline = MutableStateFlow(false),
             activeToolCalls = MutableStateFlow(emptyList()),
             session = MutableStateFlow(null),
-            sendAction = { _, _, _ -> sentCount += 1 },
+            sendAction = { _, _, _, _ -> sentCount += 1 },
             interruptAction = {},
             retryAction = {},
             clearErrorAction = {},
@@ -98,6 +98,35 @@ class AgentSessionStateTest {
             val body = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
             assertEquals(JsonPrimitive("Track order 1042"), body["text"])
             assertEquals(TRACK_ACTION, body["ui_action"])
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun createResponseSendsReasoningEffortAndPreservesItOnRetry() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val state = AgentSessionState.create(scope = scope) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+            server.refusals.set(1)
+
+            state.createResponse("Deep dive", reasoningEffort = "high")
+            val firstBody = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Deep dive"), firstBody["text"])
+            assertEquals(JsonPrimitive("high"), firstBody["reasoning_effort"])
+
+            withTimeout(5_000) { state.status.first { it is ThinkingStatus.Error } }
+            state.retry()
+
+            val retryBody = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Deep dive"), retryBody["text"])
+            assertEquals(JsonPrimitive("high"), retryBody["reasoning_effort"])
             state.close()
         } finally {
             scope.cancel()

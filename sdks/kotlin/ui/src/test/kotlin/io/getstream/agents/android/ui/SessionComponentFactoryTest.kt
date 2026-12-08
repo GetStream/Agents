@@ -137,7 +137,42 @@ class SessionComponentFactoryTest {
         assertEquals(listOf<AIUIHost?>(host), received)
     }
 
-    private fun sessionState() = AgentSessionState(
+    @Test
+    fun `suggestions and composer forward reasoningEffort from the screen`() {
+        val sent = mutableListOf<Pair<String, String?>>()
+        var suggestionHandler: ((String) -> Unit)? = null
+        var composerEffort: String? = null
+        val factory = object : SessionComponentFactory {
+            @Composable
+            override fun Suggestions(params: SuggestionsParams) {
+                suggestionHandler = params.onSuggestionClick
+            }
+
+            @Composable
+            override fun MessageComposer(params: MessageComposerParams) {
+                composerEffort = params.reasoningEffort
+            }
+        }
+        val state = sessionState { text, effort -> sent += text to effort }
+
+        compose {
+            SessionBottomBar(
+                state = state,
+                hasMessages = false,
+                suggestions = listOf("Plan a trip"),
+                reasoningEffort = "high",
+                factory = factory,
+            )
+        }
+
+        assertEquals("high", composerEffort)
+        suggestionHandler?.invoke("Plan a trip")
+        assertEquals(listOf<Pair<String, String?>>("Plan a trip" to "high"), sent)
+    }
+
+    private fun sessionState(
+        onSend: (String, String?) -> Unit = { _, _ -> },
+    ) = AgentSessionState(
         connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
         messages = MutableStateFlow(emptyList()),
         status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
@@ -146,7 +181,7 @@ class SessionComponentFactoryTest {
         isOffline = MutableStateFlow(false),
         activeToolCalls = MutableStateFlow(emptyList()),
         session = MutableStateFlow(null),
-        sendAction = { _, _, _ -> },
+        sendAction = { text, _, _, effort -> onSend(text, effort) },
         interruptAction = {},
         retryAction = {},
         clearErrorAction = {},

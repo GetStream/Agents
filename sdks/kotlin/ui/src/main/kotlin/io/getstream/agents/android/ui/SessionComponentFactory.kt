@@ -114,6 +114,7 @@ public data class MessageListParams(
 public data class MessageComposerParams(
     public val state: AgentSessionState,
     public val modifier: Modifier = Modifier,
+    public val reasoningEffort: String? = null,
 )
 
 /** Parameters passed to [SessionComponentFactory.ToolAuthorization]. */
@@ -221,7 +222,11 @@ public interface SessionComponentFactory {
     /** The screen's composer. */
     @Composable
     public fun MessageComposer(params: MessageComposerParams) {
-        io.getstream.agents.android.ui.MessageComposer(state = params.state, modifier = params.modifier)
+        io.getstream.agents.android.ui.MessageComposer(
+            state = params.state,
+            modifier = params.modifier,
+            reasoningEffort = params.reasoningEffort,
+        )
     }
 
     /** The sign-in prompt for a tool call that needs authorization. */

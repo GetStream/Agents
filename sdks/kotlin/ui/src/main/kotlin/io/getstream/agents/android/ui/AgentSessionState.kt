@@ -69,7 +69,7 @@ public class AgentSessionState internal constructor(
     public val activeToolCalls: StateFlow<List<ToolCall>>,
     /** Underlying core [AgentSession] once connected, or `null` while connecting. */
     public val session: StateFlow<AgentSession?>,
-    private val sendAction: (String, List<Uri>, Map<String, Any?>?) -> Unit,
+    private val sendAction: (String, List<Uri>, Map<String, Any?>?, String?) -> Unit,
     private val interruptAction: () -> Unit,
     private val retryAction: () -> Unit,
     private val clearErrorAction: () -> Unit,
@@ -84,16 +84,18 @@ public class AgentSessionState internal constructor(
      *
      * [uiAction] is what the person did in the UI an earlier reply showed, such as an
      * [AIUIAction]'s `json`, which [text] says in their words, such as its `label`. It is sent as
-     * `ui_action`.
+     * `ui_action`. [reasoningEffort] asks the agent to think with a specific effort level for this
+     * turn (for example `"low"`, `"medium"`, or `"high"`).
      */
     public fun createResponse(
         text: String,
         attachments: List<Uri> = emptyList(),
         uiAction: Map<String, Any?>? = null,
+        reasoningEffort: String? = null,
     ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        sendAction(trimmed, attachments, uiAction)
+        sendAction(trimmed, attachments, uiAction, reasoningEffort)
     }
 
     /** Interrupts the response currently streaming (`session.interrupt()`). */
@@ -423,8 +425,8 @@ private class LiveSessionController(
                     "when creating StreamAgents, or pass context to AgentSessionState.create().",
             )
 
-    fun send(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
-        engineFlow.value?.send?.invoke(text, attachments, uiAction)
+    fun send(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?, reasoningEffort: String?) {
+        engineFlow.value?.send?.invoke(text, attachments, uiAction, reasoningEffort)
     }
 
     fun stop() {

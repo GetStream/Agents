@@ -161,6 +161,12 @@ public protocol AgentSessionComponentFactory {
     associatedtype MessageComposerView: View
     func makeMessageComposer(state: AgentSessionState) -> MessageComposerView
 
+    associatedtype MessageComposerContentView: View
+    func makeMessageComposer(
+        state: AgentSessionState,
+        composerState: MessageComposerState
+    ) -> MessageComposerContentView
+
     // MARK: - Message Components
 
     associatedtype UserMessageView: View
@@ -228,8 +234,20 @@ public extension AgentSessionComponentFactory {
         )
     }
 
-    func makeMessageComposer(state: AgentSessionState) -> some View {
+    func makeMessageComposer(state: AgentSessionState) -> MessageComposer<DefaultMessageComposerFactory> {
         MessageComposer(state: state)
+    }
+
+    @ViewBuilder
+    func makeMessageComposer(
+        state: AgentSessionState,
+        composerState: MessageComposerState
+    ) -> some View {
+        if MessageComposerView.self == MessageComposer<DefaultMessageComposerFactory>.self {
+            MessageComposer(state: state, composerState: composerState)
+        } else {
+            makeMessageComposer(state: state)
+        }
     }
 
     func makeUserMessage(params: UserMessageParams) -> some View {

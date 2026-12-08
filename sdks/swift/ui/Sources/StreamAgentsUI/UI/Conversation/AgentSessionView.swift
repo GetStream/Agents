@@ -13,6 +13,7 @@ import SwiftUI
 @available(iOS 15.0, macOS 12.0, *)
 public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
     @ObservedObject public var state: AgentSessionState
+    @StateObject private var composerState: MessageComposerState
     public let ui: AIUIHost<Factory.Renderers>?
     public let containerColor: Color?
     public let suggestions: [String]
@@ -27,9 +28,11 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
         containerColor: Color? = nil,
         suggestions: [String] = [],
         showToolCalls: Bool = true,
+        composerState: MessageComposerState? = nil,
         componentFactory: Factory
     ) {
         self.state = state
+        _composerState = StateObject(wrappedValue: composerState ?? MessageComposerState())
         self.ui = ui
         self.containerColor = containerColor
         self.suggestions = suggestions
@@ -73,11 +76,14 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
 
                 if !suggestions.isEmpty, !state.hasMessages {
                     componentFactory.makeSuggestionsView(suggestions: suggestions) { suggestion in
-                        state.createResponse(suggestion)
+                        state.createResponse(
+                            suggestion,
+                            reasoningEffort: composerState.selectedChatOption?.reasoningEffort
+                        )
                     }
                 }
 
-                componentFactory.makeMessageComposer(state: state)
+                componentFactory.makeMessageComposer(state: state, composerState: composerState)
             }
         }
         .background(bg.ignoresSafeArea())
@@ -91,7 +97,8 @@ public extension AgentSessionView where Factory == DefaultAgentSessionComponentF
         state: AgentSessionState,
         containerColor: Color? = nil,
         suggestions: [String] = [],
-        showToolCalls: Bool = true
+        showToolCalls: Bool = true,
+        composerState: MessageComposerState? = nil
     ) {
         self.init(
             state: state,
@@ -99,6 +106,7 @@ public extension AgentSessionView where Factory == DefaultAgentSessionComponentF
             containerColor: containerColor,
             suggestions: suggestions,
             showToolCalls: showToolCalls,
+            composerState: composerState,
             componentFactory: .shared
         )
     }
@@ -111,7 +119,8 @@ public extension AgentSessionView {
         ui: AIUIHost<Renderers>?,
         containerColor: Color? = nil,
         suggestions: [String] = [],
-        showToolCalls: Bool = true
+        showToolCalls: Bool = true,
+        composerState: MessageComposerState? = nil
     ) where Factory == DefaultAgentSessionComponentFactory<Renderers> {
         self.init(
             state: state,
@@ -119,6 +128,7 @@ public extension AgentSessionView {
             containerColor: containerColor,
             suggestions: suggestions,
             showToolCalls: showToolCalls,
+            composerState: composerState,
             componentFactory: DefaultAgentSessionComponentFactory<Renderers>()
         )
     }

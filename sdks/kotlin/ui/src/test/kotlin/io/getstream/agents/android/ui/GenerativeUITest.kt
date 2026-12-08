@@ -129,7 +129,7 @@ class GenerativeUITest {
             isOffline = kotlinx.coroutines.flow.MutableStateFlow(false),
             activeToolCalls = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
             session = kotlinx.coroutines.flow.MutableStateFlow(null),
-            sendAction = { _, _, uiAction -> sent += uiAction },
+            sendAction = { _, _, uiAction, _ -> sent += uiAction },
             interruptAction = {},
             retryAction = {},
             clearErrorAction = {},
