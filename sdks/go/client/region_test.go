@@ -674,3 +674,58 @@ func (s *followSuite) TestACodePastTheReadLimitIsNotFollowed() {
 	s.Require().Error(err)
 	s.Equal([]string{homeHost}, s.hostsSeen())
 }
+
+func (s *followSuite) TestAnAnswerOfAConnectionsProxyIsNeverFollowed() {
+	s.hosts[homeHost] = func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/v1/agents/connections/") {
+			// A provider's answer, which the router relays as it came, headers included.
+			refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
+			return
+		}
+		serveSettings(w, r)
+	}
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{})
+	generated, err := api.Backend().Client()
+	s.Require().NoError(err)
+
+	sent, err := generated.ProxyConnectionPostWithBodyWithResponse(s.T().Context(), "c1", "issues",
+		"application/json", strings.NewReader(`{"title":"x"}`))
+	s.Require().NoError(err)
+	_, err = api.Settings().App(s.T().Context())
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusForbidden, sent.StatusCode())
+	s.Equal([]string{homeHost, homeHost}, s.hostsSeen())
+}
+
+func (s *followSuite) TestACallToAConnectionsProxyGoesToTheKeptRegion() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{})
+	_, err := api.Settings().App(s.T().Context())
+	s.Require().NoError(err)
+	generated, err := api.Backend().Client()
+	s.Require().NoError(err)
+
+	_, err = generated.ProxyConnectionGetWithResponse(s.T().Context(), "c1", "issues")
+	s.Require().NoError(err)
+
+	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
+	s.Equal("/v1/agents/connections/c1/proxy/issues", s.requests[2].Path)
+}
+
+func (s *followSuite) TestAConnectionOperationThatIsNotItsProxyIsFollowed() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, http.StatusOK, acceleration.Connection{})
+	}
+	generated, err := s.client(stream.Backend{}).Backend().Client()
+	s.Require().NoError(err)
+
+	got, err := generated.GetConnectionWithResponse(s.T().Context(), "c1")
+
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, got.StatusCode())
+	s.Equal([]string{homeHost, otherHost}, s.hostsSeen())
+}
