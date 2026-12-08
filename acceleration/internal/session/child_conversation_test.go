@@ -387,7 +387,7 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCa
 // turned on, and the drop that enforce would make is counted.
 func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt() {
 	s.useManager(config.PermissionsShadow, slog.New(slog.DiscardHandler))
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.TaskManage))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
 	before := testutil.ToFloat64(counted)
 	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true}}
 	asGuestsRun(&spec)
