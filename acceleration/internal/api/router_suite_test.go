@@ -699,6 +699,7 @@ func (s *RouterSuite) SetupSuite() {
 		freshDSN, err := storetest.FreshDatabase(ctx, baseDSN, s.database)
 		s.Require().NoError(err)
 		options.DSN = freshDSN
+		forgetFixtures(s.database)
 	}
 	if shardDSN := os.Getenv("ROUTER_POSTGRES_SHARD_DSN"); shardDSN != "" {
 		options.ShardDSN = testDatabase(s.T(), shardDSN)
