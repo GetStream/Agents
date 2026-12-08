@@ -218,7 +218,8 @@ func (s *Server) getSessionTokens(ctx context.Context, request *getSessionTokens
 //
 // A user's conversation that is running is the user's to read (canReadSession). Once it has
 // ended, a backend reads it from its row whoever it names (storedOrLiveSession), so one that
-// ended and is still held here is answered the same way rather than as no session at all.
+// ended and is still held here is answered too rather than as no session at all. It is rendered
+// from what is held, which says more than the row (instructions, the resolved models).
 func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*getSessionResponse, error) {
 	found, failure := s.storedOrLiveSession(ctx, request.Id)
 	if failure == nil && found.Live != nil && !canReadSession(ctx, found.Live.Spec()) &&
