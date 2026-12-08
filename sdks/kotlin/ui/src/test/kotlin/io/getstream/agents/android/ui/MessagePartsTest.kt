@@ -100,6 +100,18 @@ class MessagePartsTest {
     }
 
     @Test
+    fun ignoresUiPayloadWithoutFormat() {
+        val parts = parseMessageParts(
+            rawSteps = emptyList(),
+            text = "Plain answer",
+            customData = mapOf("ai_ui" to mapOf("status" to "completed", "content" to "root = Card([])")),
+        )
+
+        assertEquals(1, parts.size)
+        assertIs<MessagePart.Text>(parts[0])
+    }
+
+    @Test
     fun ignoresUiPayloadWithoutContent() {
         val parts = parseMessageParts(
             rawSteps = emptyList(),

@@ -12,7 +12,7 @@ import androidx.compose.ui.Modifier
  *
  * `MessageList` shows it in place of a reply's text when it is given the host. Showing a reply
  * yourself, call [AIUIHost.receive] with the conversation's messages first, then show it after the
- * reply's steps when [AIUIHost.canShow], and the reply's text otherwise.
+ * reply's steps when [AIUIHost.showsUI], and the reply's text otherwise.
  *
  * @param host The conversation's host.
  * @param document The reply's document.
@@ -39,6 +39,7 @@ public fun AIUIContent(host: AIUIHost, document: AIUIDocument, messageId: String
  */
 @Composable
 public fun AIUIContent(host: AIUIHost, part: MessagePart.UI, messageId: String, modifier: Modifier = Modifier) {
-    val document = remember(part) { AIUIDocument.from(part) }
+    // A part from an `ai_ui` field this SDK can't read, such as one of a newer `v`, shows nothing.
+    val document = remember(part) { part.document } ?: return
     AIUIContent(host = host, document = document, messageId = messageId, modifier = modifier)
 }

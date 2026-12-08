@@ -1,6 +1,7 @@
 package io.getstream.agents.android.ui
 
 import io.getstream.agents.android.core.AgentSession
+import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,6 +24,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -197,6 +199,34 @@ class AgentSessionStateTest {
             assertEquals(false, firstClosed, "the first attempt's session is still open")
             assertEquals(1, sessions.count { it.isConnected.value })
             assertSame(sessions[1], state.session.value)
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aUiActionTheRouterWouldRefuseIsNotSentAndRetryDoesNotResendIt() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val state = AgentSessionState.create(scope = scope) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+
+            val tooLarge = trackAction + ("payload" to mapOf("notes" to "x".repeat(UI_ACTION_MAX_BYTES)))
+            state.createResponse("Track order 1042", uiAction = tooLarge)
+            val error = withTimeout(5_000) { state.status.first { it is ThinkingStatus.Error } }
+            assertIs<AgentsException.Configuration>((error as ThinkingStatus.Error).cause)
+            state.retry()
+            state.createResponse("Hello", uiAction = emptyMap())
+
+            // The first question the router hears is the next one, and an empty action isn't sent.
+            val next = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Hello"), next["text"])
+            assertNull(next["ui_action"])
             state.close()
         } finally {
             scope.cancel()
