@@ -419,6 +419,29 @@ func (s *SessionConnectorsSuite) TestAStoredSelectionHoldsNoCredential() {
 	s.NotContains(stored, s.token)
 }
 
+// The same for an ended session: the row says a guest opened it, so its chosen connection is refused.
+func (s *SessionConnectorsSuite) TestAGuestsForkOfItsOwnEndedSessionIsRefusedItsConnection() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	guest := s.data.createGuest()
+	mine, _ := s.connection(guest, connector)
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(s.session(config, map[string]string{"crm": mine}))
+	s.storedSelections(opened.Id)
+	acting.stopSession(opened.Id)
+	_, err := s.store.ShardDB().NewUpdate().Model((*store.AgentSession)(nil)).
+		Set("caller_kind = ?", string(auth.KindGuest)).Where("id = ?", opened.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.connectors"`)
+}
+
 // TestAForkOfAnEndedSessionDropsASelectionItsConfigNoLongerDeclares: the fork reads its
 // parent's selections from the row and re-resolves them against the config as it is now.
 func (s *SessionConnectorsSuite) TestAForkOfAnEndedSessionDropsASelectionItsConfigNoLongerDeclares() {

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -12,10 +13,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -274,6 +277,26 @@ func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
 	opened := s.guestClient.createSession(CreateSessionRequest{})
 
 	s.guestClient.forkSession(opened.Id, ForkSessionRequest{})
+}
+
+// A guest's own session that shadow let keep memory is still the guest's: its fork is refused the
+// memory, not stripped of it.
+func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
+	guest := s.data.createGuest()
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID: s.customerID(), Caller: routing.Caller{UserID: guest.userID, Verified: true}, Kind: auth.KindGuest,
+	})
+	opened, err := s.router.sessions.Create(ctx, session.Spec{CustomerID: s.customerID(), Text: true,
+		Attribution: routing.Attribution{APIKey: "key"}, Caller: CallerFrom(ctx), CallerKind: auth.KindGuest,
+		Memory: session.MemorySpec{UserID: guest.userID}})
+	s.Require().NoError(err)
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.ID()+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.memory"`)
 }
 
 // A resume carries an ended conversation the device opened on with the tools the device sends:
