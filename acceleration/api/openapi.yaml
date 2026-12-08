@@ -3600,6 +3600,10 @@ components:
           type: array
         name:
           type: string
+        provider_app:
+          $ref: '#/components/schemas/ConnectorProviderAppFields'
+          description: The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
+          readOnly: true
         redirect_uri:
           description: 'The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.'
           format: uri
@@ -3931,12 +3935,18 @@ components:
         default:
           description: Used when the connection gives no value. An input without a default is required, unless optional is true.
           type: string
+        description:
+          description: Where a person finds the value at the provider. Absent when the manifest says nothing.
+          type: string
         enum:
           description: The values it may take. Absent when a pattern decides.
           items:
             type: string
           nullable: true
           type: array
+        label:
+          description: 'How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown.'
+          type: string
         name:
           type: string
         optional:
@@ -4079,6 +4089,32 @@ components:
         - client_id
         - created_at
         - updated_at
+      type: object
+    ConnectorProviderAppFields:
+      additionalProperties: false
+      description: The customer's own provider app a channel's events are verified with.
+      properties:
+        events_url_prefix:
+          description: 'The URL your provider app delivers events to, without the app''s id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.'
+          format: uri
+          type: string
+        id_description:
+          description: Where a person finds the app's id at the provider. Absent when the manifest says nothing.
+          type: string
+        id_label:
+          description: How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing.
+          type: string
+        secret_description:
+          description: Where a person finds that secret at the provider. Absent when the manifest says nothing.
+          type: string
+        secret_label:
+          description: How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
+          type: string
+        verify_token:
+          description: True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
+          type: boolean
+      required:
+        - verify_token
       type: object
     ConnectorProviderAppRequest:
       additionalProperties: false
@@ -7340,6 +7376,11 @@ components:
           items:
             $ref: '#/components/schemas/OfferedTool'
           nullable: true
+          type: array
+        ungrouped_worker_tools:
+          description: The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+          items:
+            type: string
           type: array
       required:
         - tools
@@ -20809,7 +20850,7 @@ paths:
       summary: What a session's models read and wrote, and what their prompts were made of
   /v1/agents/sessions/{id}/tools:
     get:
-      description: 'The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent''s own, its connectors'' and the built-in ones this session can carry out, each with where it came from. A worker''s tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.'
+      description: 'The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent''s own, its connectors'' and the built-in ones this session can carry out, each with where it came from. A worker''s tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.'
       operationId: listSessionTools
       parameters:
         - description: The resource, as returned when it was created.

@@ -21,7 +21,7 @@ import kotlin.time.Instant
 class VoiceStateTest {
 
     @Test
-    fun resolvesTargetPhaseAndStatusLabels() {
+    fun resolvesTargetPhaseAndActiveFlags() {
         val speaking = resolveVoiceTargetPhase(
             agentIsAudible = true,
             personSpeaking = false,
@@ -30,7 +30,7 @@ class VoiceStateTest {
             awaitingVoiceForReply = false,
         )
         assertEquals(CallConnectionState.Speaking, speaking)
-        assertEquals("Speaking", speaking.statusLabel())
+        assertTrue(speaking.isActive)
 
         val working = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -40,7 +40,7 @@ class VoiceStateTest {
             awaitingVoiceForReply = false,
         )
         assertEquals(CallConnectionState.Working(listOf("web_search", "calendar")), working)
-        assertEquals("Working on web search and calendar", working.statusLabel())
+        assertTrue(working.isActive)
 
         val listening = resolveVoiceTargetPhase(
             agentIsAudible = false,
@@ -50,7 +50,7 @@ class VoiceStateTest {
             awaitingVoiceForReply = false,
         )
         assertEquals(CallConnectionState.Listening, listening)
-        assertEquals("Listening", listening.statusLabel())
+        assertTrue(listening.isActive)
     }
 
     @Test
@@ -97,12 +97,12 @@ class VoiceStateTest {
     }
 
     @Test
-    fun mapsAgentErrorContextsToUserFacingVoiceTroubleMessages() {
-        assertTrue(voiceTroubleText("stt").contains("speech recognition", ignoreCase = true))
-        assertTrue(voiceTroubleText("llm").contains("AI model", ignoreCase = true))
-        assertTrue(voiceTroubleText("sts").contains("AI model", ignoreCase = true))
-        assertTrue(voiceTroubleText("tts").contains("voice synthesis", ignoreCase = true))
-        assertTrue(voiceTroubleText("other").contains("agent", ignoreCase = true))
+    fun mapsAgentErrorContextsToTypedVoiceTroubles() {
+        assertEquals(VoiceTrouble.SpeechRecognition, voiceTroubleForContext("stt"))
+        assertEquals(VoiceTrouble.Model, voiceTroubleForContext("llm"))
+        assertEquals(VoiceTrouble.Model, voiceTroubleForContext("sts"))
+        assertEquals(VoiceTrouble.VoiceSynthesis, voiceTroubleForContext("tts"))
+        assertEquals(VoiceTrouble.Agent, voiceTroubleForContext("other"))
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -141,7 +141,8 @@ class VoiceStateTest {
                 state.phase.first { it == CallConnectionState.Failed }
             }
             assertEquals(CallConnectionState.Failed, failed)
-            assertTrue(state.error.value.orEmpty().contains("Context", ignoreCase = true))
+            val trouble = state.error.value
+            assertTrue(trouble is VoiceTrouble.Custom && trouble.detail.contains("Context", ignoreCase = true))
 
             state.close()
             chat.close()

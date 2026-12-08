@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -39,6 +38,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +56,7 @@ import kotlinx.coroutines.delay
  * Controls whether tool call status and running durations are shown in thinking states and
  * assistant messages.
  *
- * Defaults to `true`. Set via `SessionScreen(showToolCalls = false)`,
+ * Defaults to `true`. Set via `AgentSessionScreen(showToolCalls = false)`,
  * `MessageList(showToolCalls = false)`, or `CompositionLocalProvider(LocalShowToolCalls provides false)`.
  */
 public val LocalShowToolCalls: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }
@@ -79,8 +81,6 @@ public fun formatToolCallDuration(durationMs: Long, isRunning: Boolean = false):
     return if (seconds < 10L) "${minutes}m 0${seconds}s" else "${minutes}m ${seconds}s"
 }
 
-private val ToolCallCardShape = RoundedCornerShape(12.dp)
-private val ToolActionCardShape = RoundedCornerShape(16.dp)
 private val ToolActionButtonPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 private val ToolCallRunningAmber = Color(0xFFF59E0B)
 private val ToolCallSuccessBg = Color(0xFF16A34A).copy(alpha = 0.14f)
@@ -132,7 +132,7 @@ public fun ToolApprovalCard(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = ToolActionCardShape,
+        shape = LocalStreamAIShapes.current.toolActionCard,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = border,
     ) {
@@ -143,7 +143,7 @@ public fun ToolApprovalCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = approval.title.ifBlank { "Approve action" },
+                text = approval.title.ifBlank { stringResource(R.string.stream_ai_tool_approve_title) },
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -167,7 +167,7 @@ public fun ToolApprovalCard(
 
             if (approval.failed) {
                 Text(
-                    text = "Couldn't submit your decision. Please try again.",
+                    text = stringResource(R.string.stream_ai_tool_approval_failed),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -193,14 +193,14 @@ public fun ToolApprovalCard(
                     enabled = !approval.isSending,
                     contentPadding = ToolActionButtonPadding,
                 ) {
-                    Text(approval.declineTitle.ifBlank { "Decline" })
+                    Text(approval.declineTitle.ifBlank { stringResource(R.string.stream_ai_tool_action_decline) })
                 }
                 Button(
                     onClick = { onDecide(true) },
                     enabled = !approval.isSending,
                     contentPadding = ToolActionButtonPadding,
                 ) {
-                    Text(approval.allowTitle.ifBlank { "Allow" })
+                    Text(approval.allowTitle.ifBlank { stringResource(R.string.stream_ai_tool_action_allow) })
                 }
             }
         }
@@ -219,10 +219,16 @@ public fun ToolAuthorizationCard(
 ) {
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+    val resolvedTitle = when {
+        authorization.title.isNotBlank() -> authorization.title
+        !authorization.providerName.isNullOrBlank() ->
+            stringResource(R.string.stream_ai_tool_connect_provider, authorization.providerName)
+        else -> stringResource(R.string.stream_ai_tool_connect_title)
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = ToolActionCardShape,
+        shape = LocalStreamAIShapes.current.toolActionCard,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = border,
     ) {
@@ -233,7 +239,7 @@ public fun ToolAuthorizationCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = authorization.title.ifBlank { "Connect account" },
+                text = resolvedTitle,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -248,7 +254,7 @@ public fun ToolAuthorizationCard(
 
             if (authorization.failed) {
                 Text(
-                    text = "Authorization didn't complete. Please try again.",
+                    text = stringResource(R.string.stream_ai_tool_authorization_failed),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -274,14 +280,14 @@ public fun ToolAuthorizationCard(
                     enabled = !authorization.isSending,
                     contentPadding = ToolActionButtonPadding,
                 ) {
-                    Text(authorization.declineTitle.ifBlank { "Not now" })
+                    Text(authorization.declineTitle.ifBlank { stringResource(R.string.stream_ai_tool_action_not_now) })
                 }
                 Button(
                     onClick = onConnect,
                     enabled = !authorization.isSending,
                     contentPadding = ToolActionButtonPadding,
                 ) {
-                    Text(authorization.connectTitle.ifBlank { "Connect" })
+                    Text(authorization.connectTitle.ifBlank { stringResource(R.string.stream_ai_tool_action_connect) })
                 }
             }
         }
@@ -312,7 +318,7 @@ private fun ToolCallRow(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = ToolCallCardShape,
+        shape = LocalStreamAIShapes.current.toolCallCard,
         color = containerColor,
         border = border,
     ) {
@@ -329,14 +335,15 @@ private fun ToolCallRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
+                val displayTitle = call.title.ifBlank { stringResource(R.string.stream_ai_tool_running_fallback) }
                 Text(
-                    text = call.title,
+                    text = displayTitle,
                     style = titleStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val detail = call.detail?.takeIf { it.isNotBlank() && it != call.title }
+                val detail = call.detail?.takeIf { it.isNotBlank() && it != displayTitle }
                 if (detail != null) {
                     Text(
                         text = detail,
@@ -396,8 +403,11 @@ private fun ToolCallDurationText(call: ToolCall) {
 private fun ToolCallStatusIndicator(status: ToolCallStatus) {
     when (status) {
         ToolCallStatus.Running -> {
+            val runningDescription = stringResource(R.string.stream_ai_tool_status_running)
             CircularProgressIndicator(
-                modifier = Modifier.size(14.dp),
+                modifier = Modifier
+                    .size(14.dp)
+                    .semantics { contentDescription = runningDescription },
                 strokeWidth = 1.8.dp,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -405,11 +415,19 @@ private fun ToolCallStatusIndicator(status: ToolCallStatus) {
         ToolCallStatus.AwaitingApproval,
         ToolCallStatus.AwaitingAuthorization,
         -> {
+            val waitingDescription = stringResource(
+                if (status == ToolCallStatus.AwaitingApproval) {
+                    R.string.stream_ai_tool_status_awaiting_approval
+                } else {
+                    R.string.stream_ai_tool_status_awaiting_authorization
+                },
+            )
             Box(
                 modifier = Modifier
                     .size(10.dp)
                     .clip(CircleShape)
-                    .background(ToolCallRunningAmber),
+                    .background(ToolCallRunningAmber)
+                    .semantics { contentDescription = waitingDescription },
             )
         }
         ToolCallStatus.Completed -> {
@@ -422,7 +440,7 @@ private fun ToolCallStatusIndicator(status: ToolCallStatus) {
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
-                    contentDescription = "Completed",
+                    contentDescription = stringResource(R.string.stream_ai_tool_status_completed),
                     tint = ToolCallSuccessTint,
                     modifier = Modifier.size(11.dp),
                 )
@@ -440,7 +458,13 @@ private fun ToolCallStatusIndicator(status: ToolCallStatus) {
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
-                    contentDescription = if (status == ToolCallStatus.Failed) "Failed" else "Cancelled",
+                    contentDescription = stringResource(
+                        if (status == ToolCallStatus.Failed) {
+                            R.string.stream_ai_tool_status_failed
+                        } else {
+                            R.string.stream_ai_tool_status_cancelled
+                        },
+                    ),
                     tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(11.dp),
                 )
@@ -524,7 +548,7 @@ private val WHITESPACE_REGEX = Regex("\\s+")
 
 /** Turns raw tool identifiers like `get_live_weather` or `searchDocs` into readable titles. */
 internal fun humanizeToolName(name: String): String {
-    if (name.isBlank()) return "Running tool"
+    if (name.isBlank()) return ""
     val spaced = name
         .replace(CAMEL_CASE_REGEX, "$1 $2")
         .replace('_', ' ')

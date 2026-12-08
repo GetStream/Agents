@@ -3,9 +3,11 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import 'agent_event.dart';
+import 'equality.dart';
 import 'errors.dart';
 
 /// Who said a turn.
+@immutable
 sealed class Speaker {
   const Speaker();
 
@@ -37,6 +39,7 @@ final class ParticipantSpeaker extends Speaker {
 }
 
 /// Interactive UI streamed alongside an agent turn.
+@immutable
 final class TurnUI {
   /// Creates an interactive UI payload for a turn.
   const TurnUI({
@@ -94,6 +97,7 @@ final class TurnUI {
 }
 
 /// One line of a conversation.
+@immutable
 final class Turn {
   /// Creates a conversation turn.
   const Turn({
@@ -213,26 +217,21 @@ final class Turn {
     return _copy(steps: changed);
   }
 
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is Turn &&
-          other.id == id &&
-          other.speaker == speaker &&
-          other.text == text &&
-          other.at == at &&
-          other.ui == ui &&
-          other.isDone == isDone &&
-          _same(other.steps, steps);
+  List<Object?> get _props => [id, speaker, text, at, ui, isDone, steps];
 
   @override
-  int get hashCode => Object.hash(id, speaker, text, at, ui, Object.hashAll(steps), isDone);
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is Turn && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'Turn($id, ${speaker.isAgent ? 'agent' : 'participant'}: $text)';
 }
 
 /// One thing the agent did in a turn: a round of the model's thinking, or a call of a tool.
+@immutable
 sealed class TurnStep {
   const TurnStep();
 
@@ -325,6 +324,7 @@ final class ToolCallStep extends TurnStep {
 }
 
 /// What the agent is doing.
+@immutable
 sealed class ConversationState {
   const ConversationState();
 
@@ -365,7 +365,7 @@ final class Working extends ConversationState {
   final List<String> skills;
 
   @override
-  bool operator ==(Object other) => other is Working && _same(other.skills, skills);
+  bool operator ==(Object other) => other is Working && deepEquals(other.skills, skills);
 
   @override
   int get hashCode => Object.hashAll(skills);
@@ -385,6 +385,7 @@ final class Ended extends ConversationState {
 /// frames means for a transcript is decided here, testably, and `AgentSession` is only the
 /// socket around it. Folding in an event returns a new conversation, or this one untouched
 /// when the event changes nothing, so `identical` is a cheap test for "did anything happen".
+@immutable
 final class Conversation {
   /// A conversation built here has no UI being written.
   const Conversation({this.turns = const [], this.state = ConversationState.idle, this.failure})
@@ -946,38 +947,29 @@ final class Conversation {
     echoed ?? _echoed,
   );
 
+  List<Object?> get _props => [
+    state,
+    failure,
+    turns,
+    _uiWritten,
+    _resumedAt,
+    _delegated,
+    _cut,
+    _unheard,
+    _unspoken,
+    _echoed,
+  ];
+
   /// The UI written so far, [_resumedAt], the turns cut off, the questions not heard back yet,
   /// the lines said as written that nobody has heard yet and the echoes not answered yet count,
   /// or a frame that changes only them would be lost to a holder that skips equal values, and the
   /// next one would land on stale state.
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is Conversation &&
-          other.state == state &&
-          other.failure == failure &&
-          _same(other.turns, turns) &&
-          _sameEntries(other._uiWritten, _uiWritten) &&
-          _sameEntries(other._resumedAt, _resumedAt) &&
-          _same(other._delegated, _delegated) &&
-          _sameSet(other._cut, _cut) &&
-          _sameSet(other._unheard, _unheard) &&
-          _sameSet(other._unspoken, _unspoken) &&
-          _same(other._echoed, _echoed);
+      identical(this, other) || (other is Conversation && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(
-    Object.hashAll(turns),
-    state,
-    failure,
-    Object.hashAllUnordered(_uiWritten.values),
-    Object.hashAllUnordered(_resumedAt.values),
-    Object.hashAll(_delegated),
-    Object.hashAllUnordered(_cut),
-    Object.hashAllUnordered(_unheard),
-    Object.hashAllUnordered(_unspoken),
-    Object.hashAll(_echoed),
-  );
+  int get hashCode => deepHash(_props);
 }
 
 extension on TurnUI {
@@ -1153,37 +1145,3 @@ String _text(Object? value) => value is String ? value : '';
 String? _optionalText(Object? value) => value is String && value.isNotEmpty ? value : null;
 
 String _nonEmptyOr(String value, String fallback) => value.isNotEmpty ? value : fallback;
-
-bool _sameEntries<T>(Map<String, T> a, Map<String, T> b) {
-  if (identical(a, b)) {
-    return true;
-  }
-  if (a.length != b.length) {
-    return false;
-  }
-  for (final MapEntry(:key, :value) in a.entries) {
-    if (b[key] != value) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool _sameSet(Set<String> a, Set<String> b) =>
-    identical(a, b) || (a.length == b.length && a.containsAll(b));
-
-bool _same<T>(List<T> a, List<T> b) {
-  if (identical(a, b)) {
-    return true;
-  }
-  if (a.length != b.length) {
-    return false;
-  }
-  // From the end: what streams in changes the last turn.
-  for (var i = a.length - 1; i >= 0; i--) {
-    if (!identical(a[i], b[i]) && a[i] != b[i]) {
-      return false;
-    }
-  }
-  return true;
-}

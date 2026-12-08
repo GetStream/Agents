@@ -857,7 +857,7 @@ func (s *AgentSuite) TestAReplyNobodySaidMoreOverPlaysAsBefore() {
 		for _, request := range s.voice.spoken() {
 			spoken = append(spoken, request.Text)
 		}
-		s.Equal([]string{"Hello there.", "How are you?", ""}, spoken)
+		s.Equal([]string{"Hello there.", " How are you?", ""}, spoken)
 		s.Len(s.edge.heard(), 2)
 		s.Zero(countOf[Interrupted](s.reported()))
 		s.Equal("two", harness.WithoutNotes(s.agent.History())[0].Content)

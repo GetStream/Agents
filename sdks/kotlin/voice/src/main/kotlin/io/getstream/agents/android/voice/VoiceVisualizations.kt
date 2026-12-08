@@ -278,6 +278,7 @@ private fun rememberVoiceMotionState(
     audioLevel: () -> Float?,
     colors: List<Color>,
 ): VoiceMotionState {
+    val animationsEnabled = rememberAnimationsEnabled()
     val currentState by rememberUpdatedState(state)
     val currentAudioLevel by rememberUpdatedState(audioLevel)
     val currentColors by rememberUpdatedState(colors)
@@ -287,6 +288,24 @@ private fun rememberVoiceMotionState(
             initialState = state,
             initialPalette = resolvePalette(colors),
         )
+    }
+
+    if (!animationsEnabled) {
+        LaunchedEffect(state, colors) {
+            val target = state.motionTarget()
+            val palette = resolvePalette(colors)
+            motion.visualState = state
+            motion.level = 0f
+            motion.envelope = 0f
+            motion.energy = target.energy
+            motion.swirl = target.swirl
+            motion.ripple = 0f
+            motion.color0 = palette.color0
+            motion.color1 = palette.color1
+            motion.color2 = palette.color2
+            motion.phaseTime = 0f
+        }
+        return motion
     }
 
     LaunchedEffect(Unit) {

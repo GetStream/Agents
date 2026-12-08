@@ -250,7 +250,8 @@ final class AISessionController extends ChangeNotifier {
   ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
 
   /// Whether the user can send a message right now.
-  bool get canSend => !_closed && (_isPreview || _sessionId == null || _session != null);
+  bool get canSend =>
+      !_closed && (_isPreview ? !_isOpening.value : (_sessionId == null || _session != null));
 
   /// Current rating for [messageId], or `null` if unrated.
   AIMessageRating? ratingOf(String messageId) => _ratings.value[messageId];

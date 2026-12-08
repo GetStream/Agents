@@ -19,6 +19,11 @@
 #   [video]    https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/reference/messages/video
 #   [document] https://developers.facebook.com/docs/whatsapp/cloud-api/webhooks/reference/messages/document
 #   [media]    https://developers.facebook.com/docs/whatsapp/cloud-api/reference/media
+# Opened November 5, 2026:
+#   [basic]    https://developers.facebook.com/docs/development/create-an-app/app-dashboard/basic-settings
+#   [endpoint] https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/create-webhook-endpoint
+#   [start]    https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started.md
+#   [tokens]   https://developers.facebook.com/docs/whatsapp/access-tokens
 # Opened December 3, 2026:
 #   [templates] https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/message_templates/
 #   [button]   https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages/button
@@ -27,6 +32,7 @@
 #   [errors]   https://developers.facebook.com/documentation/business-messaging/whatsapp/support/error-codes
 # Opened December 7, 2026:
 #   [profile]  https://developers.facebook.com/docs/whatsapp/cloud-api/reference/business-profiles
+#   [accounts] https://developers.facebook.com/documentation/business-messaging/whatsapp/whatsapp-business-accounts.md
 id: whatsapp
 # A new revision for any change to what this file says; see AGENTS.md.
 # Revision 2 (AI-2133): a photo, a video and a document with a caption are read, with the
@@ -39,10 +45,66 @@ id: whatsapp
 # a revision that is stored with other content.
 # Revision 6 (AI-4837): a validate reads the number's business profile with the token
 # (endpoints.credential_check), so a token Meta refuses is caught before the first reply.
-revision: 6
+# Revision 7: revision 6 with labels and descriptions for the inputs and the provider app, and
+# the setup steps. Only the catalog shows them, so a connection on revision 6 stays current.
+revision: 7
 name: WhatsApp
 category: Communication
 description: Answer people on WhatsApp from the customer's own business number.
+setup:
+  # [basic] links the App Dashboard here: «developers.facebook.com/apps».
+  url: https://developers.facebook.com/apps
+  steps:
+    # [basic]: the page is «the Basic Settings of your App Dashboard», with a section «App ID»
+    # and «find the app secret assigned to your app by Meta».
+    # The words «Provider app», «Add provider app», «Callback URL», «Verify token», «Connect»,
+    # «Connect WhatsApp», «Owner», «App» and «Token» are the dashboard's own labels on the
+    # connector page and in its Add provider app and Connect dialogs (volt-dashboard
+    # connectors/oauth-client.tsx, provider-app-events.tsx, connections/create.dialog.tsx at
+    # ff726b2f9). A channel connection shows its owner there as a fixed row, App. «Phone number
+    # ID» is this manifest's own input label, which the dashboard shows.
+    - title: Copy the app's ID and secret
+      description: >-
+        In the App Dashboard, open your app's Basic settings and copy the App ID and the App
+        Secret. On this page, in the Provider app section, choose Add provider app. Enter them in
+        the Meta App ID and Meta App Secret fields. Keep the dialog open.
+    # [endpoint]: «navigate to the App Dashboard > WhatsApp > Configuration panel», or for an app
+    # with the «Connect with customers through WhatsApp» use case «App Dashboard > Use cases >
+    # Customize > Configuration»; the endpoint goes in the «Callback URL field» and the string in
+    # the «Verify token field»; once the endpoint answers the check «the panel will save your
+    # changes». The verify token is the app id (channel.handshake below).
+    - title: Point the webhook at the router
+      description: >-
+        In the same dialog, copy the Callback URL. It appears once you have entered the App ID.
+        The Verify token is the App ID. Choose Add provider app to save. Then, in the App
+        Dashboard, open WhatsApp > Configuration (or Use cases > Customize > Configuration) and
+        paste the URL and the App ID into the Callback URL and Verify token fields. Meta calls the
+        URL to check it before it saves the settings.
+    # [endpoint]: after the check «a list of fields you can subscribe to will appear»; [payload]:
+    # a message arrives in a change with «"field": "messages"».
+    - title: Subscribe to messages
+      description: In the same panel, subscribe the webhook to the messages field.
+    # [start]: the API Setup page, where a person is told to «retain both your test phone number
+    # ID and Messaging account ID». # unverified: where on that page the id is shown.
+    - title: Copy the phone number ID
+      description: >-
+        In the App Dashboard, open WhatsApp > API Setup and copy the ID of the business number
+        that is to answer.
+    # [tokens]: «Business settings» > «System Users» > «+Add»; «Assign assets» with «Manage
+    # app»; «Generate token» with «business_management», «whatsapp_business_management» and
+    # «whatsapp_business_messaging».
+    - title: Make a system user token
+      description: >-
+        In Business settings, open System Users and add one. Assign it your app with Manage
+        app, then generate a token with business_management, whatsapp_business_management and
+        whatsapp_business_messaging.
+    # The bridge finds the connection of a message's number among the app's own connections
+    # only (store.AppConnectionByAccount, owner_type app).
+    - title: Connect the number
+      description: >-
+        Choose Connect on this page. In the Connect WhatsApp dialog the owner is fixed to App,
+        because WhatsApp messages reach only a connection that belongs to the app. Enter the
+        Phone number ID and, as the Token, the token from the last step.
 # [send]: «Authorization: Bearer EAAJB...», the customer's access token.
 schemes: [bearer]
 inputs:
@@ -52,6 +114,11 @@ inputs:
   # an event's number by (store.AppConnectionByAccount). # unverified: the length; [payload]'s
   # example has 15 digits.
   - name: phone_number_id
+    # [start] writes «phone number ID»; # unverified: the API Setup page's own label for it.
+    label: Phone number ID
+    description: >-
+      The ID of the business number that answers. Find it in the App Dashboard under WhatsApp >
+      API Setup. Digits only.
     pattern: "[0-9]{1,32}"
   # The WhatsApp Business Account (WABA) that owns the number. Its approved message templates are
   # listed at «GET /<WHATSAPP_BUSINESS_ACCOUNT_ID>/message_templates» ([templates]), whose
@@ -63,7 +130,15 @@ inputs:
   # «Reading» requirements), and a reply needs whatsapp_business_messaging, «Send WhatsApp messages
   # to a specific phone number» ([permissions]). So the token of a line with a waba_id needs both.
   # Meta refuses a token without one with error 10 or 200-299 ([errors], «Authorization errors»).
+  # [start]: «you will see your Messaging account ID displayed in the API Setup panel»;
+  # [accounts]: «Your existing WABA ID now identifies your Messaging account», and «The ID value
+  # and the `waba_id` field name are unchanged». So the API Setup page shows this id under its
+  # new name.
   - name: waba_id
+    label: WhatsApp Business Account ID
+    description: >-
+      Leave it empty unless the agent sends message templates. The App Dashboard shows it in
+      WhatsApp > API Setup as the Messaging account ID. Digits only.
     pattern: "[0-9]{1,32}"
     optional: true
 identity: [phone_number_id]
@@ -81,6 +156,19 @@ client:
   # The customer's own Meta app is the provider app: its App Secret signs the webhooks
   # ([hooks]), so it is the signing secret. The record holds the app alone: no OAuth client.
   registration: [customer]
+# The provider app's two fields: provider_app_id is the Meta app's id, signing_secret its App
+# Secret. [basic]: the Basic settings section «App ID», and «find the app secret assigned to
+# your app by Meta»; [hooks]: «Generate a SHA256 signature using the payload and your app's App
+# Secret». "Meta" is ours, so a form says whose app.
+provider_app:
+  id_label: Meta App ID
+  id_description: >-
+    In the App Dashboard, open your app's Basic settings and copy the App ID. You also enter it
+    as the Verify token when you set up the webhook.
+  secret_label: Meta App Secret
+  secret_description: >-
+    In the App Dashboard, open your app's Basic settings and copy the App Secret. Meta signs
+    every webhook with it, so the router can check that a message came from Meta.
 channel:
   verifier:
     # [hooks]: «We sign all Event Notification payloads with a SHA256 signature and include

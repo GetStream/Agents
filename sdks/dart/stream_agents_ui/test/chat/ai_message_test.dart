@@ -4,7 +4,7 @@ import 'package:stream_chat/stream_chat.dart' as stream;
 
 void main() {
   group('AIMessage', () {
-    test('maps roles, ordered steps, turnId, and valid image attachments', () {
+    test('maps roles, ordered steps, turnId, and image/audio/video/file attachments', () {
       final reply = AIMessage.fromMessage(
         _reply(
           'm1',
@@ -46,9 +46,68 @@ void main() {
       expect(mapped.role, AIMessageRole.user);
       expect(mapped.attachments, hasLength(1));
       expect(mapped.attachments.single.url, Uri.parse('https://example.com/a.jpg'));
+
+      final media = AIMessage.fromMessage(
+        stream.Message(
+          id: 'm-media',
+          text: 'Media',
+          attachments: [
+            stream.Attachment(
+              type: 'voiceRecording',
+              title: 'Voice note',
+              assetUrl: 'https://cdn.example.com/voice.m4a',
+              extraData: const {
+                'duration': 12.5,
+                'waveform_data': [0.2, 0.8, 0.5],
+                'file_size': 4096,
+                'mime_type': 'audio/mp4',
+              },
+            ),
+            stream.Attachment(
+              type: 'audio',
+              assetUrl: 'https://cdn.example.com/clip.mp3',
+              extraData: const {
+                'duration_ms': 4200,
+                'waveform': [0.4, 0.9],
+              },
+            ),
+            stream.Attachment(
+              type: 'video',
+              title: 'Demo clip',
+              assetUrl: 'https://cdn.example.com/demo.mp4',
+              thumbUrl: 'https://cdn.example.com/demo.jpg',
+              extraData: const {'duration': 30, 'file_size': 102400, 'mime_type': 'video/mp4'},
+            ),
+            stream.Attachment(
+              type: 'file',
+              title: 'Spec.pdf',
+              titleLink: 'https://cdn.example.com/spec.pdf',
+              extraData: const {'file_size': 2048, 'mime_type': 'application/pdf'},
+            ),
+          ],
+        ),
+        LiveReasoning(),
+      );
+      expect(media.attachments, hasLength(4));
+      expect(media.attachments[0].kind, AIMessageAttachmentKind.audio);
+      expect(media.attachments[0].url, Uri.parse('https://cdn.example.com/voice.m4a'));
+      expect(media.attachments[0].mimeType, 'audio/mp4');
+      expect(media.attachments[0].size, 4096);
+      expect(media.attachments[0].extraData['duration'], 12.5);
+      expect(media.attachments[0].extraData['waveform'], [0.2, 0.8, 0.5]);
+      expect(media.attachments[1].kind, AIMessageAttachmentKind.audio);
+      expect(media.attachments[1].extraData['duration_ms'], 4200);
+      expect(media.attachments[1].extraData['waveform'], [0.4, 0.9]);
+      expect(media.attachments[2].kind, AIMessageAttachmentKind.video);
+      expect(media.attachments[2].url, Uri.parse('https://cdn.example.com/demo.mp4'));
+      expect(media.attachments[2].extraData['thumb_url'], 'https://cdn.example.com/demo.jpg');
+      expect(media.attachments[2].extraData['duration'], 30);
+      expect(media.attachments[3].kind, AIMessageAttachmentKind.file);
+      expect(media.attachments[3].url, Uri.parse('https://cdn.example.com/spec.pdf'));
+      expect(media.attachments[3].name, 'Spec.pdf');
     });
 
-    test('exposes live reasoning text and overlays live UI while preserving customData', () {
+    test('exposes live reasoning text, overlays live UI, and normalizes ai_ui metadata', () {
       final reasoning = LiveReasoning();
       for (final (offset, text) in [(0, 'Checking '), (9, 'the refund policy.')]) {
         reasoning.read(
@@ -92,114 +151,7 @@ void main() {
       );
       expect(custom.customData, containsPair('interrupted', true));
       expect(custom.customData, isNot(contains('ai_ui')));
-    });
 
-    test('equality and hashCode reflect message identity, streamed UI, and reasoningRevision', () {
-      final reasoning = LiveReasoning();
-      final unchanged = _reply('m1');
-      expect(
-        AIMessage.fromMessage(unchanged, reasoning),
-        AIMessage.fromMessage(unchanged, reasoning),
-      );
-
-      final generating = _reply('m1', extraData: {'generating': true});
-      expect(
-        AIMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card()')}),
-        isNot(AIMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card(); Map()')})),
-      );
-
-      final before = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
-      final sameRev = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
-      final after = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 2);
-      expect(before, sameRev);
-      expect(before.hashCode, sameRev.hashCode);
-      expect(before, isNot(after));
-    });
-
-    test('parses and deduplicates sources while excluding them from parts and attachments', () {
-      final reply = AIMessage.fromMessage(
-        _reply(
-          'm-src',
-          attachments: [
-            stream.Attachment(
-              type: 'ai_tool_call',
-              id: 'tc-1',
-              extraData: const {'status': 'completed', 'name': 'web_search'},
-            ),
-            stream.Attachment(
-              type: 'ai_source',
-              id: 'src-1',
-              title: '  Stream Docs  ',
-              extraData: const {'url': '  https://getstream.io/docs  ', 'citation': '[1]'},
-            ),
-            stream.Attachment(
-              type: 'source',
-              id: 'src-blank',
-              extraData: const {'url': '   ', 'title': 'Ignored'},
-            ),
-            stream.Attachment(
-              type: 'source',
-              id: 'src-2',
-              extraData: const {'url': 'https://dart.dev'},
-            ),
-          ],
-          extraData: const {
-            'support_message': {
-              'sources': [
-                {'id': 'src-1', 'title': 'Duplicate', 'url': 'https://duplicate.example.com'},
-                {
-                  'id': 'src-3',
-                  'title': 'Flutter',
-                  'url': 'https://flutter.dev',
-                  'citation': '[3]',
-                },
-                {'url': 'https://no-id.example.com'},
-              ],
-            },
-          },
-        ),
-        LiveReasoning(),
-      );
-
-      // `ai_source` / `source` must not become unsupported AIMessageParts or media attachments.
-      expect(reply.parts, hasLength(1));
-      expect(reply.parts.single.toolCall?.id, 'tc-1');
-      expect(reply.attachments, isEmpty);
-
-      expect(reply.sources, const [
-        AISource(
-          id: 'src-1',
-          title: 'Stream Docs',
-          url: 'https://getstream.io/docs',
-          citation: '[1]',
-        ),
-        AISource(id: 'src-2', title: 'https://dart.dev', url: 'https://dart.dev'),
-        AISource(id: 'src-3', title: 'Flutter', url: 'https://flutter.dev', citation: '[3]'),
-        AISource(
-          id: 'source-2',
-          title: 'https://no-id.example.com',
-          url: 'https://no-id.example.com',
-        ),
-      ]);
-
-      // Falls back to top-level customData['sources'] when support_message.sources is absent.
-      final topLevel = AIMessage.fromMessage(
-        _reply(
-          'm-top',
-          extraData: const {
-            'sources': [
-              {'id': 'top-1', 'title': 'Top Source', 'url': 'https://top.example.com'},
-            ],
-          },
-        ),
-        LiveReasoning(),
-      );
-      expect(topLevel.sources, const [
-        AISource(id: 'top-1', title: 'Top Source', url: 'https://top.example.com'),
-      ]);
-    });
-
-    test('normalizes ai_ui blank content, omitted format, and streaming status', () {
       final blankUi = AIMessage.fromMessage(
         _reply(
           'm-blank',
@@ -225,73 +177,110 @@ void main() {
       expect(defaultFormat.uiDocument?.content, 'root = Card([])');
     });
 
-    test('parses audio, voiceRecording, video, image, and file attachments with metadata', () {
-      final message = stream.Message(
-        id: 'm-media',
-        text: 'Media',
-        attachments: [
-          stream.Attachment(
-            type: 'voiceRecording',
-            title: 'Voice note',
-            assetUrl: 'https://cdn.example.com/voice.m4a',
+    test(
+      'deduplicates sources and reflects identity, streamed UI, and reasoningRevision in ==',
+      () {
+        final reasoning = LiveReasoning();
+        final unchanged = _reply('m1');
+        expect(
+          AIMessage.fromMessage(unchanged, reasoning),
+          AIMessage.fromMessage(unchanged, reasoning),
+        );
+
+        final generating = _reply('m1', extraData: {'generating': true});
+        expect(
+          AIMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card()')}),
+          isNot(
+            AIMessage.fromMessage(generating, reasoning, live: {'ai_ui': _ui('Card(); Map()')}),
+          ),
+        );
+
+        final before = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
+        final sameRev = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 1);
+        final after = AIMessage.fromMessage(generating, reasoning, reasoningRevision: 2);
+        expect(before, sameRev);
+        expect(before.hashCode, sameRev.hashCode);
+        expect(before, isNot(after));
+
+        final reply = AIMessage.fromMessage(
+          _reply(
+            'm-src',
+            attachments: [
+              stream.Attachment(
+                type: 'ai_tool_call',
+                id: 'tc-1',
+                extraData: const {'status': 'completed', 'name': 'web_search'},
+              ),
+              stream.Attachment(
+                type: 'ai_source',
+                id: 'src-1',
+                title: '  Stream Docs  ',
+                extraData: const {'url': '  https://getstream.io/docs  ', 'citation': '[1]'},
+              ),
+              stream.Attachment(
+                type: 'source',
+                id: 'src-blank',
+                extraData: const {'url': '   ', 'title': 'Ignored'},
+              ),
+              stream.Attachment(
+                type: 'source',
+                id: 'src-2',
+                extraData: const {'url': 'https://dart.dev'},
+              ),
+            ],
             extraData: const {
-              'duration': 12.5,
-              'waveform_data': [0.2, 0.8, 0.5],
-              'file_size': 4096,
-              'mime_type': 'audio/mp4',
+              'support_message': {
+                'sources': [
+                  {'id': 'src-1', 'title': 'Duplicate', 'url': 'https://duplicate.example.com'},
+                  {
+                    'id': 'src-3',
+                    'title': 'Flutter',
+                    'url': 'https://flutter.dev',
+                    'citation': '[3]',
+                  },
+                  {'url': 'https://no-id.example.com'},
+                ],
+              },
             },
           ),
-          stream.Attachment(
-            type: 'audio',
-            assetUrl: 'https://cdn.example.com/clip.mp3',
+          LiveReasoning(),
+        );
+
+        expect(reply.parts, hasLength(1));
+        expect(reply.parts.single.toolCall?.id, 'tc-1');
+        expect(reply.attachments, isEmpty);
+        expect(reply.sources, const [
+          AISource(
+            id: 'src-1',
+            title: 'Stream Docs',
+            url: 'https://getstream.io/docs',
+            citation: '[1]',
+          ),
+          AISource(id: 'src-2', title: 'https://dart.dev', url: 'https://dart.dev'),
+          AISource(id: 'src-3', title: 'Flutter', url: 'https://flutter.dev', citation: '[3]'),
+          AISource(
+            id: 'source-2',
+            title: 'https://no-id.example.com',
+            url: 'https://no-id.example.com',
+          ),
+        ]);
+
+        final topLevel = AIMessage.fromMessage(
+          _reply(
+            'm-top',
             extraData: const {
-              'duration_ms': 4200,
-              'waveform': [0.4, 0.9],
+              'sources': [
+                {'id': 'top-1', 'title': 'Top Source', 'url': 'https://top.example.com'},
+              ],
             },
           ),
-          stream.Attachment(
-            type: 'video',
-            title: 'Demo clip',
-            assetUrl: 'https://cdn.example.com/demo.mp4',
-            thumbUrl: 'https://cdn.example.com/demo.jpg',
-            extraData: const {'duration': 30, 'file_size': 102400, 'mime_type': 'video/mp4'},
-          ),
-          stream.Attachment(
-            type: 'file',
-            title: 'Spec.pdf',
-            titleLink: 'https://cdn.example.com/spec.pdf',
-            extraData: const {'file_size': 2048, 'mime_type': 'application/pdf'},
-          ),
-        ],
-      );
-
-      final mapped = AIMessage.fromMessage(message, LiveReasoning());
-      expect(mapped.attachments, hasLength(4));
-
-      final voice = mapped.attachments[0];
-      expect(voice.kind, AIMessageAttachmentKind.audio);
-      expect(voice.url, Uri.parse('https://cdn.example.com/voice.m4a'));
-      expect(voice.mimeType, 'audio/mp4');
-      expect(voice.size, 4096);
-      expect(voice.extraData['duration'], 12.5);
-      expect(voice.extraData['waveform'], [0.2, 0.8, 0.5]);
-
-      final audio = mapped.attachments[1];
-      expect(audio.kind, AIMessageAttachmentKind.audio);
-      expect(audio.extraData['duration_ms'], 4200);
-      expect(audio.extraData['waveform'], [0.4, 0.9]);
-
-      final video = mapped.attachments[2];
-      expect(video.kind, AIMessageAttachmentKind.video);
-      expect(video.url, Uri.parse('https://cdn.example.com/demo.mp4'));
-      expect(video.extraData['thumb_url'], 'https://cdn.example.com/demo.jpg');
-      expect(video.extraData['duration'], 30);
-
-      final file = mapped.attachments[3];
-      expect(file.kind, AIMessageAttachmentKind.file);
-      expect(file.url, Uri.parse('https://cdn.example.com/spec.pdf'));
-      expect(file.name, 'Spec.pdf');
-    });
+          LiveReasoning(),
+        );
+        expect(topLevel.sources, const [
+          AISource(id: 'top-1', title: 'Top Source', url: 'https://top.example.com'),
+        ]);
+      },
+    );
   });
 }
 

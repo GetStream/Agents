@@ -6,8 +6,8 @@ the Compose chat UI or WebRTC voice stack they actually use:
 | Module | Artifact | Package | What it ships |
 | --- | --- | --- | --- |
 | `:core` | `io.getstream:stream-agents-android-core` | `io.getstream.agents.android.core` | Headless client: HTTP, socket, sessions, responses, conversation `StateFlow`, tools, guests, scheduled tasks, router search, Stream Chat channel. **No** Compose, **no** WebRTC, **no** `RECORD_AUDIO`. |
-| `:ui` | `io.getstream:stream-agents-android-ui` | `io.getstream.agents.android.ui` | Jetpack Compose chat UI and state (`AgentSessionState`, `SessionScreen`, `MessageList`, `MessageInput`, Markdown/LaTeX, tool cards, `StreamAITheme`). Depends on `:core`. **No** WebRTC, **no** `RECORD_AUDIO`. |
-| `:voice` | `io.getstream:stream-agents-android-voice` | `io.getstream.agents.android.voice` | Real-time voice over Stream Video/WebRTC (`VoiceSession`, `VoiceAgentState`, `VoiceState`, `VoiceScreen`, `VoiceGlow`, `VoiceWave`, `rememberVoiceState`). Depends on `:core` and `stream-video-android-core`, and declares `RECORD_AUDIO`. |
+| `:ui` | `io.getstream:stream-agents-android-ui` | `io.getstream.agents.android.ui` | Jetpack Compose chat UI and state (`AgentSessionState`, `AgentSessionScreen`, `MessageList`, `MessageComposer`, `AIMessageItem` (Markdown/LaTeX), tool cards, `StreamAITheme`). Depends on `:core`. **No** WebRTC, **no** `RECORD_AUDIO`. |
+| `:voice` | `io.getstream:stream-agents-android-voice` | `io.getstream.agents.android.voice` | Real-time voice over Stream Video/WebRTC (`VoiceSession`, `VoiceAgentState`, `VoiceState`, `AgentVoiceScreen`, `VoiceGlow`, `VoiceWave`, `rememberVoiceState`). Depends on `:core` and `stream-video-android-core`, and declares `RECORD_AUDIO`. |
 
 All three need `minSdk 24` and `compileSdk 37`, which is what Stream's SDKs require.
 

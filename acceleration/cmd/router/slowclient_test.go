@@ -93,9 +93,14 @@ func (s *ListenerTimeoutsSuite) TestAnAnswerThatStartsLaterThanTheSendTimeoutGet
 }
 
 // TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerAsOnBase is the control, the values of base 477f66396: a client
-// asks the metrics listener for its page 300 times at once, about 11 MB, more than the buffers of both ends hold, and
-// reads 64 KiB every 20 ms, so the server waits on its writes for several times shortTimeout. Every answer must
-// arrive.
+// asks the metrics listener for its page 1000 times at once, about 45 MB, more than the buffers of both ends hold, and
+// reads 256 KiB every 10 ms, so the transfer lasts several times shortTimeout. Every answer must arrive.
+//
+// Linux wakes a writer blocked on a full send buffer only once much of its queue has been taken, and the server's send
+// buffer grows to 4 MB. At 64 KiB every 20 ms one such wait measured 450-500 ms, longer than shortTimeout: a write got
+// through only when its next attempt found space at once, and the server cut the client when it found none
+// (AI-4865). At this pace no write waited more than 10 ms, so this test does not reach the retry of a write that took
+// some bytes before its deadline: TestAClientThatTakesAByteNowAndThenGetsTheWholeAnswer in internal/slowclient does.
 func (s *ListenerTimeoutsSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAnswerAsOnBase() {
 	s.shorten(&sendTimeout, shortTimeout)
 	listeners, stopped := s.startRouter()
@@ -103,16 +108,15 @@ func (s *ListenerTimeoutsSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAn
 	s.Require().Equal("metrics", metrics.name)
 	conn := s.dialWhenListening(*metrics.setting)
 	defer conn.Close() //nolint:errcheck // the test is ending
-	// Cap the client receive buffer so Linux TCP auto-tuning does not grow it to several MB,
-	// where waking the server's writer can wait longer than shortTimeout (300 ms) between window
-	// updates even though the client reads 64 KiB every 20 ms (see slowclient.Listener).
+	// Cap the client receive buffer so Linux TCP auto-tuning does not grow it to several MB, which lengthens the
+	// server's waits for buffer space (see slowclient.Listener).
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		s.Require().NoError(tcp.SetReadBuffer(256 << 10))
 	}
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(60 * time.Second)))
-	const asked = 300
+	const asked = 1000
 	go func() { _, _ = io.WriteString(conn, strings.Repeat("GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n", asked)) }()
-	pace := &pacedReader{conn: conn, step: 64 << 10, every: 20 * time.Millisecond}
+	pace := &pacedReader{conn: conn, step: 256 << 10, every: 10 * time.Millisecond}
 	answers := bufio.NewReaderSize(pace, pace.step)
 	started := time.Now()
 

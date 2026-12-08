@@ -12,7 +12,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package: `StreamAgents` (`core`: state and API, the chat channel), `StreamAgentsVoice` (`voice`: voice over Stream Video, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
+| `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |

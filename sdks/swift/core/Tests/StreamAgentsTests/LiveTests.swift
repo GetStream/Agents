@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// Tests that need a router running.
 ///

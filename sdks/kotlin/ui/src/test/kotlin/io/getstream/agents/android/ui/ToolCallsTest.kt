@@ -157,7 +157,8 @@ class ToolCallsTest {
                 stoppedMessageId = null,
             ),
         )
-        assertEquals("Working on web search", working.label)
+        assertEquals(listOf("web_search"), working.skills)
+        assertTrue(working.isWorking)
         assertTrue(working.isBusy)
 
         val sendErr = assertIs<ThinkingStatus.Error>(

@@ -50,11 +50,11 @@ public struct AIToolApprovalView<Content: View>: View {
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension AIToolApprovalView where Content == AIToolApprovalCard {
-    /// Asks with `AIToolApprovalCard`.
+public extension AIToolApprovalView where Content == ToolApprovalCard {
+    /// Asks with ``ToolApprovalCard``.
     init(call: ToolCall, state: AgentSessionState, font: Font? = nil) {
         self.init(call: call, state: state) { approval, decide in
-            AIToolApprovalCard(approval: approval, font: font, decide: decide)
+            ToolApprovalCard(approval: approval, font: font, onDecide: decide)
         }
     }
 }

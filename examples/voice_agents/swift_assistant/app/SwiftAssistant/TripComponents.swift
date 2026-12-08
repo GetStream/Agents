@@ -1,6 +1,6 @@
 import EventKit
 import MapKit
-import StreamAgents
+import StreamAgentsCore
 import StreamAgentsUI
 import SwiftUI
 

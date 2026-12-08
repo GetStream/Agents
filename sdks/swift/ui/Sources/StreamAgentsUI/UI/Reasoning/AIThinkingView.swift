@@ -6,7 +6,7 @@ import SwiftUI
 
 /// A reply's thinking before any of it arrives: "Thinking…", counting the seconds.
 ///
-/// ``AIConversationView`` shows it under the latest question while `isThinking`, counting from
+/// ``MessageList`` shows it under the latest question while `isThinking`, counting from
 /// when the question was asked, and the reply's first reasoning step takes its place as
 /// "Thought for 8s". Anywhere else it counts from `since`, or from when it appears. Its header
 /// is in `AIAppearance.fonts.messagePart`, as reasoning steps are.

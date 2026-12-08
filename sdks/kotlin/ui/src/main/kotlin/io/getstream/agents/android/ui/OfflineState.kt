@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
@@ -41,6 +40,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -90,12 +93,10 @@ public fun isOfflineError(error: Throwable?): Boolean {
     return false
 }
 
-/** Formats a user-facing error message for [error], avoiding raw low-level network stack messages. */
+/** Formats a non-localized fallback message for [error]; offline and blank messages resolve from string resources at render time. */
 internal fun userFacingErrorMessage(error: Throwable?, isOffline: Boolean): String = when {
-    isOffline || isOfflineError(error) ->
-        "You're offline. Check your internet connection and try again."
-    else ->
-        error?.message?.takeIf { it.isNotBlank() } ?: "Couldn't connect to the agent."
+    isOffline || isOfflineError(error) -> ""
+    else -> error?.message?.takeIf { it.isNotBlank() }.orEmpty()
 }
 
 /** Checks whether the device currently has no usable internet connection. */
@@ -202,15 +203,16 @@ internal fun rememberIsDeviceOffline(): State<Boolean> {
 public fun OfflineBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
-    title: String = "You're offline",
-    message: String = "Check your internet connection and try again.",
-    retryLabel: String = "Retry",
+    title: String = stringResource(R.string.stream_ai_offline_title),
+    message: String = stringResource(R.string.stream_ai_offline_message),
+    retryLabel: String = stringResource(R.string.stream_ai_action_retry),
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(16.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        shape = LocalStreamAIShapes.current.banner,
         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
     ) {
@@ -271,7 +273,7 @@ public fun OfflineBanner(
 }
 
 /**
- * Full-screen connection failure card used by [SessionScreen] when opening the agent session
+ * Full-screen connection failure card used by [AgentSessionScreen] when opening the agent session
  * fails, with dedicated offline copy and a prominent **Retry** button.
  */
 @Composable
@@ -282,18 +284,22 @@ public fun SessionErrorState(
     isOffline: Boolean = failed.isOffline,
 ) {
     val offline = isOffline || failed.isOffline
-    val title = if (offline) "You're offline" else "Couldn't connect"
-    val body = if (offline) {
-        "Check your internet connection and try again."
+    val title = if (offline) {
+        stringResource(R.string.stream_ai_offline_title)
     } else {
-        failed.message
+        stringResource(R.string.stream_ai_error_connect_title)
+    }
+    val body = if (offline) {
+        stringResource(R.string.stream_ai_offline_message)
+    } else {
+        failed.message.ifBlank { stringResource(R.string.stream_ai_error_connect_message) }
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 24.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = LocalStreamAIShapes.current.errorCard,
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         shadowElevation = 2.dp,
@@ -335,7 +341,7 @@ public fun SessionErrorState(
             Spacer(Modifier.height(20.dp))
             Button(
                 onClick = onRetry,
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
             ) {
                 Icon(
@@ -344,7 +350,7 @@ public fun SessionErrorState(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("Retry")
+                Text(stringResource(R.string.stream_ai_action_retry))
             }
         }
     }

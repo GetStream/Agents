@@ -668,6 +668,17 @@ func (s *EpisodeReadingSuite) contactRows(number string) func() int {
 	}
 }
 
+// linkThread links a new thread channel to the suite's customer and returns its id.
+func (s *EpisodeReadingSuite) linkThread() string {
+	thread := persistent.ThreadChannelPrefix + uuid.NewString()
+	_, err := s.store.ChannelThreads.Link(s.ctx, &store.ChannelThread{
+		ChannelID: thread, CustomerID: s.customerID, ConnectorID: "slack", ProviderUnitID: "T1",
+		ThreadKey: "C1:" + uuid.NewString(), ConnectionID: "connection-" + uuid.NewString(), ThreadParts: map[string]string{},
+	})
+	s.Require().NoError(err)
+	return thread
+}
+
 // callUnder joins a call under agentID with the cards on, and returns the session's id.
 func (s *EpisodeReadingSuite) callUnder(kind auth.Kind, agentID, caller string) string {
 	call := "call-" + uuid.NewString()
@@ -675,10 +686,39 @@ func (s *EpisodeReadingSuite) callUnder(kind auth.Kind, agentID, caller string) 
 	created, err := s.manager.Create(s.ctx, Spec{
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: true, CallID: call, AgentID: agentID,
 		CallerKind: kind,
-		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
+		LLMTarget:  "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency", Instructions: "be brief",
 	})
 	s.Require().NoError(err)
 	return created.ID()
+}
+
+// A device kept out of a thread still holds a conversation of its own, and its transcript goes there.
+func (s *EpisodeReadingSuite) TestADeviceKeptOutOfAThreadStillWritesItsOwnConversation() {
+	thread := s.linkThread()
+
+	created, err := s.manager.Create(s.ctx, Spec{
+		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", AgentID: thread,
+		Text: true, PersistConversation: true, CallerKind: auth.KindAuthenticated,
+		LLMTarget: "en-low-latency", Instructions: "be brief",
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _, _ = s.manager.Close(created.ID(), OwnerOf(created.Spec())) })
+
+	held := created.Spec().ConversationID
+	s.NotEqual("agent:"+thread, held, "the device does not hold the thread channel")
+	s.Equal(created.Spec().TranscriptChannel(), created.transcribedInto, "the transcript goes into the conversation it holds")
+	s.NotEmpty(created.transcribedInto)
+}
+
+// A voice session with no caller kind is kept out of the thread like a device, so a caller that forgets the kind fails closed.
+func (s *EpisodeReadingSuite) TestAVoiceSessionWithNoCallerKindIsKeptOutOfAThread() {
+	thread := s.linkThread()
+	id := s.callUnder("", thread, "u1")
+	s.manager.mu.Lock()
+	held := s.manager.sessions[Key{s.customerID, id}]
+	s.manager.mu.Unlock()
+	s.Require().NotNil(held)
+	s.NotEqual("agent:"+thread, held.transcribedInto)
 }
 
 // callEpisodes is the thread channel of each of these sessions' call episodes.

@@ -1,6 +1,6 @@
 ---
 name: sdk-swift
-description: How to build and extend the Swift SDK in sdks/swift. Read this before changing StreamAgents, the Swift demos' use of Stream's AI components, or before adding a Swift client for a new endpoint.
+description: How to build and extend the Swift SDK in sdks/swift. Read this before changing StreamAgentsCore, StreamAgentsVoice or StreamAgentsUI, the Swift demos' use of Stream's AI components, or before adding a Swift client for a new endpoint.
 ---
 
 # Swift SDK conventions
@@ -15,13 +15,19 @@ Assume Swift 6 language mode with complete strict concurrency, iOS 15, SPM only.
 
 One package, published from this repository, with these products:
 
-- `StreamAgents` (`sdks/swift/core`): the generated client, the socket, the conversation state
-  and `session.chat()` (the Stream Chat channel a text session is kept in). It depends on
-  `stream-chat-swift` (`StreamChat` only) and never on Stream Video or `StreamChatAI`.
+- `StreamAgentsCore` (`sdks/swift/core`): the generated client, the socket, the conversation
+  state, `session.chat()` (the Stream Chat channel a text session is kept in) and
+  `AIAppearance`, the colors, fonts, icons and strings the views of ui and voice share. It
+  depends on `stream-chat-swift` (`StreamChat` only) and StreamCore's `StreamCore` and
+  `StreamCoreUI`, and never on Stream Video or `StreamChatAI`. The module is not named after its
+  client, `StreamAgents`, so `StreamAgentsCore.Session` picks the SDK's type over an app's.
 - `StreamAgentsVoice` (`sdks/swift/voice`): `VoiceSession` (joining the agent's call over Stream
-  Video), `agents.voice` and `agents.use(_: StreamVideo)`. It depends on `StreamAgents` and
-  `stream-video-swift` (`StreamVideo` only), so only an app that takes it compiles and links
-  Stream Video and its `StreamWebRTC` binary. Every app still resolves and downloads both, since
+  Video), `agents.voice`, `agents.use(_: StreamVideo)` and the views that show a voice agent
+  (`AIVoiceGlowView`, `AIVoiceWaveView`). It depends on `StreamAgentsCore` and
+  `stream-video-swift` (`StreamVideo` only), never on `StreamAgentsUI`, so only an app that
+  takes it compiles and links Stream Video and its `StreamWebRTC` binary (an app taking only
+  `StreamAgentsUI` does not, checked by building that scheme alone on 2026-12-07). Every app
+  still resolves and downloads both, since
   the package declares them (checked on 2026-12-07 with an app depending on it by path):
   only a manifest of its own, which SwiftPM reads at a repository's root alone, would spare that.
 - `StreamAgentsUI` (`sdks/swift/ui`): the views, Stream Chat's AI components ported onto this
@@ -31,12 +37,15 @@ One package, published from this repository, with these products:
 Anything that imports `StreamVideo` or `StreamWebRTC` goes in voice. What voice needs of core
 that an app must not see (`Backend.shared`, `AgentSession.backend`, `CameraFrames`) is
 `package`, not `public`. `CameraFrames` stays in core, since `AgentSession` answers
-`get_video_frames` from it; only its video filter is voice's. Voice imports `StreamAgents`
+`get_video_frames` from it; only its video filter is voice's. Voice imports `StreamAgentsCore`
 without re-exporting it, so an app on a call imports both.
 
 - **No views in core.** The views are `StreamAgentsUI`, which shows core's `AgentSessionState`
   as it is: no transport, no message protocol, no mapping between message types; see
-  [Views](#views). Core and voice never import it.
+  [Views](#views). Core and voice never import it. What a view is drawn with is core's
+  `AIAppearance`, with the strings of every view in core's `Localizable.strings`, read through
+  `AIAppearance.localizationProvider`: that is how voice's views share it without the UI. What
+  only voice reads of it is `package` (`voiceVisualizationPalette`).
 - Stream's types cross the public API only where an app uses Stream's own SDK: the app's
   `StreamVideo` or `ChatClient` in `use`, `chat()` answering a `ChatChannelController`,
   `VoiceSession.call`, `LiveReasoning.read(_:)` taking a `ChatMessage`, `setUser` taking
@@ -485,8 +494,9 @@ and `ToolCall` directly, and `AIConversationView(state:)` with `AIComposerView(s
 an app writes. The view factories (`AIConversationViewFactory`, `AIComposerViewFactory`) are the
 one kind of protocol it keeps, so an app puts views of its own in their slots. Reading the
 channel lives in core's `MessageFeed`, and is tested there. `swift_assistant` uses it;
-`swift_demo` still uses `StreamChatAI` through a package reference of its own, with its own
-`AgentChat.swift`. What the router writes is what it renders:
+`swift_demo`'s chat still uses `StreamChatAI` through a package reference of its own, with its
+own `AgentChat.swift`, and its voice screen uses `StreamAgentsVoice`'s views and
+`StreamAgentsUI`'s approval card. What the router writes is what it renders:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done:
   `StreamingMessageView(content:isGenerating:)`.
@@ -544,7 +554,7 @@ channel lives in core's `MessageFeed`, and is tested there. `swift_assistant` us
   `MessageFeed` follows whichever the session has. Build from the value the `$conversation` sink hands over:
   `@Published` sends it before the session holds it.
 
-A spoken session has no channel. The apps show the agent as `AIVoiceGlowView`, whose
+A spoken session has no channel. The apps show the agent as `AIVoiceGlowView` (voice's), whose
 state (`VoiceState.phase`, a `CallConnectionState`) comes from the call and the session together: connecting until
 `VoiceSession.call` is joined, speaking while a remote participant `isSpeaking`, and otherwise
 `session.state` (listening, thinking while responding or working, idle). Speaking is the call's
@@ -587,8 +597,9 @@ Three layers, in order of how much they cost to run:
 
 One test target, `StreamAgentsTests`, covers both products: the voice tests stand on the fake
 router and fixtures the core tests define, and `@testable import StreamAgentsVoice` beside
-`StreamAgents`. Build the `StreamAgents` scheme alone to check that core still compiles without
-Stream Video; the shared test target would hide a stray import.
+`StreamAgentsCore`. Build the `StreamAgentsCore` scheme alone to check that core still compiles
+without Stream Video, and the `StreamAgentsUI` and `StreamAgentsVoice` schemes alone to check
+that neither needs the other; the shared test target would hide a stray import.
 
 The package is iOS only, so the tests run on a simulator, from the root of the repository. With
 two products, Xcode's scheme for the whole package is `stream-agents-Package`:
@@ -648,5 +659,6 @@ Reject it if it:
 - wraps `CancellationError`, or reports an HTTP status as a transport failure;
 - hand-edits generated code, or adds a client method for an `x-server-side-only` operation;
 - adds a view to core, or a second package beside it;
-- imports `StreamVideo` or `StreamWebRTC` into `StreamAgents` rather than `StreamAgentsVoice`;
+- imports `StreamVideo` or `StreamWebRTC` into `StreamAgentsCore` or `StreamAgentsUI` rather
+  than `StreamAgentsVoice`, or makes voice and the UI depend on each other;
 - asserts that a method was called.

@@ -126,9 +126,9 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 }
 
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
-// the latest revision, 6, and has no waba_id: no value for it, not an empty one.
+// the latest revision, 7, and has no waba_id: no value for it, not an empty one.
 func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
-	s.Equal(6, s.connection.DefinitionRevision)
+	s.Equal(7, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -140,14 +140,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(6, created.DefinitionRevision)
+	s.Equal(7, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(6, saved.DefinitionRevision)
+	s.Equal(7, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -170,16 +170,21 @@ func (s *WhatsAppChannelSuite) TestTheCatalogShowsWABAIDAsOptional() {
 	var connector Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &connector))
 
-	s.Equal([]ConnectorInput{
-		{Name: "phone_number_id", Pattern: "[0-9]{1,32}"},
-		{Name: "waba_id", Pattern: "[0-9]{1,32}", Optional: true},
-	}, connector.Inputs)
+	type shown struct {
+		name, pattern string
+		optional      bool
+	}
+	var inputs []shown
+	for _, input := range connector.Inputs {
+		inputs = append(inputs, shown{input.Name, input.Pattern, input.Optional})
+	}
+	s.Equal([]shown{{"phone_number_id", "[0-9]{1,32}", false}, {"waba_id", "[0-9]{1,32}", true}}, inputs)
 }
 
 // The control: a connection pinned to revision 3, as every WhatsApp connection made before
-// revision 5 is, still answers from its number. Its token saved again moves it to revision 6
-// with its inputs as they were, as a saved token moves a bearer connection to any latest
-// revision that takes its inputs.
+// revision 5 is, still answers from its number. Its token saved again moves it to the latest
+// revision, 7, with its inputs as they were, as a saved token moves a bearer connection to any
+// latest revision that takes its inputs.
 func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLatestRevisionAsItWas() {
 	s.pinTo(3)
 	person := "16505551234"
@@ -193,7 +198,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLates
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(6, saved.DefinitionRevision)
+	s.Equal(7, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -207,6 +212,30 @@ func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
 	s.Equal("1158201444", body)
 	s.Equal("text/plain; charset=utf-8", response.Header.Get("Content-Type"))
 	s.Equal("nosniff", response.Header.Get("X-Content-Type-Options"))
+}
+
+// TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn (AI-2915): what a
+// dashboard shows a person to paste at Meta, the catalog's events URL prefix followed by the app
+// id as the Callback URL and the app id as the Verify token, is answered with the challenge, on a
+// router whose ROUTER_PUBLIC_URL is the test's server.
+func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn() {
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+	s.router.publicURL = s.server.URL
+	var whatsapp Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &whatsapp))
+	s.Require().NotNil(whatsapp.ProviderApp)
+	s.Require().True(whatsapp.ProviderApp.VerifyToken)
+
+	query := url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}}
+	response, err := http.Get(whatsapp.ProviderApp.EventsURLPrefix + s.app + "?" + query.Encode())
+
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.Equal("1158201444", string(body))
 }
 
 // A handshake with another token, another mode or a challenge that is not digits is refused
@@ -1401,9 +1430,9 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 }
 
 // pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
-// revision 3 is revision 5 without the waba_id input and the button kind, revision 2 is revision
-// 3 without the photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without
-// its caption entries.
+// revision 3 is revision 7 without the waba_id input, the button kind and the credential check,
+// revision 2 is revision 3 without the photo's file (also[0].media, media_lookup), and revision 1
+// is revision 2 without its caption entries.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
 	older := string(s.revision3())
@@ -1439,15 +1468,17 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 		}))
 }
 
-// revision3 is whatsapp.yaml as revision 3 was: revision 5 without the waba_id input and
-// without the button kind.
+// revision3 is whatsapp.yaml as revision 3 was: revision 7 without the waba_id input, the
+// button kind and the credential check. The labels and setup steps it keeps are read by no
+// delivery.
 func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
 	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
-	waba := "  - name: waba_id\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+	waba := "    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
 	end := strings.Index(string(raw), waba)
 	s.Require().True(start >= 0 && end > start)
+	s.Require().Contains(string(raw)[start:end], "  - name: waba_id\n")
 	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
 	tap := "      - match:\n          $.entry[*].changes[*].value.messages[*].type: button\n" +
 		"        text: $.entry[*].changes[*].value.messages[*].button.text\n" +
@@ -1455,7 +1486,7 @@ func (s *WhatsAppChannelSuite) revision3() []byte {
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
 	check := credentialCheckBlock(s.T(), string(raw))
-	older := strings.NewReplacer("\nrevision: 6\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+	older := strings.NewReplacer("\nrevision: 7\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
 		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(string(raw))
 	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")

@@ -1595,6 +1595,17 @@ func (s *ConverseSuite) hearings() []Hearing {
 	return kept
 }
 
+// lastHearing is the newest Hearing the watcher has recorded, or an empty one while there is none. The
+// emitter queues each Hearing, and the suite's goroutine copies it into s.events a moment later, so a
+// check that polls can run before the first one arrives.
+func (s *ConverseSuite) lastHearing() Hearing {
+	hearings := s.hearings()
+	if len(hearings) == 0 {
+		return Hearing{}
+	}
+	return hearings[len(hearings)-1]
+}
+
 func (s *ConverseSuite) TestALineKeepsItsIdFromItsFirstWordsToWhenItIsHeard() {
 	// A watcher shown the words as they arrive is shown the settled line later, and the
 	// transcript stores it under the same id: matching them by their words is how a
@@ -1685,7 +1696,7 @@ func (s *ConverseSuite) TestWhatIsSaidOverAnAnswerIsANewLineOfItsOwnWords() {
 	}, s.quiet())
 	s.eventually(func() bool { return len(s.heard()) == 2 }, "the second line was never heard")
 
-	s.Equal("And tomorrow?", s.hearings()[len(s.hearings())-1].Text)
+	s.Equal("And tomorrow?", s.lastHearing().Text)
 	s.Equal("And tomorrow?", s.heard()[1].Text)
 	s.NotEqual(s.heard()[0].LineID, s.heard()[1].LineID)
 }
@@ -1711,8 +1722,7 @@ func (s *ConverseSuite) TestWordsQueuedBehindTheAgentStayInTheirLine() {
 		Participant: caller, Mode: stt.ModeReplacement, Utterance: 2, Text: "is it going to rain",
 	}, s.quiet())
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Tell me is it going to rain"
+		return s.lastHearing().Text == "Tell me is it going to rain"
 	}, "the queued words were written over")
 	hearings := s.hearings()
 	s.Equal("Tell me", hearings[1].Text, "only the line heard before is a repeat")
@@ -1740,8 +1750,7 @@ func (s *ConverseSuite) TestTheTailOfAHeardLineSaidAgainIsNotRepeated() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Can you explain the forecast?"
+		return s.lastHearing().Text == "Can you explain the forecast?"
 	}, "the run of speech already heard was shown again")
 }
 
@@ -1767,8 +1776,7 @@ func (s *ConverseSuite) TestWordsQueuedAndNeverHeardAreNoRepeat() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Wait. Wait. Actually,"
+		return s.lastHearing().Text == "Wait. Wait. Actually,"
 	}, "words never heard were taken for a repeat")
 }
 
@@ -1795,8 +1803,7 @@ func (s *ConverseSuite) TestALineKeepsTheWordsItOpenedWith() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "What... Amsterdam today. Is it going to rain"
+		return s.lastHearing().Text == "What... Amsterdam today. Is it going to rain"
 	}, "the line lost the words it opened with")
 }
 

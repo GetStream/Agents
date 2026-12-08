@@ -103,11 +103,11 @@ enum _VoiceShaderStyle {
     return _loading[this] ??= _load()
         .then((program) {
           _programs[this] = program;
-          _loading.remove(this);
+          unawaited(_loading.remove(this));
           return program;
         })
         .catchError((Object error, StackTrace stack) {
-          _loading.remove(this);
+          unawaited(_loading.remove(this));
           Error.throwWithStackTrace(error, stack);
         });
   }

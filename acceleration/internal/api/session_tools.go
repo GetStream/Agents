@@ -62,8 +62,9 @@ type listSessionToolsResponse struct {
 
 // OfferedTools The tools a session's conversation model is offered, as they are sent to it.
 type OfferedTools struct {
-	Tools  []OfferedTool `json:"tools" doc:"Every tool, in the order the model is offered them."`
-	Tokens int64         `json:"tokens" doc:"Roughly what offering them all costs on every request, in tokens."`
+	Tools                []OfferedTool `json:"tools" doc:"Every tool, in the order the model is offered them."`
+	Tokens               int64         `json:"tokens" doc:"Roughly what offering them all costs on every request, in tokens."`
+	UngroupedWorkerTools *[]string     `json:"ungrouped_worker_tools,omitempty" doc:"The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds."`
 }
 
 func (*OfferedTools) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -93,9 +94,9 @@ func (s *Server) registerSessionTools(route *apirouting.Router) {
 		Description: "The tools the conversation model is offered on every request, with the description " +
 			"and schema each is sent with: the agent's own, its connectors' and the built-in ones this " +
 			"session can carry out, each with where it came from. A worker's tools are here only if a " +
-			"worker hosting them was connected when the session opened, so a session missing them was " +
-			"opened while none was. A session the router no longer holds answers what it was offered " +
-			"when it last opened; one that ended before that was kept, or kept nothing, is a 404.",
+			"worker hosting them was connected when the session opened and a tool group of the agent " +
+			"names them; `ungrouped_worker_tools` names those that no group names. A session the router " +
+			"no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.",
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.listSessionTools))
@@ -233,6 +234,10 @@ func (s *Server) listSessionTools(ctx context.Context, request *listSessionTools
 	}
 
 	offered := OfferedTools{Tools: []OfferedTool{}}
+	if found.Live != nil {
+		ungrouped := append([]string{}, found.Live.UngroupedWorkerTools()...)
+		offered.UngroupedWorkerTools = &ungrouped
+	}
 	for _, tool := range tools {
 		tokens := llm.ToolTokens(tool)
 		one := OfferedTool{

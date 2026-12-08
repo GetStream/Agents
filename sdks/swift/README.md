@@ -1,16 +1,19 @@
 # Swift SDK
 
-One iOS package for talking to an agent from a phone. `StreamAgents` (`core/`) is the
-generated client, the session socket and the conversation state, and the Stream Chat channel a
-text conversation is kept in. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
-`StreamCore` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`, which joins the
-agent's call over Stream Video, and is the only module that depends on `stream-video-swift`
-(`StreamVideo`). `User` and `RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
+One iOS package for talking to an agent from a phone. `StreamAgentsCore` (`core/`) is the
+generated client, the session socket and the conversation state, the Stream Chat channel a
+text conversation is kept in, and `AIAppearance`, the colors, fonts, icons and texts every view
+here is drawn with. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
+`StreamCore` and `StreamCoreUI` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`,
+which joins the agent's call over Stream Video, and the views that show a voice agent
+(`VoiceView`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`, `VoiceGlow`, `VoiceWave`). It is the only module that depends on
+`stream-video-swift` (`StreamVideo`). `User` and `RawJSON` are StreamCore's, and
+`import StreamAgentsCore` brings them in.
 
 The views are `StreamAgentsUI` (`ui/`): Stream Chat's AI components on this SDK's own types,
 which render what the router writes into a conversation: the reply streaming in, each round of
 the model's reasoning, each tool call, and the question a tool asks before it runs.
-`AIConversationView(state:)` shows an `AgentSessionState`. A reply's generated UI is drawn by
+`AgentSessionView(state:)` and `MessageList(state:)` show an `AgentSessionState`. A reply's generated UI is drawn by
 `StreamAgentsOpenUI` and `StreamAgentsA2UI`, one product per format, so an app links only the
 ones its agent writes.
 
@@ -20,9 +23,11 @@ conversation too. It is iOS only, because Stream Video is and Stream Chat's macO
 not compile under Swift 6.
 
 An app adds it with Swift Package Manager from this repository,
-`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgents` product,
-`StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An app that only writes to an agent
-takes `StreamAgents` alone, and does not link Stream Video. Its
+`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgentsCore` product,
+`StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An
+app that only writes to an agent takes `StreamAgentsCore`, and `StreamAgentsUI` if it shows the
+conversation, and does not compile or link Stream Video. SwiftPM still downloads
+`stream-video-swift` for it, since the package declares it. Its
 manifest is the `Package.swift` at the root of the repository, the only place SwiftPM looks, and
 its versions are the repository's `v` tags, which release the Python packages too. The tags from
 before the first one with Swift in it (0.7.0 or later) have no manifest, so keep them out of the
@@ -32,7 +37,7 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
-import StreamAgents
+import StreamAgentsCore
 import StreamChat   // for Token
 
 let agents = StreamAgents(apiKey: "your_api_key")
@@ -103,26 +108,40 @@ connect with the key.
 ```swift
 import StreamAgentsUI
 
-@StateObject var state = AgentSessionState.fromSession(session)
+@StateObject var state = AgentSessionState.create {
+    try await agents.agent("myagent").sessions.create()
+}
 
-AIConversationView(state: state)
-    .safeAreaInset(edge: .bottom) { AIComposerView(state: state) }
+AgentSessionView(
+    state: state,
+    suggestions: ["Summarize today's notes", "What can you help with?"]
+)
 ```
+
+For voice calls (with `StreamAgentsVoice`), use `VoiceView(state: state.voice)` or a standalone
+`VoiceState.create { try await VoiceSession.start(agents: agents, agent: "myagent") }`.
 
 A text session is kept in its channel, which the router writes: the person's message, then the
 reply, marked `ai_generated`, with `generating` true until it is done and its steps as
 attachments in the order they happened. `state.messages` are the channel's messages as
-`AIMessage`s: each reply with its steps, the whole of each round of its thinking, and, while it
-is written, the UI the session's socket streamed for it. `state.status` says what the agent is
-doing before the reply shows anything; `createResponse` asks with `session.responses.create`,
-the photos the person picked shrunk to 1280 pixels, and `interrupt()` stops the agent.
-`decideTool` answers a tool that asks first, reading the call from the agent's own reply, and a
-state made with `signIn` (`AIWebAuthentication.signIn(callbackURLScheme:)`) offers the sign-ins
-a connector waits for. `AgentSessionState.connect` opens the session itself, on the first
-message if it is made with `startsImmediately: false`.
+`AIMessage`s: each reply with its steps, the whole of each round of its thinking, cited sources
+(`MessagePart.Source`), and, while it is written, the UI the session's socket streamed for it.
+`state.status` says what the agent is doing before the reply shows anything; `createResponse` asks
+with `session.responses.create` (encoding attached photos at up to 1280 pixels and audio clips up
+to 8 MiB), and `interrupt()` stops the agent. `decideTool` answers a tool that asks first, reading
+the call from the agent's own reply, and a state made with `signIn`
+(`AIWebAuthentication.signIn(callbackURLScheme:)`) offers connector sign-ins (and
+`retryToolAuthorization(_:)` retries expired or failed ones). `AgentSessionState.create` opens the
+session itself, or on the first message when `startsImmediately: false`.
 
-Views of your own read `state.messages`, or go in the view factory's slots
-(`AIConversationViewFactory`). Ones that read the channel themselves do it the same way. A step keeps only the opening of its
+Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`,
+`UserMessageItem`, `AssistantMessageItem`, `MessageComposer`, `MessageComposerState`,
+`SuggestionsView`, `ToolCallsPanel`, `ToolApprovalCard`, `ToolAuthorizationCard`,
+`SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`AIAppearance` lives in
+`StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
+`VoiceControls`, `VoiceToolApprovalCard`, `VoiceGlow`, and `VoiceWave` live in
+`StreamAgentsVoice`). Customize chat rendering with `AgentSessionComponentFactory` and composer
+slots with `MessageComposerFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers
@@ -239,9 +258,9 @@ let refund = AgentTool(
 }
 ```
 
-The call's step carries the question, and `AIConversationView(state:)` asks it for the session's
+The call's step carries the question, and `MessageList(state:)` asks it for the session's
 user and answers with their choice. On a call screen that does not show the conversation,
-`state.voice.pendingApproval` (`StreamAgentsVoice`) is the call waiting: show it with `AIToolApprovalCard` and answer
+`state.voice.pendingApproval` (`StreamAgentsVoice`) is the call waiting: show it with `ToolApprovalCard` and answer
 with `state.voice.decideTool(_:allowed:)`, or read `session.approvals` and answer with
 `session.decide(_:allowed:)` in views of your own.
 The router addresses a client tool's question to the install the message came from, which a
@@ -352,23 +371,17 @@ Stream's hosted one for now, throws `.configuration`, and your backend mints the
 
 ### When the app has a type of the same name
 
-The module and its client are both `StreamAgents`, as Stream Video's module and client are both
-`StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
-which has none of that name, and does not compile. That matters only when the app has a type of
-its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
-`Turn`: the app's type wins everywhere in its own module. An app that wrote its own
-`AgentMessage` and `AgentTransport`, as the quickstart had it before 0.9.0, keeps building on
-them. With Swift 6.4 (Xcode 27), a module
-selector names the SDK's:
+The module is `StreamAgentsCore` and its client `StreamAgents`. That matters only when the app
+has a type of its own named like one of the SDK's, such as `Session`, `Page`, `Response`,
+`Router`, `Agent` or `Turn`: the app's type wins everywhere in its own module, and the module's
+name picks the SDK's. An app that wrote its own `AgentMessage` and `AgentTransport`, as the
+quickstart had it before 0.9.0, keeps building on them.
 
 ```swift
 struct Session { /* the app's own */ }
 
-let page: StreamAgents::Page<StreamAgents::Session> = try await agents.sessions.query()
+let page: StreamAgentsCore.Page<StreamAgentsCore.Session> = try await agents.sessions.query()
 ```
-
-With an older compiler, rename the app's type, or keep the code that uses the SDK's in a module of
-its own that does not see the app's.
 
 ## What is deliberately not here
 

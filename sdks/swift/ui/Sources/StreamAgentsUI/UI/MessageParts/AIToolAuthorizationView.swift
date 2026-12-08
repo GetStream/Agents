@@ -15,25 +15,24 @@ import SwiftUI
 /// AIToolAuthorizationView(call: call, state: state)
 /// ```
 ///
-/// It asks with the view factory's
-/// ``AIConversationViewFactory/makeToolAuthorizationView(options:)``, an
-/// ``AIToolAuthorizationCard`` by default. To ask in your own design, return yours there.
+/// It asks with the factory's ``AgentSessionComponentFactory/makeToolAuthorization(params:)``, a
+/// ``ToolAuthorizationCard`` by default. To ask in your own design, return yours there.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIToolAuthorizationView<Factory: AIConversationViewFactory>: View {
-    var viewFactory: Factory
+public struct AIToolAuthorizationView<Factory: AgentSessionComponentFactory>: View {
+    var factory: Factory
     var call: ToolCall
     var state: AgentSessionState
 
     /// - Parameters:
-    ///   - viewFactory: The view that asks for the sign-in.
+    ///   - factory: The component factory rendering the sign-in prompt.
     ///   - call: The tool call that may wait for a sign-in.
     ///   - state: The conversation that signs the person in, or declines it.
     public init(
-        viewFactory: Factory = DefaultAIConversationViewFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared,
         call: ToolCall,
         state: AgentSessionState
     ) {
-        self.viewFactory = viewFactory
+        self.factory = factory
         self.call = call
         self.state = state
     }
@@ -42,12 +41,12 @@ public struct AIToolAuthorizationView<Factory: AIConversationViewFactory>: View 
         if call.status == .awaitingAuthorization, let authorization = call.authorization, let url = authorization.url {
             let id = call.id
             let state = state
-            viewFactory.makeToolAuthorizationView(
-                options: AIToolAuthorizationViewOptions(
+            factory.makeToolAuthorization(
+                params: ToolAuthorizationParams(
                     call: call,
                     authorization: authorization,
-                    connect: { state.connectTool(id, url: url) },
-                    decline: { state.declineToolAuthorization(id) }
+                    onConnect: { state.connectTool(id, url: url) },
+                    onDecline: { state.declineToolAuthorization(id) }
                 )
             )
         }

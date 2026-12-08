@@ -322,6 +322,10 @@ type Session struct {
 	// toolSources is where each tool the session opened with came from, by name. Set before
 	// the session is served and only read after.
 	toolSources map[string]ToolSource
+	// ungroupedWorkerTools are the tools a connected worker hosted when the session opened
+	// that no tool group of its config names, sorted. Set before the session is served and
+	// only read after.
+	ungroupedWorkerTools []string
 	// otherTools are what the session offers besides its caller's own tools, which go first:
 	// the workers', the router's, the connectors' and other agents'. Set before the session
 	// is served and only read after; the caller's change (AddTools, RemoveTool). Each is

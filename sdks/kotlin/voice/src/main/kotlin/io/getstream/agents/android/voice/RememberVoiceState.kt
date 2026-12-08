@@ -19,7 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
  * val voiceState = rememberVoiceState {
  *     VoiceSession.start(context, agents, SessionOptions(agent = "my-agent"))
  * }
- * VoiceScreen(voiceState)
+ * AgentVoiceScreen(voiceState)
  * ```
  *
  * Internally backed by a private `ViewModel` so standalone voice screens need zero `ViewModel`

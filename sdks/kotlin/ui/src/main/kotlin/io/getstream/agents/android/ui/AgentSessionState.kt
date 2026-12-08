@@ -39,7 +39,7 @@ public sealed interface SessionConnectionState {
 
 /**
  * `@Stable` Compose state holder connecting an [AgentSession] to Stream Agents' native Compose UI
- * components ([SessionScreen], [MessageList], and [MessageInput]).
+ * components ([AgentSessionScreen], [MessageList], and [MessageComposer]).
  *
  * Owns connection lifecycle, observable [messages] (including optimistic pending sends and inline
  * tool approvals), [status] ([ThinkingStatus]), pagination, offline detection, and live
@@ -219,11 +219,11 @@ private fun defaultPreviewMessages(): List<AIMessage> = listOf(
         id = "a-1",
         role = MessageRole.Assistant,
         text = """
-            Use `rememberAgentSessionState` with `SessionScreen`:
+            Use `rememberAgentSessionState` with `AgentSessionScreen`:
 
             ```kotlin
             val state = rememberAgentSessionState { startSession() }
-            SessionScreen(state)
+            AgentSessionScreen(state)
             ```
         """.trimIndent(),
     ),

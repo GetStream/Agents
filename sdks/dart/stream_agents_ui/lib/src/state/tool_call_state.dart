@@ -81,25 +81,6 @@ final class AIToolCallUIState {
     return live > floor ? live : floor;
   }
 
-  /// Returns a copy of this state with the provided fields replaced.
-  AIToolCallUIState copyWith({
-    String? id,
-    String? name,
-    String? title,
-    AIToolCallUIStatus? status,
-    String? detail,
-    DateTime? startedAt,
-    Duration? duration,
-  }) => AIToolCallUIState(
-    id: id ?? this.id,
-    name: name ?? this.name,
-    title: title ?? this.title,
-    status: status ?? this.status,
-    detail: detail ?? this.detail,
-    startedAt: startedAt ?? this.startedAt,
-    duration: duration ?? this.duration,
-  );
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

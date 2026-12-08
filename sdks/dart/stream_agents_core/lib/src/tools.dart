@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:meta/meta.dart';
 
 import 'agent_event.dart';
+import 'equality.dart';
 import 'errors.dart';
 import 'models.dart';
 
@@ -28,6 +29,7 @@ enum ToolExecutor {
 /// The agent runs in the backend but the tool runs here, which is the point: a tool can read
 /// the signed-in user's data, or something only the device knows, without any of it leaving
 /// the device. The router asks over the session socket and waits for the answer.
+@immutable
 final class AgentTool {
   /// A tool that answers in words. For one that shows pictures too, see
   /// [AgentTool.withPictures].
@@ -139,7 +141,7 @@ final class AgentTool {
   }) => AgentTool(
     name: name,
     description: description,
-    run: (arguments) async => run(fromJson(arguments)),
+    run: (arguments) => Future.sync(() => run(fromJson(arguments))),
     parameters: parameters,
     displayTitle: displayTitle,
     executor: executor,
@@ -160,7 +162,7 @@ final class AgentTool {
   }) => AgentTool.withPictures(
     name: name,
     description: description,
-    run: (arguments) async => run(fromJson(arguments)),
+    run: (arguments) => Future.sync(() => run(fromJson(arguments))),
     parameters: parameters,
     displayTitle: displayTitle,
     executor: executor,
@@ -261,6 +263,7 @@ String _clipped(String text) {
 /// that sees images is shown them with its next reply alone; one that reads only text is told
 /// the tool failed. Each picture is a data URI or an https URL, and one socket message holds at
 /// most 5 MB, so shrink a photo before returning it.
+@immutable
 final class ToolOutput {
   /// Creates a tool output carrying optional [text] and [images].
   const ToolOutput({this.text = '', this.images = const []});
@@ -271,17 +274,14 @@ final class ToolOutput {
   /// What the tool shows.
   final List<AgentImage> images;
 
-  /// Returns a copy of this output with the given fields replaced.
-  ToolOutput copyWith({String? text, List<AgentImage>? images}) =>
-      ToolOutput(text: text ?? this.text, images: images ?? this.images);
+  List<Object?> get _props => [text, images];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ToolOutput && other.text == text && _sameImages(other.images, images);
+      identical(this, other) || (other is ToolOutput && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(text, Object.hashAll(images));
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'ToolOutput(text: $text, images: $images)';
@@ -293,6 +293,7 @@ final class ToolOutput {
 /// and every channel member can read it: keep anything private out of it. A client tool is
 /// asked about only once the router knows the install to address it to; until then, declare
 /// it with [ToolExecutor.server].
+@immutable
 final class ToolApproval {
   /// Creates a tool approval prompt with [title] and optional supporting copy.
   const ToolApproval({
@@ -319,45 +320,17 @@ final class ToolApproval {
   /// The label of the button that declines it.
   final String? declineTitle;
 
-  /// Returns a copy of this approval prompt with the given fields replaced.
-  ToolApproval copyWith({
-    String? title,
-    String? message,
-    String? reasonArgument,
-    String? allowTitle,
-    String? declineTitle,
-  }) => ToolApproval(
-    title: title ?? this.title,
-    message: message ?? this.message,
-    reasonArgument: reasonArgument ?? this.reasonArgument,
-    allowTitle: allowTitle ?? this.allowTitle,
-    declineTitle: declineTitle ?? this.declineTitle,
-  );
+  List<Object?> get _props => [title, message, reasonArgument, allowTitle, declineTitle];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ToolApproval &&
-          other.title == title &&
-          other.message == message &&
-          other.reasonArgument == reasonArgument &&
-          other.allowTitle == allowTitle &&
-          other.declineTitle == declineTitle;
+      identical(this, other) || (other is ToolApproval && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(title, message, reasonArgument, allowTitle, declineTitle);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
       'ToolApproval(title: $title, message: $message, reasonArgument: $reasonArgument, '
       'allowTitle: $allowTitle, declineTitle: $declineTitle)';
-}
-
-bool _sameImages(List<AgentImage> a, List<AgentImage> b) {
-  if (identical(a, b)) return true;
-  if (a.length != b.length) return false;
-  for (var i = 0; i < a.length; i++) {
-    if (a[i] != b[i]) return false;
-  }
-  return true;
 }

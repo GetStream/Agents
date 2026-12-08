@@ -1,8 +1,12 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart';
+
+import 'equality.dart';
 import 'wire.dart';
 
 /// Who said something.
+@immutable
 final class Participant {
   /// Creates a participant with optional [id], [userId], and [name].
   const Participant({this.id = '', this.userId = '', this.name = ''});
@@ -205,6 +209,7 @@ extension type const AgentEventKind(String _) implements String {
 /// The fields are kept as they arrived, so an event added to the router after this SDK
 /// shipped still reaches the caller, its [kind] carrying the router's name for it. Switching on
 /// [kind] covers what is known; `event['whatever']` covers the rest.
+@immutable
 final class AgentEvent {
   /// Creates an event of [type] with optional raw payload [fields].
   const AgentEvent(this.type, [this.fields = const {}]);
@@ -380,6 +385,7 @@ extension type const AgentErrorContext(String _) implements String {
 }
 
 /// A failure the agent reported on the session's socket.
+@immutable
 final class AgentError {
   /// Creates an agent error from optional [code], [type], [docUrl], [context], and [message].
   const AgentError({
@@ -408,33 +414,14 @@ final class AgentError {
   /// What went wrong, as the router sent it, or empty when none was given.
   final String message;
 
-  /// Returns a copy of this error with the given fields replaced.
-  AgentError copyWith({
-    String? code,
-    String? type,
-    String? docUrl,
-    AgentErrorContext? context,
-    String? message,
-  }) => AgentError(
-    code: code ?? this.code,
-    type: type ?? this.type,
-    docUrl: docUrl ?? this.docUrl,
-    context: context ?? this.context,
-    message: message ?? this.message,
-  );
+  List<Object?> get _props => [code, type, docUrl, context, message];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is AgentError &&
-          other.code == code &&
-          other.type == type &&
-          other.docUrl == docUrl &&
-          other.context == context &&
-          other.message == message;
+      identical(this, other) || (other is AgentError && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(code, type, docUrl, context, message);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -443,6 +430,7 @@ final class AgentError {
 }
 
 /// The access a connector tool call needs, and where the person grants it.
+@immutable
 final class ConnectorScopeRequired {
   /// Creates a connector scope-consent requirement event payload.
   const ConnectorScopeRequired({
@@ -490,51 +478,24 @@ final class ConnectorScopeRequired {
     return launch.replace(fragment: 'handoff_token=$handoffToken');
   }
 
-  /// Returns a copy of this payload with the given fields replaced.
-  ConnectorScopeRequired copyWith({
-    String? name,
-    String? connectorId,
-    String? connectionId,
-    List<String>? scopes,
-    String? authorizationId,
-    String? launchUrl,
-    String? handoffToken,
-    DateTime? expiresAt,
-  }) => ConnectorScopeRequired(
-    name: name ?? this.name,
-    connectorId: connectorId ?? this.connectorId,
-    connectionId: connectionId ?? this.connectionId,
-    scopes: scopes ?? this.scopes,
-    authorizationId: authorizationId ?? this.authorizationId,
-    launchUrl: launchUrl ?? this.launchUrl,
-    handoffToken: handoffToken ?? this.handoffToken,
-    expiresAt: expiresAt ?? this.expiresAt,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ConnectorScopeRequired &&
-          other.name == name &&
-          other.connectorId == connectorId &&
-          other.connectionId == connectionId &&
-          _deepEquals(other.scopes, scopes) &&
-          other.authorizationId == authorizationId &&
-          other.launchUrl == launchUrl &&
-          other.handoffToken == handoffToken &&
-          other.expiresAt == expiresAt;
-
-  @override
-  int get hashCode => Object.hash(
+  List<Object?> get _props => [
     name,
     connectorId,
     connectionId,
-    Object.hashAll(scopes),
+    scopes,
     authorizationId,
     launchUrl,
     handoffToken,
     expiresAt,
-  );
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ConnectorScopeRequired && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -544,6 +505,7 @@ final class ConnectorScopeRequired {
 }
 
 /// A request from the model to run one of the caller's functions.
+@immutable
 final class ToolCall {
   /// Creates a tool invocation request from the model.
   const ToolCall({
@@ -590,39 +552,14 @@ final class ToolCall {
     }
   }
 
-  /// Returns a copy of this tool call with the given fields replaced.
-  ToolCall copyWith({
-    String? id,
-    String? name,
-    String? arguments,
-    String? requestId,
-    String? turnId,
-    bool? run,
-    bool? approved,
-  }) => ToolCall(
-    id: id ?? this.id,
-    name: name ?? this.name,
-    arguments: arguments ?? this.arguments,
-    requestId: requestId ?? this.requestId,
-    turnId: turnId ?? this.turnId,
-    run: run ?? this.run,
-    approved: approved ?? this.approved,
-  );
+  List<Object?> get _props => [id, name, arguments, requestId, turnId, run, approved];
 
   @override
   bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ToolCall &&
-          other.id == id &&
-          other.name == name &&
-          other.arguments == arguments &&
-          other.requestId == requestId &&
-          other.turnId == turnId &&
-          other.run == run &&
-          other.approved == approved;
+      identical(this, other) || (other is ToolCall && deepEquals(_props, other._props));
 
   @override
-  int get hashCode => Object.hash(id, name, arguments, requestId, turnId, run, approved);
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() =>
@@ -655,6 +592,7 @@ extension type const ToolCallStatus(String _) implements String {
 }
 
 /// One tool call as the session last reported it, whichever process runs it.
+@immutable
 final class ToolCallState {
   /// Creates a snapshot of a tracked tool call's state.
   const ToolCallState({
@@ -719,54 +657,7 @@ final class ToolCallState {
     return displayTitle.isEmpty ? tool : displayTitle;
   }
 
-  /// Returns a copy of this tool call state with the given fields replaced.
-  ToolCallState copyWith({
-    String? id,
-    String? tool,
-    String? turnId,
-    ToolCallStatus? status,
-    String? progress,
-    DateTime? startedAt,
-    Duration? duration,
-    DateTime? approvedAt,
-    DateTime? rejectedAt,
-    String? error,
-    String? displayTitle,
-    Map<String, Object?>? custom,
-  }) => ToolCallState(
-    id: id ?? this.id,
-    tool: tool ?? this.tool,
-    turnId: turnId ?? this.turnId,
-    status: status ?? this.status,
-    progress: progress ?? this.progress,
-    startedAt: startedAt ?? this.startedAt,
-    duration: duration ?? this.duration,
-    approvedAt: approvedAt ?? this.approvedAt,
-    rejectedAt: rejectedAt ?? this.rejectedAt,
-    error: error ?? this.error,
-    displayTitle: displayTitle ?? this.displayTitle,
-    custom: custom ?? this.custom,
-  );
-
-  @override
-  bool operator ==(Object other) =>
-      identical(other, this) ||
-      other is ToolCallState &&
-          other.id == id &&
-          other.tool == tool &&
-          other.turnId == turnId &&
-          other.status == status &&
-          other.progress == progress &&
-          other.startedAt == startedAt &&
-          other.duration == duration &&
-          other.approvedAt == approvedAt &&
-          other.rejectedAt == rejectedAt &&
-          other.error == error &&
-          other.displayTitle == displayTitle &&
-          _deepEquals(other.custom, custom);
-
-  @override
-  int get hashCode => Object.hash(
+  List<Object?> get _props => [
     id,
     tool,
     turnId,
@@ -778,43 +669,18 @@ final class ToolCallState {
     rejectedAt,
     error,
     displayTitle,
-    _deepHash(custom),
-  );
+    custom,
+  ];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ToolCallState && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
 
   @override
   String toString() => 'ToolCallState($id, $tool, $status)';
-}
-
-bool _deepEquals(Object? a, Object? b) {
-  if (identical(a, b)) return true;
-  if (a is Map<Object?, Object?> && b is Map<Object?, Object?>) {
-    if (a.length != b.length) return false;
-    for (final MapEntry(:key, :value) in a.entries) {
-      if (!b.containsKey(key) || !_deepEquals(value, b[key])) return false;
-    }
-    return true;
-  }
-  if (a is List<Object?> && b is List<Object?>) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (!_deepEquals(a[i], b[i])) return false;
-    }
-    return true;
-  }
-  return a == b;
-}
-
-int _deepHash(Object? value) {
-  if (value is Map<Object?, Object?>) {
-    return Object.hashAllUnordered([
-      for (final MapEntry(:key, :value) in value.entries)
-        Object.hash(_deepHash(key), _deepHash(value)),
-    ]);
-  }
-  if (value is List<Object?>) {
-    return Object.hashAll([for (final item in value) _deepHash(item)]);
-  }
-  return value.hashCode;
 }
 
 String _text(Object? value) => value is String ? value : '';

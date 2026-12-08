@@ -8,7 +8,7 @@ import SwiftUI
 public extension StreamingReasoningView {
     /// Shows a reasoning step: its thinking, with "Thought for 12s" once it is done.
     ///
-    /// In an ``AIConversationView`` that was told the agent is thinking, the first step of the
+    /// In a ``MessageList`` that was told the agent is thinking, the first step of the
     /// reply takes over from that thinking: its seconds count from when the question was asked.
     init(
         part: MessagePart.Reasoning,

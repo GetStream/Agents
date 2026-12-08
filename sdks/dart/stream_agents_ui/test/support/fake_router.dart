@@ -19,17 +19,22 @@ final class FakeTestRouter {
   final arrived = <String>[];
   final createdBodies = <Map<String, Object?>>[];
   final asked = <Map<String, Object?>>[];
+  final queried = <Map<String, Object?>>[];
   final deletedIds = <String>[];
   final sockets = <FakeTestSocket>[];
   final commands = <Map<String, Object?>>[];
+  final _firstSocket = Completer<FakeTestSocket>();
 
   int _nextSessionNumber = 1;
   bool failGet = false;
+  List<String> page = const [];
   Completer<void>? socketGate;
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
   FakeTestSocket get latestSocket => sockets.last;
+
+  Future<FakeTestSocket> get firstSocket => _firstSocket.future;
 
   Future<void> close() async {
     for (final socket in sockets) {
@@ -49,11 +54,17 @@ final class FakeTestRouter {
       }
       final testSocket = await _upgradeSocket(request, onCommand: commands.add);
       sockets.add(testSocket);
+      if (!_firstSocket.isCompleted) _firstSocket.complete(testSocket);
       return;
     }
 
     final rawBody = await utf8.decodeStream(request);
     final body = rawBody.isEmpty ? null : jsonDecode(rawBody) as Map<String, Object?>;
+
+    if (method == 'GET' && path == '/app') {
+      await _writeJson(request, const {});
+      return;
+    }
 
     if (method == 'POST' && path == '/v1/agents/sessions') {
       if (body != null) createdBodies.add(body);
@@ -63,6 +74,28 @@ final class FakeTestRouter {
     }
 
     final segments = request.uri.pathSegments;
+    if (path.endsWith('/query') && segments.length >= 3) {
+      if (body != null) queried.add(body);
+      final type = segments[segments.length - 3];
+      final id = segments[segments.length - 2];
+      await _writeJson(request, {
+        'channel': {'id': id, 'type': type, 'cid': '$type:$id'},
+        'messages': [
+          for (final message in page)
+            {
+              'id': message,
+              'text': message,
+              'type': 'regular',
+              'user': {'id': 'a1'},
+              'created_at': '2026-09-24T15:54:56Z',
+            },
+        ],
+        'members': <Object?>[],
+        'duration': '1ms',
+      });
+      return;
+    }
+
     if (segments.length >= 4 &&
         segments[0] == 'v1' &&
         segments[1] == 'agents' &&
@@ -157,16 +190,20 @@ Future<FakeTestSocket> _upgradeSocket(
   if (protocols.contains('stream-agents.v1')) {
     request.response.headers.set('sec-websocket-protocol', 'stream-agents.v1');
   }
-  final connection = await request.response.detachSocket();
-  return FakeTestSocket(
-    WebSocket.fromUpgradedSocket(connection, serverSide: true),
-    connection,
-    onCommand: onCommand,
-  );
+  return FakeTestSocket.fromConnection(await request.response.detachSocket(), onCommand: onCommand);
 }
 
 /// Server-side WebSocket wrapper for driving agent events in tests.
 final class FakeTestSocket {
+  FakeTestSocket.fromConnection(
+    Socket connection, {
+    required void Function(Map<String, Object?>) onCommand,
+  }) : this(
+         WebSocket.fromUpgradedSocket(connection, serverSide: true),
+         connection,
+         onCommand: onCommand,
+       );
+
   FakeTestSocket(
     this._socket,
     this._connection, {
@@ -174,6 +211,7 @@ final class FakeTestSocket {
   }) {
     _socket.listen((frame) {
       final decoded = jsonDecode('$frame') as Map<String, Object?>;
+      _frames.add(decoded);
       onCommand(decoded);
       if (decoded['type'] == 'close') {
         unawaited(_socket.close(1000, 'the session ended'));
@@ -183,12 +221,24 @@ final class FakeTestSocket {
 
   final WebSocket _socket;
   final Socket _connection;
+  final _frames = StreamController<Map<String, Object?>>();
+  late final _next = StreamIterator(_frames.stream);
 
   void send(Map<String, Object?> event) => _socket.add(jsonEncode(event));
 
+  void sendRaw(String frame) => _socket.add(frame);
+
+  Future<Map<String, Object?>> nextCommand() async {
+    await _next.moveNext().timeout(const Duration(seconds: 5));
+    return _next.current;
+  }
+
   Future<void> drop() async => _connection.destroy();
 
-  Future<void> close() => _socket.close(1000, 'closed');
+  Future<void> close() {
+    unawaited(_frames.close());
+    return _socket.close(1000, 'closed');
+  }
 }
 
 /// Polls until [predicate] returns true or times out.

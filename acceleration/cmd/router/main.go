@@ -2397,7 +2397,13 @@ func buildSessions(
 	// Without a mem0 key a session starts every call knowing nothing but its
 	// instructions, which is the behaviour before memory existed.
 	var remembering *metered.Memory
-	if recall, err := mem0.New(mem0.Options{Logger: logger}); err != nil {
+	// A session's deletion waits for the adds mem0 is still extracting, which the routers note
+	// where all of them read: one written after the deletion would be recalled later (AI-4845).
+	var pending mem0.Pending
+	if pgStore != nil {
+		pending = pgStore.MemoryExtractions
+	}
+	if recall, err := mem0.New(mem0.Options{Logger: logger, Pending: pending}); err != nil {
 		logger.Debug("sessions will not remember anything between calls", "error", err)
 	} else {
 		remembering = metered.NewMemory(recall, routing.NewRecorderOn(routing.Memory, usageWriter, prices, logger))

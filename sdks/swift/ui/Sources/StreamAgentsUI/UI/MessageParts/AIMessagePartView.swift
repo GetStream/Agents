@@ -9,26 +9,28 @@ import SwiftUI
 /// question or its sign-in, when it waits for the person), or a neutral placeholder for a
 /// step this SDK doesn't know.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIMessagePartView<Factory: AIConversationViewFactory>: View {
-    var viewFactory: Factory
+public struct AIMessagePartView<Factory: AgentSessionComponentFactory>: View {
+    var factory: Factory
     var part: MessagePart
     var state: AgentSessionState?
     var font: Font?
 
+    @Environment(\.showToolCalls) private var showToolCalls
     @Injected(\.aiAppearance.fonts) private var fonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     /// - Parameters:
-    ///   - viewFactory: The view that asks for a tool call's sign-in.
+    ///   - factory: The component factory rendering a tool call's sign-in prompt.
+    ///   - part: The message part to display.
     ///   - state: The conversation that answers a tool call's question or sign-in, to ask them.
     ///   - font: The font of the step, `AIAppearance.fonts.messagePart` by default.
     public init(
-        viewFactory: Factory = DefaultAIConversationViewFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared,
         part: MessagePart,
         state: AgentSessionState? = nil,
         font: Font? = nil
     ) {
-        self.viewFactory = viewFactory
+        self.factory = factory
         self.part = part
         self.state = state
         self.font = font
@@ -40,12 +42,20 @@ public struct AIMessagePartView<Factory: AIConversationViewFactory>: View {
             StreamingReasoningView(part: reasoning, font: font)
         case let .tool(call):
             VStack(alignment: .leading, spacing: layout.spacingXs) {
-                AIToolCallView(part: call, font: font)
+                if call.authorization?.canRetry == true, let state {
+                    ToolCallsPanel(toolCalls: [call], showToolCalls: true) { retried in
+                        state.retryToolAuthorization(retried)
+                    }
+                } else if showToolCalls {
+                    AIToolCallView(part: call, font: font)
+                }
                 if let state {
                     AIToolApprovalView(call: call, state: state, font: font)
-                    AIToolAuthorizationView(viewFactory: viewFactory, call: call, state: state)
+                    AIToolAuthorizationView(factory: factory, call: call, state: state)
                 }
             }
+        case let .source(source):
+            SourcesRow(sources: [source])
         default:
             UnsupportedPartView(font: font ?? fonts.messagePart)
         }

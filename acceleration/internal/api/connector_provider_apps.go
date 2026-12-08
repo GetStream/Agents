@@ -508,7 +508,7 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 	// The route receiveProviderAppEvent serves, POST providerAppEventsPath{connector_id}/{provider_app_id}.
 	// A connector without a channel reads no events, so its app gets no request URL.
 	if manifest.Channel != nil {
-		template.RequestURL = strings.TrimRight(s.publicURL, "/") + providerAppEventsPath + manifest.ID + "/" + appID
+		template.RequestURL = providerAppEventsURLPrefix(s.publicURL, manifest.ID) + appID
 	}
 	applied, err := slackapps.ManifestFor(manifest, template)
 	if err != nil {

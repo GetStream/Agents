@@ -1365,3 +1365,277 @@ func (s *InworldSocketSuite) TestMaxContextsStatusOnCancelledContextStillResetsC
 		s.False(isErr, "cancelled max-contexts status must not emit tts.Error")
 	}
 }
+
+func (s *InworldSocketSuite) TestInterruptDoesNotRedialDeadSocket() {
+	var dials atomic.Int32
+	conns := make(chan *websocket.Conn, 2)
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) > 1 {
+			<-done
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conns <- conn
+		<-done
+	}))
+	defer func() {
+		close(done)
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		BaseURL:          "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 5 * time.Second,
+		reconnect:        time.Minute,
+	})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := <-conns
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "talking"}))
+	s.frames(conn, 2)
+
+	// Half-close writes so close_context fails immediately; Interrupt must never redial.
+	tcpConn, ok := provider.Client().UnderlyingConn().(*net.TCPConn)
+	s.Require().True(ok)
+	s.Require().NoError(tcpConn.CloseWrite())
+
+	interruptDone := make(chan error, 1)
+	go func() {
+		interruptDone <- provider.Interrupt()
+	}()
+
+	select {
+	case <-interruptDone:
+	case <-time.After(time.Second):
+		s.FailNow("Interrupt blocked trying to redial a dead socket")
+	}
+	s.Equal(int32(1), dials.Load(), "Interrupt must never dial a new socket to close a dead context")
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	settled := events[len(events)-1].(tts.SynthesisComplete)
+	s.True(settled.Interrupted)
+}
+
+func (s *InworldSocketSuite) TestDrainingContextClosedDoesNotClobberReusedID() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	// First utterance flushes and moves to draining; ContextClosed has not arrived yet.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "first", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(flushed(conn, "u1"))
+	s.frames(conn, 1) // close_context
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// Reuse ID "u1" for a brand-new utterance before the stale ContextClosed arrives.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "second", Final: true}))
+	s.frames(conn, 3)
+	s.Require().NoError(closed(conn, "u1"))
+
+	// Audio and FlushCompleted for the reused utterance must still be delivered.
+	s.Require().NoError(speak(conn, "u1", make([]int16, 2400)))
+	s.Require().NoError(flushed(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var chunks int
+	for _, ev := range events {
+		if chunk, ok := ev.(tts.AudioChunk); ok && chunk.SynthesisID == "u1" {
+			chunks++
+		}
+	}
+	s.Equal(1, chunks, "stale ContextClosed for the old draining utterance must not drop the reused utterance's audio")
+}
+
+func (s *InworldSocketSuite) TestFailedCreateRedialSettlesSiblingUtteranceOnOldSocket() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, first := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "sibling"}))
+	s.frames(first, 2)
+
+	// Half-close writes so opening u2 triggers a redial and supersedes first's reader.
+	tcpConn, ok := provider.Client().UnderlyingConn().(*net.TCPConn)
+	s.Require().True(ok)
+	s.Require().NoError(tcpConn.CloseWrite())
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "fresh", Final: true}))
+	second := fake.accept()
+	s.Require().NotNil(second)
+	s.Equal("u2", s.frames(second, 3)[0].ContextID)
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	settled := events[len(events)-1].(tts.SynthesisComplete)
+	s.Equal("u1", settled.SynthesisID)
+	s.True(settled.Interrupted, "sibling utterance bound to the replaced socket must not be orphaned")
+}
+
+func (s *InworldSocketSuite) TestCloseAbortsInFlightStartDial() {
+	dialStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case dialStarted <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		BaseURL:          "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 15 * time.Second,
+	})
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- provider.Start(s.T().Context())
+	}()
+
+	select {
+	case <-dialStarted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Start did not begin dialing")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close hung waiting on Start's dial")
+	}
+	select {
+	case err := <-startDone:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Start did not abort when Close ran")
+	}
+}
+
+func (s *InworldSocketSuite) TestCloseDoesNotDeadlockBehindSynthesizeOnFullEventsBuffer() {
+	fake := newFakeInworld()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "first"}))
+	s.frames(conn, 2)
+
+	// Fill the remaining 63 slots of the 64-slot Events buffer so the next Synthesize
+	// blocks emitting SynthesisStarted.
+	for range 63 {
+		s.Require().NoError(speak(conn, "u1", make([]int16, 160)))
+	}
+	s.Require().Eventually(func() bool {
+		return len(provider.Events()) == 64
+	}, 5*time.Second, time.Millisecond)
+
+	synthDone := make(chan error, 1)
+	go func() {
+		synthDone <- provider.Synthesize(tts.Request{ID: "u2", Text: "second", Final: true})
+	}()
+	s.frames(conn, 3)
+	s.Require().Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return blocked
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close deadlocked behind Synthesize blocked on full Events buffer")
+	}
+	select {
+	case err := <-synthDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Synthesize did not unblock when Close closed the emitter")
+	}
+}
+
+func (s *InworldSocketSuite) TestCloseNeverEmitsCompleteBeforeStarted() {
+	// Exercise concurrent Synthesize + Close while a healthy consumer drains Events:
+	// Close must wait for a racing Synthesize to emit SynthesisStarted before emitting
+	// SynthesisComplete(interrupted).
+	for range 20 {
+		fake := newFakeInworld()
+		provider, _ := s.connect(fake, Options{})
+
+		collected := make(chan []tts.Event, 1)
+		go func() {
+			var all []tts.Event
+			for ev := range provider.Events() {
+				all = append(all, ev)
+			}
+			collected <- all
+		}()
+
+		synthDone := make(chan struct{})
+		go func() {
+			defer close(synthDone)
+			_ = provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
+		}()
+		s.Require().NoError(provider.Close())
+		<-synthDone
+		fake.close()
+
+		events := <-collected
+		startedIdx, completedIdx := -1, -1
+		for i, ev := range events {
+			switch e := ev.(type) {
+			case tts.SynthesisStarted:
+				if e.SynthesisID == "u1" && startedIdx < 0 {
+					startedIdx = i
+				}
+			case tts.SynthesisComplete:
+				if e.SynthesisID == "u1" && completedIdx < 0 {
+					completedIdx = i
+				}
+			}
+		}
+		if completedIdx >= 0 {
+			s.Require().GreaterOrEqual(startedIdx, 0, "SynthesisComplete without SynthesisStarted")
+			s.Less(startedIdx, completedIdx, "SynthesisStarted must precede SynthesisComplete")
+		}
+	}
+}

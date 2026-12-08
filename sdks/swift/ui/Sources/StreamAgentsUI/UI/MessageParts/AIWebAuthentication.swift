@@ -13,13 +13,13 @@ import UIKit
 @MainActor
 public final class AIWebAuthentication: NSObject {
     /// Opens a connector's sign-in page in a web authentication session, for
-    /// `AgentSessionState.connect(signIn:)`. It says the person signed in when the page comes
+    /// `AgentSessionState.create(signIn:)`. It says the person signed in when the page comes
     /// back to `callbackURLScheme` with `status=connected` in its query, and not when they
     /// closed the sheet; it throws when the session could not be opened.
     ///
     /// ```swift
-    /// AgentSessionState.connect(signIn: AIWebAuthentication.signIn(callbackURLScheme: "myapp")) {
-    ///     try await client.sessions.create(agent: "assistant")
+    /// AgentSessionState.create(signIn: AIWebAuthentication.signIn(callbackURLScheme: "myapp")) {
+    ///     try await agents.agent("assistant").sessions.create()
     /// }
     /// ```
     public static func signIn(callbackURLScheme: String) -> @MainActor (URL) async throws -> Bool {

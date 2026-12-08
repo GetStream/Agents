@@ -420,11 +420,15 @@ void main() {
       final settled = stream.Message(
         id: 'm1',
         text: 'Here is Kaneo.',
-        extraData: {
+        extraData: const {
           'ai_generated': true,
           'generating': true,
           'turn_id': 't1',
-          'ai_ui': {...streamed, 'status': 'complete'},
+          'ai_ui': {
+            'format': 'openui',
+            'status': 'complete',
+            'content': 'root = Card([hdr])\nhdr = CardHeader("Kaneo")',
+          },
         },
       );
       final refused = reply('r1', {
@@ -437,11 +441,11 @@ void main() {
       final behind = stream.Message(
         id: 'm1',
         text: '',
-        extraData: {
+        extraData: const {
           'ai_generated': true,
           'generating': true,
           'turn_id': 't1',
-          'ai_ui': {...streamed, 'content': 'root = Card([hdr])'},
+          'ai_ui': {'format': 'openui', 'status': 'streaming', 'content': 'root = Card([hdr])'},
         },
       );
       expect(liveUI.overlay([behind])['m1']?['ai_ui'], streamed);

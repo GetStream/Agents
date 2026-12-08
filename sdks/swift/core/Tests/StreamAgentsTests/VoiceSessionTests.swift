@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 @testable import StreamAgentsVoice
 
 /// Joins and leaves that overlap, caught at the first thing `join()` waits for: the token Stream

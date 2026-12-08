@@ -25,14 +25,14 @@ import androidx.compose.runtime.setValue
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
+import io.getstream.agents.android.ui.AgentSessionScreen
 import io.getstream.agents.android.ui.AgentSessionState
-import io.getstream.agents.android.ui.SessionScreen
 import io.getstream.agents.android.ui.StreamAITheme
 import io.getstream.agents.android.ui.rememberAgentSessionState
+import io.getstream.agents.android.voice.AgentVoiceScreen
 import io.getstream.agents.android.voice.CallConnectionState
 import io.getstream.agents.android.voice.VoiceCaption
 import io.getstream.agents.android.voice.VoiceControls
-import io.getstream.agents.android.voice.VoiceScreen
 import io.getstream.agents.android.voice.VoiceState
 import io.getstream.agents.android.voice.rememberVoiceState
 import kotlinx.coroutines.delay
@@ -114,7 +114,7 @@ private fun DefaultAgentApp(
 
     if (inVoice) {
         BackHandler(onBack = leaveVoice)
-        VoiceScreen(
+        AgentVoiceScreen(
             state = voiceState,
             autoStart = true,
             topBar = {
@@ -142,7 +142,7 @@ private fun DefaultAgentApp(
             },
         )
     } else {
-        SessionScreen(
+        AgentSessionScreen(
             state = state,
             suggestions = listOf(
                 "What's the weather in Amsterdam?",

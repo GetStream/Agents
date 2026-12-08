@@ -1,7 +1,7 @@
 import Foundation
 import Combine
 import Observation
-import StreamAgents
+import StreamAgentsCore
 import StreamAgentsA2UI
 import StreamAgentsOpenUI
 import StreamAgentsUI

@@ -49,7 +49,7 @@ public struct AIMessagePartsView<Content: View>: View {
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension AIMessagePartsView where Content == AIMessagePartView<DefaultAIConversationViewFactory> {
+public extension AIMessagePartsView where Content == AIMessagePartView<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> {
     /// Shows every step with `AIMessagePartView`.
     /// - Parameter state: The conversation that answers calls' questions, to ask them.
     init(parts: [MessagePart], state: AgentSessionState? = nil, font: Font? = nil) {

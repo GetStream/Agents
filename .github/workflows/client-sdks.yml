@@ -114,9 +114,14 @@ jobs:
 
       # PostureTest reads acceleration/api/openapi.yaml, so a spec change that opens or
       # closes an operation the SDK calls fails here. apiCheck fails when the public API
-      # changed and core/api/core.api was not regenerated (./gradlew :core:apiDump).
+      # changed and an api/*.api dump was not regenerated
+      # (./gradlew :core:apiDump :ui:apiDump :voice:apiDump).
       - name: Test and build SDK modules
-        run: ./gradlew :core:testDebugUnitTest :core:apiCheck :core:assembleRelease :ui:testDebugUnitTest :ui:assembleRelease :voice:testDebugUnitTest :voice:assembleRelease
+        run: >-
+          ./gradlew
+          :core:testDebugUnitTest :core:apiCheck :core:assembleRelease
+          :ui:testDebugUnitTest :ui:apiCheck :ui:assembleRelease
+          :voice:testDebugUnitTest :voice:apiCheck :voice:assembleRelease
 
       # Against the SDK modules as they are in this checkout, through an included build.
       - name: Build android_demo
@@ -165,12 +170,15 @@ jobs:
         with:
           channel: stable
 
-      - name: Resolve Dart workspace
+      - name: Resolve Dart workspace & check boundaries
         working-directory: sdks/dart
-        run: flutter pub get
+        run: |
+          flutter pub get
+          dart format --set-exit-if-changed tool
+          dart run tool/check_boundaries.dart
 
       # stream_agents_core is strictly pure Dart (no Flutter dependency), so it is checked and
-      # tested with the Dart CLI alone. pure_dart_test.dart enforces portable imports only.
+      # tested with the Dart CLI alone.
       - name: Check and test stream_agents_core
         working-directory: sdks/dart/stream_agents_core
         run: |
@@ -181,8 +189,7 @@ jobs:
           dart pub publish --dry-run
 
       # The dry run fails on a warning (exit 65), so a missing LICENSE or an exact pin on a
-      # dependency fails here rather than at release. area_boundaries_test.dart enforces area
-      # isolation and guarantees zero WebRTC / Stream Video dependencies in stream_agents_ui.
+      # dependency fails here rather than at release.
       - name: Check and test stream_agents_ui
         working-directory: sdks/dart/stream_agents_ui
         run: |

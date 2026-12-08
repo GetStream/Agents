@@ -9,10 +9,10 @@ import StreamCore
 /// tapping a place or submitting a form.
 ///
 /// Send it as their next message: `label` is its text, what people read in the conversation,
-/// and `customData` holds the action for the agent.
+/// and `json` holds the action for the agent.
 ///
 /// ```swift
-/// try await chat.sendMessage(with: action.label, extraData: action.customData)
+/// state.createResponse(action.label, uiAction: action.json)
 /// ```
 @available(iOS 15.0, macOS 12.0, *)
 public struct AIUIAction: Equatable, Sendable {

@@ -10,19 +10,19 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 
-import 'support/router.dart';
+import '../support/fake_router.dart';
 
 class _Harness {
   _Harness._(this.router, this.agents, this.client, this.session);
 
-  final TestRouter router;
+  final FakeTestRouter router;
   final StreamAgents agents;
   final stream.StreamChatClient client;
   final AgentSession session;
   final _cleanups = <void Function()>[];
 
   static Future<_Harness> start() async {
-    final router = await TestRouter.start();
+    final router = await FakeTestRouter.start();
     final agents = StreamAgents(url: router.url, customerId: 'acme')
       ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
     final client = stream.StreamChatClient('stream-key', baseURL: router.url.toString());
@@ -118,7 +118,7 @@ void main() {
           final before = watcher.messages.single;
 
           h.receive(channel, _reply('m1', text: 'It ships on Friday.'));
-          await until(() => watcher.messages.length == 2);
+          await waitUntil(() => watcher.messages.length == 2);
 
           expect([for (final m in watcher.messages) m.id], ['q1', 'm1']);
           expect(watcher.messages.first, same(before));
@@ -147,7 +147,7 @@ void main() {
             );
           }
 
-          await until(() {
+          await waitUntil(() {
             final reply = watcher.messages.last;
             return reply.reasoningText(reply.parts.single.reasoning!) ==
                 'Checking the refund policy.';
@@ -167,16 +167,18 @@ void main() {
           ]);
           final watcher = _Watcher(h.session, channel);
           h.track(watcher.sync.disconnect);
-          final socket = await h.router.socket;
+          final socket = await h.router.firstSocket;
 
           socket
-            ..send('{"type":"responding","turn_id":"t1"}')
-            ..send(
+            ..sendRaw('{"type":"responding","turn_id":"t1"}')
+            ..sendRaw(
               '{"type":"ui_delta","turn_id":"t1","format":"openui","version":"1",'
               r'"delta":"root = Card()\n"}',
             );
 
-          await until(() => '${watcher.messages.single.uiDocument?.content}'.contains('Card()'));
+          await waitUntil(
+            () => '${watcher.messages.single.uiDocument?.content}'.contains('Card()'),
+          );
         });
       },
     );
@@ -261,29 +263,29 @@ void main() {
       await _withHarness((h) async {
         final watcher = _Watcher(h.session, null);
         h.track(watcher.sync.disconnect);
-        final socket = await h.router.socket;
+        final socket = await h.router.firstSocket;
 
         socket
-          ..send('{"type":"responding","turn_id":"t1"}')
-          ..send(
+          ..sendRaw('{"type":"responding","turn_id":"t1"}')
+          ..sendRaw(
             '{"pending_work":false,"type":"responded","turn_id":"t1",'
             '"text":"First answer.","time_to_first_token_ms":50}',
           );
-        await until(() => watcher.messages.lastOrNull?.text == 'First answer.');
+        await waitUntil(() => watcher.messages.lastOrNull?.text == 'First answer.');
         final firstTurn = watcher.messages.single;
 
         await h.session.responses.create('Follow up');
-        await until(() => watcher.messages.length == 2);
+        await waitUntil(() => watcher.messages.length == 2);
         final userTurn = watcher.messages.last;
         expect(watcher.messages.first, same(firstTurn));
 
         socket
-          ..send('{"type":"responding","turn_id":"t2"}')
-          ..send(
+          ..sendRaw('{"type":"responding","turn_id":"t2"}')
+          ..sendRaw(
             '{"pending_work":false,"type":"responded","turn_id":"t2",'
             '"text":"Second answer.","time_to_first_token_ms":50}',
           );
-        await until(() => watcher.messages.lastOrNull?.text == 'Second answer.');
+        await waitUntil(() => watcher.messages.lastOrNull?.text == 'Second answer.');
 
         expect(watcher.messages[0], same(firstTurn));
         expect(watcher.messages[1], same(userTurn));
@@ -301,15 +303,15 @@ void main() {
       await _withHarness((h) async {
         final watcher = _Watcher(h.session, h.channelOf());
         h.track(watcher.sync.disconnect);
-        final socket = await h.router.socket;
+        final socket = await h.router.firstSocket;
 
-        socket.send('{"type":"responding","turn_id":"t1"}');
-        await until(
+        socket.sendRaw('{"type":"responding","turn_id":"t1"}');
+        await waitUntil(
           () => watcher.activity == const AIAgentActivity(state: AIAgentActivityState.thinking),
         );
 
-        socket.send('{"type":"delegated","skill":"refund_decision"}');
-        await until(
+        socket.sendRaw('{"type":"delegated","skill":"refund_decision"}');
+        await waitUntil(
           () =>
               watcher.activity ==
               const AIAgentActivity(
@@ -322,35 +324,37 @@ void main() {
       await _withHarness((h) async {
         final watcher = _Watcher(h.session, h.channelOf());
         h.track(watcher.sync.disconnect);
-        final socket = await h.router.socket;
+        final socket = await h.router.firstSocket;
 
         socket
-          ..send('{"type":"error","context":"llm","error":"provider 500"}')
-          ..send('{"type":"delegated","skill":"refund_decision"}');
-        await until(() => watcher.activity?.state == AIAgentActivityState.error);
+          ..sendRaw('{"type":"error","context":"llm","error":"provider 500"}')
+          ..sendRaw('{"type":"delegated","skill":"refund_decision"}');
+        await waitUntil(() => watcher.activity?.state == AIAgentActivityState.error);
         await pumpEventQueue();
         expect(watcher.activity?.state, AIAgentActivityState.error);
 
-        socket.send('{"type":"responding","turn_id":"t2"}');
-        await until(() => watcher.activity?.state == AIAgentActivityState.thinking);
+        socket.sendRaw('{"type":"responding","turn_id":"t2"}');
+        await waitUntil(() => watcher.activity?.state == AIAgentActivityState.thinking);
       });
 
       await _withHarness((h) async {
         final watcher = _Watcher(h.session, h.channelOf());
         h.track(watcher.sync.disconnect);
-        (await h.router.socket).send('{"type":"error","context":"sts","error":"provider 500"}');
-        await until(() => watcher.activity?.state == AIAgentActivityState.error);
+        (await h.router.firstSocket).sendRaw(
+          '{"type":"error","context":"sts","error":"provider 500"}',
+        );
+        await waitUntil(() => watcher.activity?.state == AIAgentActivityState.error);
       });
 
       await _withHarness((h) async {
         final watcher = _Watcher(h.session, h.channelOf());
         h.track(watcher.sync.disconnect);
-        final socket = await h.router.socket;
+        final socket = await h.router.firstSocket;
 
         socket
-          ..send('{"type":"responding","turn_id":"t1"}')
-          ..send('{"type":"error","context":"stt","error":"provider 500"}');
-        await until(() => watcher.activity != null);
+          ..sendRaw('{"type":"responding","turn_id":"t1"}')
+          ..sendRaw('{"type":"error","context":"stt","error":"provider 500"}');
+        await waitUntil(() => watcher.activity != null);
         await pumpEventQueue();
         expect(watcher.activity?.state, AIAgentActivityState.thinking);
       });
@@ -396,7 +400,7 @@ void main() {
         await pumpEventQueue();
         expect(completed, isFalse);
 
-        h.update(channel.cid!, _reply('m1', text: 'Done.', generating: false));
+        h.update(channel.cid!, _reply('m1', text: 'Done.'));
         await waiting;
         expect(completed, isTrue);
       });
@@ -438,7 +442,7 @@ void main() {
 
           watcher.sync.decideTool('call-issue', allowed: false);
 
-          expect(await (await h.router.socket).next(), {
+          expect(await (await h.router.firstSocket).nextCommand(), {
             'type': 'tool_approval',
             'tool_call_id': 'call-issue',
             'allowed': false,

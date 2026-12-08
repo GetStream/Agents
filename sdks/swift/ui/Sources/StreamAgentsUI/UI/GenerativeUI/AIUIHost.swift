@@ -53,7 +53,7 @@ public extension AIUIHosting {
 ///     state.createResponse(action.label, uiAction: action.json)
 /// }
 ///
-/// AIConversationView(state: state, ui: ui)
+/// MessageList(state: state, ui: ui)
 /// ```
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
@@ -153,7 +153,7 @@ public final class AIUIHost<Renderers: AIUIRendererList>: AIUIHosting, Observabl
     /// Gives its renderers the UI of the conversation's replies, oldest first, as each arrives or
     /// changes, whether or not the reply is on screen, so a format whose later replies change an
     /// earlier one's UI follows them all. It also tells them when a reply leaves the
-    /// conversation, or its UI does, such as when it is deleted. ``AIConversationView`` does it:
+    /// conversation, or its UI does, such as when it is deleted. ``MessageList`` does it:
     /// call it with the conversation's messages when you show replies yourself with ``AIUIView``.
     public func receive(_ messages: [AIMessage]) {
         let documents = messages.compactMap { message -> (String, MessagePart.UI)? in

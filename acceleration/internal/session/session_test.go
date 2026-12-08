@@ -328,6 +328,8 @@ type stubMemory struct {
 	turns []string
 	// forgot is every session the store was asked to forget.
 	forgot []string
+	// forgetBy is the deadline the last of them was asked within.
+	forgetBy time.Time
 }
 
 func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recalled, error) {
@@ -364,10 +366,11 @@ func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, e
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) ForgetRun(_ context.Context, _, runID string) (memory.Billed, error) {
+func (m *stubMemory) ForgetRun(ctx context.Context, _, runID string) (memory.Billed, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forgot = append(m.forgot, runID)
+	m.forgetBy, _ = ctx.Deadline()
 	return memory.Billed{Requests: 1}, nil
 }
 
@@ -2053,6 +2056,22 @@ func (s *SessionSuite) TestDeletingWithNoStoreStillForgetsTheSession() {
 	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
 
 	s.Equal([]string{created.ID()}, s.remembers.forgotten())
+}
+
+// A deletion forwarded to the node running the session has 30 s, so the store forgets it within
+// deleteWithin of the deletion starting, whatever closing the session took.
+func (s *SessionSuite) TestDeletingGivesTheStoreADeadlineWithinAForwardedRequest() {
+	s.remembers = &stubMemory{}
+	s.manages()
+	created := s.joins(Spec{})
+
+	started := time.Now()
+	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
+
+	s.remembers.mu.Lock()
+	defer s.remembers.mu.Unlock()
+	s.False(s.remembers.forgetBy.IsZero(), "forgetting has a deadline")
+	s.WithinDuration(started.Add(deleteWithin), s.remembers.forgetBy, time.Second)
 }
 
 func (s *SessionSuite) TestARecordedSessionWritesToMemory() {

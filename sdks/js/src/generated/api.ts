@@ -2474,7 +2474,7 @@ export type paths = {
         };
         /**
          * List the tools a session's model is offered
-         * @description The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+         * @description The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
          */
         readonly get: operations["listSessionTools"];
         readonly put?: never;
@@ -6670,6 +6670,8 @@ export type components = {
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
+            readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
             /**
              * Format: uri
              * @description The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6858,8 +6860,12 @@ export type components = {
         readonly ConnectorInput: {
             /** @description Used when the connection gives no value. An input without a default is required, unless optional is true. */
             readonly default?: string;
+            /** @description Where a person finds the value at the provider. Absent when the manifest says nothing. */
+            readonly description?: string;
             /** @description The values it may take. Absent when a pattern decides. */
             readonly enum?: readonly string[] | null;
+            /** @description How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown. */
+            readonly label?: string;
             readonly name: string;
             /** @description If true, a connection can be created without this input. Such a connection has no value for it. */
             readonly optional?: boolean;
@@ -6926,6 +6932,24 @@ export type components = {
             readonly registration: components["schemas"]["ConnectorClientRegistrationMethod"];
             /** Format: date-time */
             readonly updated_at: string;
+        };
+        /** @description The customer's own provider app a channel's events are verified with. */
+        readonly ConnectorProviderAppFields: {
+            /**
+             * Format: uri
+             * @description The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+             */
+            readonly events_url_prefix?: string;
+            /** @description Where a person finds the app's id at the provider. Absent when the manifest says nothing. */
+            readonly id_description?: string;
+            /** @description How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing. */
+            readonly id_label?: string;
+            /** @description Where a person finds that secret at the provider. Absent when the manifest says nothing. */
+            readonly secret_description?: string;
+            /** @description How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing. */
+            readonly secret_label?: string;
+            /** @description True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token. */
+            readonly verify_token: boolean;
         };
         /** @description The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored. */
         readonly ConnectorProviderAppRequest: {
@@ -8837,6 +8861,8 @@ export type components = {
             readonly tokens: number;
             /** @description Every tool, in the order the model is offered them. */
             readonly tools: readonly components["schemas"]["OfferedTool"][] | null;
+            /** @description The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds. */
+            readonly ungrouped_worker_tools?: readonly string[];
         };
         /** @description Somebody who asked not to be reached. Nothing is texted or dialled to them on the channel, or on any for all, until the opt-out is revoked or they text START. */
         readonly OptOut: {

@@ -44,6 +44,7 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		CustomerID: customerID,
 		Tags:       tags,
 		Options:    held,
+		Purpose:    decisionrouter.PurposeClassify,
 	})
 	if err != nil {
 		return nil, classifyFailed(ctx, err)

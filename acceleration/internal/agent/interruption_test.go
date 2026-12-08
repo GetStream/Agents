@@ -575,7 +575,9 @@ func (s *AgentSuite) TestGuardrailedAgentRoutesStoppedRequestToFlowControllerIns
 		participant := stt.Participant{ID: "alice"}
 		s.speak(participant)
 		s.says(participant, "tell me a long story")
-		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 }, "first reply never started")
+		// Responding is reported before startReply asks the model, which on a blocking guardrail
+		// waits for the verdict first, so the request read next is waited for too.
+		s.eventually(func() bool { return countOf[Responding](s.reported()) == 1 && len(s.model.requests()) == 1 }, "first reply never started")
 		s.heardSomeOf(s.model.requests()[0].ID)
 		s.replyWentOut()
 

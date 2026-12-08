@@ -1117,3 +1117,144 @@ func (s *CartesiaSuite) TestServerErrorForCancelledContextIsIgnoredWhileFreshReu
 	}
 	s.True(sawReusedErr, "errors on a freshly reopened context ID must still be reported")
 }
+
+func (s *CartesiaSuite) TestInterruptDoesNotRedialDeadSocket() {
+	var dials atomic.Int32
+	conns := make(chan *websocket.Conn, 2)
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) > 1 {
+			<-done
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conns <- conn
+		<-done
+	}))
+	defer func() {
+		close(done)
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		BaseURL:          "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 5 * time.Second,
+		reconnect:        time.Minute,
+	})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := <-conns
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "talking"}))
+	s.generations(conn, 1)
+
+	tcpConn, ok := provider.Client().UnderlyingConn().(*net.TCPConn)
+	s.Require().True(ok)
+	s.Require().NoError(tcpConn.CloseWrite())
+
+	interruptDone := make(chan error, 1)
+	go func() {
+		interruptDone <- provider.Interrupt()
+	}()
+
+	select {
+	case <-interruptDone:
+	case <-time.After(time.Second):
+		s.FailNow("Interrupt blocked trying to redial a dead socket")
+	}
+	s.Equal(int32(1), dials.Load(), "Interrupt must never dial a new socket to cancel a dead context")
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	s.True(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+}
+
+func (s *CartesiaSuite) TestFailedWriteRedialSettlesSiblingUtteranceOnOldSocket() {
+	fake := newFakeCartesia()
+	defer fake.close()
+	provider, first := s.connect(fake, Options{reconnect: time.Minute})
+	defer provider.Close()
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u0", Text: "sibling"}))
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "one"}))
+	s.generations(first, 2)
+
+	tcpConn, ok := provider.Client().UnderlyingConn().(*net.TCPConn)
+	s.Require().True(ok)
+	s.Require().NoError(tcpConn.CloseWrite())
+
+	// u1 redials onto a new socket; u0 lived only on the old socket and must be settled.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "two", Final: true}))
+	second := fake.accept()
+	s.Require().NotNil(second)
+	s.Equal("two", s.generations(second, 1)[0].Transcript)
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u0"
+	})
+	settled := events[len(events)-1].(tts.SynthesisComplete)
+	s.Equal("u0", settled.SynthesisID)
+	s.True(settled.Interrupted, "sibling utterance on the replaced socket must not be orphaned")
+}
+
+func (s *CartesiaSuite) TestCloseAbortsInFlightStartDial() {
+	dialStarted := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case dialStarted <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(release) })
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		BaseURL:          "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 15 * time.Second,
+	})
+	startDone := make(chan error, 1)
+	go func() {
+		startDone <- provider.Start(s.T().Context())
+	}()
+
+	select {
+	case <-dialStarted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Start did not begin dialing")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close hung waiting on Start's dial")
+	}
+	select {
+	case err := <-startDone:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Start did not abort when Close ran")
+	}
+}

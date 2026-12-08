@@ -1462,3 +1462,240 @@ func (s *ElevenLabsSuite) TestServerErrorForInterruptedContextIsIgnored() {
 		s.False(isErr, "late server error for interrupted context u1 must not emit tts.Error")
 	}
 }
+
+func (s *ElevenLabsSuite) TestCumulativeAlignmentWithTrailingSilenceDoesNotShift() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello world today", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Each frame carries 500ms of PCM audio, while the spoken words end before the trailing
+	// silence so cumulative timestamps on frame 2 start slightly before the 500ms audio boundary.
+	chunk500ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*500/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "e", "l", "l", "o"},
+			"charStartTimesMs": []float64{0, 80, 160, 240, 320},
+			"charsDurationsMs": []float64{80, 80, 80, 80, 100},
+		},
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"w", "o", "r", "l", "d"},
+			"charStartTimesMs": []float64{460, 540, 620, 700, 780},
+			"charsDurationsMs": []float64{80, 80, 80, 80, 100},
+		},
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"t", "o", "d", "a", "y"},
+			"charStartTimesMs": []float64{920, 980, 1040, 1100, 1160},
+			"charsDurationsMs": []float64{60, 60, 60, 60, 80},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hello", StartMs: 0, EndMs: 420},
+		{Word: "world", StartMs: 460, EndMs: 880},
+		{Word: "today", StartMs: 920, EndMs: 1240},
+	}, got)
+}
+
+func (s *ElevenLabsSuite) TestAlignmentFallsBackToNormalizedWhenPrimaryCharsEmpty() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Ok", Final: true}))
+	s.clientMessages(conn, 3)
+
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"alignment": map[string]any{"chars": []string{}},
+		"normalizedAlignment": map[string]any{
+			"chars":            []string{"O", "k"},
+			"charStartTimesMs": []float64{0, 60},
+			"charsDurationsMs": []float64{60, 80},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{{Word: "Ok", StartMs: 0, EndMs: 140}}, got)
+}
+
+func (s *ElevenLabsSuite) TestCloseWaitsForDisconnectSettlementBeforeClosingEvents() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{CloseTimeout: time.Second})
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Fill the 64-slot Events buffer (SynthesisStarted holds slot 1, plus 63 audio chunks)
+	// so readLoop reaches EOF from conn.Close(), enters connectionEnded (popping u1 and
+	// clearing t.conn), and blocks in emitter.Send until the consumer drains.
+	pcm := audio.PcmData{Samples: make([]int16, 160), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	for range 63 {
+		s.Require().NoError(conn.WriteJSON(map[string]any{
+			"contextId": "u1",
+			"audio":     base64.StdEncoding.EncodeToString(pcm),
+		}))
+	}
+	s.Require().NoError(conn.Close())
+
+	// Wait deterministically until connectionEnded has detached the socket and taken u1.
+	s.Require().Eventually(func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.conn == nil && len(provider.active) == 0
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	// Give Close a moment to reach socket-teardown wait while the buffer is still full.
+	time.Sleep(20 * time.Millisecond)
+
+	var events []tts.Event
+	for ev := range provider.Events() {
+		events = append(events, ev)
+	}
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("Close never returned")
+	}
+
+	var completed int
+	for _, ev := range events {
+		if done, ok := ev.(tts.SynthesisComplete); ok && done.SynthesisID == "u1" {
+			completed++
+			s.True(done.Interrupted)
+		}
+	}
+	s.Equal(1, completed, "u1 popped by connectionEnded must be delivered before Events closes")
+}
+
+func (s *ElevenLabsSuite) TestCloseDoesNotDeadlockWhenEmitterBufferIsFull() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{CloseTimeout: 100 * time.Millisecond})
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Fill the 64-slot Events buffer and intentionally stop reading before calling Close.
+	pcm := audio.PcmData{Samples: make([]int16, 160), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	for range 65 {
+		s.Require().NoError(conn.WriteJSON(map[string]any{
+			"contextId": "u1",
+			"audio":     base64.StdEncoding.EncodeToString(pcm),
+		}))
+	}
+	s.Require().Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return blocked
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close deadlocked when the consumer stopped draining Events")
+	}
+}
+
+func (s *ElevenLabsSuite) TestConnectedPrecedesImmediateDisconnect() {
+	// Server upgrades and drops immediately; Connected must still precede Error/Disconnected.
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	for range 20 {
+		provider, err := New(Options{
+			APIKey:       "test-key",
+			VoiceID:      "v1",
+			BaseURL:      "ws://" + strings.TrimPrefix(server.URL, "http://"),
+			CloseTimeout: 50 * time.Millisecond,
+		})
+		s.Require().NoError(err)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.Require().NoError(provider.Start(ctx))
+		cancel()
+
+		events := s.collect(provider, func(ev tts.Event) bool {
+			_, isErr := ev.(tts.Error)
+			_, isDisc := ev.(tts.Disconnected)
+			return isErr || isDisc
+		})
+		s.Require().NoError(provider.Close())
+
+		connectedIdx, endedIdx := -1, -1
+		for i, ev := range events {
+			switch ev.(type) {
+			case tts.Connected:
+				if connectedIdx < 0 {
+					connectedIdx = i
+				}
+			case tts.Error, tts.Disconnected:
+				if endedIdx < 0 {
+					endedIdx = i
+				}
+			}
+		}
+		s.Require().GreaterOrEqual(connectedIdx, 0, "Connected must be emitted")
+		s.Require().GreaterOrEqual(endedIdx, 0, "disconnect or error must follow")
+		s.Less(connectedIdx, endedIdx, "Connected must precede readLoop disconnect/error events")
+	}
+}

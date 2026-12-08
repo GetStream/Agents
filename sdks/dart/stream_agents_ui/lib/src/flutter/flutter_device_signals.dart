@@ -91,11 +91,13 @@ final class AppAndNetwork implements DeviceSignals {
     // Changes are listened to only once the plugin has answered: where it is missing, as in a
     // widget test, listening reports the missing plugin as an error of the app.
     final connectivity = Connectivity();
-    connectivity.checkConnectivity().then((kinds) {
-      if (_cancelled) return;
-      network(kinds);
-      _network = connectivity.onConnectivityChanged.listen(network, onError: (Object _) {});
-    }, onError: (Object _) {});
+    unawaited(
+      connectivity.checkConnectivity().then((kinds) {
+        if (_cancelled) return;
+        network(kinds);
+        _network = connectivity.onConnectivityChanged.listen(network, onError: (Object _) {});
+      }, onError: (Object _) {}),
+    );
   }
 
   @override

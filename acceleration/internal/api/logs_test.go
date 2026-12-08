@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -131,6 +133,64 @@ func (s *LogsSuite) TestOnlyTheAppsOwnBackendMayReadItsLogs() {
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		return as.do(http.MethodGet, "/v1/agents/logs?limit=1", nil, nil)
 	})
+}
+
+func (s *LogsSuite) TestADecisionModelRequestIsNamedForWhatItDidAndItsRowKeepsItsModel() {
+	at := time.Now().UTC().Truncate(time.Second)
+	_, err := s.store.Requests.InsertMany(context.Background(), []store.Request{
+		{UsageID: uuid.New(), Modality: "decision_model", CustomerID: s.customerID(), AgentID: "agent-1", Provider: "typesafe",
+			Model: "jev-latest", StartedAt: at, Success: true},
+		{UsageID: uuid.New(), Modality: "llm", CustomerID: s.customerID(), AgentID: "agent-1", Provider: "openai",
+			Model: "gpt-5", StartedAt: at.Add(-time.Second), Success: true},
+	})
+	s.Require().NoError(err)
+	page := s.page("?limit=2")
+	s.Require().Len(page.Items, 2)
+
+	read := map[string]store.AgentLog{}
+	for _, item := range page.Items {
+		var entry store.AgentLog
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/logs/"+item.Id, nil, &entry))
+		read[entry.Message] = entry
+	}
+	checked, answered := read["decision_model request completed"], read["llm request completed"]
+
+	s.Equal("Guardrail and turn-taking checks", checked.Details["label"])
+	s.NotContains(checked.Details, "model")
+	s.NotContains(checked.Details, "provider")
+	s.Equal("gpt-5", answered.Details["model"], "a model the agent uses is shown as it is")
+	s.Equal("openai", answered.Details["provider"])
+	s.NotContains(answered.Details, "label")
+
+	stored, err := s.store.AgentLogs.Get(context.Background(), s.customerID(), checked.ID)
+	s.Require().NoError(err)
+	s.Equal("jev-latest", stored.Details["model"], "support still reads the real model")
+	s.Equal("typesafe", stored.Details["provider"])
+}
+
+func (s *LogsSuite) TestAFailedDecisionModelRequestDoesNotSayWhatItsProviderSaid() {
+	said := "typesafe: the API returned 503: jev-latest is overloaded"
+	_, err := s.store.Requests.InsertMany(context.Background(), []store.Request{
+		{UsageID: uuid.New(), Modality: "decision_model", CustomerID: s.customerID(), AgentID: "agent-1",
+			Provider: "typesafe", Model: "jev-latest", StartedAt: time.Now().UTC(), Success: false,
+			ErrorCode: "classify_failed", ErrorMessage: said},
+	})
+	s.Require().NoError(err)
+	page := s.page("?limit=1")
+	s.Require().Len(page.Items, 1)
+
+	var failed store.AgentLog
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/logs/"+page.Items[0].Id, nil, &failed))
+
+	s.Equal("decision_model request failed", failed.Message)
+	s.Equal("classify_failed", failed.Details["error_code"])
+	s.Equal(checksFailed, failed.Details["error_message"])
+	s.NotContains(failed.Details["error_message"], "typesafe")
+	s.NotContains(failed.Details["error_message"], "jev")
+
+	stored, err := s.store.AgentLogs.Get(context.Background(), s.customerID(), failed.ID)
+	s.Require().NoError(err)
+	s.Equal(said, stored.Details["error_message"], "support still reads what the provider said")
 }
 
 // record writes one line as an agent of the suite's app would.

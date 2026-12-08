@@ -5987,6 +5987,9 @@ type Connector struct {
 	Inputs *[]ConnectorInput `json:"inputs"`
 	Name   string            `json:"name"`
 
+	// ProviderApp The customer's own provider app a channel's events are verified with.
+	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty"`
+
 	// RedirectUri The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
 	RedirectUri *string `json:"redirect_uri,omitempty"`
 
@@ -6194,9 +6197,15 @@ type ConnectorInput struct {
 	// Default Used when the connection gives no value. An input without a default is required, unless optional is true.
 	Default *string `json:"default,omitempty"`
 
+	// Description Where a person finds the value at the provider. Absent when the manifest says nothing.
+	Description *string `json:"description,omitempty"`
+
 	// Enum The values it may take. Absent when a pattern decides.
 	Enum *[]string `json:"enum,omitempty"`
-	Name string    `json:"name"`
+
+	// Label How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown.
+	Label *string `json:"label,omitempty"`
+	Name  string  `json:"name"`
 
 	// Optional If true, a connection can be created without this input. Such a connection has no value for it.
 	Optional *bool `json:"optional,omitempty"`
@@ -6271,6 +6280,27 @@ type ConnectorProviderApp struct {
 	// Registration operator is this deployment's own client, customer one the app registered, managed one the router created for the app (PUT /v1/agents/connectors/{id}/provider-app), dcr one registered on the fly (RFC 7591) and cimd one named by a metadata document.
 	Registration ConnectorClientRegistrationMethod `json:"registration"`
 	UpdatedAt    *time.Time                        `json:"updated_at,omitempty"`
+}
+
+// ConnectorProviderAppFields The customer's own provider app a channel's events are verified with.
+type ConnectorProviderAppFields struct {
+	// EventsUrlPrefix The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+	EventsUrlPrefix *string `json:"events_url_prefix,omitempty"`
+
+	// IdDescription Where a person finds the app's id at the provider. Absent when the manifest says nothing.
+	IdDescription *string `json:"id_description,omitempty"`
+
+	// IdLabel How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing.
+	IdLabel *string `json:"id_label,omitempty"`
+
+	// SecretDescription Where a person finds that secret at the provider. Absent when the manifest says nothing.
+	SecretDescription *string `json:"secret_description,omitempty"`
+
+	// SecretLabel How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
+	SecretLabel *string `json:"secret_label,omitempty"`
+
+	// VerifyToken True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
+	VerifyToken bool `json:"verify_token"`
 }
 
 // ConnectorProviderAppRequest The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored.
@@ -8394,6 +8424,9 @@ type OfferedTools struct {
 
 	// Tools Every tool, in the order the model is offered them.
 	Tools *[]OfferedTool `json:"tools"`
+
+	// UngroupedWorkerTools The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+	UngroupedWorkerTools *[]string `json:"ungrouped_worker_tools,omitempty"`
 }
 
 // OptOut Somebody who asked not to be reached. Nothing is texted or dialled to them on the channel, or on any for all, until the opt-out is revoked or they text START.
@@ -15603,7 +15636,7 @@ type ClientInterface interface {
 
 	// ListSessionTools List the tools a session's model is offered
 	//
-	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 	//
 	// Corresponds with GET /v1/agents/sessions/{id}/tools (the `ListSessionTools` operationId).
 	ListSessionTools(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20878,7 +20911,7 @@ func (c *Client) GetSessionTokens(ctx context.Context, id string, reqEditors ...
 
 // ListSessionTools List the tools a session's model is offered
 //
-// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 //
 // Corresponds with GET /v1/agents/sessions/{id}/tools (the `ListSessionTools` operationId).
 func (c *Client) ListSessionTools(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -39295,7 +39328,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListSessionToolsWithResponse List the tools a session's model is offered
 	//
-	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -71944,7 +71977,7 @@ func (c *ClientWithResponses) GetSessionTokensWithResponse(ctx context.Context, 
 
 // ListSessionToolsWithResponse List the tools a session's model is offered
 //
-// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 //
 // Returns a wrapper object for the known response body format(s).
 //

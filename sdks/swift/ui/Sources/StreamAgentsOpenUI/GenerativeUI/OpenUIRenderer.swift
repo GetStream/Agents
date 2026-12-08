@@ -13,7 +13,7 @@ import SwiftUI
 /// let ui = AIUIHost(components: [PlaceCardComponent()]) {
 ///     OpenUIRenderer()
 /// } send: { action in
-///     try await chat.sendMessage(with: action.label, extraData: action.customData)
+///     state.createResponse(action.label, uiAction: action.json)
 /// }
 /// ```
 ///

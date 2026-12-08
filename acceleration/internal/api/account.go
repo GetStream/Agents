@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -403,8 +404,8 @@ func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 		CostMicros: event.CostMicros, Billable: event.Billable, Success: event.Success, ErrorCode: event.ErrorCode,
 		Tags: event.Tags,
 	}
-	// A customer's own /v1/classify request is for no agent, and is no check of the router's.
-	if event.AgentID != "" {
+	// A customer's own /v1/classify request is no check of the router's: it named its model.
+	if event.Purpose != decisionrouter.PurposeClassify {
 		listed.Label = checksLabelFor(event.Meter)
 	}
 	if listed.UsageCategories == nil {

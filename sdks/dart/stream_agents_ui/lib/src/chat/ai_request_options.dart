@@ -154,19 +154,6 @@ final class AgentRequestOptions {
   /// Optional voice note sent alongside or instead of text.
   final AgentAudio? audio;
 
-  /// Returns a copy of these options with the given fields replaced.
-  AgentRequestOptions copyWith({
-    int? maxOutputTokens,
-    String? reasoningEffort,
-    Map<String, Object?>? uiAction,
-    AgentAudio? audio,
-  }) => AgentRequestOptions(
-    maxOutputTokens: maxOutputTokens ?? this.maxOutputTokens,
-    reasoningEffort: reasoningEffort ?? this.reasoningEffort,
-    uiAction: uiAction ?? this.uiAction,
-    audio: audio ?? this.audio,
-  );
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||

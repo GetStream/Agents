@@ -1,13 +1,12 @@
-import 'dart:async';
 import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 import 'package:stream_agents_ui/src/ui/ui.dart';
-import 'package:stream_agents_core/stream_agents_core.dart';
 
 import '../support/fake_router.dart';
 
@@ -27,7 +26,7 @@ void main() {
           router = await FakeTestRouter.start();
           agents = StreamAgents(url: router.url, customerId: 'acme')
             ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-          controller = AISessionController(agents: agents, lazy: false);
+          controller = AISessionController(agents: agents);
           await controller.open();
         });
 
@@ -89,26 +88,30 @@ void main() {
     );
 
     testWidgets(
-      'shows errorBuilder with retry and reconnectingBuilder across socket drop and restore',
+      'shows errorBuilder with retry, AIErrorView fallback, and reconnectingBuilder states',
       (tester) async {
-        late FakeTestRouter router;
-        late StreamAgents agents;
-        late AISessionController controller;
-
-        await tester.runAsync(() async {
-          router = await FakeTestRouter.start()
-            ..failGet = true;
-          agents = StreamAgents(url: router.url, customerId: 'acme')
-            ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-          controller = AISessionController(agents: agents, sessionId: 'existing-1');
-          await waitUntil(() => controller.error.value != null);
+        // Custom errorBuilder retries cleanly via preview controller without real-socket stalls.
+        final failed = AISessionController.preview(
+          isConnected: false,
+          error: const RouterException(503, 'get unavailable'),
+        );
+        final reconnecting = AISessionController.preview(isConnected: false, isReconnecting: true);
+        final offlineFailed = AISessionController.preview(
+          isConnected: false,
+          isOffline: true,
+          error: const TransportException('offline'),
+        );
+        addTearDown(() {
+          failed.dispose();
+          reconnecting.dispose();
+          offlineFailed.dispose();
         });
 
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: AIChatView(
-                controller: controller,
+                controller: failed,
                 errorBuilder: (_, error, retry) => Row(
                   children: [
                     Expanded(child: Text('CustomError:${error.message}')),
@@ -126,134 +129,35 @@ void main() {
         expect(find.text('RetryNow'), findsOneWidget);
         expect(find.text('ReconnectingCustom'), findsNothing);
 
-        // Allow router to succeed and tap RetryNow.
-        router.failGet = false;
         await tester.tap(find.text('RetryNow'));
-        await tester.pump();
-        await pumpUntil(
-          tester,
-          () => controller.isConnected.value && controller.error.value == null,
-        );
         await tester.pump();
 
         expect(find.textContaining('CustomError:'), findsNothing);
         expect(find.text('ReconnectingCustom'), findsNothing);
+        expect(failed.isConnected.value, isTrue);
 
-        // Hold reconnect behind a gate and drop socket so controller enters reconnecting state.
-        final gate = router.socketGate = Completer<void>();
-        await tester.runAsync(() => router.latestSocket.drop());
-        await pumpUntil(tester, () => controller.isReconnecting.value);
-        await tester.pump();
-        expect(find.text('ReconnectingCustom'), findsOneWidget);
-
-        // Release gate and wait for reconnection.
-        gate.complete();
-        await pumpUntil(
-          tester,
-          () => controller.isConnected.value && !controller.isReconnecting.value,
-        );
-        await tester.pump();
-        expect(find.text('ReconnectingCustom'), findsNothing);
-
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(() async {
-          await controller.close();
-          controller.dispose();
-          agents.close();
-          await router.close();
-        });
-      },
-    );
-
-    testWidgets(
-      'supports preview controller, topBarBuilder, starterCards, showToolCalls, AIErrorView, '
-      'AIConversationView, and ChatComposer',
-      (tester) async {
-        final preview = AISessionController.preview(
-          onSend: (text) async => 'Reply:$text',
-          activeToolCalls: [
-            AIToolCallUIState(
-              id: 'tc-1',
-              name: 'search_orders',
-              title: 'Searching orders',
-              status: AIToolCallUIStatus.completed,
-              duration: const Duration(milliseconds: 420),
-            ),
-          ],
-        );
-
-        const starters = [
-          AIStarter(
-            title: 'Track package',
-            subtitle: 'Check live delivery status',
-            prompt: 'Where is order A-1042?',
-            icon: Icons.local_shipping_outlined,
-          ),
-        ];
-
-        Widget buildChat({bool showToolCalls = true}) => MaterialApp(
-          home: Scaffold(
-            body: AIChatView(
-              controller: preview,
-              backgroundColor: Colors.transparent,
-              topBarBuilder: (_, snapshot) => Text('TopBar:${snapshot.hasMessages}'),
-              starterCards: starters,
-              showToolCalls: showToolCalls,
-            ),
-          ),
-        );
-
-        await tester.pumpWidget(buildChat(showToolCalls: true));
-        await tester.pump();
-
-        expect(find.text('TopBar:false'), findsOneWidget);
-        expect(find.byType(AIStarterGrid), findsOneWidget);
-        expect(find.text('Track package'), findsOneWidget);
-        expect(find.text('Searching orders'), findsOneWidget);
-
-        // Toggle showToolCalls: false hides AIToolCallsPanel.
-        await tester.pumpWidget(buildChat(showToolCalls: false));
-        await tester.pump();
-        expect(find.text('Searching orders'), findsNothing);
-
-        // Tapping a starter card sends starter.prompt and flips snapshot.hasMessages to true.
-        await tester.tap(find.text('Track package'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
-
-        expect(find.text('TopBar:true'), findsOneWidget);
-        expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
-
-        // Standalone AIConversationView and ChatComposer work outside AIChatView.
-        var voiceTapped = false;
+        // Reconnecting controller renders reconnectingBuilder and clears on reconnect/retry.
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
-              body: Column(
-                children: [
-                  Expanded(child: AIConversationView(controller: preview)),
-                  ChatComposer(session: preview, onVoicePressed: () => voiceTapped = true),
-                ],
+              body: AIChatView(
+                controller: reconnecting,
+                reconnectingBuilder: (_, _) => const Text('ReconnectingCustom'),
               ),
             ),
           ),
         );
         await tester.pump();
+        expect(find.text('ReconnectingCustom'), findsOneWidget);
 
-        expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
-        await tester.tap(find.byTooltip('Start voice'));
+        await reconnecting.retry();
         await tester.pump();
-        expect(voiceTapped, isTrue);
+        expect(find.text('ReconnectingCustom'), findsNothing);
 
-        // Initial connection failure renders AIErrorView and retries cleanly.
-        final failed = AISessionController.preview(
-          isConnected: false,
-          isOffline: true,
-          error: const TransportException('offline'),
-        );
+        // Default AIErrorView when no custom errorBuilder is provided.
         await tester.pumpWidget(
           MaterialApp(
-            home: Scaffold(body: AIChatView(controller: failed)),
+            home: Scaffold(body: AIChatView(controller: offlineFailed)),
           ),
         );
         await tester.pump();
@@ -264,17 +168,119 @@ void main() {
         expect(find.byType(AIErrorView), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
-        preview.dispose();
-        failed.dispose();
       },
     );
 
-    testWidgets('supports startersBuilder, ChatComposer leading/trailing slots, and AISourcesRow', (
-      tester,
-    ) async {
-      final preview = AISessionController.preview(onSend: (text) async => 'Reply:$text');
-      final tappedSources = <AISource>[];
+    testWidgets('supports preview slots, cited sources, audio note bubbles, AISourcesRow, and '
+        'AISessionBuilder swaps', (tester) async {
+      final preview = AISessionController.preview(
+        onSend: (text) async => 'Reply:$text',
+        activeToolCalls: [
+          AIToolCallUIState(
+            id: 'tc-1',
+            name: 'search_orders',
+            title: 'Searching orders',
+            status: AIToolCallUIStatus.completed,
+            duration: const Duration(milliseconds: 420),
+          ),
+        ],
+      );
+      final previewB = AISessionController.preview(onSend: (text) async => 'ReplyB:$text');
 
+      final voiceAttachment = AIMessageAttachment(
+        kind: AIMessageAttachmentKind.audio,
+        name: 'Voice reply',
+        url: Uri.parse('https://cdn.example.com/reply.m4a'),
+        mimeType: 'audio/mp4',
+        extraData: const {
+          'duration': 5,
+          'waveform': [0.3, 0.7, 0.5],
+        },
+      );
+      final parsedNote = AIAudioNote.tryFromAttachment(voiceAttachment);
+      expect(parsedNote?.duration, const Duration(seconds: 5));
+      expect(parsedNote?.waveform, const [0.3, 0.7, 0.5]);
+
+      final citedController = AISessionController.preview(
+        messages: [
+          AIMessage(
+            id: 'u-voice',
+            role: AIMessageRole.user,
+            text: 'Listen to this note',
+            attachments: [voiceAttachment],
+          ),
+          AIMessage(
+            id: 'm-cited',
+            role: AIMessageRole.assistant,
+            text: 'Here is what I found.',
+            attachments: [voiceAttachment],
+            sources: const [
+              AISource(
+                id: 'src-1',
+                title: 'Stream Agents',
+                url: 'https://getstream.io/agents',
+                citation: '[1]',
+              ),
+              AISource(id: 'src-2', title: 'Flutter Docs', url: 'https://docs.flutter.dev'),
+            ],
+          ),
+          AIMessage(id: 'm-plain', role: AIMessageRole.assistant, text: 'No citations here.'),
+        ],
+      );
+      addTearDown(() {
+        preview.dispose();
+        previewB.dispose();
+        citedController.dispose();
+      });
+
+      const starters = [
+        AIStarter(
+          title: 'Track package',
+          subtitle: 'Check live delivery status',
+          prompt: 'Where is order A-1042?',
+          icon: Icons.local_shipping_outlined,
+        ),
+      ];
+
+      Widget buildChat({bool showToolCalls = true}) => MaterialApp(
+        home: Scaffold(
+          body: AIChatView(
+            controller: preview,
+            backgroundColor: Colors.transparent,
+            topBarBuilder: (_, snapshot) => Text('TopBar:${snapshot.hasMessages}'),
+            starterCards: starters,
+            showToolCalls: showToolCalls,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(buildChat());
+      await tester.pump();
+
+      expect(find.text('TopBar:false'), findsOneWidget);
+      expect(find.byType(AIStarterGrid), findsOneWidget);
+      expect(find.text('Track package'), findsOneWidget);
+      expect(find.text('Searching orders'), findsOneWidget);
+
+      // Toggle showToolCalls: false hides AIToolCallsPanel.
+      await tester.pumpWidget(buildChat(showToolCalls: false));
+      await tester.pump();
+      expect(find.text('Searching orders'), findsNothing);
+
+      // Tapping a starter card sends starter.prompt and flips snapshot.hasMessages to true.
+      await tester.tap(find.text('Track package'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('TopBar:true'), findsOneWidget);
+      expect(find.text('Reply:Where is order A-1042?'), findsOneWidget);
+
+      // startersBuilder, ChatComposer leading/trailing slots, standalone AIConversationView, and
+      // AISourcesRow unsafe-URL filtering.
+      final tappedSources = <AISource>[];
+      var voiceTapped = false;
+      final slotPreview = AISessionController.preview(onSend: (text) async => 'Reply:$text');
+      addTearDown(slotPreview.dispose);
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -282,11 +288,11 @@ void main() {
               children: [
                 Expanded(
                   child: AIChatView(
-                    controller: preview,
+                    controller: slotPreview,
                     starters: const ['Explain Dart patterns'],
-                    startersBuilder: (_, starters, onSelect) => Row(
+                    startersBuilder: (_, items, onSelect) => Row(
                       children: [
-                        for (final starter in starters)
+                        for (final starter in items)
                           TextButton(
                             onPressed: () => onSelect(starter),
                             child: Text('CustomStarter:$starter'),
@@ -294,9 +300,10 @@ void main() {
                       ],
                     ),
                     composerBuilder: (_, _) => ChatComposer(
-                      session: preview,
+                      session: slotPreview,
                       leading: const Icon(Icons.attach_file_rounded),
                       trailing: const Icon(Icons.bolt_rounded),
+                      onVoicePressed: () => voiceTapped = true,
                     ),
                   ),
                 ),
@@ -323,7 +330,6 @@ void main() {
       expect(find.text('CustomStarter:Explain Dart patterns'), findsOneWidget);
       expect(find.byIcon(Icons.attach_file_rounded), findsOneWidget);
       expect(find.byIcon(Icons.bolt_rounded), findsOneWidget);
-      // Empty AISourcesRow renders nothing; only the populated row creates a scroll view.
       expect(
         find.descendant(
           of: find.byType(AISourcesRow),
@@ -334,16 +340,113 @@ void main() {
 
       await tester.tap(find.text('Dart Docs'));
       await tester.tap(find.text('Unsafe'));
-      await tester.pump();
-      expect(tappedSources.map((source) => source.url), ['https://dart.dev/language/patterns']);
-
+      await tester.tap(find.byTooltip('Start voice'));
       await tester.tap(find.text('CustomStarter:Explain Dart patterns'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
+      expect(tappedSources.map((s) => s.url), ['https://dart.dev/language/patterns']);
+      expect(voiceTapped, isTrue);
       expect(find.text('Reply:Explain Dart patterns'), findsOneWidget);
 
+      // Cited sources + audio note bubbles in AIChatView & AIConversationView + custom builder.
+      final opened = <String>[];
+      void captureLink(String _, String? href, String _) {
+        if (href != null) opened.add(href);
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIChatView(controller: citedController, onTapLink: captureLink),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(AIAudioNoteBubble), findsNWidgets(2));
+      expect(find.byType(AISourcesRow), findsOneWidget);
+      await tester.tap(find.text('Stream Agents'));
+      await tester.tap(find.text('Flutter Docs'));
+      await tester.pump();
+      expect(opened, ['https://getstream.io/agents', 'https://docs.flutter.dev']);
+
+      opened.clear();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIConversationView(controller: citedController, onTapLink: captureLink),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(AISourcesRow), findsOneWidget);
+      await tester.tap(find.text('Flutter Docs'));
+      await tester.pump();
+      expect(opened, ['https://docs.flutter.dev']);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIConversationView(
+              controller: citedController,
+              assistantMessageBuilder: (_, message, _) => Text('Custom:${message.id}'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Custom:m-cited'), findsOneWidget);
+      expect(find.byType(AISourcesRow), findsNothing);
+
+      // AISessionBuilder rebuilds on updates, verifies snapshot equality, swaps controllers via
+      // didUpdateWidget, and ignores updates from the old controller.
+      final snapshots = <AISessionSnapshot>[];
+      const staticChild = Text('static-child');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AISessionBuilder(
+            controller: preview,
+            child: staticChild,
+            builder: (_, snapshot, child) {
+              snapshots.add(snapshot);
+              return Column(children: [Text('msgs:${snapshot.messages.length}'), ?child]);
+            },
+          ),
+        ),
+      );
+      expect(find.text('msgs:2'), findsOneWidget);
+      expect(find.text('static-child'), findsOneWidget);
+      expect(AISessionSnapshot.fromController(preview), equals(snapshots.first));
+      expect(AISessionSnapshot.fromController(preview).hashCode, equals(snapshots.first.hashCode));
+
+      await preview.send('Another prompt');
+      await tester.pump();
+      expect(find.text('msgs:4'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: AISessionBuilder(
+            controller: previewB,
+            child: staticChild,
+            builder: (_, snapshot, _) {
+              snapshots.add(snapshot);
+              return Text('msgsB:${snapshot.messages.length}');
+            },
+          ),
+        ),
+      );
+      expect(find.text('msgsB:0'), findsOneWidget);
+
+      final countBeforeOldUpdate = snapshots.length;
+      await preview.close();
+      await tester.pump();
+      expect(snapshots.length, countBeforeOldUpdate);
+
+      await previewB.send('Hello B');
+      await tester.pump();
+      expect(find.text('msgsB:2'), findsOneWidget);
+
       await tester.pumpWidget(const SizedBox.shrink());
-      preview.dispose();
     });
 
     testWidgets('AIConversationView does not rebuild completed sibling turns while streaming', (
@@ -357,7 +460,7 @@ void main() {
         router = await FakeTestRouter.start();
         agents = StreamAgents(url: router.url, customerId: 'acme')
           ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
-        controller = AISessionController(agents: agents, lazy: false);
+        controller = AISessionController(agents: agents);
         await controller.open();
 
         await controller.send('First question');

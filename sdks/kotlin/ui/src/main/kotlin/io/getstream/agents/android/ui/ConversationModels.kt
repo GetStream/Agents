@@ -11,12 +11,14 @@ public sealed interface ThinkingStatus {
 
     public data class Thinking(
         public val label: String? = null,
+        public val skills: List<String> = emptyList(),
+        public val isWorking: Boolean = false,
     ) : ThinkingStatus
 
     public data object Streaming : ThinkingStatus
 
     public data class Error(
-        public val message: String,
+        public val message: String = "",
         public val cause: Throwable? = null,
         public val canRetry: Boolean = true,
     ) : ThinkingStatus
@@ -109,11 +111,11 @@ public enum class ToolCallStatus {
 @Immutable
 public data class ToolApproval(
     public val id: String = "",
-    public val title: String,
+    public val title: String = "",
     public val message: String = "",
     public val reason: String? = null,
-    public val allowTitle: String = "Allow",
-    public val declineTitle: String = "Decline",
+    public val allowTitle: String = "",
+    public val declineTitle: String = "",
     public val isSending: Boolean = false,
     public val failed: Boolean = false,
 )
@@ -122,13 +124,14 @@ public data class ToolApproval(
 @Immutable
 public data class ToolAuthorization(
     public val id: String = "",
-    public val title: String,
+    public val title: String = "",
     public val message: String = "",
     public val url: String = "",
-    public val connectTitle: String = "Connect",
-    public val declineTitle: String = "Not now",
+    public val connectTitle: String = "",
+    public val declineTitle: String = "",
     public val isSending: Boolean = false,
     public val failed: Boolean = false,
+    public val providerName: String? = null,
 )
 
 /**

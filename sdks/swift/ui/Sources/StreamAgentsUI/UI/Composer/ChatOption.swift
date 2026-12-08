@@ -12,7 +12,7 @@ public struct ChatOption: Identifiable, Equatable {
     public let icon: String
     public let shortTitle: String
     /// How hard the model thinks on a question asked with it, such as `high`, which
-    /// `AIComposerView(state:)` asks with.
+    /// `MessageComposer(state:)` asks with.
     public var reasoningEffort: String?
     public var action: () -> Void
 

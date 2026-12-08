@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// The frames in both directions, checked against what the router actually writes and reads.
 @Suite struct WireTests {
@@ -434,7 +434,7 @@ import Testing
     /// against the generated client, which `generate.py --check` holds to the spec.
     @Test func everyValueTheRouterDocumentsHasAConstantSpelledAsItIs() throws {
         let models = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().appendingPathComponent("../../Sources/StreamAgents/Generated/Models")
+            .deletingLastPathComponent().appendingPathComponent("../../Sources/StreamAgentsCore/Generated/Models")
             .standardized
         func documented(_ type: String, in file: String) throws -> Set<String> {
             let source = try String(contentsOf: models.appendingPathComponent(file), encoding: .utf8)

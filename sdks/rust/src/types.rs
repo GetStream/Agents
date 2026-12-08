@@ -4089,6 +4089,9 @@ pub struct Connector {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub inputs: ::std::option::Option<::std::vec::Vec<ConnectorInput>>,
     pub name: ::std::string::String,
+    ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub redirect_uri: ::std::option::Option<::std::string::String>,
@@ -4543,12 +4546,18 @@ pub struct ConnectorInput {
     ///Used when the connection gives no value. An input without a default is required, unless optional is true.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub default: ::std::option::Option<::std::string::String>,
+    ///Where a person finds the value at the provider. Absent when the manifest says nothing.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub description: ::std::option::Option<::std::string::String>,
     ///The values it may take. Absent when a pattern decides.
     #[serde(
         rename = "enum",
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub enum_: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
     pub name: ::std::string::String,
     ///If true, a connection can be created without this input. Such a connection has no value for it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -4712,6 +4721,29 @@ pub struct ConnectorProviderApp {
     ///managed: the router created the app in the customer's workspace. operator: Stream's own app, which serves Stream's own agents.
     pub registration: ConnectorClientRegistrationMethod,
     pub updated_at: ::std::string::String,
+}
+///The customer's own provider app a channel's events are verified with.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[derive(Default)]
+pub struct ConnectorProviderAppFields {
+    ///The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub events_url_prefix: ::std::option::Option<::std::string::String>,
+    ///Where a person finds the app's id at the provider. Absent when the manifest says nothing.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id_description: ::std::option::Option<::std::string::String>,
+    ///How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub id_label: ::std::option::Option<::std::string::String>,
+    ///Where a person finds that secret at the provider. Absent when the manifest says nothing.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub secret_description: ::std::option::Option<::std::string::String>,
+    ///How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub secret_label: ::std::option::Option<::std::string::String>,
+    ///True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
+    pub verify_token: bool,
 }
 ///The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -9130,6 +9162,9 @@ pub struct OfferedTools {
     ///Every tool, in the order the model is offered them.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub tools: ::std::option::Option<::std::vec::Vec<OfferedTool>>,
+    ///The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub ungrouped_worker_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 ///Somebody who asked not to be reached. Nothing is texted or dialled to them on the channel, or on any for all, until the opt-out is revoked or they text START.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

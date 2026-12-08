@@ -11,7 +11,7 @@ import SwiftUI
 /// which opens only when tapped.
 ///
 /// ```swift
-/// AIConversationView(conversation: conversation)
+/// MessageList(state: state)
 ///     .aiMarkdownImageLoading(.hosts(["images.example.com"]))
 /// ```
 @available(iOS 15.0, macOS 12.0, *)

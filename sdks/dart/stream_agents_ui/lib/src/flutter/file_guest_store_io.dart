@@ -25,7 +25,7 @@ final class FileGuestStore implements GuestStore {
     } on PathNotFoundException {
       return null;
     } on FileSystemException {
-      if (!await file.exists()) {
+      if (!file.existsSync()) {
         return null;
       }
       rethrow;
@@ -42,7 +42,7 @@ final class FileGuestStore implements GuestStore {
       await tempFile.rename(path);
     } catch (_) {
       try {
-        if (await tempFile.exists()) {
+        if (tempFile.existsSync()) {
           await tempFile.delete();
         }
       } on FileSystemException {
@@ -60,7 +60,7 @@ final class FileGuestStore implements GuestStore {
     } on PathNotFoundException {
       // Nothing to clear.
     } on FileSystemException {
-      if (await file.exists()) {
+      if (file.existsSync()) {
         rethrow;
       }
     }

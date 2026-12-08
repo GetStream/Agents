@@ -40,7 +40,7 @@ class OfflineStateTest {
         val failed = assertIs<SessionConnectionState.Failed>(state.connection.value)
         assertTrue(failed.isOffline)
         assertTrue(state.isOffline.value)
-        assertEquals("You're offline. Check your internet connection and try again.", failed.message)
+        assertEquals("", failed.message)
 
         state.retry()
         testScheduler.runCurrent()

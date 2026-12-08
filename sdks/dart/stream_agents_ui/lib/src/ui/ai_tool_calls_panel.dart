@@ -196,7 +196,6 @@ class _ToolCallRow extends StatelessWidget {
     );
 
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
       spacing: 10,
       children: [
         SizedBox.square(dimension: 18, child: Center(child: _buildStatusIndicator())),

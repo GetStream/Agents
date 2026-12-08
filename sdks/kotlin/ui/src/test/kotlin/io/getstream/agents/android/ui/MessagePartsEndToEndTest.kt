@@ -119,7 +119,9 @@ class MessagePartsEndToEndTest {
             }
             assertEquals(MessageRole.Assistant, streamingReply.role)
             assertTrue(streamingReply.isGenerating)
-            assertEquals(ThinkingStatus.Streaming, state.status.value)
+            withTimeout(5_000) {
+                state.status.first { it == ThinkingStatus.Streaming }
+            }
 
             val streamingUi = assertIs<MessagePart.UI>(
                 streamingReply.parts.first { it is MessagePart.UI },
@@ -144,7 +146,9 @@ class MessagePartsEndToEndTest {
                         last.parts.any { it is MessagePart.UI && !it.isStreaming }
                 }.last()
             }
-            assertEquals(ThinkingStatus.Idle, state.status.value)
+            withTimeout(5_000) {
+                state.status.first { it == ThinkingStatus.Idle }
+            }
             val reasoning = assertIs<MessagePart.Reasoning>(
                 settledReply.parts.first { it is MessagePart.Reasoning },
             )

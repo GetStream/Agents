@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -18,10 +17,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private val SuggestionChipShape = RoundedCornerShape(16.dp)
-
 /**
- * Horizontal scrolling strip of quick-prompt suggestion chips shown above [MessageInput]
+ * Horizontal scrolling strip of quick-prompt suggestion chips shown above [MessageComposer]
  * before a conversation has started.
  */
 @Composable
@@ -59,7 +56,7 @@ private fun DefaultSuggestionChip(
 
     Surface(
         onClick = onClick,
-        shape = SuggestionChipShape,
+        shape = LocalStreamAIShapes.current.suggestionChip,
         color = containerColor,
         border = border,
     ) {

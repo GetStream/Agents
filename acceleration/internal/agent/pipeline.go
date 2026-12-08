@@ -1114,6 +1114,7 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 	performs := a.performs
 	a.mu.Unlock()
 	streaming := voice.Streaming()
+	first := true
 	for {
 		a.mu.Lock()
 		if a.held != held {
@@ -1135,6 +1136,12 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		// The lost voice may have acted directions this one would read out.
 		if !performs {
 			text = tts.Unperformed(text)
+		}
+		// A mid-reply failover starts a fresh utterance on the replacement voice, so drop
+		// any separating space that was prepended to continue the lost voice's sentence.
+		if first && strings.TrimSpace(text) != "" {
+			text = strings.TrimLeft(text, " ")
+			first = false
 		}
 		if !streaming {
 			var send bool

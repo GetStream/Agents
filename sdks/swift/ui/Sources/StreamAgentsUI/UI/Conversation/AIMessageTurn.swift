@@ -8,13 +8,13 @@ import Foundation
 // one, such as a greeting, make a turn of their own.
 @available(iOS 15.0, macOS 12.0, *)
 struct AIMessageTurn: Identifiable {
-    var entries: [AIConversationEntry]
+    var entries: [MessageListEntry]
 
     var id: AnyHashable {
         entries[0].id
     }
 
-    static func turns(of entries: [AIConversationEntry]) -> [AIMessageTurn] {
+    static func turns(of entries: [MessageListEntry]) -> [AIMessageTurn] {
         var turns: [AIMessageTurn] = []
         for entry in entries {
             if turns.isEmpty || entry.isFromUser {

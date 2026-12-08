@@ -58,7 +58,6 @@ class AIToolCallView extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         child: Row(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.center,
           spacing: 8,
           children: [
             SizedBox.square(dimension: 16, child: Center(child: indicator)),

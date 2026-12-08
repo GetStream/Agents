@@ -5,10 +5,10 @@
 import StreamCore
 import SwiftUI
 
-/// The default leading button for ``AIComposerView``.
+/// The default leading button for ``MessageComposer``.
 ///
 /// Renders a circular `+` icon that, when tapped, opens the attachment picker sheet.
-/// The ``AIComposerViewFactory/makeLeadingComposerView(options:)`` default implementation
+/// The ``MessageComposerFactory/makeLeadingComposerView(options:)`` default implementation
 /// returns this view. Supply your own factory method to replace it.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AddAttachmentsButton: View {
