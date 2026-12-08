@@ -129,7 +129,15 @@ export class AIUIHost {
     const renderer = this.renderers.find((candidate) =>
       aiUIRendererReads(candidate, document),
     );
-    return renderer ? (this.engineOf(renderer).view(document, messageId) ?? null) : null;
+    if (!renderer) return null;
+    // A renderer that throws here, such as on a document still being written, is outside any
+    // error boundary, since its view is what goes inside one: the reply shows its text instead.
+    try {
+      return this.engineOf(renderer).view(document, messageId) ?? null;
+    } catch (error) {
+      this.fail(messageId, error);
+      return null;
+    }
   }
 
   /**
@@ -162,7 +170,12 @@ export class AIUIHost {
       const renderer = this.renderers.find((candidate) =>
         aiUIRendererReads(candidate, document),
       );
-      if (renderer) this.engineOf(renderer).receive?.(document, messageId);
+      if (!renderer) continue;
+      try {
+        this.engineOf(renderer).receive?.(document, messageId);
+      } catch (error) {
+        this.fail(messageId, error);
+      }
     }
     // Forgets the replies that left once the conversation has rendered without them, since
     // this runs while it renders, and a render React throws away must not lose what a reply

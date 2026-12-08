@@ -168,4 +168,25 @@ describe("AIMarkdown", () => {
       fontSize: primitives.typographyFontSizeMd,
     });
   });
+  // Regression: a few hundred levels overflowed the stack in the parser or in React, past any
+  // error boundary, and took the conversation down with them.
+  it.each([
+    ["quotes", `${">".repeat(3000)} deep`],
+    ["emphasis", `${"**".repeat(800)}x${"**".repeat(800)}`],
+  ])("shows Markdown that nests too deep (%s) as plain text", (_, text) => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      renderMarkdown(text);
+      expect(screen.getByText(text)).toBeTruthy();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("still renders Markdown that nests a few levels", () => {
+    renderMarkdown("> outer\n>\n> > inner **bold *both***");
+    expect(screen.getByText("outer")).toBeTruthy();
+    expect(screen.getByText("both")).toBeTruthy();
+    expect(screen.queryByText(/^>/)).toBeNull();
+  });
 });

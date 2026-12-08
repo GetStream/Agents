@@ -76,6 +76,30 @@ describe("MessageList", () => {
     expect(listRowOf("footer")).toMatchObject({ kind: "tail", turnKey: listRowOf("Sunny.")?.turnKey });
   });
 
+  // Regression: nothing caught a message that threw while it rendered, so one bad reply unmounted
+  // the whole conversation, and did so again every time it was opened.
+  it("leaves out a message that throws while it renders, showing the rest", async () => {
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const messages = [user("u1", "First?"), reply("a1", "Fine."), user("u2", "Second?"), reply("a2", "Broken.")];
+      await show(preview(messages), {
+        componentFactory: {
+          AssistantMessage: ({ text }: AssistantMessageParams) => {
+            if (text === "Broken.") throw new Error("broken message view");
+            return <Text>{text}</Text>;
+          },
+        },
+      });
+      expect(screen.getByText("First?")).toBeTruthy();
+      expect(screen.getByText("Fine.")).toBeTruthy();
+      expect(screen.getByText("Second?")).toBeTruthy();
+      expect(screen.queryByText("Broken.")).toBeNull();
+      expect(errors.mock.calls.some(([message]) => String(message).includes("A message failed to show"))).toBe(true);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("shows the Footer slot with the empty view", async () => {
     await show(preview([]), { componentFactory: { Footer: () => <Text>footer</Text> } });
     expect(screen.getByText("How can I help?")).toBeTruthy();

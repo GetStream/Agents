@@ -12,8 +12,13 @@ export function escapeRegExp(text: string) {
   return text.replace(/[-[\]{}()*+?.,/\\^$|#]/g, "\\$&");
 }
 
-/** Removes markdown links such as `[Google](https://www.google.com)` from `input`. */
-const removeMarkdownLinksFromText = (input: string) => input.replace(/\[.*\]\(.*\)/g, "");
+/**
+ * Removes markdown links such as `[Google](https://www.google.com)` from `input`. Neither part
+ * crosses a line, the label's `]` or the URL's `)` or space, which keeps the match linear in a
+ * line: a greedy `.*` on both took seconds on a few kilobytes of `[](`.
+ */
+const removeMarkdownLinksFromText = (input: string) =>
+  input.replace(/\[[^\]\n]*\]\([^)\s]*\)/g, "");
 
 /** Removes `@name@domain.tld` mentions so a username with an email is not parsed as a link. */
 const removeUserNamesWithEmailFromText = (input: string) =>
@@ -57,21 +62,23 @@ export const generateMarkdownText = (text?: string) => {
   let resultText = text;
 
   const linkInfos = parseLinksFromText(resultText);
-
-  for (const linkInfo of linkInfos) {
-    const displayLink = truncate(linkInfo.raw, 200);
-    // Wrap each raw link or email in markdown link syntax.
-    const normalRegEx = new RegExp(escapeRegExp(linkInfo.raw), "g");
-    const markdown = `[${displayLink}](${linkInfo.url})`;
-    resultText = resultText.replace(normalRegEx, markdown);
-
-    // Undo it for a link right after `@`, so a mention stays plain text:
-    // `@[test.user@gmail.com](mailto:test.user@gmail.com)` becomes `@test.user@gmail.com`.
-    const mentionsRegex = new RegExp(
-      `@\\[${escapeRegExp(displayLink)}\\]\\(${escapeRegExp(linkInfo.url)}\\)`,
-      "g",
+  if (linkInfos.length > 0) {
+    // Every link wrapped in markdown link syntax in one pass over the text, so a link is wrapped
+    // once however often it repeats, a link that starts another is not wrapped inside it (the
+    // longest is tried first), and a `$` in a URL stays a `$`. Replacing each link in turn over
+    // the whole text wrapped the links already wrapped again, doubling the text for every
+    // repeat, until a reply listing one URL 20 times threw while it rendered.
+    const urlOf = new Map<string, string>();
+    for (const { raw, url } of linkInfos) {
+      if (!urlOf.has(raw)) urlOf.set(raw, url);
+    }
+    const raws = [...urlOf.keys()].sort((a, b) => b.length - a.length);
+    const linkRegEx = new RegExp(raws.map(escapeRegExp).join("|"), "g");
+    resultText = resultText.replace(linkRegEx, (raw: string, offset: number, full: string) =>
+      // A link right after `@` stays plain text, so a mention such as `@test.user@gmail.com`
+      // isn't a link.
+      full[offset - 1] === "@" ? raw : `[${truncate(raw, 200)}](${urlOf.get(raw) ?? raw})`,
     );
-    resultText = resultText.replace(mentionsRegex, `@${displayLink}`);
   }
 
   // Collapses indentation after a newline, except in code and before a list item (a `-`, `*`, `+`

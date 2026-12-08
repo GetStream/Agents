@@ -170,6 +170,29 @@ describe("AIUIHost", () => {
     expect(ui.content(doc({ content: "whole" }), "a1")).toBe("whole");
   });
 
+  // Regression: a renderer that threw in view() threw through MessageList, which calls it outside
+  // the generated UI's error boundary.
+  it("shows the text of a reply whose renderer throws, and says so", () => {
+    const errors: string[] = [];
+    const throwing: AIUIRenderer = {
+      createEngine: () => ({
+        receive: (document) => {
+          if (document.content === "bad receive") throw new Error("receive");
+        },
+        view: (document) => JSON.parse(document.content) as string,
+      }),
+      format: "a2ui",
+    };
+    const ui = hostOf([throwing], { onRenderError: (_, messageId) => errors.push(messageId) });
+
+    expect(() => ui.receive([replyWith("a2", { content: "bad receive" })])).not.toThrow();
+    expect(ui.hasFailed("a2")).toBe(true);
+
+    expect(ui.content(doc({ content: '{"unterminated', isStreaming: true }), "a1")).toBeNull();
+    expect(ui.hasFailed("a1")).toBe(true);
+    expect(errors).toEqual(["a2", "a1"]);
+  });
+
   it("shows the conversation again once after any number of refreshes in a render", async () => {
     const ui = hostOf([]);
     let shown = 0;
