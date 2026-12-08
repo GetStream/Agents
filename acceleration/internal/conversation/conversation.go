@@ -343,9 +343,11 @@ type Conversation struct {
 	created  map[string]bool
 	emit     func(Updated)
 	dirty    bool
-	// tools describes the caller's tools for this session: titles, and which a person's
-	// device runs.
+	// tools describes the caller's tools for this session: which a person's device runs,
+	// and which ask a person first.
 	tools map[string]ToolDisplay
+	// titles is what a call of a tool is shown doing, by the tool's name (TitleTools).
+	titles func(name string) string
 	// asked are the finished replies that asked the end user for a login (authorizations.go).
 	asked []Message
 	// expiring is the reply whose calls still waiting for a person expire when it ends
