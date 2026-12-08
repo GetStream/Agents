@@ -450,7 +450,7 @@ func (d *Dispatch) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	d.logger.Info("waiting for work", "router", backend.URL, "capacity", d.capacity)
+	d.logger.Info("waiting for work", "router", keptRegion(backend.URL, backend.APIKey), "capacity", d.capacity)
 
 	reporting, done := context.WithCancel(ctx)
 	go d.report(reporting)
