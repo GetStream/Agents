@@ -183,6 +183,12 @@ func (b *Bus) EventChannel() string { return b.events }
 func (b *Bus) CommandChannel() string { return b.commands }
 
 // Publish sends one message, which every node subscribed to the channel receives.
+//
+// Uses sharded pub/sub (SPUBLISH/SSUBSCRIBE) so that on a Redis/Valkey cluster both
+// publishes and subscriptions hash the channel name to its slot and route to the same
+// primary node. Classic PUBLISH has no hash slot, so rueidis picks a random cluster node
+// per call and messages published to a different node than the subscriber's can be
+// overtaken by later messages while crossing the cluster bus.
 func (b *Bus) Publish(ctx context.Context, channel string, message any) error {
 	payload, err := json.Marshal(message)
 	if err != nil {
@@ -191,7 +197,7 @@ func (b *Bus) Publish(ctx context.Context, channel string, message any) error {
 	ctx, cancel := context.WithTimeout(ctx, publishTimeout)
 	defer cancel()
 
-	return b.redis.Do(ctx, b.redis.B().Publish().Channel(channel).Message(string(payload)).Build()).Error()
+	return b.redis.Do(ctx, b.redis.B().Spublish().Channel(channel).Message(string(payload)).Build()).Error()
 }
 
 // Subscribe starts delivering a channel's messages to deliver, and returns once the
@@ -229,8 +235,9 @@ func (b *Bus) subscribe(ctx context.Context, channel string, deliver func([]byte
 			})
 			// Do rather than Receive, because it returns once Redis has confirmed the
 			// subscription rather than when it ends, which is what makes waiting for it
-			// possible.
-			if err := conn.Do(ctx, conn.B().Subscribe().Channel(channel).Build()).Error(); err != nil {
+			// possible. SSUBSCRIBE pins the subscription to the channel's slot primary to
+			// match SPUBLISH and keep frames in order on a cluster.
+			if err := conn.Do(ctx, conn.B().Ssubscribe().Channel(channel).Build()).Error(); err != nil {
 				return err
 			}
 			if first {
