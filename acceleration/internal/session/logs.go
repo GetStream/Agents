@@ -268,9 +268,9 @@ func (p logPublisher) Publish(event Event) {
 // refusalHint tells the developer what the sandbox's proxy lets code reach, and how to allow a
 // host.
 func refusalHint(refused sandbox.Refusal) string {
-	reaches := "only the hosts in sandbox_options.allowed_domains"
+	reaches := "only the hosts in sandbox_options.allowed_domains and its connectors' hosts"
 	if refused.Router {
-		reaches = "only the hosts in sandbox_options.allowed_domains and its connectors' hosts, by name (no IP address), on port 443"
+		reaches += ", by name (no IP address), on port 443"
 	}
 	return "Code in this sandbox reaches " + reaches + ". To allow a host, add it to sandbox_options.allowed_domains " +
 		"and run `getstream agents sync`."

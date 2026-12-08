@@ -968,7 +968,7 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 // customer's end user, and the code may have fetched a page written to make it ask, so it names
 // no host, no setting and no command: those go to the developer's agent log row.
 const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
-	"is not one this agent's code may reach. Do not run it again; answer without it."
+	"is not one this agent's code may reach. Use another way, or answer without it."
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,
 // each of which tells the model to run the same code again once the user has connected
