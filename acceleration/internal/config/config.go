@@ -1354,7 +1354,11 @@ func (c Config) validate() error {
 			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
 	}
 	for _, app := range c.Permissions.EnforceApps {
-		if app == "" || app != strings.TrimSpace(app) {
+		if app == "" {
+			return errors.New("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: " +
+				"remove the empty item")
+		}
+		if app != strings.TrimSpace(app) {
 			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
 				"with no spaces around them, got %q", app)
 		}

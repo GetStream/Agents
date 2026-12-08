@@ -1027,6 +1027,16 @@ func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOrLettersAndDotsDashes() {
 	}
 }
 
+// Catches an empty item in enforce_apps passing as an id, or getting the message for a bad character.
+func (s *ConfigSuite) TestAnEmptyAppInEnforceIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, \"\"]\n"), 0o600))
+
+	_, _, err := Load(path)
+
+	s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: remove the empty item")
+}
+
 // Catches the comma rule refusing a YAML list of two ids.
 func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
