@@ -1079,7 +1079,11 @@ func on(side func(Spec) bool, s Spec) bool {
 // features lists the guarded features the device asked for and those the agent config turned on.
 // In a fork of a backend's session, what the fork copied counts as configured.
 func (s Spec) features() (asked, configured permission.Features) {
-	for _, feature := range guardedFeatures {
+	return s.featuresIn(guardedFeatures)
+}
+
+func (s Spec) featuresIn(table []guardedFeature) (asked, configured permission.Features) {
+	for _, feature := range table {
 		isAsked, isConfigured := on(feature.asked, s), on(feature.configured, s)
 		if s.backendChose && feature.forkCopies {
 			isAsked, isConfigured = false, isAsked || isConfigured
@@ -1097,12 +1101,16 @@ func (s Spec) features() (asked, configured permission.Features) {
 // drop turns off each feature by the name of its permission. It returns an error for a name with
 // no drop, because that feature would stay on.
 func (s *Spec) drop(names []permission.Name) error {
+	return s.dropIn(guardedFeatures, names)
+}
+
+func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
 	for _, name := range names {
-		i := slices.IndexFunc(guardedFeatures, func(feature guardedFeature) bool { return feature.name == name })
-		if i < 0 || guardedFeatures[i].drop == nil {
+		i := slices.IndexFunc(table, func(feature guardedFeature) bool { return feature.name == name })
+		if i < 0 || table[i].drop == nil {
 			return fmt.Errorf("session: cannot drop the feature of permission %q", name)
 		}
-		guardedFeatures[i].drop(s)
+		table[i].drop(s)
 	}
 	return nil
 }

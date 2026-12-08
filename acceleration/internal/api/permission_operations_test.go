@@ -33,7 +33,9 @@ const free permission.Name = ""
 
 // deviceSessionFields holds, for each request a device sends to open or carry on a session, the
 // permission each field needs. A field that picks an agent config is free: the check drops what the
-// config turns on, it does not refuse it.
+// config turns on, it does not refuse it. The test reads only the top-level fields, so a new field
+// inside memory, video or tools[] needs a decision from whoever adds it. It also does not check
+// that the session reads the field it maps to a permission.
 var deviceSessionFields = map[reflect.Type]map[string]permission.Name{
 	reflect.TypeFor[CreateSessionRequest](): {
 		"agent": free, "backchannel": free, "config_id": free, "connector_bindings": permission.SessionConnectors,

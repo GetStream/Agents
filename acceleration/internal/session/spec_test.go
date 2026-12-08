@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 
@@ -730,15 +731,43 @@ func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
 func (s *SpecSuite) TestDropFailsOnANameNoRowCanDrop() {
 	spec := Spec{Text: true}
 
-	s.EqualError(spec.drop([]permission.Name{"image.create"}),
-		`session: cannot drop the feature of permission "image.create"`)
+	s.EqualError(spec.drop([]permission.Name{"no.such.feature"}),
+		`session: cannot drop the feature of permission "no.such.feature"`)
 	s.EqualError(spec.drop([]permission.Name{permission.SessionVoice}),
 		`session: cannot drop the feature of permission "session.voice"`)
 }
 
-// A permission that no operation and no feature needs refuses nothing, so an app that reads the
-// list would think a guest is kept from something it is not.
-func (s *SpecSuite) TestEveryPermissionIsNeededByAnOperationOrAFeature() {
+// A row the config can turn on but no drop takes out must refuse the session: let through, the
+// check would count the feature as dropped while the session keeps it.
+func (s *SpecSuite) TestACheckThatCannotDropAFeatureRefusesTheSession() {
+	table := append(slices.Clone(guardedFeatures), guardedFeature{
+		name: "no.such.feature", configured: func(Spec) bool { return true },
+	})
+	spec := Spec{Text: true, SearchTarget: noSearch, Caller: routing.Caller{UserID: "g"}, CallerKind: auth.KindGuest}
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
+
+	s.Error(manager.checkFeatures(s.T().Context(), &spec, table))
+	s.NoError(manager.checkFeatures(s.T().Context(), &spec, guardedFeatures))
+}
+
+// A deployment with no search routes no search, so a guest's session is not counted as losing it.
+// The scheduling row is the control: the same session is counted for a feature the deployment has.
+func (s *SpecSuite) TestShadowCountsNoSearchOnAManagerThatRoutesNone() {
+	manager := &Manager{options: ManagerOptions{Permissions: shadowPermissions}}
+	search := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindAnonymous), string(permission.SearchRun))
+	scheduling := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindAnonymous), string(permission.TaskManage))
+	searchBefore, schedulingBefore := testutil.ToFloat64(search), testutil.ToFloat64(scheduling)
+	spec := Spec{Text: true, Scheduling: store.AgentScheduling{Enabled: true}, Caller: routing.Caller{UserID: "a"}, CallerKind: auth.KindAnonymous}
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.GreaterOrEqual(testutil.ToFloat64(scheduling)-schedulingBefore, 1.0)
+	s.Equal(searchBefore, testutil.ToFloat64(search))
+}
+
+// A permission that no operation and no feature needs refuses nothing, and a feature or operation
+// whose permission is missing from All is skipped by every test that loops over All.
+func (s *SpecSuite) TestAllHoldsExactlyTheNamesOperationsVariantsAndFeaturesNeed() {
 	var needed []permission.Name
 	for _, feature := range guardedFeatures {
 		needed = append(needed, feature.name)
@@ -749,9 +778,11 @@ func (s *SpecSuite) TestEveryPermissionIsNeededByAnOperationOrAFeature() {
 	for _, need := range permission.Variants {
 		needed = append(needed, need...)
 	}
-	for _, name := range permission.All {
-		s.Contains(needed, name, "nothing needs %s", name)
-	}
+	slices.Sort(needed)
+	all := slices.Clone(permission.All)
+	slices.Sort(all)
+
+	s.Equal(slices.Compact(needed), all)
 }
 
 // testPermissions is the Checker of a Manager a test builds, in enforce as the tests run.

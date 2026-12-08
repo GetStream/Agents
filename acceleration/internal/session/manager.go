@@ -3082,10 +3082,16 @@ func threadShaped(folded string) bool {
 // A feature that only the agent config turned on is taken out of the session instead. In shadow
 // mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
+	return m.checkFeatures(ctx, spec, guardedFeatures)
+}
+
+// checkFeatures is checkPermissions on a given table, so a test can give it a table that the
+// production rows never make.
+func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guardedFeature) error {
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	asked, configured := spec.features()
+	asked, configured := spec.featuresIn(table)
 	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
 	if !endUserKind(*spec) {
 		return nil
@@ -3098,7 +3104,7 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 		})
 	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
-	if err := spec.drop(result.Drop()); err != nil {
+	if err := spec.dropIn(table, result.Drop()); err != nil {
 		return stack.Wrap(err)
 	}
 	return stack.Wrap(result.Err())
