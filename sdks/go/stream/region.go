@@ -58,17 +58,12 @@ func keepRegion(home, apiKey, url string) {
 	keptRegions.urls[regionKey{home, apiKey}] = url
 }
 
-// regionFollower sends a request again, once, to the router a 403 wrong_region names, and
-// sends every later request there.
-//
-// A strict-region app is refused at an edge outside its region before anything is done, so
-// the request has had no effect and is safe to send again. The URL comes from a response
-// header, so we follow it only when it is a region of the host that was asked: the app's
-// token goes with the request, and a URL anywhere else would be handed it. One resend per
-// request is the bound, so a router that names another router in a circle ends after one hop.
+// regionFollower resends a request once to the region that a 403 wrong_region names, then sends
+// later requests there. The resend is safe because a router in the wrong region refuses before
+// it does any work.
 type regionFollower struct {
 	next acceleration.HttpRequestDoer
-	// home is the router URL the generated client builds its requests for.
+	// home is the router URL the client was built with. A kept region replaces it.
 	home   string
 	apiKey string
 }
@@ -121,8 +116,7 @@ func proxied(request *http.Request) bool {
 
 // refusedForRegion says whether response is a 403 wrong_region.
 //
-// It reads the start of the body to find the code and puts it back, so the answer is still
-// whole for whoever gets it.
+// It puts back the body it read, so the answer is still whole for the caller.
 func refusedForRegion(response *http.Response) bool {
 	if response.StatusCode != http.StatusForbidden {
 		return false
@@ -138,7 +132,8 @@ func refusedForRegion(response *http.Response) bool {
 }
 
 // regionOf returns named without a trailing slash when it is the URL of a hosted region other
-// than the host asked. A URL with a path, a port, user info or another domain is not one.
+// than the host the request went to. A URL with a path, a port, user info or another domain
+// is not one.
 func regionOf(asked *url.URL, named string) (string, bool) {
 	named = strings.TrimSuffix(named, "/")
 	name := strings.TrimSuffix(strings.TrimPrefix(named, httpsPrefix+regionLabel), "."+hostedDomain)
