@@ -8,6 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -29,7 +30,7 @@ func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()
 	registry := document.Components.Schemas
 	document.AddOperation(&huma.Operation{
-		OperationID: "watchSession",
+		OperationID: permission.WatchSession,
 		// The frames a client sends, which an upgrade gives OpenAPI no body to name them in.
 		Extensions: map[string]any{
 			clientAccessibleExtension: true,
@@ -306,7 +307,7 @@ func documentHandWritten(api huma.API) {
 		},
 	})
 	document.AddOperation(&huma.Operation{
-		OperationID: "openSocketSession",
+		OperationID: permission.OpenSocketSession,
 		// A device holds a voice conversation over this socket when there is no call, as it
 		// creates one with POST /v1/agents/sessions, which is client-accessible too.
 		Extensions: map[string]any{clientAccessibleExtension: true},

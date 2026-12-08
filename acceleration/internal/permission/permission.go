@@ -29,7 +29,6 @@ const (
 	ToolApprove       Name = "tool.approve"
 	TurnCreate        Name = "turn.create"
 	TurnRewrite       Name = "turn.rewrite"
-	TurnInternals     Name = "turn.read_internals"
 	TaskRead          Name = "task.read"
 	TaskManage        Name = "task.manage"
 	SearchRun         Name = "search.run"
@@ -39,7 +38,7 @@ const (
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
-	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite, TurnInternals,
+	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite,
 	TaskRead, TaskManage, SearchRun,
 }
 
@@ -138,42 +137,50 @@ func deniedCaller(kind auth.Kind) string {
 	}
 }
 
+// These operations do not go through Huma, so the router checks them by id: two sockets served by
+// hand, and the tool_approval frame on the events socket. Their declarations and checks share these constants.
+const (
+	WatchSession                   = "watchSession"
+	OpenSocketSession              = "openSocketSession"
+	AnswerConversationToolApproval = "answerConversationToolApproval"
+)
+
 // Operations lists the permissions a device needs for each client-accessible operation. The
 // device must have all of them. An operation that is not here is refused to every device.
 // createGuestUser and getPrices are open to every device, so they need none.
 var Operations = map[string][]Name{
-	"createSession":                  {SessionCreate},
-	"openSocketSession":              {SessionCreate, SessionVoice},
-	"forkSession":                    {SessionCreate, SessionRead},
-	"resumeSession":                  {SessionRead, TurnCreate},
-	"getSession":                     {SessionRead},
-	"watchSession":                   {SessionRead},
-	"querySessions":                  {SessionList},
-	"updateSession":                  {SessionUpdate},
-	"stopSession":                    {SessionStop},
-	"deleteSession":                  {SessionDelete},
-	"startSessionVoice":              {SessionUpdate, SessionVoice},
-	"stopSessionVoice":               {SessionUpdate},
-	"addSessionTools":                {SessionTools},
-	"removeSessionTool":              {SessionTools},
-	"answerConversationToolApproval": {ToolApprove},
-	"createResponse":                 {TurnCreate},
-	"activateResponse":               {TurnRewrite},
-	"rewindSession":                  {TurnRewrite},
-	"listResponses":                  {SessionRead},
-	"getResponseBranch":              {SessionRead},
-	"listResponseSiblings":           {SessionRead},
-	"listResponseItems":              {SessionRead},
-	"listScheduledTasks":             {TaskRead},
-	"getScheduledTask":               {TaskRead},
-	"listScheduledTaskRuns":          {TaskRead},
-	"updateScheduledTask":            {TaskManage},
-	"deleteScheduledTask":            {TaskManage},
-	"pauseScheduledTask":             {TaskManage},
-	"resumeScheduledTask":            {TaskManage},
-	"createGuestUser":                {},
-	"getPrices":                      {},
-	"search":                         {SearchRun},
+	"createSession":                {SessionCreate},
+	OpenSocketSession:              {SessionCreate, SessionVoice},
+	"forkSession":                  {SessionCreate, SessionRead},
+	"resumeSession":                {SessionRead, TurnCreate},
+	"getSession":                   {SessionRead},
+	WatchSession:                   {SessionRead},
+	"querySessions":                {SessionList},
+	"updateSession":                {SessionUpdate},
+	"stopSession":                  {SessionStop},
+	"deleteSession":                {SessionDelete},
+	"startSessionVoice":            {SessionUpdate, SessionVoice},
+	"stopSessionVoice":             {SessionUpdate},
+	"addSessionTools":              {SessionTools},
+	"removeSessionTool":            {SessionTools},
+	AnswerConversationToolApproval: {ToolApprove},
+	"createResponse":               {TurnCreate},
+	"activateResponse":             {TurnRewrite},
+	"rewindSession":                {TurnRewrite},
+	"listResponses":                {SessionRead},
+	"getResponseBranch":            {SessionRead},
+	"listResponseSiblings":         {SessionRead},
+	"listResponseItems":            {SessionRead},
+	"listScheduledTasks":           {TaskRead},
+	"getScheduledTask":             {TaskRead},
+	"listScheduledTaskRuns":        {TaskRead},
+	"updateScheduledTask":          {TaskManage},
+	"deleteScheduledTask":          {TaskManage},
+	"pauseScheduledTask":           {TaskManage},
+	"resumeScheduledTask":          {TaskManage},
+	"createGuestUser":              {},
+	"getPrices":                    {},
+	"search":                       {SearchRun},
 }
 
 // ReplaceResponse is createResponse with replaces, which regenerates or edits an earlier response.

@@ -970,6 +970,17 @@ func (s *ConfigSuite) TestPermissionsModeMustBeKnown() {
 	}
 }
 
+// A deployment manifest can set the variable to an empty value. The router must then run in
+// shadow, as when the variable is not set, and not refuse to start.
+func (s *ConfigSuite) TestAnEmptyPermissionsModeRunsInShadow() {
+	s.T().Setenv("ROUTER_PERMISSIONS_MODE", "")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode)
+}
+
 func (s *ConfigSuite) TestTheAppsInEnforceAreACommaSeparatedListAndExported() {
 	s.T().Setenv("ROUTER_PERMISSIONS_ENFORCE_APPS", " app-1, app-2,,")
 

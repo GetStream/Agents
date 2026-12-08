@@ -601,6 +601,16 @@ func (s *SpecSuite) TestBindingsAreTheConfigsAndChosenConnectionsAreAsked() {
 	s.False(configured.Connectors)
 }
 
+// A field that features does not see stays in a guest's session with no permission asked.
+func (s *SpecSuite) TestFeaturesSeeNavigatingAndAnEmptySpecHasOnlyVoiceAndSearch() {
+	asked, _ := Spec{Navigating: true}.features()
+	s.True(asked.Navigate)
+
+	asked, configured := Spec{}.features()
+	s.Equal(permission.Features{Voice: true}, asked)
+	s.Equal(permission.Features{Search: true}, configured, "search is on until the agent config names none")
+}
+
 // A carry-on is checked in full unless the spec says the backend opened the session: a path that
 // forgot to say who opened it would otherwise let a guest inherit what it may not have.
 func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession() {

@@ -68,7 +68,7 @@ func (c *Checker) Session(ctx context.Context, set Set, asked, configured Featur
 		WouldRefuse.WithLabelValues("session", string(set.Line()), string(name)).Inc()
 	}
 	if c.logs.Due(appID, time.Minute) {
-		c.logger.InfoContext(ctx, "would refuse a device a session feature", "app_id", appID,
+		c.logger.InfoContext(ctx, "would refuse a device a session feature",
 			"session", sessionID, "kind", set.Line(), "missing", result.Missing, "dropped", result.Dropped)
 	}
 	return result

@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -343,6 +344,41 @@ func (s *PermissionsSuite) TestAGuestsSecondCarryOnOfABackendOpenedSessionKeepsI
 	s.True(carried.Spec().Scheduling.Enabled)
 }
 
+// The session does not keep the permissions a carry-on inherited. If it kept them, a guest's fork
+// of a backend's session that the guest carried on would skip the memory check.
+func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionIsCheckedInFull() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
+		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
+	})
+	s.endHere(opened.Id)
+	status, payload := guest.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(payload))
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.memory"`)
+}
+
+// The backend's own carry-on leaves no inherited tools behind. If it did, a guest that resumes
+// after it with the backend's tools would answer them unchecked.
+func (s *PermissionsSuite) TestAGuestDeclaringTheBackendsToolsAfterABackendCarryOnIsChecked() {
+	opened := s.backendSessionWithATool(s.data.createGuest())
+	status, payload := s.serverClient.actingFor(opened.guest).call(http.MethodPost,
+		"/v1/agents/sessions/"+opened.id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.endHere(opened.id)
+
+	status, code, message := s.refusedWith(opened.guest, http.MethodPost, "/v1/agents/sessions/"+opened.id+"/resume",
+		ResumeSessionRequest{Tools: &[]SessionTool{backendTool}})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.tools"`)
+}
+
 // The control: a guest carrying on a session it opened itself is still checked.
 func (s *PermissionsSuite) TestAGuestCarryingOnItsOwnSessionIsChecked() {
 	configID := s.schedulingConfig()
@@ -386,6 +422,7 @@ func (s *PermissionsSuite) TestTheBackendSessionIsNotChecked() {
 // ShadowPermissionsSuite is the permissions suite's router with ROUTER_PERMISSIONS_MODE=shadow.
 type ShadowPermissionsSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestShadowPermissionsSuite(t *testing.T) {
@@ -395,6 +432,8 @@ func TestShadowPermissionsSuite(t *testing.T) {
 func (s *ShadowPermissionsSuite) SetupSuite() {
 	s.permissionsMode = config.PermissionsShadow
 	s.sessionSearch = true
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 }
 
@@ -487,6 +526,87 @@ func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {
 
 	s.Equal(1.0, testutil.ToFloat64(counted(permission.SearchRun))-searches)
 	s.Equal(0.0, testutil.ToFloat64(counted(permission.TaskManage))-schedules)
+}
+
+// An agent that names no search has no search tool, on a router that routes search too. If shadow
+// counted it, the agent's guest sessions would show a search they never had.
+func (s *ShadowPermissionsSuite) TestAnAgentThatNamesNoSearchCountsNoSearch() {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		AgentConfigRequest{Name: "agent-" + s.utils.uuid(), Search: pointerTo("none")}, &created))
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SearchRun))
+	before := testutil.ToFloat64(counted)
+
+	s.guestClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
+
+	s.Equal(0.0, testutil.ToFloat64(counted)-before)
+}
+
+// The line that shadow logs for a session names the app once, from the request.
+func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
+	s.useApp(s.data.createApp())
+	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})
+
+	var line string
+	for logged := range strings.Lines(s.logged.String()) {
+		if strings.Contains(logged, "would refuse a device a session feature") {
+			line = logged
+		}
+	}
+	s.Require().NotEmpty(line, "shadow logged no line for the guest's session")
+	s.Equal(1, strings.Count(line, " app_id="), line)
+	s.Contains(line, " app_id="+s.customerID()+" ")
+}
+
+// ShadowCountsSuite is a router in shadow that routes no search. It runs before the parallel
+// suites, since other suites in shadow count a guest's tools and search in the same metric.
+type ShadowCountsSuite struct {
+	RouterSuite
+}
+
+func TestShadowCountsSuite(t *testing.T) {
+	runSerialSuite(t, new(ShadowCountsSuite))
+}
+
+func (s *ShadowCountsSuite) SetupSuite() {
+	s.permissionsMode = config.PermissionsShadow
+	s.RouterSuite.SetupSuite()
+}
+
+func (s *ShadowCountsSuite) SetupTest() {
+	s.useFixture("standard")
+}
+
+// A guest's carry-on keeps the tools it declared on the carry-on before. If they were checked
+// again, shadow would count the same tools at every carry-on of a backend's session.
+func (s *ShadowCountsSuite) TestAGuestsToolsAreCountedOnlyOnTheCarryOnThatDeclaresThem() {
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{})
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionTools))
+	before := testutil.ToFloat64(counted)
+	executor := SessionToolExecutorClient
+	tools := []SessionTool{{Name: "lookup", Description: "looks it up", Executor: &executor}}
+
+	for _, resumed := range []ResumeSessionRequest{{Tools: &tools}, {}} {
+		s.endHere(opened.Id)
+		status, payload := guest.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", resumed)
+		s.Require().Equal(http.StatusOK, status, string(payload))
+	}
+
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
+// A deployment that routes no search offers a guest no search tool, so there is nothing to take
+// out. If shadow counted it, every guest session would show a search it never had.
+func (s *ShadowCountsSuite) TestAGuestsSessionCountsNoSearch() {
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SearchRun))
+	schedules := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.TaskManage))
+	searches, scheduled := testutil.ToFloat64(counted), testutil.ToFloat64(schedules)
+
+	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})
+
+	s.Equal(0.0, testutil.ToFloat64(counted)-searches)
+	s.Equal(1.0, testutil.ToFloat64(schedules)-scheduled, "the session's scheduling is still counted")
 }
 
 // videoConfig is an agent config that shows the agent the camera.
