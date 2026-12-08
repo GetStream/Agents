@@ -73,6 +73,9 @@ const (
 	// DefaultURL is the hosted router in the nearest healthy region.
 	// STREAM_ACCELERATION_URL or STREAM_ACCELERATION_REGION moves it.
 	DefaultURL = "https://accelerate.gcp.stream-io-api.com"
+	// hostedDomain is the domain under which the hosted router and each of its regions are
+	// served.
+	hostedDomain = "gcp.stream-io-api.com"
 )
 
 // tokenValidity is how long a minted token lasts. Short, because it is minted per request
@@ -99,10 +102,16 @@ var (
 // RegionURL is the hosted router held to one region: requests to it are served there and
 // nowhere else, even when that region is full or down.
 func RegionURL(name string) (string, error) {
+	return regionURLOn(hostedDomain, name)
+}
+
+// regionURLOn is the router held to one region on a domain, which RegionURL fixes to the
+// hosted one.
+func regionURLOn(domain, name string) (string, error) {
 	if !region.MatchString(name) {
 		return "", fmt.Errorf("stream: %q is not a region, such as us-east4", name)
 	}
-	return "https://accelerate-" + name + ".gcp.stream-io-api.com", nil
+	return httpsPrefix + regionLabel + name + "." + domain, nil
 }
 
 // hosted says whether url is the hosted router, nearest or in some region, which is always
@@ -111,11 +120,11 @@ func hosted(url string) bool {
 	if url == DefaultURL {
 		return true
 	}
-	name, ok := strings.CutPrefix(url, "https://accelerate-")
+	name, ok := strings.CutPrefix(url, httpsPrefix+regionLabel)
 	if !ok {
 		return false
 	}
-	name, ok = strings.CutSuffix(name, ".gcp.stream-io-api.com")
+	name, ok = strings.CutSuffix(name, "."+hostedDomain)
 	return ok && region.MatchString(name)
 }
 
@@ -181,6 +190,9 @@ type Backend struct {
 	// HTTPClient is used for both the REST calls and the socket handshake. Nil uses the
 	// default client.
 	HTTPClient *http.Client
+
+	// route is the host the router sent this backend to, shared by every copy of it.
+	route *regionRoute
 }
 
 // Resolve fills in whatever the environment knows and refuses a backend nobody is billed for.
@@ -217,6 +229,9 @@ func (b Backend) Resolve() (Backend, error) {
 		b.URL = DefaultURL
 	}
 	b.URL = strings.TrimSuffix(b.URL, "/")
+	if b.route == nil {
+		b.route = &regionRoute{}
+	}
 
 	if b.CustomerID == "" {
 		b.CustomerID = os.Getenv(CustomerEnv)
@@ -364,7 +379,7 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 		doer = resolved.HTTPClient
 	}
 	options := []acceleration.ClientOption{
-		acceleration.WithHTTPClient(readable{doer: doer}),
+		acceleration.WithHTTPClient(regionFollower{next: readable{doer: doer}, route: resolved.route, home: resolved.URL}),
 		acceleration.WithRequestEditorFn(func(_ context.Context, request *http.Request) error {
 			// Minted per request, so a client left idle longer than a token lasts does not
 			// wake up holding an expired one.
@@ -383,12 +398,13 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 
 // SocketURL is the WebSocket URL for a path on the router.
 func (b Backend) SocketURL(path string) string {
+	url := b.route.current(b.URL)
 	switch {
-	case strings.HasPrefix(b.URL, "https://"):
-		return "wss://" + strings.TrimPrefix(b.URL, "https://") + path
-	case strings.HasPrefix(b.URL, "http://"):
-		return "ws://" + strings.TrimPrefix(b.URL, "http://") + path
+	case strings.HasPrefix(url, "https://"):
+		return "wss://" + strings.TrimPrefix(url, "https://") + path
+	case strings.HasPrefix(url, "http://"):
+		return "ws://" + strings.TrimPrefix(url, "http://") + path
 	default:
-		return b.URL + path
+		return url + path
 	}
 }

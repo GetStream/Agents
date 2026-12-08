@@ -65,8 +65,12 @@ stats, policies, provider keys, runs, OCR and classify. Folder sync does not rea
 
 - Every refusal is a `*stream.RouterError`, built by `stream.NewRouterError` from the answer.
   Transport failures are wrapped with `%w`, so `errors.Is(err, context.Canceled)` holds.
-- The SDK retries no HTTP request: it cannot know which of the caller's are safe to send twice.
-  `RouterError.RetryAfter` says how long the router asked for.
+- The SDK retries no HTTP request but one: it cannot know which of the caller's are safe to send twice.
+  `RouterError.RetryAfter` says how long the router asked for. The exception is a 403 `wrong_region`
+  (`stream/region.go`): the router refuses it before doing anything, so the request is sent once more to
+  the regional URL in `Stream-Region-URL`, and every later request of that backend goes there. The
+  URL is followed only when it is `https://accelerate-<region>.<domain of the host asked>`, because the
+  app's token goes with the request.
 - `Responses.Create` sends a fresh `request_id` per text question, so the router answers a
   resend once. A tool call is keyed by its id (`tools.Registry` receipts), so a call the router
   sends again is joined or answered from its first result.
