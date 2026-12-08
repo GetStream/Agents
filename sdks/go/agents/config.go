@@ -233,6 +233,10 @@ func declareSettings(body *acceleration.SyncAgentRequest, settings Settings) {
 		body.Mode = &mode
 	}
 	setString(&body.Region, settings.Region)
+	if settings.RoutingPolicy != "" {
+		policy := acceleration.RoutingPolicy(settings.RoutingPolicy)
+		body.RoutingPolicy = &policy
+	}
 	setString(&body.Stt, settings.STT)
 	setString(&body.Tts, settings.TTS)
 	body.Sts = settings.STS
