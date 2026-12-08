@@ -204,6 +204,18 @@ func (s *WriterSuite) lock() (release func()) {
 	return release
 }
 
+// waitsOnTheLock waits until a write to requests is blocked on the lock, which shows the lock
+// holds the writer back and not only that nothing was queued yet.
+func (s *WriterSuite) waitsOnTheLock() {
+	s.Require().Eventually(func() bool {
+		var waiting int
+		err := s.store.ShardDB().QueryRowContext(s.ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+			AND query ILIKE 'INSERT INTO "requests"%'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	}, 10*time.Second, 10*time.Millisecond, "a write to requests waits on the lock")
+}
+
 // risen waits until counter has gone up by at least by since it read before.
 func (s *WriterSuite) risen(counter prometheus.Collector, before, by float64) {
 	s.Require().Eventually(func() bool {
@@ -339,12 +351,22 @@ func (s *WriterSuite) TestRecordNeverWaitsOnTheDatabase() {
 	release := s.lock()
 
 	started := time.Now()
-	for range 1000 {
-		recorder.Record(config, Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true})
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		for range 1000 {
+			recorder.Record(config, Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true})
+		}
+	}()
+	// The lock is held until the test lets go of it, so a Record that waited on Postgres would never return.
+	select {
+	case <-recorded:
+	case <-time.After(10 * time.Second):
+		s.FailNow("a thousand stats were not queued while Postgres is stuck, so Record waits on it")
 	}
-	elapsed := time.Since(started)
 
-	s.Less(elapsed, 10*time.Millisecond, "a thousand stats queued while Postgres is stuck")
+	s.waitsOnTheLock()
+	s.EqualValues(1000, writer.pending(), "every stat is held in memory, none written")
 	release()
 	s.written(1000)
 }
