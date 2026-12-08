@@ -10993,6 +10993,8 @@ export type components = {
             /** @description How a conversation is handed back to the model when a session carries it on. A setting left out keeps what is stored. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly role?: components["schemas"]["AgentRole"];
+            /** @description agent.yaml's routing_policy: which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
+            readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
             /** @description Whether the agent may schedule tasks for its users, and the defaults those tasks take. A setting left out keeps what is stored. */
