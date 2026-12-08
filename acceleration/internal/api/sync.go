@@ -294,9 +294,15 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		if err != nil {
 			return nil, err
 		}
+		// The hash does not cover the files a sync declares, which a router that does not read
+		// them stores all the same, so whether the base holds them is asked here.
+		if !drifted && body.KnowledgeFiles != nil {
+			if drifted, err = s.knowledgeFilesDrifted(ctx, customerID, name, *body.KnowledgeFiles); err != nil {
+				return nil, err
+			}
+		}
 		if !drifted {
 			unchanged := SyncAgentResult{Unchanged: true, Config: toAgentConfig(existing), Changes: []SyncChange{}}
-			// The hash is stored only once every declared file was uploaded.
 			if body.KnowledgeFiles != nil {
 				unchanged.KnowledgeFilesToUpload = &[]string{}
 			}
@@ -531,6 +537,17 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			return nil, err
 		}
 		changes = append(changes, forgotten...)
+	}
+	// A base whose uploads a sync that does not declare files kept stays the agent's: it is
+	// what the uploads are looked up in.
+	if namespace == "" && existing.KnowledgeNamespace == name && s.knowledge != nil {
+		held, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: name})
+		if err != nil {
+			return nil, err
+		}
+		if len(held) > 0 {
+			namespace = name
+		}
 	}
 	var toUpload *[]string
 	if body.KnowledgeFiles != nil {

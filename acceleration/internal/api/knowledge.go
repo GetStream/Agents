@@ -514,7 +514,7 @@ func (s *Server) forgetKnowledge(
 		if _, ok := kept[document.Source]; ok {
 			continue
 		}
-		if files == nil && document.Sha256 != "" {
+		if files == nil && uploadedDocument(document) {
 			continue
 		}
 		if err := s.removeKnowledgeDocument(ctx, document); err != nil {
@@ -541,7 +541,10 @@ func (s *Server) knowledgeFilesToUpload(
 	}
 	held := make(map[string]string, len(stored))
 	for _, document := range stored {
-		held[document.Source] = document.Sha256
+		// A file that could not be read is asked for again, in case it was the upload that broke.
+		if document.State != store.KnowledgeDocumentFailed {
+			held[document.Source] = document.Sha256
+		}
 	}
 	for _, file := range files {
 		source := strings.TrimSpace(file.Source)
@@ -551,6 +554,39 @@ func (s *Server) knowledgeFilesToUpload(
 	}
 	slices.Sort(missing)
 	return slices.Compact(missing), nil
+}
+
+// knowledgeFilesDrifted reports whether the knowledge base no longer matches the files a sync
+// declares: one of them is missing, failed or holds other content, or an uploaded file is
+// there that none of them names.
+func (s *Server) knowledgeFilesDrifted(
+	ctx context.Context, customerID, namespace string, files []KnowledgeFileDigest,
+) (bool, error) {
+	missing, err := s.knowledgeFilesToUpload(ctx, customerID, namespace, files)
+	if err != nil || len(missing) > 0 {
+		return len(missing) > 0, err
+	}
+	declared := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		declared[strings.TrimSpace(file.Source)] = struct{}{}
+	}
+	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
+	if err != nil {
+		return false, err
+	}
+	for _, document := range stored {
+		if _, ok := declared[document.Source]; !ok && uploadedDocument(document) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// uploadedDocument reports whether a document came from an uploaded file rather than posted
+// text. Posted text is always stored as text/markdown, so a file uploaded before digests were
+// kept is told by its type; one uploaded as Markdown then is not, and reads as posted text.
+func uploadedDocument(document store.KnowledgeDocument) bool {
+	return document.Sha256 != "" || (document.ContentType != "" && document.ContentType != "text/markdown")
 }
 
 // removeAttempts bounds a removal whose source an upload, a post or a read keeps writing.

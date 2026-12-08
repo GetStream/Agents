@@ -91,7 +91,9 @@ func (s *Server) syncConflict(
 			return APIError{}, false, err
 		}
 	}
-	if (body.Knowledge != nil || body.KnowledgeFiles != nil) && existing.KnowledgeNamespace != "" {
+	// Whenever there is a base: a sync that sends no knowledge still removes its posted text
+	// and keeps its uploads, so either may be a conflict.
+	if existing.KnowledgeNamespace != "" {
 		// With their text: conflictingDocument asks whether the directory holds what is
 		// stored, which is a question about the text.
 		documents, err = s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: existing.KnowledgeNamespace, WithText: true})
@@ -178,7 +180,7 @@ func conflictingDocument(source string, body SyncAgentRequest, stored []store.Kn
 		return "knowledge " + source
 	}
 	// A directory that does not say which files it holds leaves the uploaded ones alone.
-	if body.KnowledgeFiles == nil && held && was.Sha256 != "" {
+	if body.KnowledgeFiles == nil && held && uploadedDocument(was) {
 		return ""
 	}
 	for _, document := range derefDocuments(body.Knowledge) {

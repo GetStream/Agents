@@ -5,6 +5,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 )
 
@@ -125,6 +126,85 @@ func (s *KnowledgeFilesSuite) TestAFileEditedAfterItWasUploadedSyncsAsTheCLISync
 	s.settled(sent.Id)
 	s.Empty(*s.checkedSyncFiles("v2", s.declared("manual.pdf", scanned)).KnowledgeFilesToUpload)
 	s.True(s.checkedSyncFiles("v2", s.declared("manual.pdf", scanned)).Unchanged)
+}
+
+// A folder synced by a router that ignored knowledge_files has its hash stored, the files
+// left out of it; the first sync this router reads them on still asks for them.
+func (s *KnowledgeFilesSuite) TestAnUnchangedHashStillAsksForTheDeclaredFilesTheBaseLacks() {
+	manual := extractFixture(s.T(), "manual.pdf")
+	s.syncFloor(s.namespace, "v1", map[string]any{"knowledge": []map[string]string{{"source": "faq.md", "text": "Open at nine."}}})
+
+	synced := s.syncFloor(s.namespace, "v1", map[string]any{
+		"knowledge":       []map[string]string{{"source": "faq.md", "text": "Open at nine."}},
+		"knowledge_files": []KnowledgeFileDigest{s.declared("manual.pdf", manual)},
+	})
+
+	s.False(synced.Unchanged)
+	s.Equal([]string{"manual.pdf"}, *synced.KnowledgeFilesToUpload)
+}
+
+func (s *KnowledgeFilesSuite) TestAnUnchangedHashStillRemovesAFileNoLongerDeclared() {
+	manual := extractFixture(s.T(), "manual.pdf")
+	s.syncFiles("v1", s.declared("manual.pdf", manual))
+	_, sent, _ := s.upload("manual.pdf", manual, "")
+	s.settled(sent.Id)
+	s.syncFiles("v1", s.declared("manual.pdf", manual))
+
+	synced := s.syncFiles("v1")
+
+	s.False(synced.Unchanged)
+	s.Empty(s.listed())
+}
+
+func (s *KnowledgeFilesSuite) TestAFileThatFailedToBeReadIsAskedForAgain() {
+	broken := extractFixture(s.T(), "corrupt.pdf")
+	s.syncFiles("v1", s.declared("manual.pdf", broken))
+	_, sent, _ := s.upload("corrupt.pdf", broken, "manual.pdf")
+	s.Equal(KnowledgeDocumentStateFailed, s.settled(sent.Id).State)
+
+	synced := s.syncFiles("v1", s.declared("manual.pdf", broken))
+
+	s.False(synced.Unchanged)
+	s.Equal([]string{"manual.pdf"}, *synced.KnowledgeFilesToUpload)
+}
+
+// A folder whose knowledge is only a file uploaded by hand, synced by a client that declares
+// no files: the upload stays, and the agent still looks things up in it.
+func (s *KnowledgeFilesSuite) TestASyncWithNoKnowledgeKeepsAHandUploadAndItsBase() {
+	manual := extractFixture(s.T(), "manual.pdf")
+	s.syncFiles("v1", s.declared("manual.pdf", manual))
+	_, sent, _ := s.upload("manual.pdf", manual, "")
+	s.settled(sent.Id)
+	s.syncFiles("v1", s.declared("manual.pdf", manual))
+
+	status, answer := s.serverClient.call(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": s.namespace, "hash": "v2", "check_changes": true, "instructions": "Be brief.",
+	})
+
+	s.Require().Equal(http.StatusOK, status, string(answer))
+	var synced SyncAgentResult
+	s.Require().NoError(json.Unmarshal(answer, &synced))
+	s.Require().NotNil(synced.Config.KnowledgeNamespace)
+	s.Equal(s.namespace, *synced.Config.KnowledgeNamespace)
+	s.Len(s.listed(), 1)
+}
+
+// A file uploaded before the digest was kept is still an upload to a sync that declares no
+// files: its type is not the text/markdown posted text is stored as.
+func (s *KnowledgeFilesSuite) TestAFileUploadedBeforeDigestsWereKeptIsKept() {
+	s.syncFloor(s.namespace, "v1", map[string]any{"knowledge": []map[string]string{{"source": "faq.md", "text": "Open at nine."}}})
+	_, sent, _ := s.upload("manual.pdf", extractFixture(s.T(), "manual.pdf"), "")
+	s.settled(sent.Id)
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE knowledge_documents SET sha256 = NULL WHERE id = ?`, sent.Id).Exec(s.T().Context())
+	s.Require().NoError(err)
+
+	s.syncFloor(s.namespace, "v2", map[string]any{"knowledge": []map[string]string{{"source": "faq.md", "text": "Open at ten."}}})
+
+	sources := []string{}
+	for _, document := range s.listed() {
+		sources = append(sources, document.Source)
+	}
+	s.ElementsMatch([]string{"faq.md", "manual.pdf"}, sources)
 }
 
 func (s *KnowledgeFilesSuite) checkedSyncFiles(hash string, files ...KnowledgeFileDigest) SyncAgentResult {
