@@ -23,7 +23,7 @@ describe("AssistantMessageItem", () => {
     const reply = show(
       replyWith([
         { type: "reasoning", id: "think-1", text: "They want the cheapest.", summary: undefined, isStreaming: false, durationMs: 4000 },
-        { type: "tool", call: toolCall({ status: "completed", title: "Searched flights" }) },
+        { type: "tool", call: toolCall({ status: "running", title: "Searching flights" }) },
         { type: "text", text: "The cheapest is on Tuesday." },
         { type: "source", id: "s1", title: "Fares", url: "https://example.com/fares", citation: undefined },
         { type: "text", text: "Shall I book it?" },
@@ -44,6 +44,28 @@ describe("AssistantMessageItem", () => {
     ]);
     const texts = [...reply.querySelectorAll(".str-agents__streaming-message")].map((element) => element.textContent);
     expect(texts).toEqual(["The cheapest is on Tuesday.", "Shall I book it?"]);
+  });
+
+  it("drops the rows of the calls that are over once the reply has words, but keeps those under way and failures", () => {
+    const calls: MessagePart[] = [
+      { type: "tool", call: toolCall({ id: "c1", status: "completed", title: "Searched flights" }) },
+      { type: "tool", call: toolCall({ id: "c2", status: "running", title: "Checking seats" }) },
+      { type: "tool", call: toolCall({ id: "c3", status: "failed", title: "Checked hotels" }) },
+    ];
+    const rows = (reply: Element) =>
+      [...reply.querySelectorAll(".str-agents__tool-call__title")].map((title) => title.textContent);
+
+    expect(rows(show(replyWith(calls)))).toEqual(["Searched flights", "Checking seats", "Checked hotels"]);
+    cleanup();
+    expect(rows(show(replyWith([...calls, { type: "text", text: "Tuesday is cheapest." }])))).toEqual([
+      "Checking seats",
+      "Checked hotels",
+    ]);
+    cleanup();
+    expect(rows(show(replyWith(calls, { text: "Tuesday is cheapest." }))), "the reply's text without a text part").toEqual([
+      "Checking seats",
+      "Checked hotels",
+    ]);
   });
 
   it("shows nothing for a part it does not read, and the reply's other parts around it", () => {

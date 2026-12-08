@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { cx } from "../internal/utils.js";
 import { type AssistantMessageParams, useComponentFactory } from "../session/AgentSessionComponentFactory.js";
+import { isToolCallFinished } from "../tools/AIToolCallView.js";
 import { AIMessagePartView, toolCallActions } from "./AIMessagePartView.js";
 import { SourcesRow } from "./SourcesRow.js";
 import { StreamingMessageView } from "./StreamingMessageView.js";
@@ -64,6 +65,10 @@ export const AssistantMessageItem = ({
   const { Attachment } = useComponentFactory();
   const actions = toolCallActions(state, { onConnectTool, onDecideTool, onDeclineAuthorization, onRetryAuthorization });
   const showsUI = generatedUI !== undefined && generatedUI !== null;
+  // Once the reply has words, its calls that are over have done their part: only those still under
+  // way, a sign-in to retry, and a failure, which stays in the history to say what went wrong, keep
+  // their rows.
+  const said = text.trim() !== "" || parts.some((part) => part.type === "text" && part.text.trim() !== "");
   let hasText = false;
   let hasUI = false;
   const rendered: ReactNode[] = shownParts(parts).map((shown) => {
@@ -88,7 +93,14 @@ export const AssistantMessageItem = ({
     }
     return (
       <div className="str-agents__message-part" data-type={part.type} key={shown.key}>
-        <AIMessagePartView actions={actions} message={message} part={part} showToolCalls={showToolCalls} />
+        <AIMessagePartView
+          actions={actions}
+          message={message}
+          part={part}
+          showToolCalls={
+            part.type === "tool" && said && isToolCallFinished(part.call) && part.call.status !== "failed" ? false : showToolCalls
+          }
+        />
       </div>
     );
   });
