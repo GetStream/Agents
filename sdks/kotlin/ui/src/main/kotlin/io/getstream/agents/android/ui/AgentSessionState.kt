@@ -300,7 +300,9 @@ private class LiveSessionController(
     }
 
     fun start() {
+        if (closed) return
         connectJob?.cancel()
+        stopFollowing()
         connection.value = SessionConnectionState.Connecting
         connectJob = scope.launch {
             try {
@@ -313,6 +315,12 @@ private class LiveSessionController(
                     return@launch
                 }
                 val session = createSession()
+                if (closed) {
+                    release(session)
+                    return@launch
+                }
+                // The session an earlier attempt opened, unless this one is it again.
+                sessionFlow.value?.takeIf { it !== session }?.let(::release)
                 sessionFlow.value = session
                 val context = if (session.session.conversationId.isNotEmpty()) {
                     resolveContext(session)
@@ -459,12 +467,23 @@ private class LiveSessionController(
         if (closed) return
         closed = true
         connectJob?.cancel()
-        engineScope?.cancel()
-        engineScope = null
-        toolCallsJob?.cancel()
-        connectivityJob?.cancel()
+        stopFollowing()
         val session = sessionFlow.value ?: return
         sessionFlow.value = null
+        release(session)
+    }
+
+    /** Stops following the current session, leaving it open. */
+    private fun stopFollowing() {
+        engineScope?.cancel()
+        engineScope = null
+        engineFlow.value = null
+        toolCallsJob?.cancel()
+        connectivityJob?.cancel()
+    }
+
+    /** Closes (or detaches) [session] in the background. */
+    private fun release(session: AgentSession) {
         CoroutineScope(Dispatchers.IO).launch {
             withContext(NonCancellable) {
                 if (closeOnDispose) session.close() else session.detach()

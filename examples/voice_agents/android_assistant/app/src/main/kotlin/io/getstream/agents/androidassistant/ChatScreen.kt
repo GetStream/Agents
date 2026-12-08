@@ -1,12 +1,8 @@
 package io.getstream.agents.androidassistant
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,33 +17,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.conversation.AIConversationStatus
-import io.getstream.chat.android.ai.compose.ui.component.AIConversation
-import io.getstream.chat.android.ai.compose.ui.component.AISuggestions
-import io.getstream.chat.android.ai.compose.ui.component.ChatAiComponentFactory
-import io.getstream.chat.android.ai.compose.ui.component.ChatComposer
-import io.getstream.chat.android.ai.compose.ui.component.ComposerTrailingContentParams
-import io.getstream.chat.android.ai.compose.ui.component.LocalChatAiComponentFactory
-import io.getstream.chat.android.ai.compose.ui.component.MessageData
-import io.getstream.chat.android.ai.openui.rendering.ProvideOpenUITheme
+import io.getstream.agents.android.openui.rendering.ProvideOpenUITheme
+import io.getstream.agents.android.ui.AgentSessionScreen
+import io.getstream.agents.android.ui.EmptyContentParams
+import io.getstream.agents.android.ui.MessageComposer
+import io.getstream.agents.android.ui.MessageComposerParams
+import io.getstream.agents.android.ui.SessionComponentFactory
 import java.util.Calendar
 
 private val starters = listOf(
@@ -58,22 +42,14 @@ private val starters = listOf(
 )
 
 /**
- * One conversation: the messages, and the composer floating over the bottom of them.
- *
- * The person's messages are in bubbles, the agent's as their steps and then their answer. What
- * the person asks shows at once, and Stream's copy takes its place. Each question goes to the top
- * as it is asked, and its reply writes itself out below it without moving what is on screen.
- * While the agent thinks, the list shows its thinking, which the reply's first step takes over
- * once it arrives.
+ * One conversation, on the SDK's [AgentSessionScreen]: the messages, the suggestions before
+ * anything is said, and the composer with the way into voice mode beside it. A reply's generated
+ * UI is drawn in the brand's OpenUI theme by the conversation's host.
  */
 @Composable
 fun ChatScreen(viewModel: ChatViewModel, modifier: Modifier = Modifier) {
-    val conversation by viewModel.conversation.collectAsStateWithLifecycle()
-    val messages by conversation.messages.collectAsStateWithLifecycle()
-    val pending by conversation.pendingMessage.collectAsStateWithLifecycle()
-    val status by conversation.status.collectAsStateWithLifecycle()
-    val error by conversation.error.collectAsStateWithLifecycle()
-    val opening by viewModel.failure.collectAsStateWithLifecycle()
+    val state by viewModel.conversation.collectAsStateWithLifecycle()
+    val failure by viewModel.failure.collectAsStateWithLifecycle()
     val brand by viewModel.brand.collectAsStateWithLifecycle()
     val isIncognito by viewModel.isIncognito.collectAsStateWithLifecycle()
     val signIn = LocalSignIn.current
@@ -81,101 +57,61 @@ fun ChatScreen(viewModel: ChatViewModel, modifier: Modifier = Modifier) {
         viewModel.signIn = signIn
         onDispose { if (viewModel.signIn === signIn) viewModel.signIn = null }
     }
-    val views = remember(viewModel) { AssistantViews(viewModel) }
-    var draft by rememberSaveable(stateSaver = MessageData.Saver) { mutableStateOf(MessageData()) }
-    // How tall the composer is, keyboard included, which the conversation keeps clear of so the
-    // latest message and its scroll-to-latest button are never under it.
-    var barHeight by remember { mutableStateOf(0.dp) }
-    val density = LocalDensity.current
-    val isWelcoming = messages.isEmpty() && pending == null
-    // Older messages that could not load show with the other failures, over the composer; a
-    // question that went unanswered, under it with a way to try again.
-    val failure = opening ?: (error as? LoadFailed)?.message
-    val unanswered = error?.takeIf { it !is LoadFailed && status == AIConversationStatus.Error }
+    val components = remember(viewModel, isIncognito, failure) { AssistantComponents(viewModel, isIncognito, failure) }
 
-    CompositionLocalProvider(LocalChatAiComponentFactory provides views) {
-        Box(modifier.fillMaxSize()) {
-            ProvideOpenUITheme(brand.openUITheme()) {
-                AIConversation(
-                    state = conversation,
-                    modifier = Modifier.fillMaxSize(),
-                    footer = { unanswered?.let { Unanswered(UNANSWERED, onRetry = viewModel::retry) } },
-                    emptyContent = { Welcome(isIncognito) },
-                    contentPadding = PaddingValues(bottom = barHeight),
-                    ui = viewModel.uiHost,
-                )
-            }
-
-            // The conversation fades away under the composer rather than stopping at a hairline,
-            // so the composer does not read as a bar of its own.
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { barHeight = with(density) { it.height.toDp() } }
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.Transparent,
-                                MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
-                                MaterialTheme.colorScheme.background,
-                            ),
-                        ),
-                    ),
-            ) {
-                if (isWelcoming) {
-                    AISuggestions(suggestions = starters, onSuggestionClick = { viewModel.send(it) })
-                }
-                failure?.let {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.padding(horizontal = 16.dp).align(Alignment.CenterHorizontally),
-                    ) {
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-                ChatComposer(
-                    messageData = draft,
-                    onMessageDataChange = {
-                        draft = it
-                        viewModel.draftChanged(it.text)
-                    },
-                    onSendClick = { viewModel.send(it.text, it.attachments) },
-                    onStopClick = conversation::stop,
-                    isGenerating = status.isAnswering,
-                )
-            }
-        }
+    ProvideOpenUITheme(brand.openUITheme()) {
+        AgentSessionScreen(
+            state = state,
+            modifier = modifier.fillMaxSize(),
+            suggestions = starters,
+            componentFactory = components,
+            // The app's own top bar sits above, and the screen keeps clear of the keyboard and
+            // the navigation bar itself.
+            contentWindowInsets = WindowInsets(0),
+            ui = viewModel.uiHost,
+        )
     }
 }
 
-/**
- * What a turn that went unanswered shows. The router's reason is a provider's raw error, with
- * its billing links and response body, so it isn't shown.
- */
-private const val UNANSWERED: String = "Juno couldn't answer."
+/** The SDK's views, with Juno's welcome and the way into voice mode beside the composer. */
+private class AssistantComponents(
+    private val viewModel: ChatViewModel,
+    private val isIncognito: Boolean,
+    private val failure: String?,
+) : SessionComponentFactory {
+    @Composable
+    override fun EmptyContent(params: EmptyContentParams) {
+        Column(params.modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
+            Welcome(isIncognito, Modifier.align(Alignment.CenterHorizontally))
+        }
+    }
 
-/** Why the latest question went unanswered, under it, and the way to ask it again. */
-@Composable
-private fun Unanswered(reason: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            reason,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        TextButton(onClick = onRetry) { Text("Try again") }
+    @Composable
+    override fun MessageComposer(params: MessageComposerParams) {
+        Column(params.modifier.fillMaxWidth()) {
+            failure?.let {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.padding(horizontal = 16.dp).align(Alignment.CenterHorizontally),
+                ) {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+            }
+            MessageComposer(
+                state = params.state,
+                trailingActions = {
+                    FilledIconButton(onClick = viewModel::talk) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = "Talk to Juno")
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -211,19 +147,4 @@ private fun greeting(): String {
     val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val part = if (hour < 12) "morning" else if (hour < 18) "afternoon" else "evening"
     return "Good $part, ${Assistant.user.name}"
-}
-
-/**
- * Stream's views, with the way into voice mode beside the composer. Under each finished reply the
- * conversation offers to copy, share and rate it; asking for a reply again needs the router to
- * replace one, which it does not yet.
- */
-private class AssistantViews(private val viewModel: ChatViewModel) : ChatAiComponentFactory {
-    /** The way into voice mode, beside the message box. */
-    @Composable
-    override fun RowScope.ComposerTrailingContent(params: ComposerTrailingContentParams) {
-        FilledIconButton(onClick = viewModel::talk) {
-            Icon(Icons.Rounded.GraphicEq, contentDescription = "Talk to Juno")
-        }
-    }
 }

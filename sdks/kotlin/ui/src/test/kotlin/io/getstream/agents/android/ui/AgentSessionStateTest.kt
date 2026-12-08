@@ -1,17 +1,22 @@
 package io.getstream.agents.android.ui
 
+import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
+import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -20,6 +25,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AgentSessionStateTest {
@@ -127,6 +133,81 @@ class AgentSessionStateTest {
     }
 
     @Test
+    fun retryAfterAQuestionWasSentAsksNothingAgain() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val state = AgentSessionState.create(scope = scope) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+
+            state.createResponse("Track order 1042")
+            server.awaitResponseRequest()
+            // The router took it; let the send settle before the person taps retry, as after a
+            // page of older messages failed to load.
+            delay(500)
+            state.retry()
+            delay(500)
+
+            assertEquals(1, server.requests.count { it.path.endsWith("/responses") })
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun olderMessagesThatFailedToLoadAreNoQuestionToAskAgain() {
+        val status = assertIs<ThinkingStatus.Error>(
+            computeThinkingStatus(
+                messages = emptyList(),
+                inFlight = false,
+                conversationState = Conversation.State.Idle,
+                sendError = null,
+                agentFailed = false,
+                stoppedMessageId = null,
+                pagingError = IllegalStateException("Could not load older messages"),
+            ),
+        )
+        assertFalse(status.canRetry)
+        assertEquals("Could not load older messages", status.message)
+    }
+
+    @Test
+    fun retryingAFailedConnectionLeavesOneLiveSession() = runBlocking {
+        // A session kept in a chat channel cannot be shown without an Android Context, so every
+        // connection fails once its session is open.
+        val server = LocalAgentServer(sessionJson = PERSISTENT_SESSION_JSON)
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val sessions = CopyOnWriteArrayList<AgentSession>()
+        try {
+            val state = AgentSessionState.create(scope = scope) {
+                agents.agent("orders").chat().also { sessions += it }
+            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
+            assertEquals(1, sessions.size)
+
+            state.retry()
+            withTimeout(5_000) {
+                state.connection.first { it is SessionConnectionState.Failed && sessions.size == 2 }
+            }
+
+            val firstClosed = withTimeoutOrNull(5_000) { sessions[0].isConnected.first { !it } }
+            assertEquals(false, firstClosed, "the first attempt's session is still open")
+            assertEquals(1, sessions.count { it.isConnected.value })
+            assertSame(sessions[1], state.session.value)
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
     fun aUiActionTheRouterWouldRefuseIsNotSentAndRetryDoesNotResendIt() = runBlocking {
         val server = LocalAgentServer()
         val agents = StreamAgents(url = server.url, customerId = "acme")
@@ -154,6 +235,10 @@ class AgentSessionStateTest {
         }
     }
 }
+
+/** A session whose conversation is kept in a Stream Chat channel. */
+private const val PERSISTENT_SESSION_JSON =
+    """{"id":"s-kept","call_id":"","call_type":"default","user_id":"u1","agent_id":"a1","state":"live","modality":"text","created_at":"2026-12-06T10:00:00Z","text":true,"conversation_id":"messaging:kept"}"""
 
 /** What the person did in an order card, as an `AIUIAction`'s `json` holds it. */
 private val trackAction: Map<String, Any?> = mapOf(
