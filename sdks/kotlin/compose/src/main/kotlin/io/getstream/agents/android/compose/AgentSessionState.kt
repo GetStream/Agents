@@ -42,7 +42,7 @@ public sealed interface SessionConnectionState {
 
 /**
  * `@Stable` Compose state holder connecting an [AgentSession] to Stream Agents' native Compose UI
- * components ([SessionScreen], [MessageList], [MessageInput], and [VoiceScreen]).
+ * components ([SessionScreen], [MessageList], [MessageComposer], and [VoiceScreen]).
  *
  * Owns connection lifecycle, observable [messages] (including optimistic pending sends and inline
  * tool approvals), [status] ([ThinkingStatus]), pagination, offline detection, live [activeToolCalls],

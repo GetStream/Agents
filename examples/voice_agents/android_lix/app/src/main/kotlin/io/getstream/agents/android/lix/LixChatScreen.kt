@@ -146,7 +146,7 @@ fun LixChatScreen(
                     onStarterClick = { state.createResponse(it.prompt) },
                 )
             },
-            messageInput = {
+            messageComposer = {
                 if (hasMessages) {
                     LixChatPillComposer(
                         state = state,

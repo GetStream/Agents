@@ -32,7 +32,7 @@ import kotlinx.coroutines.flow.map
 
 /**
  * Drop-in, edge-to-edge AI chat screen backed by [AgentSessionState], [MessageList], [Suggestions],
- * and [MessageInput].
+ * and [MessageComposer].
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
  * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
@@ -74,8 +74,8 @@ public fun SessionScreen(
             },
         )
     },
-    messageInput: @Composable () -> Unit = {
-        MessageInput(state = state)
+    messageComposer: @Composable () -> Unit = {
+        MessageComposer(state = state)
     },
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
@@ -106,7 +106,7 @@ public fun SessionScreen(
                                 }
                                 suggestionsContent(suggestions, onSuggestionClick)
                             }
-                            messageInput()
+                            messageComposer()
                         }
                     }
                 },

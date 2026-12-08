@@ -77,7 +77,7 @@ private val QueuedThumbnailShape = RoundedCornerShape(12.dp)
  * attachment preview chips, and optional Android voice dictation.
  */
 @Composable
-public fun MessageInput(
+public fun MessageComposer(
     state: AgentSessionState,
     modifier: Modifier = Modifier,
     placeholder: String = "Ask Assistant",

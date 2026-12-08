@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 private val SuggestionChipShape = RoundedCornerShape(16.dp)
 
 /**
- * Horizontal scrolling strip of quick-prompt suggestion chips shown above [MessageInput]
+ * Horizontal scrolling strip of quick-prompt suggestion chips shown above [MessageComposer]
  * before a conversation has started.
  */
 @Composable
