@@ -1018,12 +1018,11 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists what the session has that a permission guards. configured is what the agent
-// config turned on: its video source, connector bindings, search and scheduling. In a fork of a
-// session the backend opened, it is also the video, memory and chosen connections the fork copied.
-// asked is every other feature, whoever set it: the request, a fork's parent, the row of a resumed
-// chat or a login. The incognito that Manager.Run sets is in neither. Search also counts on a spec
-// that is not normalized yet.
+// features lists the features a permission guards. configured is what the agent config turned on:
+// video source, connector bindings, search and scheduling. asked is every other feature. In a fork
+// of a backend's session, the copied video, memory and connections count as configured. The
+// incognito that Manager.Run sets is in neither. Search also counts on a spec that is not
+// normalized yet.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
@@ -1067,9 +1066,8 @@ func (s *Spec) drop(names []permission.Name) {
 	}
 }
 
-// Forked readies a fork's spec. When the backend opened the parent, the backend chose the video,
-// memory and connections the fork copied. A device cannot leave them out, so check 2 drops them
-// as it drops the config's features.
+// Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and
+// connections count as the backend's choice, so checkPermissions drops them and does not refuse them.
 func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
