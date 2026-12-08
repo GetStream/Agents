@@ -3093,8 +3093,8 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	inherited := spec.inherited()
 	device := endUserKind(*spec)
 	set := permission.For(spec.CallerKind, spec.Caller)
-	// The skills are read from the store, so only for a device that may lose them. A backend's session
-	// that a device carries on keeps what its config turned on (CarriedOn).
+	// Reading the skills costs a store query, so only a device that may lose session.video pays it. A
+	// device that carries on a backend's session keeps what its config turned on (CarriedOn).
 	if device && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
 		captures, err := m.capturing(ctx, *spec)
 		if err != nil {

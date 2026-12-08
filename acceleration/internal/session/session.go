@@ -2847,13 +2847,14 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 	if err != nil {
 		return harness.Skills{}, err
 	}
-	// The skills stay so that vision still looks at the images a caller sends.
+	// The skills stay, so vision still looks at the images a caller sends, but none turns the camera on.
 	if spec.dropped(permission.SessionVideo) {
 		for i := range named.Skills {
 			named.Skills[i].CaptureVideo = false
 		}
 	}
-	// A session that lost its sandbox runs a skill's scripts nowhere, as one past the sandbox limits does (box).
+	// A session that lost its sandbox still loads a skill that runs scripts, as a session past its sandbox
+	// limits does (box).
 	sandboxed := spec.Sandbox != "" || spec.dropped(permission.SandboxRun)
 	for _, skill := range named.Skills {
 		if err := harness.NeedsSandbox(skill.Name, skill.Files, sandboxed); err != nil {
@@ -2863,8 +2864,8 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 	return named, nil
 }
 
-// capturing reports whether a skill the config names captures video. The built-in set the session
-// gets when the config names none leaves those skills out (skills).
+// capturing reports whether a skill the config names captures video. A config that names no skills
+// gets the built-in set without those (skills).
 func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, error) {
 	if len(spec.SkillNames) == 0 {
 		return false, nil

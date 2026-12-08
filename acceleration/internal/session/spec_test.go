@@ -876,6 +876,16 @@ func (s *SpecSuite) TestSkillsThatCaptureNoVideoAreNoVideo() {
 	}
 }
 
+// The check reads the config's skills, so a name no skill has fails the session there, as it would
+// once the skills load. Let through, the check would read no camera from a skill it never found.
+func (s *SpecSuite) TestAGuestsSessionNamingNoSuchSkillIsRefused() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"no-such-skill"}})
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+	s.ErrorContains(manager.checkPermissions(s.T().Context(), &spec), `there is no skill called "no-such-skill"`)
+}
+
 // A guest carrying on a session the backend opened keeps what its config turned on, the camera of
 // its skills included.
 func (s *SpecSuite) TestAGuestCarryingOnABackendsSessionKeepsItsCapture() {

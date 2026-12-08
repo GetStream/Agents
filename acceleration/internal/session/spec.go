@@ -154,8 +154,8 @@ type Spec struct {
 	// backendChose is true for a fork of a session the backend opened. Forked sets it, and Create
 	// clears it after the check.
 	backendChose bool
-	// droppedFeatures are the permissions whose features the check took out. A feature that more than
-	// the spec turns on, such as the skills that capture video, reads it.
+	// droppedFeatures are the permissions whose features the check took out. Manager.skills reads it,
+	// since a skill's camera and scripts are not fields of the spec.
 	droppedFeatures []permission.Name
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
@@ -1086,7 +1086,7 @@ var guardedFeatures = []guardedFeature{
 	{
 		name:       permission.SandboxRun,
 		configured: func(s Spec) bool { return s.Sandbox != "" },
-		drop:       func(s *Spec) { s.Sandbox, s.SandboxOptions = "", sandbox.Config{} },
+		drop:       func(s *Spec) { s.Sandbox = "" },
 	},
 	{
 		name:       permission.ImageGenerate,
