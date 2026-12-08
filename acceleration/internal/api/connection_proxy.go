@@ -45,10 +45,11 @@ const maxProxyBody = 1 << 20
 // scheme's Wrap then sets the provider's own credential.
 // The gateway's server token for the app and its key, and the app it checked a webhook's
 // signature for (auth.ServerTokenHeader, auth.ServerTokenKeyHeader, auth.HookAppHeader), are the
-// router's as well: the token acts in the customer's Stream app (docs/stream-tenancy.md).
+// router's as well: the token acts in the customer's Stream app (docs/stream-tenancy.md). So is
+// the region of the gateway the request reached first (edgeRegionHeader).
 var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
 	auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-	auth.HookAppHeader}
+	auth.HookAppHeader, edgeRegionHeader}
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error
 // answer's start logged: each names a format, a coding, a language or the client's software,
