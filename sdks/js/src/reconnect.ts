@@ -161,6 +161,37 @@ export const deviceNetwork: Network = {
 };
 
 /**
+ * @internal Calls `changed` with whether the device has gone offline, each time its browser says
+ * the network went or came back (`offline` and `online`). Only a change to none counts, as for a
+ * session's own socket: a first reading of none is not believed, since a router on this device
+ * can still be reached. Where there is no browser it never calls. Returns what stops it.
+ */
+export function followNetwork(changed: (gone: boolean) => void): () => void {
+  const target = globalThis as {
+    addEventListener?: (type: string, listener: () => void) => void;
+    removeEventListener?: (type: string, listener: () => void) => void;
+  };
+  if (typeof target.addEventListener !== "function") {
+    return () => undefined;
+  }
+  let online = !deviceNetwork.offline();
+  const read = () => {
+    const now = !deviceNetwork.offline();
+    if (now === online) {
+      return;
+    }
+    online = now;
+    changed(!now);
+  };
+  target.addEventListener("online", read);
+  target.addEventListener("offline", read);
+  return () => {
+    target.removeEventListener?.("online", read);
+    target.removeEventListener?.("offline", read);
+  };
+}
+
+/**
  * How many of the router's healthcheck intervals may pass with nothing read before a socket is
  * taken for dead: two would drop one that a busy event loop or a slow hop held up for a moment,
  * and three is as long as the router's spec gives.

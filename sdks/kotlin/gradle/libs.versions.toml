@@ -19,6 +19,9 @@ markdown-renderer = "0.38.1"
 binary-compatibility-validator = "0.18.2"
 # What binary-compatibility-validator reads class files with.
 asm = "9.11.1"
+robolectric = "4.18.1"
+# Runs Robolectric's JUnit 4 tests on the JUnit Platform that kotlin-test-junit5 brings.
+junit-vintage = "5.10.1"
 
 [libraries]
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -34,6 +37,8 @@ asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
 kotlin-metadata-jvm = { module = "org.jetbrains.kotlin:kotlin-metadata-jvm", version.ref = "kotlin" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test-junit5", version.ref = "kotlin" }
+robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+junit-vintage-engine = { module = "org.junit.vintage:junit-vintage-engine", version.ref = "junit-vintage" }
 stream-video-core = { module = "io.getstream:stream-video-android-core", version.ref = "stream-video" }
 lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle-compose" }
@@ -45,6 +50,8 @@ compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended", version.ref = "material-icons" }
 compose-runtime = { module = "androidx.compose.runtime:runtime" }
 compose-ui = { module = "androidx.compose.ui:ui" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling-preview" }
 exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
@@ -53,6 +60,10 @@ markdown-renderer = { module = "com.mikepenz:multiplatform-markdown-renderer", v
 markdown-renderer-m3 = { module = "com.mikepenz:multiplatform-markdown-renderer-m3", version.ref = "markdown-renderer" }
 markdown-renderer-code = { module = "com.mikepenz:multiplatform-markdown-renderer-code", version.ref = "markdown-renderer" }
 stream-chat-client = { module = "io.getstream:stream-chat-android-client", version.ref = "stream-chat" }
+# Linear-time regex for agent-written patterns in the openui and a2ui renderers.
+re2j = { module = "com.google.re2j:re2j", version = "1.8" }
+# JUnit 4 tests (openui, a2ui) run on the JUnit Platform through the vintage engine.
+junit4 = { module = "junit:junit", version = "4.13.2" }
 # Android's org.json is a stub under unit tests; Stream's AI parser writes JSON with it.
 org-json = { module = "org.json:json", version = "20240303" }
 

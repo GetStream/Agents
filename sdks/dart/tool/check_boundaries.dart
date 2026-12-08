@@ -47,8 +47,8 @@ void main() {
           'src/ui/ui.dart',
         ],
         'lib/internal.dart': [
-          'src/state/ai_session_controller.dart',
-          'src/ui/ai_error_view.dart',
+          'src/state/agent_session_controller.dart',
+          'src/ui/session_error_state.dart',
         ],
       },
       forbiddenCrossPackageSrcPrefixes: const [

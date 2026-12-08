@@ -30,6 +30,21 @@ final class A2UIEngine: AIUIEngine {
         // date here, and shows its text until a surface arrives.
         if reply.surfaceIds.isEmpty {
             reply.update(source: source, isStreaming: document.isStreaming)
+        } else {
+            // Its view follows it too, with `onAppear` and `onChange`, but SwiftUI doesn't always
+            // hand a new source to a view it already shows: a card whose surface arrived mid-reply
+            // could be left without the components that came after it, until the conversation
+            // was opened again. So the reply catches up from here as well, once SwiftUI's update
+            // is over: the engine is asked for the view while SwiftUI builds the reply's row, and
+            // an update publishes to the views that show the reply, which a view update mustn't
+            // do. The main queue applies the copies in the order they came, and a copy older than
+            // one the view applied is ignored (`A2UIReply.update`).
+            let isStreaming = document.isStreaming
+            DispatchQueue.main.async { [weak reply] in
+                MainActor.assumeIsolated {
+                    reply?.update(source: source, isStreaming: isStreaming)
+                }
+            }
         }
         guard !reply.surfaceIds.isEmpty else { return nil }
         return A2UIReplyView(reply: reply, source: source, isStreaming: document.isStreaming, theme: renderer.theme)

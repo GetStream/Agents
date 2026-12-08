@@ -32,7 +32,9 @@ import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
 import io.getstream.agents.android.ui.AgentSessionScreen
 import io.getstream.agents.android.ui.AgentSessionState
+import io.getstream.agents.android.ui.SessionComponentFactory
 import io.getstream.agents.android.ui.StreamAITheme
+import io.getstream.agents.android.ui.TopBarParams
 import io.getstream.agents.android.ui.rememberAgentSessionState
 import io.getstream.agents.android.voice.CallConnectionState
 import io.getstream.agents.android.voice.VoiceCaption
@@ -126,30 +128,47 @@ private fun DefaultAgentApp(
                 "Search my portfolio projects",
                 "Compare REST vs GraphQL in a table",
             ),
-            topBar = {
-                TopAppBar(
-                    title = { Text("Stream Agent") },
-                    actions = {
-                        IconButton(onClick = onToggleTheme) {
-                            Icon(
-                                imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                                contentDescription = "Toggle theme",
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = { inVoice = true },
-                            modifier = Modifier.padding(end = 8.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Mic,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Voice")
-                        }
-                    },
+            componentFactory = remember(darkTheme, onToggleTheme) {
+                DemoComponentFactory(
+                    darkTheme = darkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onOpenVoice = { inVoice = true },
                 )
+            },
+        )
+    }
+}
+
+/** Puts the theme toggle and the voice button in the screen's top bar. */
+private class DemoComponentFactory(
+    private val darkTheme: Boolean,
+    private val onToggleTheme: () -> Unit,
+    private val onOpenVoice: () -> Unit,
+) : SessionComponentFactory {
+    @OptIn(ExperimentalMaterial3Api::class)
+    @Composable
+    override fun TopBar(params: TopBarParams) {
+        TopAppBar(
+            title = { Text("Stream Agent") },
+            actions = {
+                IconButton(onClick = onToggleTheme) {
+                    Icon(
+                        imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                        contentDescription = "Toggle theme",
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenVoice,
+                    modifier = Modifier.padding(end = 8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Voice")
+                }
             },
         )
     }

@@ -3,15 +3,16 @@
   "private": true,
   "workspaces": [
     "sdks/js",
+    "sdks/react",
     "examples/text_agents/travel_support_js",
     "examples/voice_agents/crew_assistant/app",
     "examples/voice_agents/react_assistant",
     "examples/voice_agents/react_native_assistant"
   ],
   "scripts": {
-    "sdk:build": "yarn workspace @stream-io/stream-agents run build",
+    "sdk:build": "yarn workspace @stream-io/stream-agents run build && yarn workspace @stream-io/stream-agents-react run build",
     "sdk:dev": "yarn workspace @stream-io/stream-agents run dev",
-    "typecheck:examples": "yarn sdk:build && yarn workspaces foreach --all --exclude @stream-io/stream-agents-root --exclude @stream-io/stream-agents run typecheck",
+    "typecheck:examples": "yarn sdk:build && yarn workspaces foreach --all --exclude @stream-io/stream-agents-root --exclude @stream-io/stream-agents --exclude @stream-io/stream-agents-react run typecheck",
     "release:sdk-js": "cd sdks/js && npm_config_workspaces_update=false semantic-release"
   },
   "devDependencies": {

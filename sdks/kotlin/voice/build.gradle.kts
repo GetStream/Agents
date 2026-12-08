@@ -27,6 +27,9 @@ android {
         singleVariant("release") { withSourcesJar() }
     }
     testOptions {
+        // Compose runtime traces through android.os stubs in JVM tests.
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             test.useJUnitPlatform()
             test.systemProperty("junit.jupiter.execution.timeout.default", "60s")
@@ -145,4 +148,9 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.ktor.server.cio)
     testImplementation(libs.ktor.server.websockets)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.ui.test.junit4)
+    // Declares the ComponentActivity the Compose test rule starts.
+    testImplementation(libs.compose.ui.test.manifest)
+    testRuntimeOnly(libs.junit.vintage.engine)
 }

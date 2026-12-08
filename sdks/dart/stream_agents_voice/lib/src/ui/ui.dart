@@ -2,10 +2,10 @@
 /// camera calls.
 library;
 
-export 'ai_camera_preview.dart';
-export 'ai_caption_view.dart';
-export 'ai_voice_approval_banner.dart';
-export 'ai_voice_builder.dart';
-export 'ai_voice_theme.dart';
-export 'ai_voice_view.dart';
-export 'ai_voice_visualizations.dart';
+export 'voice_builder.dart';
+export 'voice_camera_preview.dart';
+export 'voice_captions.dart';
+export 'voice_theme.dart';
+export 'voice_tool_approval_card.dart';
+export 'voice_view.dart';
+export 'voice_visualizations.dart';

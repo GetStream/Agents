@@ -7,9 +7,10 @@ description: How an agent's interactive UI (OpenUI, A2UI) travels from the model
 
 An agent can answer with a card instead of text: a restaurant with its tables, a trip with a map.
 The model writes the card as a program in a fenced block, the router splits it off its words as it
-streams, and the apps render it with their own renderer (`stream-chat-react`'s `AIUIHost`,
-`stream_chat_flutter_ai`, `StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it
-carries the program as text.
+streams, and the apps render it with their own renderer (`AIUIHost` in
+`@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `stream_agents_ui`,
+`StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
+text.
 
 ```
 model tokens
@@ -36,7 +37,7 @@ unless the session was opened with `ui: false`, which a device may send. The rou
 prose; this does not prevent the model from producing UI blocks, which are still split off the
 reply. The session row keeps the choice (`agent_sessions.no_ui`), so a reopened or forked
 conversation is not told them either. Go and JavaScript write
-`ui_instructions`. A renderer's own prompt pasted into `instructions.md` (`stream-chat-react`'s
+`ui_instructions`. A renderer's own prompt pasted into `instructions.md` (`@stream-io/stream-agents-react/openui`'s
 `openUIInstructions` is OpenUI's, 53 KB, and says the entire reply must be openui-lang) can't be
 turned off either and contradicts prose plus one block: use `ui:` instead.
 

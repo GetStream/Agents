@@ -4,12 +4,17 @@ import (
 	"context"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -30,7 +35,7 @@ func (f *fakeHosts) HostedTools(customerID, agentID string) ([]dispatch.Tool, ti
 		return nil, 0
 	}
 	return []dispatch.Tool{
-		{Name: "investigate_sdk", Description: "Read SDK source"},
+		{Name: "investigate_sdk", Description: "Read SDK source", DisplayTitle: "Reading the SDK source"},
 		{Name: "search_docs", Description: "The worker's search"},
 	}, time.Minute
 }
@@ -111,6 +116,49 @@ func TestASessionNamingAnotherAgentIsOfferedNothingHosted(t *testing.T) {
 	if len(tools) != 0 {
 		t.Fatalf("a session naming the agent only as a config was offered %+v", tools)
 	}
+}
+
+// Defect: the step of a call to a worker's tool was kept in the conversation with no title,
+// though its worker titled the tool and the live events showed it, since the conversation was
+// told only the caller's tools. An app reading the channel named the step from the tool.
+func (s *SessionSuite) TestAWorkersToolIsKeptInTheConversationWithTheTitleItsWorkerGaveIt() {
+	chat := chattest.NewServer(s.T())
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.manages()
+	s.manager.HostTools(&fakeHosts{})
+	s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "investigate_sdk", Arguments: `{}`}}
+	running, err := s.manager.Create(s.ctx, Spec{
+		CustomerID:          "acme",
+		AgentID:             "stream-support",
+		Text:                true,
+		PersistConversation: true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		VisibleTools:        []string{"investigate_sdk"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	_, _, err = running.RespondCommand(s.ctx, "command-a", "Why does the SDK crash?", "", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	channel := strings.TrimPrefix(running.Spec().ConversationID, "agent:")
+	var step map[string]any
+	s.eventually(func() bool {
+		for _, message := range chat.Stored(channel) {
+			attachments, _ := message["attachments"].([]any)
+			for _, attachment := range attachments {
+				if part, _ := attachment.(map[string]any); part["name"] == "investigate_sdk" && part["status"] == "completed" {
+					step = part
+					return true
+				}
+			}
+		}
+		return false
+	}, "the call to the worker's tool was never kept as a step")
+	s.Equal("Reading the SDK source", step["display_title"])
 }
 
 // hostedConversation is a session as the worker running one of its calls reaches it.

@@ -13,6 +13,8 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.async
@@ -454,6 +456,21 @@ class VisionAgentsTest {
         assertEquals("Health", session.projectId)
         assertEquals(Session.Modality.Text, session.modality)
         assertEquals(Instant.parse("2026-09-24T04:03:19.979138Z"), session.createdAt)
+    }
+
+    @Test
+    fun `a session's tool timeout is sent in milliseconds, and nothing when it is not set`() = runTest {
+        router.answer = { Reply(201, sessionJson()) }
+
+        agents.sessions.create(SessionOptions(toolTimeout = 10.minutes, timezone = null, watch = false))
+        agents.sessions.create(SessionOptions(toolTimeout = Duration.INFINITE, timezone = null, watch = false))
+        agents.sessions.create(SessionOptions(timezone = null, watch = false))
+
+        val (set, endless, unset) = router.requests.map { it.body }
+        assertEquals("""{"tool_timeout_ms":600000}""", set)
+        // The spec's field is an Int: the longest one holds, for the router to judge, never one wrapped round.
+        assertEquals("""{"tool_timeout_ms":${Int.MAX_VALUE}}""", endless)
+        assertEquals("{}", unset)
     }
 
     @Test

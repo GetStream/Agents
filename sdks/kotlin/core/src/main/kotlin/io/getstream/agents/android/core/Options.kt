@@ -7,6 +7,7 @@ import io.getstream.agents.android.core.generated.SessionMemory
 import io.getstream.agents.android.core.generated.SessionSort as SortSchema
 import io.getstream.agents.android.core.generated.SessionSortField as SortFieldSchema
 import java.util.TimeZone
+import kotlin.time.Duration
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -84,6 +85,12 @@ public data class SessionOptions(
      * leaves them in. Reopening or forking the session keeps it.
      */
     val ui: Boolean? = null,
+    /**
+     * How long the model waits for the result of a tool, one of [tools] or a worker's. Null or
+     * zero is 30 seconds. A tool's own [AgentTool.timeout] replaces it for that tool. In a written
+     * conversation a call that asks first waits for the person's answer within it too.
+     */
+    val toolTimeout: Duration? = null,
 ) {
     /**
      * What a session remembers about the user [Backend.setUser] named. It is always theirs: a

@@ -10,6 +10,9 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/js/**'
+      - 'sdks/react/**'
+      # The example built on the React views, checked against them.
+      - 'examples/voice_agents/react_assistant/**'
       # The root Yarn workspace the JS SDK is installed from.
       - 'package.json'
       - 'yarn.lock'
@@ -36,6 +39,9 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/js/**'
+      - 'sdks/react/**'
+      # The example built on the React views, checked against them.
+      - 'examples/voice_agents/react_assistant/**'
       # The root Yarn workspace the JS SDK is installed from.
       - 'package.json'
       - 'yarn.lock'
@@ -131,10 +137,11 @@ jobs:
           cache: yarn
           cache-dependency-path: yarn.lock
 
-      # Only the SDK and what it needs: the example apps in the workspace are not installed.
+      # Only the SDK, its React views, the example built on them and what they need: the other
+      # example apps in the workspace are not installed.
       - name: 'JS: install'
         if: ${{ !cancelled() }}
-        run: yarn workspaces focus @stream-io/stream-agents
+        run: yarn workspaces focus @stream-io/stream-agents @stream-io/stream-agents-react react-assistant
 
       # The generated types are committed so that installing the package needs no code
       # generation, which only holds while they are the ones the spec describes.
@@ -152,6 +159,30 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: sdks/js
         run: yarn build
+
+      # The React views read the core through its package exports, so they run after its build.
+      - name: 'React: typecheck'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn typecheck
+
+      - name: 'React: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn test
+
+      - name: 'React: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn build
+
+      # The example reads both packages' builds, so it runs after them.
+      - name: 'React example: typecheck and test'
+        if: ${{ !cancelled() }}
+        working-directory: examples/voice_agents/react_assistant
+        run: |
+          yarn typecheck
+          yarn test
 
       # The same suite again with stream-chat 9 in place of the 10 the lockfile has: an app may
       # hand either to the SDK, and the SDK reads both by shape. Then with the newest 10, rather

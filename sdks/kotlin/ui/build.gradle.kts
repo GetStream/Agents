@@ -27,6 +27,9 @@ android {
         singleVariant("release") { withSourcesJar() }
     }
     testOptions {
+        // Compose runtime traces and logs through android.os stubs in JVM tests.
+        unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             test.useJUnitPlatform()
             test.testLogging {
@@ -105,6 +108,8 @@ val apiBuild = tasks.register<KotlinApiBuildTask>("apiBuild") {
     inputClassesDirs.from(tasks.named<JavaCompile>("compileReleaseJavaWithJavac").flatMap { it.destinationDirectory })
     outputApiFile = layout.buildDirectory.file("api/${project.name}.api")
     runtimeClasspath.from(apiValidationRuntimeClasspath)
+    // What the SDK's own modules share with each other, such as the image loader, isn't the API.
+    ignoredPackages.add("io.getstream.agents.android.ui.internal")
 }
 val apiCheck = tasks.register<KotlinApiCompareTask>("apiCheck") {
     group = LifecycleBasePlugin.VERIFICATION_GROUP
@@ -148,4 +153,11 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.ktor.server.cio)
     testImplementation(libs.ktor.server.websockets)
+    // The generative UI host tests are JUnit 4, run on the JUnit Platform through the vintage engine.
+    testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.ui.test.junit4)
+    // Declares the ComponentActivity the Compose test rule starts.
+    testImplementation(libs.compose.ui.test.manifest)
+    testRuntimeOnly(libs.junit.vintage.engine)
 }

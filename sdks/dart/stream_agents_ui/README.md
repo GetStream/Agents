@@ -26,11 +26,11 @@ dependencies:
 
 > [!TIP]
 > Need real-time voice or camera calls? Depend on `stream_agents_voice` instead — it re-exports
-> everything from `stream_agents_ui` and adds `session.voice`, `AIVoiceController`, `AIVoiceView`,
-> `AIVoiceGlowView`, `AIVoiceWaveView`, `AIVoiceTheme`, and `VoiceSession`.
+> everything from `stream_agents_ui` and adds `session.voice`, `VoiceController`, `VoiceView`,
+> `VoiceGlow`, `VoiceWave`, `VoiceTheme`, and `VoiceSession`.
 
-Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AISessionController`,
-and drop `AIChatView` straight into a plain `MaterialApp`:
+Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AgentSessionController`,
+and drop `AgentSessionView` straight into a plain `MaterialApp`:
 
 ```dart
 import 'package:flutter/material.dart';
@@ -45,15 +45,15 @@ void main() {
     user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
     token: () => yourBackend.agentToken(),
   );
-  final session = AISessionController(agents: agents, agent: 'support');
+  final session = AgentSessionController(agents: agents, agent: 'support');
 
   runApp(
     MaterialApp(
       home: Scaffold(
         appBar: AppBar(title: const Text('Support')),
-        body: AIChatView(
+        body: AgentSessionView(
           controller: session,
-          starters: const ['Where is order A-1042?', 'I need a refund'],
+          suggestions: const ['Where is order A-1042?', 'I need a refund'],
         ),
       ),
     ),
@@ -62,7 +62,7 @@ void main() {
 ```
 
 > [!TIP]
-> Omit `agent:` on `AISessionController(agents: agents)` to use your app's default agent. When
+> Omit `agent:` on `AgentSessionController(agents: agents)` to use your app's default agent. When
 > disposing a screen-owned controller, call `session.dispose()` and `await agents.dispose()` on
 > teardown (see [`example/main.dart`](example/main.dart) for a complete `StatefulWidget` example).
 
@@ -80,12 +80,12 @@ Every drop-in widget in `stream_agents_ui` is a thin layer over Flutter `ChangeN
 `ValueListenable` state holders. You can customize individual slots, theme the built-in views, or
 build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat channels, or timers.
 
-### `AISessionController`
+### `AgentSessionController`
 
-`AISessionController` owns the full lifecycle of a conversation and exposes reactive
+`AgentSessionController` owns the full lifecycle of a conversation and exposes reactive
 `ValueListenable`s (`messages`, `pendingMessage`, `status`, `activity`, `hasOlderMessages`,
 `isLoadingOlderMessages`, `ratings`, `toolApprovalStates`, `toolAuthorizationStates`) and `composer`
-(`ChatComposerController`) synchronously on frame 1 — with zero external UI kit dependencies:
+(`MessageComposerController`) synchronously on frame 1 — with zero external UI kit dependencies:
 
 - **Eager mode** (`lazy: false`, default): opens the session on construction (set `autoOpen: false`
   to defer until `open()` is called explicitly).
@@ -94,12 +94,12 @@ build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat ch
   session is automatically deleted so empty chats never pollute history.
 - **Progressive attach** (`sessionId: existingId`): attaches with `start: false` so Stream Chat
   message history renders immediately while the live session socket opens in parallel.
-- **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`AIVoiceController`)
+- **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`VoiceController`)
   attached to the same session, keeping one socket, one transcript, and one tool approval flow
   across modes.
 
 ```dart
-final session = AISessionController(
+final session = AgentSessionController(
   agents: agents,
   agent: 'support',
   lazy: true,
@@ -118,7 +118,7 @@ final session = AISessionController(
 await session.sendUIAction(action);
 ```
 
-Granular `ValueListenable`s on `AISessionController`:
+Granular `ValueListenable`s on `AgentSessionController`:
 `activeSessionId`, `isOpening`, `isConnected`, `isReconnecting`, `error`, and `pendingApprovals`
 (plus `canSend`, `open()`, `retryOpen()`, `send(...)`, `stop()`, `close()`, and `dispose()`).
 
@@ -126,9 +126,9 @@ Granular `ValueListenable`s on `AISessionController`:
 
 Real-time WebRTC voice calls and camera vision live in the companion
 [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) package (which re-exports
-`stream_agents_ui`), providing `session.voice`, `AIVoiceController`, `AIVoiceView`, `AIVoiceGlowView`,
-`AIVoiceWaveView`, `AIVoiceBuilder`, `AICameraPreview`, `AICaptionView`, `AIVoiceApprovalBanner`,
-`AIVoiceTheme`, and `VoiceSession`.
+`stream_agents_ui`), providing `session.voice`, `VoiceController`, `VoiceView`, `VoiceGlow`,
+`VoiceWave`, `VoiceBuilder`, `VoiceCameraPreview`, `VoiceCaptions`, `VoiceToolApprovalCard`,
+`VoiceTheme`, and `VoiceSession`.
 
 ### `AIConversationListController`
 
@@ -152,55 +152,45 @@ await history.rename(sessionRecord, 'Order A-1042 Refund');
 await history.delete(sessionRecord); // optimistic removal with automatic rollback on error
 ```
 
-### Headless Builders & `LiveValue` Adapters
+### Headless Builder
 
-Build completely custom UIs with immutable snapshots (`AISessionSnapshot`) or bind any core
-`LiveValue<T>` directly into Flutter's `ValueListenable` ecosystem:
+Build completely custom UIs with immutable snapshots (`AgentSessionSnapshot`):
 
 ```dart
-AISessionBuilder(
+AgentSessionBuilder(
   controller: session,
   builder: (context, snapshot, _) => Text('${snapshot.messages.length} messages'),
 );
-
-// Adapt any core LiveValue<T> to Flutter without manual StreamBuilder boilerplate:
-LiveValueBuilder<bool>(
-  value: rawSession.isConnected,
-  builder: (context, connected, _) => Icon(connected ? Icons.cloud_done : Icons.cloud_off),
-);
-
-// Or convert to a self-cleaning ValueListenable<T> (auto-cancels when listeners detach):
-final ValueListenable<Conversation> listenable = rawSession.conversation.toValueListenable();
 ```
 
 ### Slot Overrides, Building Blocks & Theming
 
-`AIChatView` is 100% self-contained Material 3 — it works inside any plain `MaterialApp` with zero
+`AgentSessionView` is 100% self-contained Material 3 — it works inside any plain `MaterialApp` with zero
 theme wrappers or forced native plugins, and lets you override individual regions without rewriting
 the screen:
 
-- **`AIChatView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
-  `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `composerBuilder`,
+- **`AgentSessionView` slots**: `topBarBuilder`, `emptyBuilder`, `connectingBuilder`,
+  `connectionFailedBuilder`, `headerBuilder`, `footerBuilder`, `errorBuilder`, `messageListBuilder`, `messageComposerBuilder`,
   `reconnectingBuilder`, `uiBuilder`, `fenceBuilder`, `mathBuilder`, `onPickAttachments`,
-  `onDictate`, `onShare`, plus `starters`, `starterCards` (`AIStarter`), `showToolCalls`,
+  `onDictate`, `onShare`, plus `suggestions`, `suggestionsBuilder`, `showToolCalls`,
   `backgroundColor`, `onAttachmentTap`, and `onTapLink`.
-- **Composable widgets**: assemble custom screens from `AIConversationView`, `ChatComposer`,
-  `AIUserMessageView`, `AIAssistantMessageView`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`,
-  `StreamingMessageView`, `StreamingReasoningView`, `AIToolApprovalCard`, `AIToolAuthorizationCard`,
-  `AIToolCallsPanel`, `AIReplyActionsView`, `AISourcesRow`, `AIAudioNoteBubble`, `AISuggestionsView`,
-  `AIStarterGrid`, `AITypingIndicatorView`, `AIOfflineBanner`, and `AIErrorView`.
-- **Zero-network previews & tests**: instantiate `AISessionController.preview(...)` to drive any
+- **Composable widgets**: assemble custom screens from `MessageList`, `MessageComposer`,
+  `UserMessageItem`, `AssistantMessageItem`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`,
+  `StreamingMessageView`, `StreamingReasoningView`, `ToolApprovalCard`, `ToolAuthorizationCard`,
+  `ToolCallsPanel`, `AIReplyActionsView`, `SourcesRow`, `SuggestionsView`,
+  `AITypingIndicatorView`, `OfflineBanner`, and `SessionErrorState`.
+- **Zero-network previews & tests**: instantiate `AgentSessionController.preview(...)` to drive any
   chat widget in Flutter `@Preview` entries and widget tests without a backend.
-- **Unified theming (`StreamAgentsTheme` & `AITheme`)**: wrap your app (or pass
-  `StreamAgentsThemeData.light()` / `.dark()` / `.brand(primary: ...)` to `MaterialApp.theme`) to
-  configure Material 3 and `AITheme` in one place:
+- **Unified theming (`AITheme`)**: register `AITheme` inside `ThemeData.extensions` or call
+  `AITheme.light()` / `.dark()` / `.brand(primary: ...)` with `.toThemeData()` to configure
+  Material 3 and `AITheme` in one place:
 
 ```dart
 MaterialApp(
-  theme: StreamAgentsThemeData.brand(
+  theme: AITheme.brand(
     primary: const Color(0xFF005FFF),
   ).toThemeData(),
-  darkTheme: StreamAgentsThemeData.brand(
+  darkTheme: AITheme.brand(
     primary: const Color(0xFF4586FF),
     brightness: Brightness.dark,
   ).toThemeData(),
@@ -318,7 +308,7 @@ agents.useChat(yourStreamChatClient);
 Host-owned clients are never disconnected by the SDK. Call `await agents.dispose()` when tearing
 down `StreamAgents` to disconnect SDK-managed Stream clients and close its HTTP client.
 
-If you are integrating directly with `stream_chat` without `AISessionController`, lower-level
+If you are integrating directly with `stream_chat` without `AgentSessionController`, lower-level
 primitives remain exported: `session.chat()`, `LiveReasoning`, and `LiveUI`. For Stream Video
 (`agents.useVideo` and `VoiceSession`), install `stream_agents_voice`.
 

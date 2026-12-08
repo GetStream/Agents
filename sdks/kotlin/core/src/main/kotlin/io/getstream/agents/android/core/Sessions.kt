@@ -59,6 +59,9 @@ public class Sessions internal constructor(
             memory = options.memory?.schema(),
             timezone = options.timezone?.ifEmpty { null },
             ui = options.ui,
+            // An Int in the spec, so a longer time is the longest an Int holds.
+            toolTimeoutMs = options.toolTimeout?.wholeMilliseconds
+                ?.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong())?.toInt(),
         )
         val created = backend.post(
             listOf("v1", "agents", "sessions"),

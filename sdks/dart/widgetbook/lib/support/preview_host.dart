@@ -5,26 +5,24 @@ import 'package:widgetbook/widgetbook.dart';
 
 /// Curated themes wired into Widgetbook's [MaterialThemeAddon].
 ///
-/// Uses [StreamAgentsVoiceThemeData.toVoiceThemeData] so both [AITheme] and [AIVoiceTheme]
-/// stay synchronized whenever a reviewer switches themes, plus a plain Material 3 theme that
-/// verifies the SDK's zero-wrapper fallback contract.
+/// Uses [AITheme.toThemeData] so both [AITheme] and [VoiceTheme] stay synchronized whenever a
+/// reviewer switches themes, plus a plain Material 3 theme that verifies the SDK's zero-wrapper
+/// fallback contract.
 List<WidgetbookTheme<ThemeData>> buildWidgetbookThemes() => [
-  WidgetbookTheme(name: 'Stream Light', data: StreamAgentsThemeData.light().toVoiceThemeData()),
-  WidgetbookTheme(name: 'Stream Dark', data: StreamAgentsThemeData.dark().toVoiceThemeData()),
+  WidgetbookTheme(name: 'Stream Light', data: AITheme.light().toThemeData()),
+  WidgetbookTheme(name: 'Stream Dark', data: AITheme.dark().toThemeData()),
   WidgetbookTheme(
     name: 'Brand Emerald (Light)',
-    data: StreamAgentsThemeData.brand(
+    data: AITheme.brand(
       primary: const Color(0xFF0F766E),
-      secondary: const Color(0xFF14B8A6),
-    ).toVoiceThemeData(),
+    ).toThemeData(secondary: const Color(0xFF14B8A6)),
   ),
   WidgetbookTheme(
     name: 'Brand Violet (Dark)',
-    data: StreamAgentsThemeData.brand(
+    data: AITheme.brand(
       primary: const Color(0xFF8B5CF6),
-      secondary: const Color(0xFFC084FC),
       brightness: Brightness.dark,
-    ).toVoiceThemeData(),
+    ).toThemeData(secondary: const Color(0xFFC084FC)),
   ),
   WidgetbookTheme(name: 'Plain Material 3 (Light)', data: ThemeData.light(useMaterial3: true)),
 ];

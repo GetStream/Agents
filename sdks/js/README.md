@@ -753,7 +753,7 @@ on, one switched over with `session.voice.start()`; leaving it leaves the sessio
 of its own that runs no tools, as the phones do.
 
 `status` is what the agent is doing in the states `VoiceGlow` and `VoiceWave` in
-`stream-chat-react/ai-components` take: `connecting` until joined, `speaking` while the agent
+`@stream-io/stream-agents-react/voice` take: `connecting` until joined, `speaking` while the agent
 is heard on the call, `listening`, `thinking` and `idle`. A join that failed shows `idle`,
 with why kept as `failure`, until it is tried again. Speaking comes from the call
 because a reply is written before it is spoken. Playing the agent is the page's:
@@ -767,6 +767,41 @@ With the camera on, the agent can look through it: the page keeps a frame twice 
 the session answers the router's `get_video_frames` with the ones taken when the question was
 put. A session with no camera on leaves that request to whoever else on the call owns it.
 
+### A conversation carried on over its call
+
+`VoiceState` is a call as a screen of your own shows it, the counterpart of the Swift and Kotlin
+SDKs' `VoiceState`: where the call is and what the agent is doing on it (`phase`), a caption of
+what is being said, a tool's question waiting for the person, and what went wrong.
+`VoiceState.forSession(state)` carries an `AgentSessionState`'s own conversation on over the
+session's call, the same one each time for one state:
+
+```ts
+import { VoiceState } from "@stream-io/stream-agents/video";
+
+const voice = VoiceState.forSession(state);
+talkButton.onclick = () => voice.start(); // opens the session if need be, puts the agent on its call, joins it
+voice.state.subscribeWithSelector(
+  ({ phase, caption, pendingApproval, error }) => ({ phase, caption, pendingApproval, error }),
+  (shown) => render(shown),
+);
+requestAnimationFrame(function draw() {
+  glow.level = voice.audioLevel(); // 0 to 1 while somebody talks, from the call's audio
+  requestAnimationFrame(draw);
+});
+
+voice.decideTool(id, true);
+voice.hangUp(); // the agent goes back to writing; closing the state does this too
+```
+
+`phase` is `idle`, `connecting`, `ready`, `listening`, `thinking`, `working` (with the skills),
+`speaking` or `failed`. It follows the call's audio as well as the session, and settles a moment
+before it shows, so it does not flicker between words. `error` is a `VoiceTrouble`: `call` when
+joining, the microphone or the session failed, and `agent` while a part of the agent (`stt`,
+`llm`, `tts`) fails and the call stays up. The call hangs up by itself when voice stops on another
+device or the agent leaves the call. `VoiceState.create(() => VoiceSession.start(agent))` makes
+one over a voice session of your own, and `VoiceState.preview(...)` one with no call behind it,
+for a story or a test.
+
 ## State
 
 Every object keeps what a page shows in one store, `state`, a `StateStore` from
@@ -777,7 +812,8 @@ Every object keeps what a page shows in one store, `state`, a `StateStore` from
 | --- | --- |
 | `session.state` | `session`, `connection`, `turns`, `toolCalls`, `approvals`, `activity`, `failure`, `isOnCall`, `speech`, `isAwaitingSpeech` |
 | `chat.state` | `session`, `messages`, `hasOlderMessages`, `isLoaded`, `activity`, `reasoning`, `isUsed`, `failure` |
-| `voice.state` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
+| `voice.state` of a `VoiceSession` | `call`, `client`, `status`, `isMuted`, `isCameraEnabled`, `failure` |
+| `voice.state` of a `VoiceState` | `phase`, `isActive`, `isMuted`, `isCallJoined`, `isCameraEnabled`, `call`, `caption`, `pendingApproval`, `error` |
 | `dispatch.state` | `connection`, `workerId`, `activeCount`, `refusal` |
 | `client.state` | `user` |
 
@@ -1081,6 +1117,91 @@ const agent = useAgentConversation(api.agent("my-agent"), {
   approver: { userId: "jlahey", clientId: AIClientIdentity.installId() },
 });
 ```
+
+## A conversation as a screen shows it
+
+`AgentSessionState`, in the `/chat` entry point, is the whole of a conversation with an agent as
+a screen shows it, the counterpart of Swift's and Kotlin's `AgentSessionState`: its messages,
+what the agent is doing, whether the session is open and the device online, and the tool calls
+of the answer under way. It opens the session itself and follows it. Stream Agents' React
+components read it, and so can an app's own views, with no kit and no adapter.
+
+```ts
+import { AgentSessionState } from "@stream-io/stream-agents/chat";
+
+const conversation = AgentSessionState.create(api.agent("support"), { tools });
+const { connection, messages, status, activeToolCalls } = conversation.state.getLatestValue();
+conversation.createResponse("Where is my order?");
+await conversation.close();
+```
+
+`state` is its one store, a `StateStore` from `@stream-io/state-store`, so
+`useStateStore(conversation.state, selector)` reads it. Every value it publishes is frozen,
+and a message that did not change is the same object, so a list keyed by `id` renders only
+what moved.
+
+- **`messages`** are `AIMessage`s, oldest first. A reply's `parts` are its rounds of thinking,
+  its tool calls and any step this SDK does not know (an `OtherPart` with its fields), in the
+  order the agent took them, then its text, its UI (`ai_ui`) and the web pages it cites, each
+  once. A round of thinking is whole once its live updates arrived, the reply's own excerpt
+  before that. `responseId` and `branch` come from the router's version mark, and `resentFrom`
+  says a version brought back copied the message.
+- **The question on its way** shows at once, last, under the id `__pending_user_message__` with
+  `isPending`, until the conversation shows it. One that could not be sent stays, with the
+  error; `clearError()` takes it back, and `retry()` sends it again under the same request id,
+  so the agent answers it once.
+- **`status`** is `idle`, `thinking` (with a `label` such as "Working on web search"),
+  `streaming` or `error`. A model that failed, or a reply that did not start within
+  `replyTimeoutMs` (five minutes; null waits as long as it takes), is "The agent couldn't
+  answer."; `retry()` asks the question again as a new one, under a new request id, with its
+  photos, voice note, UI action and effort.
+- **`connection`** is `idle` (with `startsImmediately: false`, until the first question or
+  `open()`), `connecting`, `ready` or `failed` with a message for the person. `isOffline` says
+  the device lost its network, as its browser's `offline` event says (a first reading of none
+  is not believed), or that the router could not be reached; `retry()` opens the session again.
+- **`activeToolCalls`** are the calls of the answer the agent is working on, every one since the
+  person last spoke, and none once it is done.
+- **Actions** answer at once and report a failure through `status`, `connection` or the call's
+  card, never by throwing: `createResponse(text, { images, audio, reasoningEffort, uiAction })`,
+  `interrupt()`, `retry()`, `clearError()`, `loadOlderMessages()`, `regenerate`, `edit` and
+  `switchBranch` (offered by `canRegenerate` and `canEdit`, as the kit offers them), `rate` and
+  `close()`.
+
+Made with an agent, the session is attached to `sessionId` or created with `session` and
+`tools`, as `useAgentConversation` opens it. Made with a function, the function opens it, and is
+called again whenever the session has to be opened again, as when it could not be or its socket
+stopped for good. It is given the conversation's session id once there is one: attach to it
+there, or the conversation shown starts over.
+
+```ts
+const conversation = AgentSessionState.create((sessionId) => agent.sessions.attach(sessionId ?? id, { tools }), {
+  closeOnDispose: false,
+  signIn: (url) => openPopup(url),
+});
+```
+
+A session the function hands back unstarted (`attach(id, { tools, start: false })`) is started by
+the state. Its channel shows while the router carries the conversation on, which for one that
+ended takes seconds; `connection` is `connecting` until its socket is open, and a question asked
+meanwhile shows at once and is sent once it is, so the conversation has the tools the start
+declares. A socket that would not start shows as `failed`, and `retry()` starts it again.
+
+`close()` ends the session, or with `closeOnDispose: false` detaches it, leaving it running for
+the person's other devices; it never deletes it. `AgentSessionState.fromSession(session)` follows
+a session the app opened, and detaches it on `close()` unless told otherwise.
+
+**Tool calls ask only the person they wait for.** A call's `approval` and `authorization` are
+set only on a reply the agent wrote, or a turn of an incognito session's own socket, and only
+when the step names the signed-in person or nobody: anybody in the channel can post a step
+under a real call's id. `decideTool` answers through `AgentChat.decide`, and the card shows
+`isSending` until the call carries on, or `failed` so the person can answer again; an answer
+the router ignored is taken back. `connectTool(id)` opens only the page the agent's own reply
+names, with its handoff token in the fragment, through `signIn`: without `signIn`, or when it
+throws, the card shows `failed`, and when it answers false the answer is taken back.
+`declineToolAuthorization` declines the agent's own sign-in step only.
+
+`AgentSessionState.preview({ messages, status, reply })` has no session behind it, for a story,
+a test or a design review.
 
 ## A reply as it is heard
 

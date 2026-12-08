@@ -2670,7 +2670,7 @@ func (a *Agent) performAction(action Action, followedByAnswer bool) {
 		if adopted {
 			return
 		}
-		if err := a.respondCandidate(action.Candidate, note, speculated); err != nil {
+		if err := a.respondCandidate(action.Candidate, note, speculated); err != nil && !errors.Is(err, errNotJoined) {
 			a.fail(err, "llm")
 		}
 
@@ -5625,6 +5625,12 @@ func ownLine(turnID string) bool {
 // respondQueued answers the turn held back while the agent was talking, if it has
 // stopped and there is one.
 func (a *Agent) respondQueued() {
+	a.mu.Lock()
+	closed := a.closed || a.harness == nil
+	a.mu.Unlock()
+	if closed {
+		return
+	}
 	if action, waiting := a.converse.Waiting(a.floor()); waiting {
 		a.perform(action)
 	}

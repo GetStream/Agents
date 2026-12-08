@@ -11,6 +11,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
+| `sdks/react/`     | `@stream-io/stream-agents-react`: the React views of a conversation (`AgentSessionView`, `MessageComposer`, the voice views in `./voice`), on the core's `AgentSessionState`, as Swift's `StreamAgentsUI`/`StreamAgentsVoice` |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
 | `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
@@ -195,8 +196,9 @@ There is no hand-written spec any more: every operation, socket included, is dec
 The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
 (`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
 one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
-itself committed under `.yarn/releases` (no Corepack). The examples depend on the SDK as
-`workspace:*`, so they run `sdks/js/dist`, not a release.
+itself committed under `.yarn/releases` (no Corepack). The React views (`sdks/react`) are a
+workspace too. The examples depend on both as `workspace:*`, so they run `sdks/js/dist` and
+`sdks/react/dist`, not a release: `yarn sdk:build` builds the core, then the views.
 
 ```bash
 yarn install    # anywhere in the repository: the SDK and every example app

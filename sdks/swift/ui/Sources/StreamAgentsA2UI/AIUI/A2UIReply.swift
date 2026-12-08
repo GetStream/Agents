@@ -26,6 +26,13 @@ final class A2UIReply: ObservableObject {
     /// Applies the messages of `source` not applied yet. Messages that changed, rather than
     /// grew, start the surfaces again.
     func update(source: String, isStreaming: Bool) {
+        // A reply's text only grows while it is written, so text shorter than the last and the
+        // start of it is an older copy, such as one the engine queued before the reply's view
+        // applied a newer one. Applied, it would start the surfaces again from there: a card
+        // without the components it already showed, and the reply marked as still being written.
+        if scanner.hasPassed(source) {
+            return
+        }
         if self.isStreaming != isStreaming {
             self.isStreaming = isStreaming
             // The app's components read it while their surface renders, which nothing else

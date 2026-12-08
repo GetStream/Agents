@@ -92,6 +92,7 @@ export {
   AgentResponse,
   Items,
   Responses,
+  type AudioSource,
   type BranchResponseOptions,
   type Branching,
   type CreateResponseOptions,

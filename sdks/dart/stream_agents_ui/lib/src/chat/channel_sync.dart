@@ -12,7 +12,7 @@ import 'ai_request_options.dart';
 import 'session_chat.dart';
 
 /// Direct synchronizer between an [AgentSession] (plus its optional Stream Chat [stream.Channel])
-/// and reactive [AIMessage] snapshots owned by `AISessionController`.
+/// and reactive [AIMessage] snapshots owned by `AgentSessionController`.
 ///
 /// Folds [LiveReasoning], [LiveUI], upward pagination, live agent activity, and direct tool
 /// approval decisions (`shownToolCall` -> `decideShown` / `decide`).

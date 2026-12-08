@@ -840,6 +840,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	created.toolCalls.approves = created.approves
 	created.toolCalls.titles = created.toolTitle
+	// The kept steps are titled as the live events are, from every tool the session offers:
+	// the workers' join the caller's below, after the conversation was told the caller's.
+	if conv != nil {
+		conv.TitleTools(created.toolTitle)
+	}
 	created.tools = newBridge(
 		time.Duration(spec.ToolTimeoutMs)*time.Millisecond,
 		spec.Tools,

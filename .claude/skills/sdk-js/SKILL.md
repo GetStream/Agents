@@ -28,6 +28,15 @@ entry even though a worker is server-side, because it is server-side by *credent
 runtime: it contains no Node API, and a browser opening that socket gets a 403 from the
 router, which is the correct answer rather than a bundling error.
 
+The views are the one exception, and they are a package of their own rather than an entry:
+`@stream-io/stream-agents-react` (`sdks/react`), the counterpart of Swift's `StreamAgentsUI` and
+`StreamAgentsVoice` and Kotlin's `:ui` and `:voice`. They bring React, the DOM, a Markdown
+renderer and a stylesheet, none of which a server or a page that draws its own views should
+install. They render the core's `AgentSessionState` and nothing else: no Stream Chat AI kit, no
+transport, no message mapping of their own. Voice, OpenUI and A2UI are that package's entries
+(`./voice`, `./openui`, `./a2ui`), over optional peers, as `./chat` and `./video` are here. Name a
+view as Swift's `StreamAgentsUI` does (`AgentSessionView`, `MessageComposer`, `ToolApprovalCard`).
+
 **What a caller may do is decided by what they authenticated as, never by which file they
 imported.** Do not add a `server-only` guard, a `typeof window` check, or a second class for
 the browser. `Backend.serverSide` exists to let a caller ask before a call instead of reading
@@ -207,6 +216,32 @@ field of the state.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
 
+## AgentSessionState: one store over the kit's own feed
+
+`AgentSessionState` (`agent-session-state.ts`, live half in `agent-session-live.ts`) is the
+screen's state, as Swift's and Kotlin's are.
+
+- **One public store.** `state` is all it publishes. The `AgentChat` and transport it reads
+  through are private: never hand them out, nor add a getter that repeats a field.
+- **The feed is the kit's, not a copy of it.** It is a private `AgentChat` under an unchanged
+  `agentChatTransport` with `AIMessage` as the message, and the kit's controller logic (the
+  exchange, status, reply timeout, offers and switch timeout) ported on top. Branches,
+  activation and asking again live in the transport only. A rule both need goes in a shared
+  internal module (`agent-messages.ts`), not in two places.
+- **Identity.** A Stream message that did not change gives the same `AIMessage` (the transport's
+  cache). Only messages whose thinking changed, or whose card carries an answer, are made again.
+  One frozen value is published per change: the transport feeds a chat change between two
+  subscribers of `chat.state`, and the second publishes.
+- **Trust.** One predicate, `asksPerson`, decides whether a call asks the person. The agent wrote
+  the message (`writtenByAgent`, which `AgentChat.decide` also uses), or an incognito session's
+  socket carried it. And the step names nobody, or the person (`openedAs`, else the session's
+  `user_id`). `connectTool` opens only the page read from the agent's own reply, never one a
+  card hands over.
+- **Letting go.** `close()` ends or detaches the session, as `closeOnDispose` says, through
+  `AgentChat`'s internal `release`. It never deletes the session: a session made by the app's
+  own function may be one it carried on. A session `fromSession` was handed is kept when its
+  channel cannot be read, since opening it again hands back the same one.
+
 ## Stream Chat and Video clients belong to the signed-in user
 
 `StreamPeers` (`stream.ts`) builds one `StreamChat` and one `StreamVideoClient` per key and user,
@@ -372,7 +407,7 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
+- adds a runtime dependency to the core (`sdks/js`) beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
   for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;

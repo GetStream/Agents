@@ -17,7 +17,7 @@ class FlutterDemoApp extends StatelessWidget {
   const FlutterDemoApp({super.key});
 
   // Stream's blue while the agent is talking or idle, and red while the person is talking.
-  static const _voiceTheme = AIVoiceTheme(
+  static const _voiceTheme = VoiceTheme(
     agentColors: [Color(0xFF005FFF)],
     userColors: [Color(0xFFFF2626)],
   );
@@ -26,12 +26,8 @@ class FlutterDemoApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Larkspur support',
-      theme: StreamAgentsThemeData.light().toVoiceThemeData(
-        voiceTheme: _voiceTheme,
-      ),
-      darkTheme: StreamAgentsThemeData.dark().toVoiceThemeData(
-        voiceTheme: _voiceTheme,
-      ),
+      theme: AITheme.light().toThemeData(extensions: const [_voiceTheme]),
+      darkTheme: AITheme.dark().toThemeData(extensions: const [_voiceTheme]),
       home: const HomePage(),
     );
   }
@@ -51,7 +47,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   var _tab = 0;
-  var _voiceStyle = AIVoiceStyle.orb;
+  var _voiceStyle = VoiceVisual.glow;
 
   // Whether the Chat tab holds an incognito conversation. Switching starts a new one.
   var _incognito = false;
@@ -110,7 +106,7 @@ class _HomePageState extends State<HomePage> {
         sizing: StackFit.expand,
         children: [
           ChatView(key: ValueKey(_incognito), incognito: _incognito),
-          VoiceView(style: _voiceStyle),
+          DemoVoiceView(style: _voiceStyle),
         ],
       ),
       bottomNavigationBar: NavigationBar(

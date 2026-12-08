@@ -6,13 +6,13 @@ import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'ai_markdown_body.dart';
-import 'ai_tool_approval_card.dart';
-import 'ai_tool_authorization_card.dart';
+import 'tool_approval_card.dart';
+import 'tool_authorization_card.dart';
 import 'ai_tool_call_view.dart';
-import 'ai_tool_calls_panel.dart';
+import 'tool_calls_panel.dart';
 import 'streaming_reasoning_view.dart';
 
-/// Renders the ordered [AIMessagePart] steps (reasoning rounds, tool calls, inline approvals, and
+/// Renders the ordered [MessagePart] steps (reasoning rounds, tool calls, inline approvals, and
 /// connector authorizations) of an assistant reply.
 class AIMessagePartsView extends StatelessWidget {
   /// Creates an [AIMessagePartsView].
@@ -30,17 +30,17 @@ class AIMessagePartsView extends StatelessWidget {
   });
 
   /// Ordered AI steps to render.
-  final List<AIMessagePart> parts;
+  final List<MessagePart> parts;
 
   /// Optional session controller used to resolve current user id, approval/authorization states,
   /// and direct decision/authorization callbacks.
-  final AISessionController? controller;
+  final AgentSessionController? controller;
 
   /// Optional resolver returning the full live reasoning text for a reasoning step.
   final String? Function(AIReasoningPart step)? reasoningText;
 
   /// Optional override controlling whether non-approval tool calls are shown. Defaults to
-  /// [AIShowToolCalls.of].
+  /// [ShowToolCalls.of].
   final bool? showToolCalls;
 
   /// Optional link handler for links inside reasoning traces.
@@ -63,7 +63,7 @@ class AIMessagePartsView extends StatelessWidget {
   Widget build(BuildContext context) {
     if (parts.isEmpty) return const SizedBox.shrink();
 
-    final effectiveShowToolCalls = showToolCalls ?? AIShowToolCalls.of(context);
+    final effectiveShowToolCalls = showToolCalls ?? ShowToolCalls.of(context);
     final userId = controller?.currentUserId;
     final children = <Widget>[];
     final seenIds = <String, int>{};
@@ -87,7 +87,7 @@ class AIMessagePartsView extends StatelessWidget {
 
       if (part.toolCall case final call?) {
         if (call.isAwaitingApproval(userId: userId)) {
-          Widget buildApproval(AIToolApprovalState state) => AIToolApprovalCard(
+          Widget buildApproval(AIToolApprovalState state) => ToolApprovalCard(
             approval: call.approval ?? const AIToolApproval(),
             toolName: call.displayName.isEmpty ? null : call.displayName,
             state: state,
@@ -123,7 +123,7 @@ class AIMessagePartsView extends StatelessWidget {
         if (call.isAwaitingAuthorization(userId: userId) && call.authorization != null) {
           final canConnect = onAuthorizeTool != null || (controller?.hasSignInHandler ?? false);
           final canDecline = onDeclineAuthorization != null || controller != null;
-          Widget buildAuthorization(AIToolAuthorizationState state) => AIToolAuthorizationCard(
+          Widget buildAuthorization(AIToolAuthorizationState state) => ToolAuthorizationCard(
             authorization: call.authorization!,
             state: state,
             onConnect: !canConnect
@@ -163,7 +163,24 @@ class AIMessagePartsView extends StatelessWidget {
         }
 
         if (effectiveShowToolCalls) {
-          children.add(AIToolCallView(key: partKey, call: call));
+          final canRetryAuth =
+              call.canRetryAuthorization(userId: userId) &&
+              (onAuthorizeTool != null || (controller?.hasSignInHandler ?? false));
+          children.add(
+            AIToolCallView(
+              key: partKey,
+              call: call,
+              onRetryAuthorization: !canRetryAuth
+                  ? null
+                  : (retryCall) {
+                      if (onAuthorizeTool case final cb?) {
+                        cb(retryCall);
+                      } else if (controller case final ctrl?) {
+                        unawaited(ctrl.authorizeTool(retryCall));
+                      }
+                    },
+            ),
+          );
         }
       }
     }

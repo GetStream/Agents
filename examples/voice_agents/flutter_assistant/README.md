@@ -63,7 +63,7 @@ backend's to choose, and the router refuses a device that names one. The agent n
 
 Chat and voice UI come directly from `stream_agents_ui` and `stream_agents_voice`; the optional
 A2UI and OpenUI generative UI renderers are `stream_chat_flutter_ai_a2ui` and
-`stream_chat_flutter_ai_openui` 0.3.0 from pub.dev (bridged via `AIConversationView.uiBuilder`).
+`stream_chat_flutter_ai_openui` 0.3.0 from pub.dev (bridged via `MessageList.uiBuilder`).
 
 ## Gmail and Linear
 
@@ -86,8 +86,8 @@ finished within ten minutes, ends it the same way, and stopping the reply ends i
 
 The credentials stay sealed in the router, and the app never sees them. Every connector signs in
 this way, Gmail included. The router writes the sign-in on the call's `ai_tool_call` step
-(`awaiting_authorization`, with an `authorization`), `stream_agents_ui`'s `AIToolAuthorizationCard`
-shows it when `AISessionController` has an `onSignIn` handler (`agent_chat.dart`), and Not now
+(`awaiting_authorization`, with an `authorization`), `stream_agents_ui`'s `ToolAuthorizationCard`
+shows it when `AgentSessionController` has an `onSignIn` handler (`agent_chat.dart`), and Not now
 calls `AgentSession.declineLogin`. On Android the page comes
 back from a Custom Tab through `flutter_web_auth_2`'s `CallbackActivity`, registered for the
 app's scheme in `AndroidManifest.xml`; iOS needs nothing registered.
@@ -122,9 +122,9 @@ swift_assistant's `go run ./configure` again, which binds both:
   as its first message is typed, since opening one takes seconds, and one left unsent is deleted
   again on leaving it. One that ended carries on when it is next asked something, with the
   phone's tools.
-- **Chat** is rendered with `stream_agents_ui`'s self-contained `AIConversationView` and
-  `ChatComposer` driven by `AISessionController` over the session's channel.
-  `AIConversationView` lays it out in turns: a question moves to the top and shows at once, and
+- **Chat** is rendered with `stream_agents_ui`'s self-contained `MessageList` and
+  `MessageComposer` driven by `AgentSessionController` over the session's channel.
+  `MessageList` lays it out in turns: a question moves to the top and shows at once, and
   its reply writes itself out below it, with the model's reasoning as it thinks (reassembled
   from the live updates by `LiveReasoning`), each tool call as it runs, and the answer streaming
   in. Older messages load as you scroll up. Under a finished reply you can copy, share and rate
@@ -207,7 +207,7 @@ also the app's own. Tapping a free table asks to reserve it.
   as `session` while it is given.
 - **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
   as the model writes it (`ui_delta`, then `ui_completed`), and writes it on the reply's message
-  in Chat later, on a slower tick. The SDK's `AISessionController` reads each turn's UI into its
+  in Chat later, on a slower tick. The SDK's `AgentSessionController` reads each turn's UI into its
   `LiveUI`, which shows it on the reply until the message's own `ai_ui` is complete. Each part
   of the card animates in as it arrives, and the reply's text gives way to it rather than
   jumping.

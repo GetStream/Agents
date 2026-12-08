@@ -1,12 +1,13 @@
 import { StateStore } from "@stream-io/state-store";
 
+import { writtenByAgent } from "./agent-messages.js";
 import { ConversationClosedError, RouterError, ToolCallNotShownError } from "./errors/index.js";
 import { onPruned } from "./branches.js";
 import { LiveUI } from "./live-ui.js";
 import { agentsLoggerSystem, described } from "./logger.js";
 import { publishChanged } from "./publish.js";
 import { mergeReasoning, reasoningWindowOf } from "./reasoning.js";
-import type { CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
+import type { AudioSource, CreateResponseOptions, ImageSource, UIAction } from "./responses.js";
 import { messageField } from "./message-field.js";
 import type { Session, ToolDecision } from "./session.js";
 import { isLive } from "./session-state.js";
@@ -50,11 +51,22 @@ export interface AgentChatOptions {
   open: OpenAgentSession;
   /** How many messages are read at a time. */
   pageSize?: number;
+  /**
+   * @internal Lets go of a session in place of the chat's own choice between deleting, detaching
+   * and ending it: `done` once the chat is done with it, on `close` or when it closed while the
+   * session opened, and otherwise because its channel could not be read, to be opened again.
+   * `created` says the opening created it, as a new conversation. With it, the chat never
+   * deletes a session: whoever opens it decides what becomes of it. A session this client put on
+   * a call is still ended on `close`, whatever it says, so the agent isn't left on the line.
+   */
+  release?: (session: Session, done: boolean, created: boolean) => Promise<void>;
 }
 
 /** What `send` takes besides the text. */
 export interface AgentChatSendOptions {
   images?: ImageSource[];
+  /** A voice note to answer, which the text may then leave empty. */
+  audio?: AudioSource;
   reasoningEffort?: string;
   /** What the person did in a reply's generated UI, which the text says in their words. */
   uiAction?: UIAction;
@@ -106,6 +118,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private readonly sessionId: string | undefined;
   private readonly openSession: OpenAgentSession;
   private readonly pageSize: number;
+  private readonly release: ((session: Session, done: boolean, created: boolean) => Promise<void>) | undefined;
   private reader: ChannelReader | undefined;
   /** The channel `reader` reads, which the session drops rewound messages from. */
   private channel: unknown;
@@ -134,10 +147,11 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private sending = 0;
   private closed = false;
 
-  constructor({ sessionId, open, pageSize = AGENT_CHAT_PAGE_SIZE }: AgentChatOptions) {
+  constructor({ sessionId, open, pageSize = AGENT_CHAT_PAGE_SIZE, release }: AgentChatOptions) {
     this.sessionId = sessionId;
     this.openSession = open;
     this.pageSize = pageSize;
+    this.release = release;
     this.state = new StateStore<AgentChatState<M>>(Object.freeze({
       messages: [],
       hasOlderMessages: false,
@@ -412,7 +426,18 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // device started is that device's to end: this one only lets go.
     const onOurCall = opened.voice.startedHere && opened.state.getLatestValue().isOnCall;
     const letGo = opened.conversationId && !onOurCall;
-    await letGoQuietly(opened, unused ? opened.delete() : letGo ? opened.detach() : opened.close());
+    await letGoQuietly(
+      opened,
+      this.release
+        ? onOurCall
+          ? opened.close()
+          : this.release(opened, true, this.sessionId === undefined)
+        : unused
+          ? opened.delete()
+          : letGo
+            ? opened.detach()
+            : opened.close(),
+    );
   }
 
   /**
@@ -423,7 +448,8 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   private async discardUnusedSession(): Promise<void> {
     const { messages, session } = this.state.getLatestValue();
-    if (this.sessionId !== undefined || !session || messages.length > 0 || this.accepted || this.sending > 0) {
+    // With `release`, the session is kept: whoever opened it decides what becomes of it.
+    if (this.release || this.sessionId !== undefined || !session || messages.length > 0 || this.accepted || this.sending > 0) {
       return;
     }
     this.asked = false;
@@ -477,7 +503,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     if (this.closed) {
       // The person moved on while it opened. A conversation created for them was never used,
       // and one carried on goes on for whoever else is in it.
-      await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
+      await letGoQuietly(session, this.letGo(session, opened, true));
       throw new ConversationClosedError();
     }
     // An incognito session keeps no channel: its messages are made from its socket instead.
@@ -488,7 +514,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         this.chatOpened = true;
       } catch (error) {
         // A session whose conversation can't be read is no use here; let go of it, to open again.
-        await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
+        await letGoQuietly(session, this.letGo(session, opened, false));
         throw error;
       }
     } else if (session.conversationId && this.chatOpened) {
@@ -507,14 +533,14 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
         try {
           await this.follow(reopened.channel);
         } catch (error) {
-          await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
+          await letGoQuietly(session, this.letGo(session, opened, false));
           throw error;
         }
       }
     }
     if (this.closed) {
       // Closed while its channel opened: nothing more is asked of it here.
-      await letGoQuietly(session, opened === undefined ? session.delete() : session.detach());
+      await letGoQuietly(session, this.letGo(session, opened, true));
       throw new ConversationClosedError();
     }
     // What a regenerate, an edit or an activation hides leaves the channel shown here as the
@@ -525,6 +551,18 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     // An incognito conversation's messages are its session's, so they are in once it opens.
     this.change(session.conversationId ? { session } : { session, isLoaded: true, failure: undefined });
     return session;
+  }
+
+  /**
+   * Lets go of `session`, which opening `opened` gave and the chat has no use for, `done` with it
+   * or because only its channel could not be read: deleted when it is a new conversation,
+   * detached when it carries one on, or as `release` says.
+   */
+  private letGo(session: Session, opened: string | undefined, done: boolean): Promise<void> {
+    if (this.release) {
+      return this.release(session, done, opened === undefined);
+    }
+    return opened === undefined ? session.delete() : session.detach();
   }
 
   /** Follows what the agent is doing, from the session's state. */
@@ -658,8 +696,7 @@ function callShown(
     return {};
   }
   for (const message of messages) {
-    const author = messageField(message, "user") as { id?: unknown } | undefined;
-    if (author?.id !== agentId) {
+    if (!writtenByAgent(message, agentId)) {
       continue;
     }
     const attachments = messageField(message, "attachments");
@@ -694,9 +731,10 @@ function callShown(
   return {};
 }
 
-function responseOptions({ images, reasoningEffort, uiAction, requestId }: AgentChatSendOptions): CreateResponseOptions {
+function responseOptions({ images, audio, reasoningEffort, uiAction, requestId }: AgentChatSendOptions): CreateResponseOptions {
   return {
     ...(images && images.length > 0 ? { images } : {}),
+    ...(audio ? { audio } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(uiAction ? { uiAction } : {}),
     ...(requestId ? { requestId } : {}),

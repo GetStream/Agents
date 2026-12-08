@@ -100,11 +100,29 @@ public fun MessageComposer(
         !isPreview && runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
     }
 
+    val remainingAttachments = MaxAttachments - attachedUris.size
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
-        if (uri != null && uri !in attachedUris) {
-            attachedUris = attachedUris + uri
+        attachedUris = mergeAttachments(attachedUris, listOfNotNull(uri), MaxAttachments)
+    }
+    val multiPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(MaxAttachments),
+    ) { uris ->
+        attachedUris = mergeAttachments(attachedUris, uris, MaxAttachments)
+    }
+
+    fun pickPhotos() {
+        // The multi-picker needs a limit of at least 2, so the last free slot uses the single one.
+        if (remainingAttachments >= 2) {
+            multiPhotoPicker.launch(
+                PickVisualMediaRequest(
+                    mediaType = ActivityResultContracts.PickVisualMedia.ImageOnly,
+                    maxItems = remainingAttachments,
+                ),
+            )
+        } else if (remainingAttachments == 1) {
+            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
         }
     }
 
@@ -265,12 +283,8 @@ public fun MessageComposer(
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                            )
-                        },
-                        enabled = !isBusy,
+                        onClick = { pickPhotos() },
+                        enabled = !isBusy && remainingAttachments > 0,
                         shape = CircleShape,
                         color = Color.Transparent,
                         modifier = Modifier.requiredSize(48.dp),
@@ -286,7 +300,7 @@ public fun MessageComposer(
                                 Icon(
                                     imageVector = Icons.Rounded.Add,
                                     contentDescription = stringResource(R.string.stream_ai_composer_attach_photo),
-                                    tint = if (isBusy) {
+                                    tint = if (isBusy || remainingAttachments <= 0) {
                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                                     } else {
                                         MaterialTheme.colorScheme.onSurface
@@ -532,3 +546,10 @@ private fun QueuedAttachmentChip(
         }
     }
 }
+
+/** How many photos one message can carry. */
+private const val MaxAttachments = 3
+
+/** [current] plus the [picked] items it lacks, up to [max] in all. */
+internal fun <T> mergeAttachments(current: List<T>, picked: List<T>, max: Int): List<T> =
+    (current + picked).distinct().take(max.coerceAtLeast(current.size))

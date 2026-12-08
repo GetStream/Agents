@@ -2,13 +2,13 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
-/// What kind of step an [AIMessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
-extension type const AIMessagePartKind(String _) implements String {
+/// What kind of step an [MessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
+extension type const MessagePartKind(String _) implements String {
   /// A round of the model's reasoning (`ai_reasoning`).
-  static const reasoning = AIMessagePartKind('ai_reasoning');
+  static const reasoning = MessagePartKind('ai_reasoning');
 
   /// A tool the agent called (`ai_tool_call`).
-  static const toolCall = AIMessagePartKind('ai_tool_call');
+  static const toolCall = MessagePartKind('ai_tool_call');
 }
 
 /// Where a round of reasoning is — the `status` of an `ai_reasoning` step.
@@ -439,6 +439,10 @@ final class AIToolAuthorization {
   /// Terminal outcome once settled, or `null` while pending.
   final AIToolAuthorizationStatus? status;
 
+  /// Whether this sign-in attempt failed or expired and can be retried.
+  bool get canRetry =>
+      status == AIToolAuthorizationStatus.expired || status == AIToolAuthorizationStatus.failed;
+
   /// The full sign-in URL to launch, embedding `#handoff_token=...` when [handoffToken] is set.
   Uri get launchUrl {
     final token = handoffToken;
@@ -497,6 +501,7 @@ final class AIToolCallPart {
     this.targetUserId,
     this.summary,
     this.durationMs,
+    this.startedAt,
     this.approval,
     this.authorization,
     this.hasPayloadId = true,
@@ -516,6 +521,7 @@ final class AIToolCallPart {
       targetUserId: fields.string('target_user_id'),
       summary: fields.string('summary'),
       durationMs: fields.count('duration_ms'),
+      startedAt: fields.date('started_at'),
       approval: switch (fields.object('approval')) {
         final approval? => AIToolApproval.fromJson(approval),
         null => null,
@@ -552,6 +558,9 @@ final class AIToolCallPart {
   /// Elapsed or final duration in milliseconds.
   final int? durationMs;
 
+  /// Timestamp when the tool call was first observed starting, if known.
+  final DateTime? startedAt;
+
   /// Approval details when the call asks the user first.
   final AIToolApproval? approval;
 
@@ -561,17 +570,39 @@ final class AIToolCallPart {
   /// [durationMs] as a [Duration].
   Duration? get duration => durationMs == null ? null : Duration(milliseconds: durationMs!);
 
-  /// [displayTitle] or humanized [name] with underscores turned into spaces.
+  /// [displayTitle] if non-empty, otherwise a humanized sentence-cased form of [name].
   String get displayName {
     final title = displayTitle?.trim();
     if (title != null && title.isNotEmpty) return title;
-    return name.replaceAll('_', ' ').trim();
+    return _humanizeToolName(name);
   }
 
   /// Non-blank [summary], or `null`.
   String? get summaryText {
     final summary = this.summary;
     return summary == null || summary.trim().isEmpty ? null : summary;
+  }
+
+  /// Whether this tool call is still active (running or awaiting user/client action).
+  bool get isRunning =>
+      status == AIToolCallStatus.running ||
+      status == AIToolCallStatus.awaitingApproval ||
+      status == AIToolCallStatus.awaitingAuthorization ||
+      status == AIToolCallStatus.awaitingClient;
+
+  /// Computes the elapsed duration at [now].
+  Duration elapsedAt(DateTime now) {
+    final recorded = duration;
+    final floor = recorded != null && !recorded.isNegative ? recorded : Duration.zero;
+    if (!isRunning) {
+      return floor;
+    }
+    final started = startedAt;
+    if (started == null) {
+      return floor;
+    }
+    final live = now.difference(started);
+    return live > floor ? live : floor;
   }
 
   /// Whether the user declined the call or its authorization.
@@ -595,6 +626,39 @@ final class AIToolCallPart {
       authorization!.status == null &&
       (targetUserId == null || targetUserId!.isEmpty || userId == null || targetUserId == userId);
 
+  /// Whether [userId] (or anyone if `targetUserId` is unset) can retry an expired or failed
+  /// connector authorization on this call.
+  bool canRetryAuthorization({String? userId}) =>
+      (authorization?.canRetry ?? false) &&
+      (targetUserId == null || targetUserId!.isEmpty || userId == null || targetUserId == userId);
+
+  /// Returns a copy of this [AIToolCallPart] with the given fields replaced.
+  AIToolCallPart copyWith({
+    String? id,
+    String? name,
+    String? displayTitle,
+    AIToolCallStatus? status,
+    String? targetUserId,
+    String? summary,
+    int? durationMs,
+    DateTime? startedAt,
+    AIToolApproval? approval,
+    AIToolAuthorization? authorization,
+    bool? hasPayloadId,
+  }) => AIToolCallPart(
+    id: id ?? this.id,
+    name: name ?? this.name,
+    displayTitle: displayTitle ?? this.displayTitle,
+    status: status ?? this.status,
+    targetUserId: targetUserId ?? this.targetUserId,
+    summary: summary ?? this.summary,
+    durationMs: durationMs ?? this.durationMs,
+    startedAt: startedAt ?? this.startedAt,
+    approval: approval ?? this.approval,
+    authorization: authorization ?? this.authorization,
+    hasPayloadId: hasPayloadId ?? this.hasPayloadId,
+  );
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -607,6 +671,7 @@ final class AIToolCallPart {
           other.targetUserId == targetUserId &&
           other.summary == summary &&
           other.durationMs == durationMs &&
+          other.startedAt == startedAt &&
           other.approval == approval &&
           other.authorization == authorization;
 
@@ -620,6 +685,7 @@ final class AIToolCallPart {
     targetUserId,
     summary,
     durationMs,
+    startedAt,
     approval,
     authorization,
   );
@@ -628,33 +694,68 @@ final class AIToolCallPart {
   String toString() => 'AIToolCallPart(id: $id, name: $name, status: $status)';
 }
 
+final _camelBoundary = RegExp(r'([a-z0-9])([A-Z])');
+final _acronymBoundary = RegExp(r'([A-Z]+)([A-Z][a-z])');
+final _separators = RegExp(r'[_\-./\s]+');
+
+String _humanizeToolName(String name) {
+  final spaced = name
+      .replaceAllMapped(_acronymBoundary, (match) => '${match[1]} ${match[2]}')
+      .replaceAllMapped(_camelBoundary, (match) => '${match[1]} ${match[2]}')
+      .replaceAll(_separators, ' ')
+      .trim();
+  if (spaced.isEmpty) return '';
+  final lowered = spaced.toLowerCase();
+  return '${lowered[0].toUpperCase()}${lowered.substring(1)}';
+}
+
+/// Formats a tool call [duration] for compact UI display.
+String formatToolCallDuration(Duration duration, {bool isRunning = false}) {
+  final totalMs = duration.isNegative ? 0 : duration.inMilliseconds;
+  if (totalMs >= 60000) {
+    final minutes = totalMs ~/ 60000;
+    final seconds = (totalMs % 60000) ~/ 1000;
+    return '${minutes}m ${seconds.toString().padLeft(2, '0')}s';
+  }
+  if (!isRunning && totalMs < 100) {
+    return '${totalMs}ms';
+  }
+  final tenths = isRunning ? totalMs ~/ 100 : (totalMs / 100).round();
+  if (tenths >= 600) {
+    final minutes = tenths ~/ 600;
+    final seconds = (tenths % 600) ~/ 10;
+    return '${minutes}m ${seconds.toString().padLeft(2, '0')}s';
+  }
+  return '${tenths ~/ 10}.${tenths % 10}s';
+}
+
 /// One step an agent took while replying, such as a round of reasoning or a tool call.
 @immutable
-final class AIMessagePart {
-  /// Creates an [AIMessagePart], decoding [reasoning] or [toolCall] when supported.
-  factory AIMessagePart({
+final class MessagePart {
+  /// Creates an [MessagePart], decoding [reasoning] or [toolCall] when supported.
+  factory MessagePart({
     required String id,
-    required AIMessagePartKind kind,
+    required MessagePartKind kind,
     int version = supportedVersion,
     Map<String, Object?> payload = const {},
   }) {
     final copy = deepUnmodifiableJson(payload)! as Map<String, Object?>;
     final readable = version >= 1 && version <= supportedVersion;
-    return AIMessagePart._(
+    return MessagePart._(
       id: id,
       kind: kind,
       version: version,
       payload: copy,
-      reasoning: readable && kind == AIMessagePartKind.reasoning
+      reasoning: readable && kind == MessagePartKind.reasoning
           ? AIReasoningPart.fromJson(copy, id: id)
           : null,
-      toolCall: readable && kind == AIMessagePartKind.toolCall
+      toolCall: readable && kind == MessagePartKind.toolCall
           ? AIToolCallPart.fromJson(copy, id: id)
           : null,
     );
   }
 
-  const AIMessagePart._({
+  const MessagePart._({
     required this.id,
     required this.kind,
     required this.version,
@@ -670,29 +771,29 @@ final class AIMessagePart {
   static const supportedVersion = 1;
 
   /// Decodes one step attachment, or returns `null` when [type] does not start with [typePrefix].
-  static AIMessagePart? tryParse(String type, Map<String, Object?> payload, {int position = 0}) {
+  static MessagePart? tryParse(String type, Map<String, Object?> payload, {int position = 0}) {
     if (!type.startsWith(typePrefix)) return null;
     final payloadId = _PartFields(payload).string('id');
     final id = payloadId ?? '$type-$position';
-    return AIMessagePart(
+    return MessagePart(
       id: id,
-      kind: AIMessagePartKind(type),
+      kind: MessagePartKind(type),
       version: _readVersion(payload),
       payload: payload,
     );
   }
 
   /// Decodes all AI step attachments in order, skipping non-AI attachments.
-  static List<AIMessagePart> parseAll(
+  static List<MessagePart> parseAll(
     Iterable<({String type, Map<String, Object?> payload})> attachments,
   ) {
-    final parts = <AIMessagePart>[];
+    final parts = <MessagePart>[];
     for (final attachment in attachments) {
       if (tryParse(attachment.type, attachment.payload, position: parts.length) case final part?) {
         parts.add(part);
       }
     }
-    return parts.isEmpty ? const [] : List<AIMessagePart>.unmodifiable(parts);
+    return parts.isEmpty ? const [] : List<MessagePart>.unmodifiable(parts);
   }
 
   static int _readVersion(Map<String, Object?> payload) {
@@ -711,7 +812,7 @@ final class AIMessagePart {
   final String id;
 
   /// Step kind (`ai_reasoning`, `ai_tool_call`, or a custom kind).
-  final AIMessagePartKind kind;
+  final MessagePartKind kind;
 
   /// Step format version (`v`).
   final int version;
@@ -719,16 +820,16 @@ final class AIMessagePart {
   /// Deeply unmodifiable raw payload map.
   final Map<String, Object?> payload;
 
-  /// Typed reasoning view when [kind] is [AIMessagePartKind.reasoning] and version is supported.
+  /// Typed reasoning view when [kind] is [MessagePartKind.reasoning] and version is supported.
   final AIReasoningPart? reasoning;
 
-  /// Typed tool-call view when [kind] is [AIMessagePartKind.toolCall] and version is supported.
+  /// Typed tool-call view when [kind] is [MessagePartKind.toolCall] and version is supported.
   final AIToolCallPart? toolCall;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AIMessagePart &&
+      other is MessagePart &&
           other.id == id &&
           other.kind == kind &&
           other.version == version &&
@@ -738,7 +839,7 @@ final class AIMessagePart {
   int get hashCode => Object.hash(id, kind, version, deepJsonHash(payload));
 
   @override
-  String toString() => 'AIMessagePart(id: $id, kind: $kind, version: $version)';
+  String toString() => 'MessagePart(id: $id, kind: $kind, version: $version)';
 }
 
 /// Lenient reader for step JSON fields.

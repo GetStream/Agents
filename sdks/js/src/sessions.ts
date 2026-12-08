@@ -227,6 +227,11 @@ export class Sessions {
     return Session.watching(this.client, resumed, watching(rest));
   }
 
+  /** `attach`, under the name the Swift and Kotlin SDKs give it. */
+  resume(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.attach(id, options);
+  }
+
   /**
    * The agent's conversations, the ones that ended included: by default the one the agent
    * answered last comes first.

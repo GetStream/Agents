@@ -209,7 +209,12 @@ the ones from before `notes/` existed; they stay where they are.
 What each ships:
 
 * JS: one package, `@stream-io/stream-agents`, for Node and the browser, with chat and video as its `chat` and
-  `video` entry points over the optional peers `stream-chat` and `@stream-io/video-client`.
+  `video` entry points over the optional peers `stream-chat` and `@stream-io/video-client`. Its `chat` entry has
+  `AgentSessionState`, the conversation as a screen shows it, as Swift's core does. The views are a package of
+  their own, `@stream-io/stream-agents-react` (`sdks/react`): Stream Chat's React AI components ported onto
+  `AgentSessionState`, under Swift's names (`AgentSessionView`, `MessageComposer`, ...), with `./voice`,
+  `./openui` and `./a2ui` entries. Nothing in it depends on `stream-chat-react`. React Native follows in a
+  package of its own.
 * Swift: one package with the products `core` (`StreamAgentsCore`) with chat in it, `voice`
   (`StreamAgentsVoice`), the only one that depends on Stream Video, and `ui` (`StreamAgentsUI`),
   Stream Chat's AI components ported onto the SDK's own types, which show an `AgentSessionState`
