@@ -363,7 +363,7 @@ func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsI
 	logged := &syncBuffer{}
 	s.useManager(config.PermissionsShadow, slog.New(slog.NewTextHandler(logged, nil)))
 	s.useAppBoundChild()
-	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionConnectors))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SessionConnectors))
 	before := testutil.ToFloat64(counted)
 
 	// The parent turns search off, so its own line does not hold back the child's for a minute.
@@ -374,15 +374,15 @@ func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsI
 
 	s.Contains(asked.tools, "crm__whoami")
 	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
-	var refusals []string
+	var drops []string
 	for line := range strings.SplitSeq(logged.String(), "\n") {
-		if strings.Contains(line, "would refuse a device a session feature") {
-			refusals = append(refusals, line)
+		if strings.Contains(line, "would take a feature out of a device's session") {
+			drops = append(drops, line)
 		}
 	}
-	s.Require().Len(refusals, 1)
-	s.Contains(refusals[0], "session="+asked.child.ID)
-	s.Contains(refusals[0], string(permission.SessionConnectors))
+	s.Require().Len(drops, 1)
+	s.Contains(drops[0], "session="+asked.child.ID)
+	s.Contains(drops[0], string(permission.SessionConnectors))
 }
 
 // TestAChildOfABackendOpenedThreadUsesNoOnesConnection: a backend opens a thread for one of its

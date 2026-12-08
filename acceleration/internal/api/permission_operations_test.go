@@ -10,7 +10,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
 // An operation made client-accessible with no entry is refused to every device, and an entry
@@ -63,4 +65,16 @@ func TestEveryFieldADeviceSendsToOpenASessionIsGuardedOrFree(t *testing.T) {
 		}
 		require.ElementsMatch(t, sent, slices.Collect(maps.Keys(decided)), request.Name())
 	}
+}
+
+// Catches a route served by hand that names an operation with no row being opened to devices, or
+// answered with a refusal that tells a signed-in user to sign in.
+func TestAnOperationWithNoRowIsRefusedToASignedInUser(t *testing.T) {
+	server := &Server{permissions: testPermissions}
+
+	refusal, refused := server.permissionRefusal(t.Context(), permission.For(auth.KindAuthenticated, routing.Caller{}),
+		"anOperationWithNoRow", "app")
+
+	require.True(t, refused)
+	require.Equal(t, errNoPermissionsListed, refusal)
 }

@@ -223,7 +223,7 @@ const (
 	PermissionsEnforce PermissionsMode = "enforce"
 	// PermissionsShadow only logs `would refuse` and lets the request through.
 	PermissionsShadow PermissionsMode = "shadow"
-	// PermissionsOff does not check.
+	// PermissionsOff does not check, not even the apps in Permissions.EnforceApps.
 	PermissionsOff PermissionsMode = "off"
 )
 
@@ -309,8 +309,8 @@ type AsyncScheduler struct {
 type Permissions struct {
 	// Mode is enforce, shadow or off. Empty is shadow.
 	Mode PermissionsMode `koanf:"mode"`
-	// EnforceApps are the apps the router runs in enforce whatever Mode says, so enforce can be
-	// turned on one app at a time.
+	// EnforceApps are the apps the router runs in enforce when Mode is shadow, so enforce can be
+	// turned on one app at a time. Mode off checks none of them.
 	EnforceApps []string `koanf:"enforce_apps"`
 }
 
@@ -1354,9 +1354,17 @@ func (c Config) validate() error {
 			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
 	}
 	for _, app := range c.Permissions.EnforceApps {
-		if app == "" || app != strings.TrimSpace(app) {
+		if app == "" {
+			return errors.New("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: " +
+				"remove the empty item")
+		}
+		if app != strings.TrimSpace(app) {
 			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
 				"with no spaces around them, got %q", app)
+		}
+		if !enforceAppID.MatchString(app) {
+			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", app)
 		}
 	}
 	if err := c.Async.validate(); err != nil {
@@ -1364,6 +1372,10 @@ func (c Config) validate() error {
 	}
 	return c.validateShard()
 }
+
+// enforceAppID is the shape of an app id in enforce_apps: a comma, a space or a semicolon in it would
+// mean the operator meant two ids, and one id that matches no app leaves that app in shadow.
+var enforceAppID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{
