@@ -693,6 +693,18 @@ func (s *ShadowPermissionsSuite) TestARespondFrameIsOnlyCounted() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// A frame that needs no more than the socket was counted when the socket opened. Counted again, it
+// would show a refusal for every frame of the socket.
+func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAgain() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, "", permission.WatchSession)
+	before := testutil.ToFloat64(counted)
+	opened := s.serverClient.createSession(offTheRecord())
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "interrupt"})
+
+	s.Equal(0.0, testutil.ToFloat64(counted)-before)
+}
+
 // A guest the router minted holds a token of kind authenticated; counted under that kind it would
 // hide among signed-in users.
 func (s *ShadowPermissionsSuite) TestARouterMintedGuestIsCountedAsAGuest() {
