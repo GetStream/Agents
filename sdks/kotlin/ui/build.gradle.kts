@@ -129,6 +129,8 @@ dependencies {
     api(libs.compose.ui)
     api(libs.compose.ui.tooling.preview)
     api(libs.lifecycle.runtime.compose)
+    // AIUIHost, which AgentSessionScreen and MessageList take to draw a reply's UI.
+    api(libs.stream.chat.ai.compose)
     implementation(libs.activity.compose)
     implementation(libs.compose.material.icons)
     implementation(libs.lifecycle.viewmodel.compose)

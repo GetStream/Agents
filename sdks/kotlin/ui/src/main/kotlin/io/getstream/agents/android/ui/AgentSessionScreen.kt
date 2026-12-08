@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.getstream.chat.android.ai.compose.generativeui.AIUIHost
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -42,6 +43,13 @@ import kotlinx.coroutines.flow.map
  * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
  * lambdas plus [componentFactory] so you can customize any message, reply action, attachment, or
  * composer slot.
+ *
+ * With [ui], a reply shows the UI the agent wrote for it in place of its text, drawn by the
+ * host's renderers, such as `A2UIRenderer` from `stream-chat-android-ai-a2ui` or `OpenUIRenderer`
+ * from `stream-chat-android-ai-openui`, and grows as the agent writes it: the screen gives the host
+ * every message itself. A [MessageList] in [messageList] uses it too. Keep one host for as long as
+ * the conversation shows, and send what the person does in it with
+ * `state.createResponse(action.label, uiAction = action.json)`.
  */
 @Composable
 public fun AgentSessionScreen(
@@ -81,6 +89,7 @@ public fun AgentSessionScreen(
     componentFactory: SessionComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
+    ui: AIUIHost? = null,
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
     val hasMessages by state.hasMessages.collectAsStateWithLifecycle()
@@ -89,7 +98,7 @@ public fun AgentSessionScreen(
     val isOffline = sessionOffline || deviceOffline
     val onRetry = remember(state) { state::retry }
 
-    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
+    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls, LocalAIUIHost provides ui) {
         WithSessionComponentFactory(componentFactory) {
             Scaffold(
                 modifier = modifier,

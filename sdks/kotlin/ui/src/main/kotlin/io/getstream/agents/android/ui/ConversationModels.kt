@@ -194,6 +194,12 @@ public sealed interface MessagePart {
         public val content: String,
         public val isStreaming: Boolean = false,
         public val version: String? = null,
+        /**
+         * The reply's `ai_ui` custom data as it came, in plain Kotlin values, with the fields read
+         * above and those they leave out, such as `v`. Stream Chat's `AIUIDocument.from` reads it
+         * under the `ai_ui` key. Empty for a part made in code.
+         */
+        public val raw: Map<String, Any?> = emptyMap(),
     ) : MessagePart
 
     /** Verified search or knowledge source cited by a reply. */

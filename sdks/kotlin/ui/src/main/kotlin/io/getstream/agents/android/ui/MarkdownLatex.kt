@@ -76,6 +76,7 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.rememberMarkdownState
+import io.getstream.chat.android.ai.compose.generativeui.AIUIView
 
 /** Precomputed chat markdown typography shared by [AgentSessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
@@ -89,6 +90,9 @@ internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?>
  *   (stacked fractions, square roots, superscripts/subscripts, operators with limits, matrices)
  * - Inline math: `$ ... $` and `\( ... \)` formatted cleanly inside Markdown prose while keeping
  *   code fences, inline code spans, and currency amounts (`$5`, `$19.99`) untouched
+ *
+ * Inside a [MessageList] or [AgentSessionScreen] given a `ui` host, the UI the agent wrote for
+ * the reply shows in place of its text when one of the host's renderers shows it.
  */
 @Composable
 public fun AIMessageItem(
@@ -157,6 +161,11 @@ public fun AIMessageItem(
     val renderToolCalls = visibleToolCalls.isNotEmpty()
     val factory = LocalSessionComponentFactory.current
 
+    // The UI the agent wrote for the reply shows in place of its text when the host shows it.
+    val host = LocalAIUIHost.current
+    val uiDocument = remember(partitioned.uiParts) { partitioned.uiParts.firstOrNull()?.document }
+    val shownUI = uiDocument?.takeIf { host != null && host.showsUI(it, message.id) }
+
     val liveRegionModifier = if (message.isGenerating) {
         modifier.semantics { liveRegion = LiveRegionMode.Polite }
     } else {
@@ -168,6 +177,7 @@ public fun AIMessageItem(
             renderToolCalls ||
             partitioned.actionTools.isNotEmpty() ||
             partitioned.sources.isNotEmpty() ||
+            shownUI != null ||
             message.attachments.isNotEmpty()
 
         // Fast path for plain non-LaTeX text messages with no reasoning/tools/sources/attachments.
@@ -203,7 +213,9 @@ public fun AIMessageItem(
                 )
             }
 
-            if (!hasBlockMath) {
+            if (host != null && shownUI != null) {
+                AIUIView(host = host, document = shownUI, messageId = message.id)
+            } else if (!hasBlockMath) {
                 val formatted = if (segments == null) {
                     text
                 } else {

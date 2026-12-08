@@ -36,7 +36,11 @@ artifact IDs, reverse-DNS lower-case Kotlin packages.
   are annotated `@InternalAgentsApi`.
 - `ui` depends on `:core` + Compose + Markdown and ships `AgentSessionState`, `SessionScreen`,
   `MessageList`, `MessageInput`, `MarkdownLatex`, `ToolCalls`, `Suggestions`, and `StreamAITheme`.
-  It has **no** dependency on `:voice`, WebRTC, or `RECORD_AUDIO`.
+  It has **no** dependency on `:voice`, WebRTC, or `RECORD_AUDIO`. It takes Stream Chat's
+  `stream-chat-android-ai-compose` as `api` for one type, `AIUIHost`: `AgentSessionScreen(ui:)`
+  and `MessageList(ui:)` give it every message (`receiveMessages`, as Swift's `MessageList(ui:)`
+  does), and `AIMessageItem` draws a reply's UI with `AIUIView` in place of its text. The
+  renderers (`stream-chat-android-ai-a2ui`, `-openui`) are the app's to add.
 - `voice` depends on `:core` + `stream-video-android-core` + Compose UI (without `:ui` or
   `stream-chat-android-ai-compose`) and ships `VoiceSession`, `VoiceAgentState`, `VoiceState`,
   `VoiceScreen`, `VoiceGlow`, `VoiceWave`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`,
