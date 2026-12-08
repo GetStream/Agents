@@ -97,12 +97,16 @@ public data class SuggestionsParams(
     public val modifier: Modifier = Modifier,
 )
 
-/** Parameters passed to [SessionComponentFactory.MessageList]. */
+/**
+ * Parameters passed to [SessionComponentFactory.MessageList]. [ui] is the screen's generated UI
+ * host, which a reply's UI is drawn with; a `null` [ui] uses the one [MessageList] is given around it.
+ */
 @Stable
 public data class MessageListParams(
     public val state: AgentSessionState,
     public val showToolCalls: Boolean,
     public val modifier: Modifier = Modifier,
+    public val ui: AIUIHost? = null,
 )
 
 /** Parameters passed to [SessionComponentFactory.MessageComposer]. */
@@ -150,6 +154,7 @@ public interface SessionComponentFactory {
     @Composable
     public fun ReplyActions(params: ReplyActionsParams) {
         // Hidden in the default UI; override to render custom reply actions (copy, share, thumbs, regenerate).
+        // ReplyActions.kt holds a ready row (copy, share, regenerate, thumbs) to expose for this slot.
     }
 
     /** The screen's top bar. Empty by default. */
@@ -209,6 +214,7 @@ public interface SessionComponentFactory {
             state = params.state,
             modifier = params.modifier,
             showToolCalls = params.showToolCalls,
+            ui = params.ui ?: LocalAIUIHost.current,
         )
     }
 
