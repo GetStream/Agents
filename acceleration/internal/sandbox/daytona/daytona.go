@@ -1203,19 +1203,19 @@ func refusedConnect(output string) bool {
 }
 
 // reachable are the hosts the sandbox's proxy lets code reach, and whether a proxy limits
-// them at all: one is there when the config lists allowed domains, or the sandbox reaches the
-// router's egress proxy, which also takes the hosts of its grants.
+// them at all: the router's egress proxy takes the allowed domains and the hosts of the
+// sandbox's grants, and without it Daytona's own proxy takes the domain allow list it was
+// given (domains), when there is one.
 func (s *Sandbox) reachable() ([]string, bool) {
-	if len(s.config.AllowedDomains) == 0 && s.mount.Proxy == nil {
-		return nil, false
+	if s.mount.Proxy == nil {
+		domains := s.domains()
+		return domains, len(domains) > 0
 	}
 	hosts := slices.Clone(s.config.AllowedDomains)
-	if s.mount.Proxy != nil {
-		for _, grant := range s.grants {
-			for _, host := range grant.Hosts {
-				if !slices.Contains(hosts, host) {
-					hosts = append(hosts, host)
-				}
+	for _, grant := range s.grants {
+		for _, host := range grant.Hosts {
+			if !slices.Contains(hosts, host) {
+				hosts = append(hosts, host)
 			}
 		}
 	}

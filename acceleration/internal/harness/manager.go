@@ -952,8 +952,12 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 		said += "\n\n" + binding + justConnected
 	}
 	if result.Refused {
-		said += fmt.Sprintf("\n\n"+refusedLine+" in the agent config's sandbox_options.allowed_domains, "+
-			"and run `getstream agents sync`. This sandbox may reach: %s.", strings.Join(result.Reachable, ", "))
+		reachable := "This sandbox may reach no outside host."
+		if len(result.Reachable) > 0 {
+			reachable = "This sandbox may reach: " + strings.Join(result.Reachable, ", ") + "."
+		}
+		said += "\n\n" + refusedLine + " in the agent config's sandbox_options.allowed_domains, " +
+			"and run `getstream agents sync`. " + reachable
 	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+

@@ -2694,6 +2694,14 @@ func (s *HarnessSuite) TestARunWhoseHostWasRefusedSaysWhereToAllowItAndWhatTheSa
 	s.True(RefusedHost(said))
 }
 
+func (s *HarnessSuite) TestARefusedRunInASandboxThatReachesNothingSaysSo() {
+	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: pythonRefusal, ExitCode: 1, Refused: true},
+		slog.New(slog.DiscardHandler))
+
+	s.Contains(said, "This sandbox may reach no outside host.")
+	s.NotContains(said, "may reach: .")
+}
+
 func (s *HarnessSuite) TestARunNoProxyRefusedIsNoRefusedHost() {
 	said, _ := HandBack(s.T().Context(), nil, sandbox.Result{Output: "urllib.error.HTTPError: HTTP Error 403: Forbidden\n", ExitCode: 1},
 		slog.New(slog.DiscardHandler))
