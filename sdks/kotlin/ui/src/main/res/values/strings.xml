@@ -65,4 +65,10 @@
     <string name="stream_ai_tool_status_failed">Failed</string>
     <string name="stream_ai_tool_status_cancelled">Cancelled</string>
     <string name="stream_ai_tool_running_fallback">Running tool</string>
+    <string name="stream_ai_reply_copy">Copy</string>
+    <string name="stream_ai_reply_copied">Copied</string>
+    <string name="stream_ai_reply_share">Share</string>
+    <string name="stream_ai_reply_regenerate">Regenerate</string>
+    <string name="stream_ai_reply_rate_positive">Good response</string>
+    <string name="stream_ai_reply_rate_negative">Bad response</string>
 </resources>

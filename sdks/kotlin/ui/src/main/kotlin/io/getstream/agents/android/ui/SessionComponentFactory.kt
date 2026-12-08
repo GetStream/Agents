@@ -150,6 +150,7 @@ public interface SessionComponentFactory {
     @Composable
     public fun ReplyActions(params: ReplyActionsParams) {
         // Hidden in the default UI; override to render custom reply actions (copy, share, thumbs, regenerate).
+        // ReplyActions.kt holds a ready row (copy, share, regenerate, thumbs) to expose for this slot.
     }
 
     /** The screen's top bar. Empty by default. */
