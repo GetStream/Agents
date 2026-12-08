@@ -19,7 +19,7 @@ Add `stream_agents_voice` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  stream_agents_voice: ^0.8.0
+  stream_agents_voice: ^0.9.0
 ```
 
 Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AgentSessionController`,

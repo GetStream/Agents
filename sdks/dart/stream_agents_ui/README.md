@@ -21,7 +21,7 @@ Add `stream_agents_ui` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  stream_agents_ui: ^0.8.0
+  stream_agents_ui: ^0.9.0
 ```
 
 > [!TIP]
