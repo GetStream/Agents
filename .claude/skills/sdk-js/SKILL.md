@@ -36,6 +36,11 @@ install. They render the core's `AgentSessionState` and nothing else: no Stream 
 transport, no message mapping of their own. Voice, OpenUI and A2UI are that package's entries
 (`./voice`, `./openui`, `./a2ui`), over optional peers, as `./chat` and `./video` are here. Name a
 view as Swift's `StreamAgentsUI` does (`AgentSessionView`, `MessageComposer`, `ToolApprovalCard`).
+React Native's views are a package of their own too, `@stream-io/stream-agents-react-native`
+(`sdks/react-native`), with the same names over the same `AgentSessionState`, `./voice` and `./a2ui`
+entries, and the native modules the views need (dictation, connector sign-in, install id). Metro
+reads its TypeScript source; its build writes only declarations. Neither package depends on a
+Stream Chat UI kit.
 
 **What a caller may do is decided by what they authenticated as, never by which file they
 imported.** Do not add a `server-only` guard, a `typeof window` check, or a second class for
