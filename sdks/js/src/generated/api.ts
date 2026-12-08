@@ -10251,6 +10251,8 @@ export type components = {
             readonly end_reason?: components["schemas"]["SessionEndReason"];
             /** @description How far the session had got when it ended. Absent while it is running. */
             readonly end_stage?: components["schemas"]["SessionEndStage"];
+            /** @description Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for a fork made before this was kept. */
+            readonly fork_point?: components["schemas"]["SessionForkPoint"];
             /** @description The session this one continued from, empty for one opened fresh. */
             readonly forked_from?: string;
             readonly id: string;
@@ -10377,6 +10379,13 @@ export type components = {
             readonly text?: components["schemas"]["TextMatch"];
             /** @description Whose sessions to list. Only a server-side caller may set it: an end user is narrowed to their own whatever they ask for. Only at the top level of the filter or in a top-level $and. */
             readonly user_id?: components["schemas"]["Equals"];
+        };
+        /** @description Where the history that a fork carried from its parent stops. */
+        readonly SessionForkPoint: {
+            /** @description If true, the fork carried its parent's history. If false, it carried none. */
+            readonly messages: boolean;
+            /** @description The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at. */
+            readonly response_id?: string;
         };
         /** @description The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory. */
         readonly SessionMemory: {

@@ -83,6 +83,8 @@ final readonly class Session
         public ?\DateTimeImmutable $pinnedAt = null,
         // The shard the session is kept in, which answers for its logs. Set on a listed session of a deployment with...
         public ?string $region = null,
+        // Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for...
+        public ?SessionForkPoint $forkPoint = null,
     ) {
     }
 
@@ -134,6 +136,7 @@ final readonly class Session
             team: array_key_exists('team', $data) && $data['team'] !== null ? Json::string($data, 'team') : null,
             pinnedAt: array_key_exists('pinned_at', $data) && $data['pinned_at'] !== null ? Json::date($data, 'pinned_at') : null,
             region: array_key_exists('region', $data) && $data['region'] !== null ? Json::string($data, 'region') : null,
+            forkPoint: array_key_exists('fork_point', $data) && $data['fork_point'] !== null ? SessionForkPoint::fromArray(Json::object($data, 'fork_point')) : null,
         );
     }
 
@@ -254,6 +257,9 @@ final readonly class Session
         }
         if ($this->region !== null) {
             $out['region'] = $this->region;
+        }
+        if ($this->forkPoint !== null) {
+            $out['fork_point'] = $this->forkPoint->toArray();
         }
         return $out;
     }

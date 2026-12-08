@@ -98,9 +98,23 @@ func describe(rendered *payload.Session, spec session.Spec) {
 	if spec.ForkedFrom != "" {
 		rendered.ForkedFrom = &spec.ForkedFrom
 	}
+	rendered.ForkPoint = RenderForkPoint(spec.ForkPoint)
 	if !spec.ModelOverwrites.Empty() {
 		rendered.ModelOverwrites = RenderModelOverwrites(spec.ModelOverwrites)
 	}
+}
+
+// RenderForkPoint renders where a fork's history from its parent stops, nil for a session that
+// keeps none.
+func RenderForkPoint(point *store.ForkPoint) *payload.SessionForkPoint {
+	if point == nil {
+		return nil
+	}
+	rendered := &payload.SessionForkPoint{Messages: point.Messages}
+	if point.ResponseID != "" {
+		rendered.ResponseId = &point.ResponseID
+	}
+	return rendered
 }
 
 // RenderModelOverwrites renders the held model overwrites back, so a caller reads what they asked for.

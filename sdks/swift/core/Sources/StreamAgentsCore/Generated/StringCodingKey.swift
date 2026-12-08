@@ -19,6 +19,7 @@ struct StringCodingKey: CodingKey, ExpressibleByStringLiteral {
 
 extension StringCodingKey {
     static let action: StringCodingKey = "action"
+    static let active: StringCodingKey = "active"
     static let agent: StringCodingKey = "agent"
     static let agentId: StringCodingKey = "agent_id"
     static let allowTitle: StringCodingKey = "allow_title"
@@ -28,6 +29,7 @@ extension StringCodingKey {
     static let appId: StringCodingKey = "app_id"
     static let approval: StringCodingKey = "approval"
     static let at: StringCodingKey = "at"
+    static let attachments: StringCodingKey = "attachments"
     static let attempts: StringCodingKey = "attempts"
     static let audio: StringCodingKey = "audio"
     static let backchannel: StringCodingKey = "backchannel"
@@ -77,6 +79,7 @@ extension StringCodingKey {
     static let filter: StringCodingKey = "filter"
     static let finishedAt: StringCodingKey = "finished_at"
     static let floorControl: StringCodingKey = "floor_control"
+    static let forkPoint: StringCodingKey = "fork_point"
     static let forkedFrom: StringCodingKey = "forked_from"
     static let greeting: StringCodingKey = "greeting"
     static let gte: StringCodingKey = "$gte"

@@ -72,6 +72,7 @@ OPERATIONS = [
     "deleteScheduledTask",
     "deleteSession",
     "forkSession",
+    "getResponseBranch",
     "getScheduledTask",
     "getSession",
     "listResponseItems",

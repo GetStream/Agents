@@ -389,6 +389,30 @@ final class DefaultAPI: @unchecked Sendable {
         }
     }
 
+    func getResponseBranch(id: String, responseId: String, cursor: String?, limit: Int?) async throws -> BranchMessagePage {
+        var path = "/v1/agents/sessions/{id}/responses/{response_id}/branch"
+
+                let idPreEscape = "\(APIHelper.mapValueToPathItem(id))"
+                let idPostEscape = idPreEscape.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+                path = path.replacingOccurrences(of: String(format: "{%@}", "id"), with: idPostEscape, options: .literal, range: nil)
+                let responseIdPreEscape = "\(APIHelper.mapValueToPathItem(responseId))"
+                let responseIdPostEscape = responseIdPreEscape.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? ""
+                path = path.replacingOccurrences(of: String(format: "{%@}", "response_id"), with: responseIdPostEscape, options: .literal, range: nil)
+                let queryParams = APIHelper.mapValuesToQueryItems([
+                    "cursor": (wrappedValue: cursor?.encodeToJSON(), isExplode: true),
+                    "limit": (wrappedValue: limit?.encodeToJSON(), isExplode: true)
+                ])
+
+        let urlRequest = try makeRequest(
+            uriPath: path,
+            queryParams: queryParams ?? [],
+            httpMethod: "GET"
+        )
+        return try await send(request: urlRequest) {
+            try self.jsonDecoder.decode(BranchMessagePage.self, from: $0)
+        }
+    }
+
     func rewindSession(id: String, rewindSessionRequest: RewindSessionRequest) async throws -> Void {
         var path = "/v1/agents/sessions/{id}/rewind"
 

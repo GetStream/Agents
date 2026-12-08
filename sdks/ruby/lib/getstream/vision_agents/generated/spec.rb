@@ -3144,7 +3144,7 @@ module GetStream
           required: %w[url].freeze, open: false
         }.freeze,
         "Session" => {
-          properties: %w[agent agent_id call_id call_outcome call_type closed_at config_id context_truncated conversation_id created_at custom description end_fault end_reason end_stage forked_from id incognito instructions last_response_at llm modality mode model_overwrites pinned_at project_id region review_notes review_score state sts stt subagent summary team text title tts usage user_id video voice].freeze,
+          properties: %w[agent agent_id call_id call_outcome call_type closed_at config_id context_truncated conversation_id created_at custom description end_fault end_reason end_stage fork_point forked_from id incognito instructions last_response_at llm modality mode model_overwrites pinned_at project_id region review_notes review_score state sts stt subagent summary team text title tts usage user_id video voice].freeze,
           required: %w[agent_id call_id call_type created_at id modality state user_id].freeze, open: false
         }.freeze,
         "SessionCall" => {
@@ -3162,6 +3162,10 @@ module GetStream
         "SessionFilter" => {
           properties: %w[$and $or agent config_id created_at custom project_id review_score state text user_id].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "SessionForkPoint" => {
+          properties: %w[messages response_id].freeze,
+          required: %w[messages].freeze, open: false
         }.freeze,
         "SessionMemory" => {
           properties: %w[app_id enabled filter user_id].freeze,

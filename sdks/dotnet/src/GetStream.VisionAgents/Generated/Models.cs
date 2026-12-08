@@ -14431,6 +14431,12 @@ namespace GetStream.VisionAgents.Models
         public string? EndStage { get; set; } = default!;
 
         /// <summary>
+        /// Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for a fork made before this was kept.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("fork_point")]
+        public SessionForkPoint? ForkPoint { get; set; } = default!;
+
+        /// <summary>
         /// The session this one continued from, empty for one opened fresh.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("forked_from")]
@@ -14738,6 +14744,36 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("user_id")]
         public string? UserId { get; set; } = default!;
+
+    }
+
+    /// <summary>
+    /// Where the history that a fork carried from its parent stops.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class SessionForkPoint
+    {
+
+        /// <summary>
+        /// If true, the fork carried its parent's history. If false, it carried none.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("messages")]
+        public bool Messages { get; set; } = default!;
+
+        /// <summary>
+        /// The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("response_id")]
+        public string? ResponseId { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
 
     }
 

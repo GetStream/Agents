@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	sessionpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -275,6 +276,84 @@ func (s *ForkReopenSuite) TestAForkWithoutMessagesKeepsThatItCarriedNone() {
 
 	s.Equal(store.ForkPoint{Messages: false},
 		s.forkPointOf(s.forkOf(s.serverClient, parent.Id, ForkSessionRequest{Messages: pointerTo(false)}).Id))
+}
+
+// A person's device reads where its fork's history stops, so it can show the parent's turns up
+// to there above the fork's own: while the fork runs, and from its row once it has ended.
+func (s *ForkReopenSuite) TestAForkAtAResponseSaysItStopsThere() {
+	for state, settle := range s.readings() {
+		s.Run(state, func() {
+			owner := s.data.createUser()
+			parent := s.reciting(owner)
+			first, _ := s.answered(owner, parent.Id, "Is invoice 7 paid?")
+			s.answered(owner, parent.Id, "And invoice 8?")
+			forked := s.forkOf(owner, parent.Id, ForkSessionRequest{ResponseId: &first})
+			settle(forked.Id)
+
+			s.Equal(&sessionpayload.SessionForkPoint{Messages: true, ResponseId: &first}, owner.getSession(forked.Id).ForkPoint)
+		})
+	}
+}
+
+func (s *ForkReopenSuite) TestAWholeForkSaysItStopsAtItsParentsLastResponse() {
+	for state, settle := range s.readings() {
+		s.Run(state, func() {
+			owner := s.data.createUser()
+			parent := s.reciting(owner)
+			s.answered(owner, parent.Id, "Is invoice 7 paid?")
+			last, _ := s.answered(owner, parent.Id, "And invoice 8?")
+			forked := s.forkOf(owner, parent.Id, ForkSessionRequest{})
+			settle(forked.Id)
+
+			s.Equal(&sessionpayload.SessionForkPoint{Messages: true, ResponseId: &last}, owner.getSession(forked.Id).ForkPoint)
+		})
+	}
+}
+
+func (s *ForkReopenSuite) TestAForkWithoutMessagesSaysItCarriedNone() {
+	for state, settle := range s.readings() {
+		s.Run(state, func() {
+			owner := s.data.createUser()
+			parent := s.reciting(owner)
+			s.answered(owner, parent.Id, "Is invoice 7 paid?")
+			forked := s.forkOf(owner, parent.Id, ForkSessionRequest{Messages: pointerTo(false)})
+			settle(forked.Id)
+
+			s.Equal(&sessionpayload.SessionForkPoint{Messages: false}, owner.getSession(forked.Id).ForkPoint)
+		})
+	}
+}
+
+// A parent that recorded no response has no response to stop at: the fork carried its channel
+// as it was when the fork was made, which is the fork's created_at.
+func (s *ForkReopenSuite) TestAWholeForkOfAParentWithNoRecordedTurnSaysItCarriedHistoryWithoutAResponse() {
+	for state, settle := range s.readings() {
+		s.Run(state, func() {
+			owner := s.data.createUser()
+			parent := s.reciting(owner)
+			s.answered(owner, parent.Id, "Is invoice 7 paid?")
+			_, err := s.store.ShardDB().NewDelete().Table("agent_responses").
+				Where("session_id = ?", parent.Id).Exec(context.Background())
+			s.Require().NoError(err)
+			forked := s.forkOf(owner, parent.Id, ForkSessionRequest{})
+			settle(forked.Id)
+
+			s.Equal(&sessionpayload.SessionForkPoint{Messages: true}, owner.getSession(forked.Id).ForkPoint)
+		})
+	}
+}
+
+func (s *ForkReopenSuite) TestASessionOpenedFreshHasNoForkPoint() {
+	owner := s.data.createUser()
+	opened := s.reciting(owner)
+
+	s.Nil(owner.getSession(opened.Id).ForkPoint)
+}
+
+// readings are the states a fork is read in: running, rendered from the session held here, and
+// stopped, rendered from its row.
+func (s *ForkReopenSuite) readings() map[string]func(id string) {
+	return map[string]func(id string){"running": func(string) {}, "stopped": s.stopped}
 }
 
 // reopenedAnswers has client fork parent, ask the fork one question, end it with end and ask it

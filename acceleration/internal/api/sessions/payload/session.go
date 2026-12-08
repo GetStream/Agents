@@ -259,6 +259,7 @@ type Session struct {
 	EndFault         *schema.SessionEndFault  `json:"end_fault,omitempty" readOnly:"true" doc:"Whose doing end_reason was. Absent while the session is running."`
 	EndReason        *schema.SessionEndReason `json:"end_reason,omitempty" readOnly:"true" doc:"Why the session ended. Absent while it is running, and for a session that ended before this was kept."`
 	EndStage         *schema.SessionEndStage  `json:"end_stage,omitempty" readOnly:"true" doc:"How far the session had got when it ended. Absent while it is running."`
+	ForkPoint        *SessionForkPoint        `json:"fork_point,omitempty" readOnly:"true" doc:"Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for a fork made before this was kept."`
 	ForkedFrom       *string                  `json:"forked_from,omitempty" doc:"The session this one continued from, empty for one opened fresh."`
 	Id               string                   `json:"id"`
 	Incognito        *bool                    `json:"incognito,omitempty" doc:"Nothing about this session was recorded. It is reported so a caller can see that what they asked for is what they got, but it is never read back from storage: an incognito session has no row to read it from."`
@@ -286,6 +287,17 @@ type Session struct {
 	Usage            *schema.CallUsage        `json:"usage,omitempty" doc:"What the conversation spent over every model it called, typed and spoken, once it has ended. Read by a backend only."`
 	Video            *schema.SessionVideo     `json:"video,omitempty"`
 	Voice            *string                  `json:"voice,omitempty" doc:"The voice speaking, in the provider's own terms. It is the provider's default when the session asked for none."`
+}
+
+// SessionForkPoint is where the history a fork carried from its parent stops.
+type SessionForkPoint struct {
+	Messages   bool    `json:"messages" doc:"If true, the fork carried its parent's history. If false, it carried none."`
+	ResponseId *string `json:"response_id,omitempty" doc:"The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at."`
+}
+
+func (*SessionForkPoint) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Description = "Where the history that a fork carried from its parent stops."
+	return s
 }
 
 // SessionMemory turns memory on for a session and says whose memories it keeps.
