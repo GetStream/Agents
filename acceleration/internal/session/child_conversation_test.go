@@ -20,6 +20,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -144,8 +146,10 @@ func (s *ChildConversationSuite) useManager(mode config.PermissionsMode, logger 
 	routes.Aliases[defaultSearchTarget] = routing.Alias{Languages: []string{"en"}}
 	finder, err := searchrouter.New(searchrouter.Options{Config: routes, Registry: searching, Logger: logger})
 	s.Require().NoError(err)
+	conversations := persistent.NewForChat(chattest.Client(s.T()))
+	s.T().Cleanup(conversations.Close)
 	manager, err := NewManager(ManagerOptions{
-		LLM: reasoner, Search: finder, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: mode}, logger),
+		LLM: reasoner, Search: finder, Conversations: conversations, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: mode}, logger),
 		Connectors: Connectors{Registry: s.registry, Transports: transports},
 		Sandboxes:  metered.NewSandboxes(metered.SandboxesOptions{Logger: logger}),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
@@ -178,7 +182,12 @@ func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = parent.Close() })
 
-	_, err = parent.Respond(s.ctx, "Ask the kid.", nil, options.LLM{})
+	if spec.PersistConversation {
+		// A personal conversation takes its questions by command.
+		_, _, err = parent.RespondCommand(s.ctx, uuid.NewString(), "Ask the kid.", "", nil, options.LLM{})
+	} else {
+		_, err = parent.Respond(s.ctx, "Ask the kid.", nil, options.LLM{})
+	}
 	s.Require().NoError(err)
 	// The parent asks again once the child answered, with its answer.
 	s.Require().Eventually(func() bool {
@@ -275,6 +284,32 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
+}
+
+// reopens makes spec the reopening of a conversation that ended, a session the backend opened.
+func (s *ChildConversationSuite) reopens(spec *Spec) {
+	first, err := s.manager.Create(s.ctx, Spec{CustomerID: s.customerID, Text: true, PersistConversation: true,
+		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "guest-1", ServerSide: true}, CallerKind: auth.KindServer})
+	s.Require().NoError(err)
+	s.Require().NoError(first.Close())
+	spec.ID, spec.ConversationID, spec.Reopened = first.ID(), first.Spec().ConversationID, first.CreatedAt()
+	spec.PersistConversation, spec.BackendOpened = true, true
+}
+
+// TestAChildOfAGuestsCarryOnOfABackendsSessionLosesItsConnector: a guest carries on a session the
+// backend opened, so its own session keeps what the session had. The child is a new session with
+// no such history, and gets the guest's check in full.
+func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLosesItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(func(spec *Spec) {
+		asGuest(spec)
+		s.reopens(spec)
+		spec.Inherited = []permission.Name{permission.SessionConnectors, permission.SearchRun, permission.TaskManage}
+	})
+
+	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
+	s.Empty(asked.child.ConnectorBindings)
 }
 
 // TestAChildOfAGuestsScheduledRunKeepsItsConnector is the control for a scheduled run: the router
