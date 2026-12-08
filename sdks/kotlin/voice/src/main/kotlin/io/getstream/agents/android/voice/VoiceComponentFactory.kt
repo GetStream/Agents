@@ -40,9 +40,17 @@ public data class VoiceControlsParams(
     public val modifier: Modifier = Modifier,
 )
 
+/** Parameters passed to [VoiceComponentFactory.ToolApproval]. */
+@Immutable
+public data class VoiceToolApprovalParams(
+    public val approval: VoiceToolApproval,
+    public val onDecide: (allowed: Boolean) -> Unit,
+    public val modifier: Modifier = Modifier,
+)
+
 /**
  * Factory for the pieces of [AgentVoiceScreen]: the top bar, the audio-reactive indicator, the
- * captions, and the call controls.
+ * captions, the call controls, and the tool approval prompt.
  *
  * Every method has a default; override only the ones you want to replace, and provide the factory
  * with [LocalVoiceComponentFactory].
@@ -77,6 +85,12 @@ public interface VoiceComponentFactory {
     @Composable
     public fun Controls(params: VoiceControlsParams) {
         VoiceControls(state = params.state, onStart = params.onStart, modifier = params.modifier)
+    }
+
+    /** The prompt to allow or decline a tool call the agent raised during the call. */
+    @Composable
+    public fun ToolApproval(params: VoiceToolApprovalParams) {
+        VoiceToolApprovalCard(approval = params.approval, onDecide = params.onDecide, modifier = params.modifier)
     }
 
     public companion object {

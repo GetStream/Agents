@@ -70,9 +70,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * [VoiceWave], synchronized two-line [VoiceCaptions], inline [VoiceToolApprovalCard], automatic
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  *
- * The top bar, indicator, captions, and controls come from [LocalVoiceComponentFactory]; override
- * the [VoiceComponentFactory] methods you want to replace. [visual], [indicatorColors], and
- * [listeningColors] reach the indicator through [VoiceIndicatorParams].
+ * The top bar, indicator, captions, controls, and tool approval prompt come from
+ * [LocalVoiceComponentFactory]; override the [VoiceComponentFactory] methods you want to replace.
+ * [visual], [indicatorColors], and [listeningColors] reach the indicator through
+ * [VoiceIndicatorParams].
  */
 @Composable
 public fun AgentVoiceScreen(
@@ -157,7 +158,7 @@ public fun AgentVoiceScreen(
                 )
             }
 
-            VoiceFeedbackSlot(state = state)
+            VoiceFeedbackSlot(state = state, factory = factory)
 
             Spacer(Modifier.weight(1f))
             VoiceCaptionsSlot(state = state, factory = factory)
@@ -187,7 +188,10 @@ private fun VoiceIndicatorSlot(
 }
 
 @Composable
-private fun VoiceFeedbackSlot(state: VoiceState) {
+internal fun VoiceFeedbackSlot(
+    state: VoiceState,
+    factory: VoiceComponentFactory,
+) {
     val error by state.error.collectAsStateWithLifecycle()
     val pendingApproval by state.pendingApproval.collectAsStateWithLifecycle()
 
@@ -204,10 +208,12 @@ private fun VoiceFeedbackSlot(state: VoiceState) {
 
     pendingApproval?.let { approval ->
         Spacer(Modifier.height(16.dp))
-        VoiceToolApprovalCard(
-            approval = approval,
-            onDecide = { allowed -> state.decideTool(approval.id, allowed) },
-            modifier = Modifier.fillMaxWidth(),
+        factory.ToolApproval(
+            VoiceToolApprovalParams(
+                approval = approval,
+                onDecide = { allowed -> state.decideTool(approval.id, allowed) },
+                modifier = Modifier.fillMaxWidth(),
+            ),
         )
     }
 }

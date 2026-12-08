@@ -164,6 +164,7 @@ public abstract interface class io/getstream/agents/android/voice/VoiceComponent
 	public fun Captions (Lio/getstream/agents/android/voice/VoiceCaptionsParams;Landroidx/compose/runtime/Composer;I)V
 	public fun Controls (Lio/getstream/agents/android/voice/VoiceControlsParams;Landroidx/compose/runtime/Composer;I)V
 	public fun Indicator (Lio/getstream/agents/android/voice/VoiceIndicatorParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ToolApproval (Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Landroidx/compose/runtime/Composer;I)V
 	public fun TopBar (Lio/getstream/agents/android/voice/VoiceTopBarParams;Landroidx/compose/runtime/Composer;I)V
 }
 
@@ -175,6 +176,7 @@ public final class io/getstream/agents/android/voice/VoiceComponentFactory$Defau
 	public static fun Captions (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceCaptionsParams;Landroidx/compose/runtime/Composer;I)V
 	public static fun Controls (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceControlsParams;Landroidx/compose/runtime/Composer;I)V
 	public static fun Indicator (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceIndicatorParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ToolApproval (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Landroidx/compose/runtime/Composer;I)V
 	public static fun TopBar (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceTopBarParams;Landroidx/compose/runtime/Composer;I)V
 }
 
@@ -324,6 +326,23 @@ public final class io/getstream/agents/android/voice/VoiceToolApproval {
 	public final fun getTitle ()Ljava/lang/String;
 	public fun hashCode ()I
 	public final fun isSending ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/voice/VoiceToolApprovalParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/VoiceToolApproval;
+	public final fun component2 ()Lkotlin/jvm/functions/Function1;
+	public final fun component3 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/voice/VoiceToolApprovalParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceToolApprovalParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApproval ()Lio/getstream/agents/android/voice/VoiceToolApproval;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public final fun getOnDecide ()Lkotlin/jvm/functions/Function1;
+	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 
