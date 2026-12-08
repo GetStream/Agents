@@ -137,8 +137,8 @@ func deniedCaller(kind auth.Kind) string {
 	}
 }
 
-// These operations are checked by their id outside Huma: two sockets served by hand, and the
-// events socket's tool_approval frame. Their declarations and their checks use these names.
+// These operations do not go through Huma, so the router checks them by id: two sockets served by
+// hand, and the tool_approval frame on the events socket. Their declarations and checks share these constants.
 const (
 	WatchSession                   = "watchSession"
 	OpenSocketSession              = "openSocketSession"
