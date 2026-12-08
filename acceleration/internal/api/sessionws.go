@@ -598,7 +598,7 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// its own. It answers the same approvals as answerConversationToolApproval, so it needs the
 		// same permission.
 		set := permission.For(owner.Kind, sender)
-		if refusal, refused := s.permissionRefusal(ctx, set, "answerConversationToolApproval", owner.CustomerID); refused {
+		if refusal, refused := s.permissionRefusal(ctx, set, permission.AnswerConversationToolApproval, owner.CustomerID); refused {
 			found.Report(refusal, "tool")
 			return true
 		}

@@ -1397,7 +1397,7 @@ func (s *Server) permissionRefusal(ctx context.Context, set permission.Set, oper
 	if !check.Listed {
 		return errNoPermissionsListed, true
 	}
-	return permissionDenied((&permission.DeniedError{Kind: set.Line(), Missing: check.Missing}).Error()), true
+	return permissionDenied((&permission.DeniedError{Kind: set.CallerKind(), Missing: check.Missing}).Error()), true
 }
 
 // errNoPermissionsListed is the refusal for an operation that permission.Operations does not list.

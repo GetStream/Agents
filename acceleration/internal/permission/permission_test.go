@@ -44,7 +44,7 @@ func (s *PermissionSuite) TestGuestAndAnonymousCanDoExactlyTheGuestFive() {
 
 func (s *PermissionSuite) TestAnUnknownKindCanDoNothing() {
 	set := For(auth.Kind("robot"), routing.Caller{})
-	s.Empty(set.Line(), "a kind the map does not have is no label of its own")
+	s.Empty(set.CallerKind(), "a kind the map does not have is no label of its own")
 	for _, name := range All {
 		s.False(set.Can(name), string(name))
 	}
@@ -58,7 +58,7 @@ func (s *PermissionSuite) TestForReadsARouterMintedGuestAsAGuest() {
 	set := For(auth.KindAuthenticated, routing.Caller{Guest: true})
 	s.False(set.Can(SessionVoice))
 	s.True(set.Can(TurnCreate))
-	s.Equal(auth.KindGuest, set.Line())
+	s.Equal(auth.KindGuest, set.CallerKind())
 }
 
 func (s *PermissionSuite) TestMissingNamesOnlyWhatIsMissing() {
@@ -100,6 +100,47 @@ func (s *PermissionSuite) TestEveryOperationNeedsOnlyKnownPermissions() {
 		for _, name := range need {
 			s.True(s.contains(All, name), "%s needs unknown %s", id, name)
 		}
+	}
+}
+
+// The posture test reads the map it checks, so only this table catches a row of Operations that
+// gives a device more, or less, than the design says.
+func (s *PermissionSuite) TestEachOperationNeedsTheDesignsPermissions() {
+	design := map[string][]Name{
+		"createSession": {SessionCreate}, "openSocketSession": {SessionCreate, SessionVoice},
+		"forkSession": {SessionCreate, SessionRead}, "resumeSession": {SessionRead, TurnCreate},
+		"getSession": {SessionRead}, "watchSession": {SessionRead}, "querySessions": {SessionList},
+		"updateSession": {SessionUpdate}, "stopSession": {SessionStop}, "deleteSession": {SessionDelete},
+		"startSessionVoice": {SessionUpdate, SessionVoice}, "stopSessionVoice": {SessionUpdate},
+		"addSessionTools": {SessionTools}, "removeSessionTool": {SessionTools},
+		"answerConversationToolApproval": {ToolApprove}, "createResponse": {TurnCreate},
+		"activateResponse": {TurnRewrite}, "rewindSession": {TurnRewrite},
+		"listResponses": {SessionRead}, "getResponseBranch": {SessionRead},
+		"listResponseSiblings": {SessionRead}, "listResponseItems": {SessionRead},
+		"listScheduledTasks": {TaskRead}, "getScheduledTask": {TaskRead}, "listScheduledTaskRuns": {TaskRead},
+		"updateScheduledTask": {TaskManage}, "deleteScheduledTask": {TaskManage},
+		"pauseScheduledTask": {TaskManage}, "resumeScheduledTask": {TaskManage},
+		"createGuestUser": {}, "getPrices": {}, "search": {SearchRun},
+	}
+	s.Len(Operations, len(design))
+	for id, want := range design {
+		s.ElementsMatch(want, Operations[id], id)
+	}
+	s.Equal(map[string][]Name{ReplaceResponse: {TurnRewrite}}, Variants)
+}
+
+// A permission that no operation and no feature needs refuses nothing, so an app that reads the
+// list would think a guest is kept from something it is not.
+func (s *PermissionSuite) TestEveryPermissionIsNeededBySomething() {
+	needed := Features{true, true, true, true, true, true, true, true, true}.Uses()
+	for _, need := range Operations {
+		needed = append(needed, need...)
+	}
+	for _, need := range Variants {
+		needed = append(needed, need...)
+	}
+	for _, name := range All {
+		s.True(s.contains(needed, name), "nothing needs %s", name)
 	}
 }
 

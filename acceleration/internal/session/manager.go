@@ -3091,6 +3091,8 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 		return nil
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
+	// The agent config can turn search on only when this deployment routes search.
+	configured.Search = m.searching(*spec)
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	spec.drop(result.Drop())
 	return stack.Wrap(result.Err())

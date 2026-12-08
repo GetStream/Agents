@@ -7,6 +7,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 )
 
 var proxyMethods = []string{
@@ -30,9 +31,9 @@ func API(route *routing.Router, d *Deps) {
 		// Client-accessible WebSockets and controller-based agent resources.
 		route.Prefix("/agents").Group(func(route *routing.Router) {
 			route.Get("/sessions/{id}/events", routing.HTTP(d.WatchSession)).Name("WatchSession").
-				Middleware(d.Permitted("watchSession"))
+				Middleware(d.Permitted(permission.WatchSession))
 			route.Get("/socket", routing.HTTP(d.OpenSocketSession)).Name("OpenSocketSession").
-				Middleware(d.Permitted("openSocketSession"))
+				Middleware(d.Permitted(permission.OpenSocketSession))
 
 			sessions.Register(route, d.Sessions)
 			simulations.Register(route, d.Simulations)

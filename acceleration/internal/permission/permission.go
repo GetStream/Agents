@@ -29,7 +29,6 @@ const (
 	ToolApprove       Name = "tool.approve"
 	TurnCreate        Name = "turn.create"
 	TurnRewrite       Name = "turn.rewrite"
-	TurnInternals     Name = "turn.read_internals"
 	TaskRead          Name = "task.read"
 	TaskManage        Name = "task.manage"
 	SearchRun         Name = "search.run"
@@ -39,7 +38,7 @@ const (
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
-	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite, TurnInternals,
+	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite,
 	TaskRead, TaskManage, SearchRun,
 }
 
@@ -53,44 +52,45 @@ func of(names ...Name) permissions {
 	return set
 }
 
-var guest = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
+var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
 
-// kinds is the only place that gives permissions. A kind that is not here gets nothing.
-var kinds = map[auth.Kind]permissions{
+// permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
+// gets nothing.
+var permissionsByCallerKind = map[auth.Kind]permissions{
 	auth.KindServer:        of(All...),
 	auth.KindAuthenticated: of(All...),
-	auth.KindGuest:         guest,
+	auth.KindGuest:         guestPermissions,
 	// The app chose to let anonymous devices in, so they get the guest permissions.
-	auth.KindAnonymous: guest,
+	auth.KindAnonymous: guestPermissions,
 }
 
 // Set holds what one caller can do. The empty Set can do nothing.
 type Set struct {
-	line        auth.Kind
+	callerKind  auth.Kind
 	permissions permissions
 }
 
 // For returns the Set of a caller. The router mints a guest with a token of kind authenticated, so
 // For reads caller.Guest to give it the guest permissions.
 func For(kind auth.Kind, caller routing.Caller) Set {
-	line := kind
+	callerKind := kind
 	switch {
 	case caller.ServerSide:
-		line = auth.KindServer
+		callerKind = auth.KindServer
 	case caller.Guest && kind == auth.KindAuthenticated:
-		line = auth.KindGuest
+		callerKind = auth.KindGuest
 	}
-	granted, known := kinds[line]
+	granted, known := permissionsByCallerKind[callerKind]
 	if !known {
-		line = ""
+		callerKind = ""
 	}
-	return Set{line: line, permissions: granted}
+	return Set{callerKind: callerKind, permissions: granted}
 }
 
-// Line is the kind whose permissions the Set holds, or empty for an unknown kind. Metrics label a
-// caller with it, so a minted guest counts as a guest.
-func (s Set) Line() auth.Kind {
-	return s.line
+// CallerKind is the caller kind whose permissions the Set holds, or empty for an unknown kind.
+// Metrics label a caller with it, so a minted guest counts as a guest.
+func (s Set) CallerKind() auth.Kind {
+	return s.callerKind
 }
 
 // Can reports whether the caller has the permission.
@@ -111,7 +111,7 @@ func (s Set) Missing(need []Name) []Name {
 
 // DeniedError is a refusal for permissions the caller does not have.
 type DeniedError struct {
-	// Kind is the token kind of the caller (Set.Line), so the message can say who may not.
+	// Kind is the caller kind (Set.CallerKind), so the message can say who may not.
 	Kind    auth.Kind
 	Missing []Name
 }
@@ -138,42 +138,50 @@ func deniedCaller(kind auth.Kind) string {
 	}
 }
 
+// These operations do not go through Huma, so the router checks them by id: two sockets served by
+// hand, and the tool_approval frame on the events socket. Their declarations and checks share these constants.
+const (
+	WatchSession                   = "watchSession"
+	OpenSocketSession              = "openSocketSession"
+	AnswerConversationToolApproval = "answerConversationToolApproval"
+)
+
 // Operations lists the permissions a device needs for each client-accessible operation. The
 // device must have all of them. An operation that is not here is refused to every device.
 // createGuestUser and getPrices are open to every device, so they need none.
 var Operations = map[string][]Name{
-	"createSession":                  {SessionCreate},
-	"openSocketSession":              {SessionCreate, SessionVoice},
-	"forkSession":                    {SessionCreate, SessionRead},
-	"resumeSession":                  {SessionRead, TurnCreate},
-	"getSession":                     {SessionRead},
-	"watchSession":                   {SessionRead},
-	"querySessions":                  {SessionList},
-	"updateSession":                  {SessionUpdate},
-	"stopSession":                    {SessionStop},
-	"deleteSession":                  {SessionDelete},
-	"startSessionVoice":              {SessionUpdate, SessionVoice},
-	"stopSessionVoice":               {SessionUpdate},
-	"addSessionTools":                {SessionTools},
-	"removeSessionTool":              {SessionTools},
-	"answerConversationToolApproval": {ToolApprove},
-	"createResponse":                 {TurnCreate},
-	"activateResponse":               {TurnRewrite},
-	"rewindSession":                  {TurnRewrite},
-	"listResponses":                  {SessionRead},
-	"getResponseBranch":              {SessionRead},
-	"listResponseSiblings":           {SessionRead},
-	"listResponseItems":              {SessionRead},
-	"listScheduledTasks":             {TaskRead},
-	"getScheduledTask":               {TaskRead},
-	"listScheduledTaskRuns":          {TaskRead},
-	"updateScheduledTask":            {TaskManage},
-	"deleteScheduledTask":            {TaskManage},
-	"pauseScheduledTask":             {TaskManage},
-	"resumeScheduledTask":            {TaskManage},
-	"createGuestUser":                {},
-	"getPrices":                      {},
-	"search":                         {SearchRun},
+	"createSession":                {SessionCreate},
+	OpenSocketSession:              {SessionCreate, SessionVoice},
+	"forkSession":                  {SessionCreate, SessionRead},
+	"resumeSession":                {SessionRead, TurnCreate},
+	"getSession":                   {SessionRead},
+	WatchSession:                   {SessionRead},
+	"querySessions":                {SessionList},
+	"updateSession":                {SessionUpdate},
+	"stopSession":                  {SessionStop},
+	"deleteSession":                {SessionDelete},
+	"startSessionVoice":            {SessionUpdate, SessionVoice},
+	"stopSessionVoice":             {SessionUpdate},
+	"addSessionTools":              {SessionTools},
+	"removeSessionTool":            {SessionTools},
+	AnswerConversationToolApproval: {ToolApprove},
+	"createResponse":               {TurnCreate},
+	"activateResponse":             {TurnRewrite},
+	"rewindSession":                {TurnRewrite},
+	"listResponses":                {SessionRead},
+	"getResponseBranch":            {SessionRead},
+	"listResponseSiblings":         {SessionRead},
+	"listResponseItems":            {SessionRead},
+	"listScheduledTasks":           {TaskRead},
+	"getScheduledTask":             {TaskRead},
+	"listScheduledTaskRuns":        {TaskRead},
+	"updateScheduledTask":          {TaskManage},
+	"deleteScheduledTask":          {TaskManage},
+	"pauseScheduledTask":           {TaskManage},
+	"resumeScheduledTask":          {TaskManage},
+	"createGuestUser":              {},
+	"getPrices":                    {},
+	"search":                       {SearchRun},
 }
 
 // ReplaceResponse is createResponse with replaces, which regenerates or edits an earlier response.
