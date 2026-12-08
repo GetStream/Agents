@@ -76,7 +76,8 @@ func TestAnAPIKeyTokenThatSaysNoKindIsReadAsTheWeakestCallerItCouldBe(t *testing
 const chatGuestID = "guest-3f2504e0-4f89-11d3-9a0c-0305e82c3301-alice"
 
 // Stream Chat's guest endpoint needs no credential and signs, with the app's secret, a token that
-// says no kind and has no expiry. Read as a token that names a user, it would be a signed-in user.
+// says no kind and has no expiry. If the router read it like any token that names a user, the guest
+// would get the permissions of a signed-in user.
 func TestAChatGuestTokenWithNoExpiryIsRefused(t *testing.T) {
 	a, keyID, secret := keyedAuth(t, App{AppID: "app-1", OrganizationID: "org-1"})
 
