@@ -25,10 +25,13 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -40,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -62,6 +66,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -69,9 +75,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mikepenz.markdown.compose.LocalMarkdownColors
+import com.mikepenz.markdown.compose.LocalMarkdownDimens
+import com.mikepenz.markdown.compose.LocalMarkdownPadding
+import com.mikepenz.markdown.compose.components.MarkdownComponent
 import com.mikepenz.markdown.compose.components.markdownComponents
-import com.mikepenz.markdown.compose.elements.highlightedCodeBlock
-import com.mikepenz.markdown.compose.elements.highlightedCodeFence
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBackground
+import com.mikepenz.markdown.compose.elements.MarkdownCodeBlock
+import com.mikepenz.markdown.compose.elements.MarkdownCodeFence
+import com.mikepenz.markdown.compose.elements.MarkdownHighlightedCode
+import com.mikepenz.markdown.compose.elements.material.MarkdownBasicText
 import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
@@ -126,11 +139,15 @@ public fun AIMessageItem(
         }
     }
 
-    val text = remember(message.text, partitioned.textParts) {
+    val fullText = remember(message.text, partitioned.textParts) {
         message.text.ifBlank {
             partitioned.textParts.joinToString("\n") { it.text }
         }
     }
+    val text by rememberRevealedText(
+        text = fullText,
+        reveal = message.isGenerating && rememberAnimationsEnabled(),
+    )
     val hasMathSyntax = remember(text) {
         text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
@@ -341,8 +358,8 @@ private fun MarkdownBody(
     val typography = markdownTypography()
     val components = remember {
         markdownComponents(
-            codeBlock = highlightedCodeBlock,
-            codeFence = highlightedCodeFence,
+            codeBlock = codeBlock(MaxHighlightedCodeLength),
+            codeFence = codeFence(MaxHighlightedCodeLength),
         )
     }
     val markdownState = rememberMarkdownState(
@@ -358,6 +375,58 @@ private fun MarkdownBody(
     )
 }
 
+private fun codeFence(maxHighlightedLength: Int): MarkdownComponent = {
+    MarkdownCodeFence(content = it.content, node = it.node, style = it.typography.code) { code, language, style ->
+        Code(code, language, style, maxHighlightedLength)
+    }
+}
+
+private fun codeBlock(maxHighlightedLength: Int): MarkdownComponent = {
+    MarkdownCodeBlock(content = it.content, node = it.node, style = it.typography.code) { code, language, style ->
+        Code(code, language, style, maxHighlightedLength)
+    }
+}
+
+/**
+ * How long a code block may be and still show with syntax highlighting. Each time highlighting
+ * lands the whole block is laid out again, so a long block that streams in would stall the main
+ * thread after every update.
+ */
+private const val MaxHighlightedCodeLength = 10_000
+
+/** [code] with a header (language and copy) and syntax highlighting, or without it when too long. */
+@Composable
+private fun Code(code: String, language: String?, style: TextStyle, maxHighlightedLength: Int) {
+    if (code.length <= maxHighlightedLength) {
+        MarkdownHighlightedCode(code = code, language = language, style = style, showHeader = true)
+    } else {
+        MarkdownCodeBackground(
+            color = LocalMarkdownColors.current.codeBackground,
+            shape = RoundedCornerShape(LocalMarkdownDimens.current.codeBackgroundCornerSize),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            showHeader = true,
+            language = language,
+            code = code,
+        ) {
+            MarkdownBasicText(
+                text = AnnotatedString(code),
+                style = style,
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .padding(LocalMarkdownPadding.current.codeBlock),
+            )
+        }
+    }
+}
+
+/**
+ * Whether a reasoning panel is open: what the person chose by tapping its header, or else open
+ * while the model thinks and folded once it is done.
+ */
+internal fun reasoningOpens(choice: Boolean?, isStreaming: Boolean): Boolean = choice ?: isStreaming
+
+private val ReasoningMaxHeight = 260.dp
+
 @Composable
 private fun ReasoningPanel(
     part: MessagePart.Reasoning,
@@ -365,7 +434,8 @@ private fun ReasoningPanel(
 ) {
     val prose = part.text.takeIf { it.isNotBlank() }
     val hasProse = prose != null
-    var expanded by rememberSaveable(part.id) { mutableStateOf(false) }
+    var choice by rememberSaveable(part.id) { mutableStateOf<Boolean?>(null) }
+    val expanded = reasoningOpens(choice, part.isStreaming)
 
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
@@ -416,7 +486,7 @@ private fun ReasoningPanel(
                     .fillMaxWidth()
                     .then(
                         if (hasProse) {
-                            Modifier.clickable { expanded = !expanded }
+                            Modifier.clickable { choice = !expanded }
                         } else {
                             Modifier
                         },
@@ -469,14 +539,22 @@ private fun ReasoningPanel(
                 enter = if (animationsEnabled) expandVertically() + fadeIn() else EnterTransition.None,
                 exit = if (animationsEnabled) shrinkVertically() + fadeOut() else ExitTransition.None,
             ) {
+                val proseScroll = rememberScrollState()
+                val shownProse = prose.orEmpty().trim()
+                // Live reasoning keeps its newest lines in view.
+                LaunchedEffect(shownProse, part.isStreaming) {
+                    if (part.isStreaming) proseScroll.scrollTo(proseScroll.maxValue)
+                }
                 Text(
-                    text = prose.orEmpty().trim(),
+                    text = shownProse,
                     style = MaterialTheme.typography.bodySmall.copy(
                         lineHeight = 19.sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = ReasoningMaxHeight)
+                        .verticalScroll(proseScroll)
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                 )
             }
