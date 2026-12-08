@@ -167,7 +167,7 @@ public fun AIMessageItem(
     val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools, said) {
         if (showToolCalls) {
             // Once the reply has words, its calls that are over go, but a failure stays in its history.
-            shownToolCalls(partitioned.passiveTools, text, keepFailures = true)
+            shownToolCalls(partitioned.passiveTools, text)
         } else {
             partitioned.passiveTools.filter { it.authorization?.canRetry == true }
         }

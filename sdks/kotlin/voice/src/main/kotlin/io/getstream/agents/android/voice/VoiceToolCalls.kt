@@ -81,8 +81,8 @@ public data class VoiceToolCall(
     public companion object {
         /**
          * The calls of the agent's latest answer in [conversation], every turn of it since the
-         * person last spoke, as the chat shows them: all of them until the agent starts to talk,
-         * when the answer has words, then only those not finished, and none once the answer is
+         * person last spoke, as the chat shows them: all of them until the agent starts to talk;
+         * then only those running, waiting on the person, or failed; none once the answer is
          * done. The turns in [earlier] are left out, such as those said before a call. A call first
          * seen here is taken to have begun as long ago as it has run, on this device's clock, which
          * is kept in [startedAt]: pass the same one each time.
@@ -135,7 +135,7 @@ public fun VoiceToolCalls(
 /**
  * The calls of the agent's latest answer in [turns], leaving out those in [earlier], while the
  * agent is [isAnswering] or a turn of the answer is not done: all of them until the answer has
- * words, then only those not finished, as [VoiceToolCall.latestAnswer].
+ * words, then only those not finished or failed, as [VoiceToolCall.latestAnswer].
  */
 internal fun voiceToolCalls(
     turns: List<Turn>,
@@ -151,7 +151,10 @@ internal fun voiceToolCalls(
     }
     if (!isAnswering && answer.all { it.isDone }) return emptyList()
     val talking = answer.any { it.text.isNotBlank() }
-    return steps.filter { step -> !talking || !step.call.status.isFinished }
+    // A failure stays: it says what went wrong, and a call has no reply to show it on later.
+    return steps.filter { step ->
+        !talking || !step.call.status.isFinished || step.call.status == AgentEvent.ToolCallState.Status.Failed
+    }
         .map { step -> step.call.toVoiceToolCall(startedAt.getValue(step.call.id)) }
 }
 

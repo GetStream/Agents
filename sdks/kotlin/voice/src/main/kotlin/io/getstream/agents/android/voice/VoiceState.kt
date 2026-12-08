@@ -142,7 +142,8 @@ public class VoiceState internal constructor(
     public val pendingApproval: StateFlow<VoiceToolApproval?>,
     /**
      * The tool calls of the agent's answer on the call, as the chat shows them: all of them until
-     * the agent starts to talk, then only those still running, and none once the answer is done.
+     * the agent starts to talk; then only those running, waiting on the person, or failed; none
+     * once the answer is done.
      */
     public val toolCalls: StateFlow<List<VoiceToolCall>>,
     public val error: StateFlow<VoiceTrouble?>,

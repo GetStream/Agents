@@ -99,7 +99,7 @@ class VoiceStateTest {
     }
 
     @Test
-    fun showsTheToolsOfTheAnswerOnTheCallUntilTheAgentTalksThenOnlyThoseRunning() {
+    fun showsTheToolsOfTheAnswerOnTheCallUntilTheAgentTalksThenOnlyThoseRunningOrFailed() {
         val at = Instant.fromEpochMilliseconds(1_000L)
         fun call(id: String, turn: String, status: AgentEvent.ToolCallState.Status, durationMs: Long, progress: String = "") =
             AgentEvent.ToolCallState(
@@ -142,6 +142,15 @@ class VoiceStateTest {
         assertEquals(listOf("c2"), whileTalking.map { it.id }, "the running call stays, the done one goes")
         val told = listOf(written, answered, answer("t2", "Your order ships today."))
         assertEquals(emptyList(), voiceToolCalls(told, isAnswering = true, setOf("t0"), startedAt, 12_000L), "talking, nothing running")
+
+        // A failure stays once the agent talks: it says what went wrong.
+        val failedCall = call("c3", "t2", AgentEvent.ToolCallState.Status.Failed, 90L)
+        val failing = Turn(
+            id = "t2", speaker = Turn.Speaker.Agent, text = "Your order ships today.", at = at,
+            steps = listOf(TurnStep.ToolCall(failedCall, at)),
+        )
+        val afterFailure = voiceToolCalls(listOf(written, answered, failing), isAnswering = true, setOf("t0"), startedAt, 13_000L)
+        assertEquals(listOf("c3"), afterFailure.map { it.id }, "the failure stays while the agent talks")
     }
 
     @Test

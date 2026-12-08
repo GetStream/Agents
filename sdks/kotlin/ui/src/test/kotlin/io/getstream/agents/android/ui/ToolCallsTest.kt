@@ -139,11 +139,11 @@ class ToolCallsTest {
 
         assertEquals(calls, shownToolCalls(calls, ""))
         assertEquals(calls, shownToolCalls(calls, " \n"), "no words yet")
-        assertEquals(listOf("c2", "c3", "c4"), shownToolCalls(calls, "Sunny").map { it.id })
+        val cancelled = ToolCall(id = "c6", name = "web_search", status = ToolCallStatus.Cancelled)
         assertEquals(
             listOf("c2", "c3", "c4", "c5"),
-            shownToolCalls(calls, "Sunny", keepFailures = true).map { it.id },
-            "a reply keeps what failed in its history",
+            shownToolCalls(calls + cancelled, "Sunny").map { it.id },
+            "what failed says what went wrong",
         )
     }
 

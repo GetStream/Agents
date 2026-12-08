@@ -563,17 +563,16 @@ internal fun extractActiveExchangeToolCalls(
 
 /**
  * The calls in [calls] that still show once the agent has said [text]: all of them while it has
- * said nothing, then only those not finished and sign-ins the person can retry, and with
- * [keepFailures] those that failed, which say what went wrong. The agent has moved on from the rest
- * once it talks.
+ * said nothing; then only those running, waiting on the person, or failed, and a reply's sign-ins
+ * the person can retry. The agent has moved on from the rest once it talks; a failure says what
+ * went wrong.
  */
-internal fun shownToolCalls(calls: List<ToolCall>, text: String, keepFailures: Boolean = false): List<ToolCall> =
+internal fun shownToolCalls(calls: List<ToolCall>, text: String): List<ToolCall> =
     if (text.isBlank()) {
         calls
     } else {
         calls.filter {
-            !it.status.isFinished || it.authorization?.canRetry == true ||
-                (keepFailures && it.status == ToolCallStatus.Failed)
+            !it.status.isFinished || it.status == ToolCallStatus.Failed || it.authorization?.canRetry == true
         }
     }
 
