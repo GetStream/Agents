@@ -51,7 +51,7 @@ final class AgentChat {
     /// the brand changes, so the conversation shows the new one at once.
     private(set) var ui: UI?
 
-    /// The brand the conversation's UI wears.
+    /// The brand applied to the conversation's UI.
     private(set) var brand = Brand.chosen
 
     /// The table the seat selector's tool reserved in this conversation, or nil.
@@ -69,7 +69,7 @@ final class AgentChat {
 
     /// Opens nothing yet: SwiftUI makes a screen's state each time the screen is made, and keeps
     /// the first, so the screen opens the session once it shows.
-    init(sessionID: String?, isIncognito: Bool = false) {
+    init(sessionID: String?, isIncognito: Bool) {
         self.sessionID = sessionID
         self.isIncognito = isIncognito
         state = .connect(
@@ -95,8 +95,8 @@ final class AgentChat {
         }
     }
 
-    /// Has the conversation's UI wear `brand`.
-    func wear(_ brand: Brand) {
+    /// Applies `brand` to the conversation's UI.
+    func apply(_ brand: Brand) {
         guard brand != self.brand else { return }
         self.brand = brand
         ui = makeUI()
@@ -134,7 +134,6 @@ final class AgentChat {
     /// The conversation's session, opened the first time it is asked for, or again when it
     /// could not be: the one it carries on, or a new one for a new conversation. A carried-on
     /// conversation shows while its socket opens, and this waits for the socket too.
-    @discardableResult
     func open() async throws -> AgentSession {
         if case .failed = state.connection {
             state.retry()
@@ -160,7 +159,6 @@ final class AgentChat {
     }
 
     /// The session, open and talked to.
-    @discardableResult
     func use() async throws -> AgentSession {
         let session = try await open()
         usedSessionID = session.id

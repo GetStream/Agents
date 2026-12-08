@@ -11,8 +11,8 @@ import StreamAgentsVoice
 ///
 /// Voice is started on the chat's own session, so the agent joins its call with everything
 /// said so far, and what is said on the call is written into the same channel: the chat shows
-/// it once voice mode is closed. The chat's socket stays open the whole time and is what runs
-/// this phone's tools, so the call is followed with a second, tool-less session of its own.
+/// it once voice mode is closed. The call is followed on the chat's session too, whose socket
+/// runs this phone's tools and carries the person's answers to the ones that ask first.
 ///
 /// The camera button shows Juno what the phone is pointing at: the call's session answers its
 /// vision skill's requests to look with what the camera showed, and the preview is that view.

@@ -11,7 +11,7 @@ import SwiftUI
 /// UIComponents.json, which the agent's instructions are written from too (`openui/`), so the
 /// agent knows them as the app does. Each one loads what it shows on the phone: the place cards
 /// their photos from Wikipedia, and the calendar the person's own days, which the agent never sees.
-/// Each wears the brand Settings chose (`Brand`).
+/// Each uses the brand Settings chose (`Brand`).
 @MainActor
 enum TripComponents {
     static let all: [any AIUIComponent] = definitions.compactMap { component($0) }
@@ -643,7 +643,7 @@ struct SeatSelector: View {
                 tables: Set(tables.map(\.id)))
             await onReserved(reservation)
             return "Reserved table \(table.id) (\(table.zone), for \(table.seatCount)) for \(when), under "
-                + "\(Assistant.user.name ?? "their name"). The confirmation code is \(reservation.code). The seat "
+                + "\(Assistant.user.name). The confirmation code is \(reservation.code). The seat "
                 + "selector on their screen now shows this booking, so confirm it in a sentence and do not show "
                 + "or patch the seat selector again."
         }

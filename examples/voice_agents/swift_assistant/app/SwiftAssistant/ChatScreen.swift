@@ -25,7 +25,7 @@ struct ChatScreen: View {
     /// Why the conversation could not be opened, or nil.
     @State private var failure: String?
     @State private var isVoiceShown = false
-    /// The brand Settings chose, which the agent's UI wears.
+    /// The brand Settings chose, applied to the agent's UI.
     @AppStorage(Brand.storageKey) private var brand = Brand.stream
 
     /// The composer option that asks with a higher reasoning effort.
@@ -38,7 +38,7 @@ struct ChatScreen: View {
         "What should I cook tonight?",
     ]
 
-    init(sessionID: String?, isIncognito: Bool = false, onStarted: @escaping (String) -> Void) {
+    init(sessionID: String?, isIncognito: Bool, onStarted: @escaping (String) -> Void) {
         self.sessionID = sessionID
         self.isIncognito = isIncognito
         self.onStarted = onStarted
@@ -71,8 +71,8 @@ struct ChatScreen: View {
         }
         .environment(\.brand, brand)
         .environment(chat)
-        .onAppear { chat.wear(brand) }
-        .onChange(of: brand) { _, brand in chat.wear(brand) }
+        .onAppear { chat.apply(brand) }
+        .onChange(of: brand) { _, brand in chat.apply(brand) }
         .scrollDismissesKeyboard(.interactively)
         .modifier(ComposerBar(bar: composerBar))
         .fullScreenCover(isPresented: $isVoiceShown) {

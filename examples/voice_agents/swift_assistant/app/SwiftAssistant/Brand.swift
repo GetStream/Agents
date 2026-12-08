@@ -3,7 +3,7 @@ import StreamAgentsOpenUI
 import StreamAgentsUI
 import SwiftUI
 
-/// The brand the agent's UI wears: its accent, and how round its corners are.
+/// The brand applied to the agent's UI: its accent, and how round its corners are.
 ///
 /// Settings chooses one, and the conversation shows it at once: its UI's renderers are made
 /// again with the brand's theme, for OpenUI and A2UI alike, and the app's own components read it
@@ -81,6 +81,6 @@ enum Brand: String, CaseIterable, Identifiable {
 }
 
 extension EnvironmentValues {
-    /// The brand the app's components in the agent's UI wear.
+    /// The brand the app's components in the agent's UI use.
     @Entry var brand: Brand = .stream
 }
