@@ -3,7 +3,6 @@ import StreamVideo
 import StreamWebRTC
 import SwiftUI
 import StreamAgentsCore
-import StreamAgentsUI
 import StreamAgentsVoice
 
 /// A spoken conversation, with the agent shown as Stream's voice glow and what is said captioned
@@ -266,7 +265,7 @@ private struct ApprovalCard: View {
     @State private var failed = false
 
     var body: some View {
-        ToolApprovalCard(
+        VoiceToolApprovalCard(
             approval: ToolApproval(
                 id: request.id,
                 title: request.approval.title,
