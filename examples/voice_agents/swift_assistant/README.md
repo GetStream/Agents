@@ -178,14 +178,12 @@ described once in `app/SwiftAssistant/UIComponents.json`, and both formats place
 load what they show on the phone: the photos from Wikipedia and the calendar from EventKit, which
 the agent never sees. The agent learns them with the format, from `a2ui/instructions.md` or
 `openui/instructions.md`, which the backend stores as the agent's UI instructions, and which are generated
-from the same file with the renderers' own code, from a clone of `stream-chat-swift` beside this
-repository on the branch the app takes:
+from the same file with the renderers' own code, `StreamAgentsA2UI` and `StreamAgentsOpenUI` in
+`sdks/swift/ui`:
 
 ```bash
 prompts/generate.sh
 ```
-
-Pass the path of a `stream-chat-swift` checkout when it is elsewhere.
 
 Each `prompt.json` picks the components the agent may use and says when to write UI, and its
 example has to render, or nothing is written. Choose the format again in the settings after
