@@ -8,7 +8,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -156,7 +156,7 @@ class RememberAgentSessionStateTest {
 
         key = "b"
 
-        until { state !== first && state?.session?.value != null }
+        until { state !== first && state.session.value != null }
         assertNull(first.session.value)
         until { stops() == 1 }
     }
