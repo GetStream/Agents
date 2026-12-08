@@ -6138,6 +6138,26 @@ components:
         - indexed
         - failed
       type: string
+    KnowledgeFileDigest:
+      description: A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+      properties:
+        sha256:
+          description: The hex SHA-256 of the file's content.
+          pattern: ^[0-9a-f]{64}$
+          patternDescription: 64 lowercase hex digits
+          type: string
+        source:
+          description: The file's path under knowledge/, which the upload is keyed by.
+          example: manual.pdf
+          maxLength: 256
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+      required:
+        - source
+        - sha256
+      type: object
     KnowledgePassage:
       properties:
         id:
@@ -11156,6 +11176,12 @@ components:
           items:
             $ref: '#/components/schemas/KnowledgeDocument'
           type: array
+        knowledge_files:
+          description: 'The files in the directory''s knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer''s knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.'
+          items:
+            $ref: '#/components/schemas/KnowledgeFileDigest'
+          maxItems: 1000
+          type: array
         knowledge_urls:
           description: 'The pages the directory''s knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.'
           items:
@@ -11269,6 +11295,11 @@ components:
           type: array
         config:
           $ref: '#/components/schemas/AgentConfig'
+        knowledge_files_to_upload:
+          description: 'Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.'
+          items:
+            type: string
+          type: array
         unchanged:
           description: True when the hash matched and nothing was written.
           type: boolean

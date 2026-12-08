@@ -9134,6 +9134,36 @@ namespace GetStream.VisionAgents.Models
 
     }
 
+    /// <summary>
+    /// A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class KnowledgeFileDigest
+    {
+
+        /// <summary>
+        /// The hex SHA-256 of the file's content.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("sha256")]
+        public string Sha256 { get; set; } = default!;
+
+        /// <summary>
+        /// The file's path under knowledge/, which the upload is keyed by.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("source")]
+        public string Source { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class KnowledgePassage
     {
@@ -16479,6 +16509,12 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<KnowledgeDocument>? Knowledge { get; set; } = default!;
 
         /// <summary>
+        /// The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("knowledge_files")]
+        public System.Collections.Generic.List<KnowledgeFileDigest>? KnowledgeFiles { get; set; } = default!;
+
+        /// <summary>
         /// The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("knowledge_urls")]
@@ -16633,6 +16669,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("config")]
         public AgentConfig Config { get; set; } = new AgentConfig();
+
+        /// <summary>
+        /// Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("knowledge_files_to_upload")]
+        public System.Collections.Generic.List<string>? KnowledgeFilesToUpload { get; set; } = default!;
 
         /// <summary>
         /// True when the hash matched and nothing was written.

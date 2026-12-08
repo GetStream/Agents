@@ -8179,6 +8179,16 @@ export type components = {
          * @enum {string}
          */
         readonly KnowledgeDocumentState: "pending" | "indexed" | "failed";
+        /** @description A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content. */
+        readonly KnowledgeFileDigest: {
+            /** @description The hex SHA-256 of the file's content. */
+            readonly sha256: string;
+            /**
+             * @description The file's path under knowledge/, which the upload is keyed by.
+             * @example manual.pdf
+             */
+            readonly source: string;
+        };
         readonly KnowledgePassage: {
             readonly id: string;
             /** @description The heading or file the passage sits under. */
@@ -11058,6 +11068,8 @@ export type components = {
             readonly instructions?: string;
             readonly keyterms?: readonly string[];
             readonly knowledge?: readonly components["schemas"]["KnowledgeDocument"][];
+            /** @description The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone. */
+            readonly knowledge_files?: readonly components["schemas"]["KnowledgeFileDigest"][];
             /** @description The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both. */
             readonly knowledge_urls?: readonly components["schemas"]["KnowledgeUrlDeclaration"][];
             /** @description The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors. */
@@ -11124,6 +11136,8 @@ export type components = {
             /** @description What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true. */
             readonly changes?: readonly components["schemas"]["SyncChange"][];
             readonly config: components["schemas"]["AgentConfig"];
+            /** @description Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged. */
+            readonly knowledge_files_to_upload?: readonly string[];
             /** @description True when the hash matched and nothing was written. */
             readonly unchanged: boolean;
             /** @description What was stored but will not work yet, such as a channel line the app has not connected. */

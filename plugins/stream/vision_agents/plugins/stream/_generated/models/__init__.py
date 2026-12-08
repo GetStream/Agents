@@ -337,6 +337,7 @@ from .invocation_argument_type import InvocationArgumentType
 from .invocation_error_type import InvocationErrorType
 from .knowledge_document import KnowledgeDocument
 from .knowledge_document_state import KnowledgeDocumentState
+from .knowledge_file_digest import KnowledgeFileDigest
 from .knowledge_passage import KnowledgePassage
 from .knowledge_url import KnowledgeUrl
 from .knowledge_url_declaration import KnowledgeUrlDeclaration
@@ -1029,6 +1030,7 @@ __all__ = (
     "InvocationErrorType",
     "KnowledgeDocument",
     "KnowledgeDocumentState",
+    "KnowledgeFileDigest",
     "KnowledgePassage",
     "KnowledgeUrl",
     "KnowledgeUrlDeclaration",

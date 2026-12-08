@@ -31,6 +31,7 @@ type SyncAgentRequest struct {
 	UiInstructions    *string                    `json:"ui_instructions,omitempty" doc:"What teaches the agent's model to answer with UI, which the SDK compiles from agent.yaml's ui key. Kept apart from instructions, so a session opened with ui false is not told them. Left out, the agent is taught none."`
 	Skills            *[]SkillRequest            `json:"skills,omitempty"`
 	Knowledge         *[]KnowledgeDocument       `json:"knowledge,omitempty"`
+	KnowledgeFiles    *[]KnowledgeFileDigest     `json:"knowledge_files,omitempty" maxItems:"1000" doc:"The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone."`
 	KnowledgeUrls     *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty" doc:"The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both."`
 	Simulations       *[]SimulationDeclaration   `json:"simulations,omitempty" doc:"The simulations the directory's simulations/*.yaml declare. Sent, they are the whole of the agent's simulations: each is found by name, and one no longer declared is deleted. Left out, the stored ones are left alone."`
 	Role              *AgentRole                 `json:"role,omitempty"`
@@ -119,6 +120,19 @@ type KnowledgeUrlDeclaration struct {
 	RefreshHours *int    `json:"refresh_hours,omitempty" minimum:"1" example:"24" doc:"How often the page is read again on its own, in hours. Omit it and the page is read on every sync that changes the directory, never on a schedule."`
 }
 
+// KnowledgeFileDigest is one file an agent directory holds in knowledge/ that is
+// uploaded to be read rather than sent as text.
+type KnowledgeFileDigest struct {
+	Source string `json:"source" minLength:"1" maxLength:"256" validate:"notblank" example:"manual.pdf" doc:"The file's path under knowledge/, which the upload is keyed by."`
+	Sha256 string `json:"sha256" pattern:"^[0-9a-f]{64}$" patternDescription:"64 lowercase hex digits" doc:"The hex SHA-256 of the file's content."`
+}
+
+func (*KnowledgeFileDigest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "A file an agent directory holds in knowledge/ that is uploaded to be read, " +
+		"named by its source and the digest of its content."
+	return schema
+}
+
 func (*KnowledgeUrlDeclaration) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "A page an agent directory declares, in the knowledge base named after it."
 	return schema
@@ -153,6 +167,10 @@ type SyncAgentResult struct {
 	Config    AgentConfig  `json:"config"`
 	Warnings  []string     `json:"warnings,omitempty" doc:"What was stored but will not work yet, such as a channel line the app has not connected."`
 	Changes   []SyncChange `json:"changes" required:"false" nullable:"false" doc:"What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true."`
+	// A pointer, so a sync that declared files is answered with an empty list when the
+	// knowledge base holds them all, and a client can tell that from a router that does not
+	// read knowledge_files.
+	KnowledgeFilesToUpload *[]string `json:"knowledge_files_to_upload,omitempty" doc:"Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged."`
 }
 
 // SyncChange is one part of an agent that a sync wrote.
@@ -277,7 +295,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			return nil, err
 		}
 		if !drifted {
-			return &syncAgentResponse{Body: SyncAgentResult{Unchanged: true, Config: toAgentConfig(existing), Changes: []SyncChange{}}}, nil
+			unchanged := SyncAgentResult{Unchanged: true, Config: toAgentConfig(existing), Changes: []SyncChange{}}
+			// The hash is stored only once every declared file was uploaded.
+			if body.KnowledgeFiles != nil {
+				unchanged.KnowledgeFilesToUpload = &[]string{}
+			}
+			return &syncAgentResponse{Body: unchanged}, nil
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
@@ -369,7 +392,13 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	// Asked of the knowledge base the sync is about to write, the one named after the agent.
 	documents := derefDocuments(body.Knowledge)
-	knows := len(documents) > 0 || (body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0)
+	files := derefKnowledgeFiles(body.KnowledgeFiles)
+	knows := len(documents) > 0 || len(files) > 0 || (body.KnowledgeUrls != nil && len(*body.KnowledgeUrls) > 0)
+	// Refused before anything is written: the files would be listed to upload to a deployment
+	// that cannot take them.
+	if len(files) > 0 && (s.knowledge == nil || s.knowledgeFiles == nil) {
+		return nil, errNoKnowledgeFiles
+	}
 	regional := config
 	regional.KnowledgeNamespace = ""
 	if knows {
@@ -486,14 +515,30 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			changes = append(changes, SyncChange{Kind: changedKnowledgeURL, Name: page.URL, Action: syncRemoved})
 		}
 	}
+	if len(files) > 0 {
+		namespace = name
+		// The files are read later, by work naming no region, which writes where the base is
+		// kept, so the base is made in the agent's region now.
+		if err := s.knowledgeFor(ctx, customerID, config.Region).Keep(ctx, namespace); err != nil {
+			return nil, err
+		}
+	}
 	// The directory is the whole of what its knowledge base holds, so a file taken out of
 	// it is taken out of the base too, including the last one.
 	if s.knowledge != nil && (namespace != "" || existing.KnowledgeNamespace == name) {
-		forgotten, err := s.forgetKnowledge(ctx, customerID, name, documents)
+		forgotten, err := s.forgetKnowledge(ctx, customerID, name, documents, body.KnowledgeFiles)
 		if err != nil {
 			return nil, err
 		}
 		changes = append(changes, forgotten...)
+	}
+	var toUpload *[]string
+	if body.KnowledgeFiles != nil {
+		missing, err := s.knowledgeFilesToUpload(ctx, customerID, name, files)
+		if err != nil {
+			return nil, err
+		}
+		toUpload = &missing
 	}
 
 	config.Instructions = value(body.Instructions)
@@ -572,12 +617,16 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	// Only over the config as this sync left it: one saved since no longer holds what the
 	// directory says, and is written again by the next sync of it.
-	marked := config
-	marked.SyncHash = hash
-	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
-		config = marked
-	} else if !errors.Is(err, store.ErrStaleAgentConfig) {
-		return nil, err
+	// Not while files are still to be uploaded: an upload that then failed would leave the
+	// next sync of the same directory answered unchanged, and the file never uploaded.
+	if toUpload == nil || len(*toUpload) == 0 {
+		marked := config
+		marked.SyncHash = hash
+		if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
+			config = marked
+		} else if !errors.Is(err, store.ErrStaleAgentConfig) {
+			return nil, err
+		}
 	}
 	// Recorded last, after the skills the directory brought with it, because what it marks
 	// is the moment the whole directory and the whole stored agent agreed. An entry written
@@ -593,6 +642,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	})
 	return &syncAgentResponse{Body: SyncAgentResult{
 		Unchanged: false, Config: toAgentConfig(config), Warnings: warnings, Changes: changes,
+		KnowledgeFilesToUpload: toUpload,
 	}}, nil
 }
 
@@ -815,6 +865,13 @@ func derefSkills(list *[]SkillRequest) []SkillRequest {
 }
 
 func derefDocuments(list *[]KnowledgeDocument) []KnowledgeDocument {
+	if list == nil {
+		return nil
+	}
+	return *list
+}
+
+func derefKnowledgeFiles(list *[]KnowledgeFileDigest) []KnowledgeFileDigest {
 	if list == nil {
 		return nil
 	}

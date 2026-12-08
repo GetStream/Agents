@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -488,15 +489,20 @@ func (s *Server) agentOfKnowledge(ctx context.Context, customerID, namespace str
 }
 
 // forgetKnowledge removes every document in a knowledge base that is not among these,
-// which is what a synced directory losing a file means.
+// which is what a synced directory losing a file means. With files nil the directory did not
+// say which files it holds, so every uploaded file is kept: a client that does not upload
+// them, such as an SDK syncing at launch, would otherwise remove what another uploaded.
 func (s *Server) forgetKnowledge(
-	ctx context.Context, customerID, namespace string, documents []KnowledgeDocument,
+	ctx context.Context, customerID, namespace string, documents []KnowledgeDocument, files *[]KnowledgeFileDigest,
 ) ([]SyncChange, error) {
 	kept := make(map[string]struct{}, len(documents))
 	for _, document := range documents {
 		if strings.TrimSpace(document.Text) != "" {
 			kept[strings.TrimSpace(document.Source)] = struct{}{}
 		}
+	}
+	for _, file := range derefKnowledgeFiles(files) {
+		kept[strings.TrimSpace(file.Source)] = struct{}{}
 	}
 
 	var removed []SyncChange
@@ -508,12 +514,43 @@ func (s *Server) forgetKnowledge(
 		if _, ok := kept[document.Source]; ok {
 			continue
 		}
+		if files == nil && document.Sha256 != "" {
+			continue
+		}
 		if err := s.removeKnowledgeDocument(ctx, document); err != nil {
 			return nil, err
 		}
 		removed = append(removed, SyncChange{Kind: changedKnowledge, Name: document.Source, Action: syncRemoved})
 	}
 	return removed, nil
+}
+
+// knowledgeFilesToUpload are the sources of the files a sync declared that its knowledge base
+// does not hold with the declared content: never uploaded, uploaded with other content, or
+// posted as text.
+func (s *Server) knowledgeFilesToUpload(
+	ctx context.Context, customerID, namespace string, files []KnowledgeFileDigest,
+) ([]string, error) {
+	missing := []string{}
+	if len(files) == 0 {
+		return missing, nil
+	}
+	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[string]string, len(stored))
+	for _, document := range stored {
+		held[document.Source] = document.Sha256
+	}
+	for _, file := range files {
+		source := strings.TrimSpace(file.Source)
+		if held[source] != file.Sha256 {
+			missing = append(missing, source)
+		}
+	}
+	slices.Sort(missing)
+	return slices.Compact(missing), nil
 }
 
 // removeAttempts bounds a removal whose source an upload, a post or a read keeps writing.
