@@ -105,8 +105,8 @@ const SessionBody = ({ actions, markdown, showToolCalls = true, state, style, su
  * keyboard, and the composer rides it.
  *
  * ```tsx
- * const [state] = useState(() => AgentSessionState.create(agent));
- * <AgentSessionView state={state} />
+ * const state = useAgentSessionState(agent);
+ * return state ? <AgentSessionView state={state} /> : null;
  * ```
  */
 export const AgentSessionView = ({ componentFactory, ...props }: AgentSessionViewProps) => (
