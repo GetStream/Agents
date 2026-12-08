@@ -32,7 +32,8 @@ Three workflows run on the `release` event of a `vX.Y.Z` tag on `main`:
 - `publish-sdk-kotlin.yml`: Kotlin `X.Y.Z`.
 - `release-sdks.yml` ("Release all SDKs"): starts `release-sdk-<sdk>.yml` on `main` for .NET,
   Ruby, Rust, PHP, JS, React, React Native and Dart, for real, waits and reports one row per SDK
-  with its run.
+  with its run. React and React Native start only once the JS run has succeeded, so a view is
+  never on npm before the core minor it names as its peer; when JS fails they are not started.
 
 `release-sdks.yml` publishes nothing itself. npm, NuGet, RubyGems and crates.io trust a workflow
 by its file name, so every release stays a run of `release-sdk-<sdk>.yml`. Do not turn those
