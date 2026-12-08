@@ -28,7 +28,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,17 +44,23 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.agents.android.voice.AgentVoiceScreen
 import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.LocalVoiceComponentFactory
 import io.getstream.agents.android.voice.VoiceCaption
+import io.getstream.agents.android.voice.VoiceCaptionsParams
+import io.getstream.agents.android.voice.VoiceComponentFactory
+import io.getstream.agents.android.voice.VoiceControlsParams
 import io.getstream.agents.android.voice.VoiceIndicator
+import io.getstream.agents.android.voice.VoiceIndicatorParams
 import io.getstream.agents.android.voice.VoiceState
+import io.getstream.agents.android.voice.VoiceTopBarParams
 import io.getstream.agents.android.voice.VoiceVisual
 
 /**
  * Implements Screen 2 ("Speaking to LIX") directly on top of [AgentVoiceScreen]:
  * - Auto-requests `RECORD_AUDIO` permission and joins the voice call on entry
  * - Uses Stream's real audio-reactive `AIVoiceGlow` tinted with LIX's purple-magenta-pink palette
- * - Replaces `captions` slot with LIX's large centered gradient-fading live transcript
- * - Replaces `controls` slot with LIX's 3-button voice bar (Camera | Halo Black Mic | Close X)
+ * - Overrides `VoiceComponentFactory.Captions` with LIX's large centered gradient-fading live transcript
+ * - Overrides `VoiceComponentFactory.Controls` with LIX's 3-button voice bar (Camera | Halo Black Mic | Close X)
  * - Keeps 10ms WebRTC audio metering and rotation survival for free!
  */
 @Composable
@@ -72,59 +80,78 @@ fun LixVoiceScreen(
 
     BackHandler(onBack = leaveAndReturnToChat)
 
-    AgentVoiceScreen(
-        state = voiceState,
-        modifier = modifier,
-        visual = VoiceVisual.Glow,
-        autoStart = true,
-        containerColor = LixColors.White,
-        indicatorColors = LixColors.OrbColors,
-        listeningColors = LixColors.OrbListeningColors,
-        topBar = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                LixTopBar(
-                    title = "Speaking to LIX",
-                    trailingIcon = Icons.Outlined.Description,
-                    trailingContentDescription = "View transcript",
-                    onMenuClick = {
-                        voiceState.hangUp()
-                        onMenuClick()
-                    },
-                    onTrailingClick = leaveAndReturnToChat,
-                )
-                Text(
-                    text = lixVoiceSubtitle(phase = phase, isMuted = isMuted),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isMuted) LixColors.Magenta else LixColors.Muted,
+    val componentFactory = remember(phase, isMuted, voiceState, onMenuClick, onSwitchToChat) {
+        object : VoiceComponentFactory {
+            @Composable
+            override fun TopBar(params: VoiceTopBarParams) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    LixTopBar(
+                        title = "Speaking to LIX",
+                        trailingIcon = Icons.Outlined.Description,
+                        trailingContentDescription = "View transcript",
+                        onMenuClick = {
+                            voiceState.hangUp()
+                            onMenuClick()
+                        },
+                        onTrailingClick = leaveAndReturnToChat,
+                    )
+                    Text(
+                        text = lixVoiceSubtitle(phase = phase, isMuted = isMuted),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isMuted) LixColors.Magenta else LixColors.Muted,
+                    )
+                }
+            }
+
+            @Composable
+            override fun Indicator(params: VoiceIndicatorParams) {
+                val indicatorPhase = params.phase
+                val level = params.audioLevel
+                VoiceIndicator(
+                    phase = indicatorPhase,
+                    audioLevel = level,
+                    visual = VoiceVisual.Glow,
+                    colors = LixColors.OrbColors,
+                    listeningColors = LixColors.OrbListeningColors,
+                    showStatusLabel = false,
                 )
             }
-        },
-        indicator = { indicatorPhase, level ->
-            VoiceIndicator(
-                phase = indicatorPhase,
-                audioLevel = level,
-                visual = VoiceVisual.Glow,
-                colors = LixColors.OrbColors,
-                listeningColors = LixColors.OrbListeningColors,
-                showStatusLabel = false,
-            )
-        },
-        captions = { caption ->
-            LixFadingTranscript(
-                caption = caption,
-                phase = phase,
-                isMuted = isMuted,
-            )
-        },
-        controls = { state, onStart ->
-            LixVoiceControlBar(
-                state = state,
-                onStart = onStart,
-                onToggleMute = state::toggleMute,
-                onClose = leaveAndReturnToChat,
-            )
-        },
-    )
+
+            @Composable
+            override fun Captions(params: VoiceCaptionsParams) {
+                val caption = params.caption
+                LixFadingTranscript(
+                    caption = caption,
+                    phase = phase,
+                    isMuted = isMuted,
+                )
+            }
+
+            @Composable
+            override fun Controls(params: VoiceControlsParams) {
+                val state = params.state
+                val onStart = params.onStart
+                LixVoiceControlBar(
+                    state = state,
+                    onStart = onStart,
+                    onToggleMute = state::toggleMute,
+                    onClose = leaveAndReturnToChat,
+                )
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalVoiceComponentFactory provides componentFactory) {
+        AgentVoiceScreen(
+            state = voiceState,
+            modifier = modifier,
+            visual = VoiceVisual.Glow,
+            autoStart = true,
+            containerColor = LixColors.White,
+            indicatorColors = LixColors.OrbColors,
+            listeningColors = LixColors.OrbListeningColors,
+        )
+    }
 }
 
 @Composable

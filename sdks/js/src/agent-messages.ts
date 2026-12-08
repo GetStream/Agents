@@ -488,13 +488,19 @@ function sourcesOf(field: unknown): SourcePart[] {
 /** The keys an attachment's own fields are read from, which `extraData` leaves out. */
 const READ_KEYS = new Set(["type", "image_url", "asset_url", "thumb_url", "title", "fallback", "file_size", "mime_type"]);
 
-/** A photo, a voice note, a video or a file a message carries, as `MessageAttachment`, or nothing for a step or a kind of another sort. */
+/** A photo, a voice note, a video or a file a message carries, as `MessageAttachment`, or nothing for a step, a link preview or a kind of another sort. */
 function attachmentOf(attachment: unknown): MessageAttachment[] {
   if (typeof attachment !== "object" || attachment === null) {
     return [];
   }
   const type = messageField(attachment, "type");
   if (typeof type !== "string" || type.startsWith("ai_")) {
+    return [];
+  }
+  // Stream Chat's preview of a link in the message's text, which it adds on its own as an
+  // `image` or a `video` (a page's picture, a YouTube player). It is not something the person
+  // sent, and the link is already in the text: read as a photo it showed as an empty tile.
+  if (stringOf(messageField(attachment, "og_scrape_url")) !== undefined) {
     return [];
   }
   const mimeType = stringOf(messageField(attachment, "mime_type"));

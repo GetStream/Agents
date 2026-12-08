@@ -13,7 +13,7 @@ import 'device_tools.dart';
 import 'sign_in.dart';
 import 'trip_components.dart';
 
-/// Juno's conversation state: wraps [AISessionController] with Juno's [TripComponents] UI host,
+/// Juno's conversation state: wraps [AgentSessionController] with Juno's [TripComponents] UI host,
 /// `Think harder` reasoning option, connector sign-in, and dynamic `reserve_table` seat-selector
 /// tool lifecycle.
 class AgentChat {
@@ -23,12 +23,12 @@ class AgentChat {
     StreamAgents? agents,
     String? agent = Assistant.agentName,
     SessionOptions? options,
-    ChatComposerController? composer,
+    MessageComposerController? composer,
     Future<bool> Function(String url)? onSignIn,
     ValueChanged<String>? onSessionStarted,
     bool? autoOpen,
   }) {
-    controller = AISessionController(
+    controller = AgentSessionController(
       agents: agents ?? Assistant.agents,
       agent: agent,
       sessionId: sessionId,
@@ -50,14 +50,14 @@ class AgentChat {
   /// The reasoning effort to ask with for the composer option the person picked, or null.
   static String? reasoningEffortOf(ChatOption? option) => option?.id == thinkHarder ? 'high' : null;
 
-  /// Per-request options forwarded to [AISessionController] from the composer's selected option.
+  /// Per-request options forwarded to [AgentSessionController] from the composer's selected option.
   static AgentRequestOptions requestOptionsFor(AIRequestContext request) =>
       AgentRequestOptions(reasoningEffort: reasoningEffortOf(request.chatOption));
 
   static Future<bool> _signIn(String url) => SignIn.open(Uri.parse(url));
 
   /// The SDK session controller managing messages, composer, tool approvals, and voice handoff.
-  late final AISessionController controller;
+  late final AgentSessionController controller;
 
   genui_ai.AIUIHost? _ui;
 
@@ -96,8 +96,8 @@ class AgentChat {
 
   /// Convenience accessors delegating to [controller].
   ValueListenable<List<AIMessage>> get messages => controller.messages;
-  ChatComposerController get composer => controller.composer;
-  AIVoiceController get voice => controller.voice;
+  MessageComposerController get composer => controller.composer;
+  VoiceController get voice => controller.voice;
   AgentSession? get session => controller.session;
 
   /// The tables each seat selector shown in this conversation offers, by the reply it is in.
@@ -226,7 +226,7 @@ class AgentChat {
     return [for (var i = 0; i < 6; i++) '0123456789ABCDEF'[random.nextInt(16)]].join();
   }
 
-  /// Closes the underlying [AISessionController] (deleting an unused lazy session if needed).
+  /// Closes the underlying [AgentSessionController] (deleting an unused lazy session if needed).
   Future<void> close() async {
     _closed = true;
     await controller.close();

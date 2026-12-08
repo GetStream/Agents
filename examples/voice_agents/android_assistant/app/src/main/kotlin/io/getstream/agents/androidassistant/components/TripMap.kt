@@ -30,9 +30,9 @@ import androidx.core.view.doOnLayout
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponent
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponentDefinition
-import io.getstream.chat.android.ai.openui.rendering.OpenUITheme
+import io.getstream.agents.android.ui.AIUIComponent
+import io.getstream.agents.android.ui.AIUIComponentDefinition
+import io.getstream.agents.android.openui.rendering.OpenUITheme
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory

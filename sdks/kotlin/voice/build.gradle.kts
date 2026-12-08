@@ -27,6 +27,8 @@ android {
         singleVariant("release") { withSourcesJar() }
     }
     testOptions {
+        // Compose runtime traces through android.os stubs in JVM tests.
+        unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             test.useJUnitPlatform()

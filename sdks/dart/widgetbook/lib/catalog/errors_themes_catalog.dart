@@ -15,7 +15,7 @@ WidgetbookFolder buildErrorsThemesFolder() => WidgetbookFolder(
 );
 
 WidgetbookComponent _buildErrorViewComponent() => WidgetbookComponent(
-  name: 'AIErrorView',
+  name: 'SessionErrorState',
   useCases: [
     WidgetbookUseCase(
       name: 'Connection Failure vs Offline',
@@ -24,7 +24,7 @@ WidgetbookComponent _buildErrorViewComponent() => WidgetbookComponent(
         final customTitle = context.knobs.stringOrNull(label: 'Custom Title', defaultToNull: true);
         final retryLabel = context.knobs.string(label: 'Retry Label', initialValue: 'Retry');
         return Scaffold(
-          body: AIErrorView(
+          body: SessionErrorState(
             error: isOffline
                 ? const TransportException('Network unreachable')
                 : const RouterException(503, 'Service unavailable', requestId: 'req_503'),
@@ -40,7 +40,7 @@ WidgetbookComponent _buildErrorViewComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildOfflineBannerComponent() => WidgetbookComponent(
-  name: 'AIOfflineBanner',
+  name: 'OfflineBanner',
   useCases: [
     WidgetbookUseCase(
       name: 'Inline Banner',
@@ -48,7 +48,7 @@ WidgetbookComponent _buildOfflineBannerComponent() => WidgetbookComponent(
         final title = context.knobs.stringOrNull(label: 'Custom Title', defaultToNull: true);
         final retryLabel = context.knobs.string(label: 'Retry Label', initialValue: 'Retry');
         return WidgetbookSurface(
-          child: AIOfflineBanner(
+          child: OfflineBanner(
             title: title?.isEmpty == true ? null : title,
             retryLabel: retryLabel,
             onRetry: () => showPreviewAction(context, 'Reconnect tapped'),
@@ -60,13 +60,13 @@ WidgetbookComponent _buildOfflineBannerComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildThemeTokensComponent() => WidgetbookComponent(
-  name: 'Theme Tokens (AITheme & AIVoiceTheme)',
+  name: 'Theme Tokens (AITheme & VoiceTheme)',
   useCases: [
     WidgetbookUseCase(
       name: 'Resolved Color Swatches',
       builder: (context) {
         final ai = AITheme.of(context);
-        final voice = AIVoiceTheme.of(context);
+        final voice = VoiceTheme.of(context);
         final tokens = <(String, Color?)>[
           ('backgroundColor', ai.backgroundColor),
           ('surfaceColor', ai.surfaceColor),

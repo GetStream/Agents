@@ -40,7 +40,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -53,8 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.getstream.agents.android.voice.AgentVoiceScreen
 import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.LocalVoiceComponentFactory
 import io.getstream.agents.android.voice.VoiceCaption
+import io.getstream.agents.android.voice.VoiceCaptionsParams
+import io.getstream.agents.android.voice.VoiceComponentFactory
+import io.getstream.agents.android.voice.VoiceControlsParams
+import io.getstream.agents.android.voice.VoiceIndicatorParams
 import io.getstream.agents.android.voice.VoiceState
+import io.getstream.agents.android.voice.VoiceTopBarParams
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -84,62 +92,82 @@ internal fun BareboneVoiceScreen(
 
     BackHandler(onBack = leaveVoice)
 
-    AgentVoiceScreen(
-        state = voiceState,
-        modifier = modifier,
-        autoStart = true,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Voice")
-                        Text(
-                            text = voiceSubtitle(phase = phase, isMuted = isMuted),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isMuted) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onToggleTheme) {
-                        Icon(
-                            imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
-                            contentDescription = "Toggle theme",
-                        )
-                    }
-                    IconButton(onClick = leaveVoice) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Back to chat")
-                    }
-                },
-            )
-        },
-        indicator = { indicatorPhase, audioLevel ->
-            BareboneVoiceIndicator(
-                phase = indicatorPhase,
-                isMuted = isMuted,
-                audioLevel = audioLevel,
-            )
-        },
-        captions = { caption ->
-            BareboneVoiceTranscript(
-                caption = caption,
-                phase = phase,
-                isMuted = isMuted,
-            )
-        },
-        controls = { state, onStart ->
-            BareboneVoiceControls(
-                state = state,
-                onStart = onStart,
-                onOpenChat = leaveVoice,
-                onHangUp = leaveVoice,
-            )
-        },
-    )
+    val componentFactory = remember(phase, isMuted, darkTheme, voiceState, onToggleTheme, onBackToChat) {
+        object : VoiceComponentFactory {
+            @OptIn(ExperimentalMaterial3Api::class)
+            @Composable
+            override fun TopBar(params: VoiceTopBarParams) {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("Voice")
+                            Text(
+                                text = voiceSubtitle(phase = phase, isMuted = isMuted),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isMuted) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = onToggleTheme) {
+                            Icon(
+                                imageVector = if (darkTheme) Icons.Outlined.LightMode else Icons.Outlined.DarkMode,
+                                contentDescription = "Toggle theme",
+                            )
+                        }
+                        IconButton(onClick = leaveVoice) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Back to chat")
+                        }
+                    },
+                )
+            }
+
+            @Composable
+            override fun Indicator(params: VoiceIndicatorParams) {
+                val indicatorPhase = params.phase
+                val audioLevel = params.audioLevel
+                BareboneVoiceIndicator(
+                    phase = indicatorPhase,
+                    isMuted = isMuted,
+                    audioLevel = audioLevel,
+                )
+            }
+
+            @Composable
+            override fun Captions(params: VoiceCaptionsParams) {
+                val caption = params.caption
+                BareboneVoiceTranscript(
+                    caption = caption,
+                    phase = phase,
+                    isMuted = isMuted,
+                )
+            }
+
+            @Composable
+            override fun Controls(params: VoiceControlsParams) {
+                val state = params.state
+                val onStart = params.onStart
+                BareboneVoiceControls(
+                    state = state,
+                    onStart = onStart,
+                    onOpenChat = leaveVoice,
+                    onHangUp = leaveVoice,
+                )
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalVoiceComponentFactory provides componentFactory) {
+        AgentVoiceScreen(
+            state = voiceState,
+            modifier = modifier,
+            autoStart = true,
+        )
+    }
 }
 
 /**

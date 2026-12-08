@@ -16,7 +16,7 @@ WidgetbookFolder buildComposerOnboardingFolder() => WidgetbookFolder(
 );
 
 WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
-  name: 'ChatComposer',
+  name: 'MessageComposer',
   useCases: [
     WidgetbookUseCase(
       name: 'Interactive (Session-Bound)',
@@ -39,13 +39,13 @@ WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
           padding: EdgeInsets.zero,
           child: Align(
             alignment: Alignment.bottomCenter,
-            child: PreviewControllerHost<AISessionController, Object>(
+            child: PreviewControllerHost<AgentSessionController, Object>(
               config: config,
               create: (_) {
-                final composer = ChatComposerController(
+                final composer = MessageComposerController(
                   chatOptions: withOptions ? previewChatOptions : const [],
                 );
-                return AISessionController.preview(
+                return AgentSessionController.preview(
                   composer: composer,
                   status: isGenerating
                       ? AIConversationStatus.streaming
@@ -53,7 +53,7 @@ WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
                   onSend: (text) async => 'Sent: $text',
                 );
               },
-              builder: (context, session) => ChatComposer(
+              builder: (context, session) => MessageComposer(
                 session: session,
                 enabled: enabled,
                 hintText: hintText,
@@ -84,10 +84,10 @@ WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
         padding: EdgeInsets.zero,
         child: Align(
           alignment: Alignment.bottomCenter,
-          child: PreviewControllerHost<ChatComposerController, String>(
+          child: PreviewControllerHost<MessageComposerController, String>(
             config: 'composer-queued',
             create: (_) {
-              final ctrl = ChatComposerController(
+              final ctrl = MessageComposerController(
                 chatOptions: previewChatOptions,
                 initialChatOption: previewChatOptions.first,
               )..text = 'Can you inspect this cracked mug and issue a refund?';
@@ -100,7 +100,7 @@ WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
               ]);
               return ctrl;
             },
-            builder: (context, controller) => ChatComposer.standalone(
+            builder: (context, controller) => MessageComposer.standalone(
               controller: controller,
               onSend: (text, attachments, option) => showPreviewAction(
                 context,
@@ -143,13 +143,13 @@ WidgetbookComponent _buildStarterGridComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildSuggestionsViewComponent() => WidgetbookComponent(
-  name: 'AISuggestionsView',
+  name: 'SuggestionsView',
   useCases: [
     WidgetbookUseCase(
       name: 'Horizontal Chips',
       builder: (context) => WidgetbookSurface(
         maxWidth: 520,
-        child: AISuggestionsView(
+        child: SuggestionsView(
           suggestions: previewSuggestionChips,
           onSuggestionSelected: (prompt) => showPreviewAction(context, 'Prompt: $prompt'),
         ),

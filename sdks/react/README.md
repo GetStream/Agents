@@ -26,21 +26,29 @@ const state = AgentSessionState.create(client.agent("support"));
 
 `AgentSessionState` comes from `@stream-io/stream-agents/chat`, `AgentSessionView` from this
 package. Keep one state per conversation and call `state.close()` when the screen goes away.
-`create` opens the session at once, so in a component make it in an effect that closes the same
-state, not in a `useState` initialiser: React's Strict Mode can run an initialiser twice and drop
-one result, whose session nothing would close.
+In a component, `useAgentSessionState` does both: it makes the state in an effect and closes it
+when the component goes, so React's Strict Mode, which runs effects twice, leaves no session open.
 
 ```tsx
-function Conversation() {
-  const [state, setState] = useState<AgentSessionState>();
-  useEffect(() => {
-    const created = AgentSessionState.create(client.agent("support"));
-    setState(created);
-    return () => void created.close();
-  }, []);
+import { AgentSessionView, useAgentSessionState } from "@stream-io/stream-agents-react";
+
+// Without a sessionId it starts a new conversation; with one, it carries that one on.
+function Conversation({ sessionId }: { sessionId?: string }) {
+  const state = useAgentSessionState(client.agent("support"), { sessionId });
   return state ? <AgentSessionView state={state} /> : null;
 }
 ```
+
+It is undefined until the state is made, and while the agent is: pass `undefined` until there
+is a client. A new conversation starts, the old one closed, when the agent's name or `sessionId`
+changes; `client.agent()` makes a new handle on every call, so a new handle for the same agent
+keeps the conversation. Its other options (`tools`, `session`, `closeOnDispose`, `signIn` and so
+on) are read when the state is made. To start over for something else, such as another signed-in
+user, give the component a new React `key`.
+
+Made by hand, the state belongs in an effect that closes the same state, not in a `useState`
+initialiser: `create` opens the session at once, and Strict Mode can run an initialiser twice
+and drop one result, whose session nothing would close.
 
 `AgentSessionView` takes:
 

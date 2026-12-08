@@ -1,6 +1,6 @@
 import 'package:stream_agents_core/stream_agents_core.dart';
 
-import 'ai_voice_agent_state.dart';
+import 'voice_agent_state.dart';
 import 'voice_speaker.dart';
 
 /// Combined voice call presence: what Stream Chat's voice indicator should show, a human-readable
@@ -14,8 +14,8 @@ final class VoicePresence {
     this.activeSkills = const [],
   });
 
-  /// The agent's state for Stream Chat's `AIVoiceGlowView` or `AIVoiceWaveView`.
-  final AIVoiceAgentState agentState;
+  /// The agent's state for Stream Chat's `VoiceGlow` or `VoiceWave`.
+  final VoiceAgentState agentState;
 
   /// Human-readable status text describing what the agent is currently doing.
   final String statusLabel;
@@ -68,15 +68,15 @@ VoicePresence computeVoicePresence({
   VoiceSpeaker? speaker,
 }) {
   if (over) {
-    return const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: '');
+    return const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: '');
   }
   if (!joined) {
-    return const VoicePresence(agentState: AIVoiceAgentState.connecting, statusLabel: 'Connecting');
+    return const VoicePresence(agentState: VoiceAgentState.connecting, statusLabel: 'Connecting');
   }
   final activeSkills = state is Working ? state.skills : const <String>[];
   if (speaker != null) {
     return VoicePresence(
-      agentState: speaker.isUser ? AIVoiceAgentState.listening : AIVoiceAgentState.speaking,
+      agentState: speaker.isUser ? VoiceAgentState.listening : VoiceAgentState.speaking,
       statusLabel: speaker.isUser ? 'Listening' : 'Speaking',
       speaker: speaker,
       activeSkills: activeSkills,
@@ -84,19 +84,19 @@ VoicePresence computeVoicePresence({
   }
   return switch (state) {
     Listening() => const VoicePresence(
-      agentState: AIVoiceAgentState.listening,
+      agentState: VoiceAgentState.listening,
       statusLabel: 'Listening',
     ),
     Responding() => const VoicePresence(
-      agentState: AIVoiceAgentState.thinking,
+      agentState: VoiceAgentState.thinking,
       statusLabel: 'Thinking',
     ),
     Working(:final skills) => VoicePresence(
-      agentState: AIVoiceAgentState.thinking,
+      agentState: VoiceAgentState.thinking,
       statusLabel: describeAgentWork(skills),
       activeSkills: skills,
     ),
-    _ => const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: 'Ready'),
+    _ => const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: 'Ready'),
   };
 }
 

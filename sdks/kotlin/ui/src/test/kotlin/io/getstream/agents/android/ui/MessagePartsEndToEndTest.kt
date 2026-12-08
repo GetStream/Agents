@@ -26,6 +26,7 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.readText
 import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -523,11 +524,16 @@ internal data class RecordedRequest(
  * end-to-end tests exercise real HTTP requests, real WebSocket frames, [StreamAgents],
  * and [AgentSessionState].
  */
-internal class LocalAgentServer : AutoCloseable {
+internal class LocalAgentServer(
+    /** The session the router answers a new session with. */
+    private val sessionJson: String = E2E_SESSION_JSON,
+) : AutoCloseable {
     private val port: Int = ServerSocket(0).use { it.localPort }
     val url: String = "http://127.0.0.1:$port"
     val socketReady: CompletableDeferred<Unit> = CompletableDeferred()
     val requests: CopyOnWriteArrayList<RecordedRequest> = CopyOnWriteArrayList()
+    /** How many of the next questions the router refuses with a 503. */
+    val refusals: AtomicInteger = AtomicInteger(0)
     private val responseRequests: Channel<RecordedRequest> = Channel(Channel.UNLIMITED)
     private val outbound: Channel<String> = Channel(Channel.UNLIMITED)
 
@@ -541,9 +547,17 @@ internal class LocalAgentServer : AutoCloseable {
                 requests += recorded
                 if (path.endsWith("/responses")) {
                     responseRequests.send(recorded)
-                    call.respondText(E2E_RESPONSE_JSON, ContentType.Application.Json, HttpStatusCode.Accepted)
+                    if (refusals.getAndUpdate { if (it > 0) it - 1 else 0 } > 0) {
+                        call.respondText(
+                            """{"error":{"message":"try again","type":"server_error","code":"unavailable"}}""",
+                            ContentType.Application.Json,
+                            HttpStatusCode.ServiceUnavailable,
+                        )
+                    } else {
+                        call.respondText(E2E_RESPONSE_JSON, ContentType.Application.Json, HttpStatusCode.Accepted)
+                    }
                 } else {
-                    call.respondText(E2E_SESSION_JSON, ContentType.Application.Json, HttpStatusCode.Created)
+                    call.respondText(sessionJson, ContentType.Application.Json, HttpStatusCode.Created)
                 }
             }
             delete("/{...}") {

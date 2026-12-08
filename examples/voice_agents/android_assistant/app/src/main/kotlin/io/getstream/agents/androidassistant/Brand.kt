@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.getstream.chat.android.ai.openui.rendering.OpenUITheme
+import io.getstream.agents.android.openui.rendering.OpenUITheme
 
 /**
  * The brand the agent's UI wears: its accent, and how round its corners are.

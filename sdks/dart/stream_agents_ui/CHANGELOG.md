@@ -15,25 +15,25 @@
 - **Self-contained Material 3 UI (zero external AI/Core UI dependencies)**: `stream_agents_ui` no
   longer depends on `stream_chat_flutter_ai` or `stream_core_flutter`. All chat UI widgets,
   message models, streaming markdown/math/code blocks, reasoning panels, tool approval & OAuth
-  cards, and theming now live directly in `stream_agents_ui`: `AIChatView`, `AIConversationView`,
-  `ChatComposer`, `ChatComposerController`, `AISessionBuilder`, `AIMessage`, `AISource`,
-  `AIUIDocument`, `AIUIAction`, `AIToolApprovalCard`, `AIToolAuthorizationCard`,
-  `AIToolCallsPanel`, `AIToolCallView`, `AIShowToolCalls`, `AIMathView`, `AISourcesRow`,
-  `AISuggestionsView`, `AIStarter`, `AIStarterGrid`, `AIAudioNote`, `AIAudioNoteBubble`,
-  `AIErrorView`, `AIOfflineBanner`, `AITheme`, and `StreamAgentsTheme`.
+  cards, and theming now live directly in `stream_agents_ui`: `AgentSessionView`, `MessageList`,
+  `MessageComposer`, `MessageComposerController`, `AgentSessionBuilder`, `AIMessage`, `AISource`,
+  `AIUIDocument`, `AIUIAction`, `ToolApprovalCard`, `ToolAuthorizationCard`,
+  `ToolCallsPanel`, `AIToolCallView`, `ShowToolCalls`, `AIMathView`, `SourcesRow`,
+  `SuggestionsView`, `AIStarter`, `AIStarterGrid`, `AIAudioNote`, `AIAudioNoteBubble`,
+  `SessionErrorState`, `OfflineBanner`, `AITheme`, and `StreamAgentsTheme`.
   `AgentTransport`, `aiConversation(session)`, and `AgentMessage` are removed in favor of
-  `AISessionController`'s direct Stream Chat channel sync.
+  `AgentSessionController`'s direct Stream Chat channel sync.
 - **WebRTC / Voice split into `stream_agents_voice`**: `stream_agents_ui` no longer depends on
   `stream_video_flutter` or `stream_webrtc_flutter`. `VoiceSession`, `VideoClients` (`useVideo`),
-  `AIVoiceController`, `session.voice` (via `AISessionVoice`), `AIVoiceTheme`,
-  `StreamAgentsVoiceThemeData`, `AIVoiceView`, `AIVoiceIndicator`, `AIVoiceControls`,
-  `AIVoiceBuilder`, `AIVoiceSnapshot`, `AIVoiceGlowView`, `AIVoiceWaveView`, `AICameraPreview`,
-  `AICaptionView`, and `AIVoiceApprovalBanner` now live in
+  `VoiceController`, `session.voice` (via `AgentSessionVoice`), `VoiceTheme`,
+  `StreamAgentsVoiceThemeData`, `VoiceView`, `VoiceIndicator`, `VoiceControls`,
+  `VoiceBuilder`, `VoiceSnapshot`, `VoiceGlow`, `VoiceWave`, `VoiceCameraPreview`,
+  `VoiceCaptions`, and `VoiceToolApprovalCard` now live in
   `package:stream_agents_voice/stream_agents_voice.dart`, which re-exports `stream_agents_ui`.
   Text-only apps depend on `stream_agents_ui` with zero WebRTC native binaries; voice apps depend on
   `stream_agents_voice`.
-- `AISessionController.preview` no longer accepts a `voice:` parameter; pass
-  `AIVoiceController.preview(...)` directly to `AIVoiceView(voice: ...)` or access
+- `AgentSessionController.preview` no longer accepts a `voice:` parameter; pass
+  `VoiceController.preview(...)` directly to `VoiceView(voice: ...)` or access
   `previewSession.voice` from `stream_agents_voice`.
 - `VoiceState` and `VoiceSession.state` are removed: `VoiceSession` has `call`, `isMuted`,
   `isCameraEnabled` and `failure`, each a `LiveValue` of its own. `voice.call` was the call and
@@ -227,8 +227,8 @@
   question is asked with.
 - `AgentMessage` - a message of the conversation as the AI components show it, with `message`,
   `turn`, `customData` and `turnId`.
-- `VoiceSession.agentState` - what the agent is doing on the call, for `AIVoiceGlowView` and
-  `AIVoiceWaveView`.
+- `VoiceSession.agentState` - what the agent is doing on the call, for `VoiceGlow` and
+  `VoiceWave`.
 - `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
 - `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
   reported it: the ones to show under that turn's message.

@@ -5,7 +5,7 @@ import 'package:stream_agents_core/stream_agents_core.dart';
 import 'ai_message.dart';
 import 'ai_message_parts.dart';
 
-/// A photo or file queued in `ChatComposer` to be sent with the user's next message.
+/// A photo or file queued in `MessageComposer` to be sent with the user's next message.
 ///
 /// Decoupled from any native picker plugin so apps can supply attachments from `image_picker`,
 /// `file_picker`, camera captures, or in-memory bytes.
@@ -50,10 +50,10 @@ final class ComposerAttachment {
     return Uint8List(0);
   }
 
-  /// Converts this queued attachment into an optimistic [AIMessageAttachment] for display while
+  /// Converts this queued attachment into an optimistic [MessageAttachment] for display while
   /// sending.
-  AIMessageAttachment toMessageAttachment() =>
-      AIMessageAttachment.image(bytes: bytes, name: name.isEmpty ? null : name, mimeType: mimeType);
+  MessageAttachment toMessageAttachment() =>
+      MessageAttachment.image(bytes: bytes, name: name.isEmpty ? null : name, mimeType: mimeType);
 
   @override
   bool operator ==(Object other) =>
@@ -73,7 +73,7 @@ final class ComposerAttachment {
   String toString() => 'ComposerAttachment(name: $name, path: $path, mimeType: $mimeType)';
 }
 
-/// Selectable mode or modifier chip displayed in `ChatComposer` (for example `"Think harder"`).
+/// Selectable mode or modifier chip displayed in `MessageComposer` (for example `"Think harder"`).
 @immutable
 final class ChatOption {
   /// Creates a [ChatOption].
@@ -107,7 +107,7 @@ final class ChatOption {
   String toString() => 'ChatOption(id: $id, text: $text)';
 }
 
-/// Context passed to `AISessionController`'s `requestBuilder` when sending a prompt.
+/// Context passed to `AgentSessionController`'s `requestBuilder` when sending a prompt.
 @immutable
 final class AIRequestContext {
   /// Creates an [AIRequestContext].
@@ -190,7 +190,7 @@ final class AIPendingMessage {
   final String text;
 
   /// Attachments displayed optimistically alongside [text].
-  final List<AIMessageAttachment> attachments;
+  final List<MessageAttachment> attachments;
 
   /// Local timestamp when the user tapped send.
   final DateTime createdAt;

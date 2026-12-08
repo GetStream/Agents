@@ -9,20 +9,20 @@ A three-package Dart pub workspace for connecting Dart and Flutter applications 
 | --- | --- | --- | --- |
 | [`stream_agents_core`](stream_agents_core) | Pure Dart (CLI, server, web, isolates, tests) | `http`, `web_socket`, `meta` | Generated client wrapper, resumable session WebSocket, `Conversation` / `LiveValue` state, client tools, guests, sessions, and search router. Zero Flutter or connectivity imports (enforced by `test/pure_dart_test.dart`). |
 | [`stream_agents_ui`](stream_agents_ui) | Flutter text/chat (iOS, Android, web, desktop) | `stream_agents_core`, `stream_chat`, `flutter_markdown_plus`, `markdown`, `connectivity_plus`, `image`, `url_launcher` | Re-exports `stream_agents_core` and adds Flutter lifecycle/connectivity signals, direct Stream Chat sync, chat/history state controllers, and self-contained Material 3 `AI*` chat UI widgets. **Zero WebRTC, voice UI, `stream_chat_flutter_ai`, or `stream_core_flutter` dependencies** (enforced by `test/area_boundaries_test.dart`). |
-| [`stream_agents_voice`](stream_agents_voice) | Flutter voice & camera (iOS, Android, web, desktop) | `stream_agents_ui`, `stream_agents_core`, `stream_video_flutter`, `image` | Re-exports `stream_agents_ui` and adds Stream Video WebRTC calls (`VoiceSession`), `AIVoiceController`, `session.voice` handoff, GLSL voice shaders (`AIVoiceGlowView`, `AIVoiceWaveView`), camera vision, captions, `AIVoiceTheme`, and drop-in/headless `AI*` voice UI widgets. |
+| [`stream_agents_voice`](stream_agents_voice) | Flutter voice & camera (iOS, Android, web, desktop) | `stream_agents_ui`, `stream_agents_core`, `stream_video_flutter`, `image` | Re-exports `stream_agents_ui` and adds Stream Video WebRTC calls (`VoiceSession`), `VoiceController`, `session.voice` handoff, GLSL voice shaders (`VoiceGlow`, `VoiceWave`), camera vision, captions, `VoiceTheme`, and drop-in/headless `AI*` voice UI widgets. |
 
 Inside `stream_agents_ui` and `stream_agents_voice`, internal areas are strictly separated under
 `lib/src/<area>/` and checked by `test/area_boundaries_test.dart`:
 
 | Package & Area | Role |
 | --- | --- |
-| `stream_agents_ui` / `chat` | Direct Stream Chat channel sync (`session.chat()`), `AIMessage`, `AIMessagePart`, `AISource`, `AIUIDocument`, `ComposerAttachment`, `ChatOption`, `LiveReasoning`, and `LiveUI` |
+| `stream_agents_ui` / `chat` | Direct Stream Chat channel sync (`session.chat()`), `AIMessage`, `MessagePart`, `AISource`, `AIUIDocument`, `ComposerAttachment`, `ChatOption`, `LiveReasoning`, and `LiveUI` |
 | `stream_agents_ui` / `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
-| `stream_agents_ui` / `state` | Unified Flutter state holders (`AISessionController`, `AIConversationListController`, `ChatComposerController`) and `LiveValueBuilder` / `.toValueListenable()` |
-| `stream_agents_ui` / `ui` | Self-contained Material 3 chat UI: `AIChatView`, `AIConversationView`, `ChatComposer`, `AISessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `AIToolApprovalCard`, `AIToolAuthorizationCard`, `AIToolCallsPanel`, `AIStarterGrid`, `AISuggestionsView`, `AISourcesRow`, `AIAudioNoteBubble`, `AIErrorView`, `AIOfflineBanner`, and `StreamAgentsTheme` / `AITheme` |
-| `stream_agents_voice` / `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `AIVoiceAgentState`, `VoicePresence`, and paced `VoiceCaptionTracker` |
-| `stream_agents_voice` / `state` | Unified voice state holder (`AIVoiceController`) and `session.voice` (`AISessionVoice`) handoff |
-| `stream_agents_voice` / `ui` | Drop-in voice screen (`AIVoiceView`), GLSL visualizers (`AIVoiceGlowView`, `AIVoiceWaveView`), headless builder (`AIVoiceBuilder`), voice theming (`AIVoiceTheme`, `StreamAgentsVoiceThemeData`), and building blocks (`AIVoiceIndicator`, `AIVoiceControls`, `AICameraPreview`, `AICaptionView`, `AIVoiceApprovalBanner`) |
+| `stream_agents_ui` / `state` | Unified Flutter state holders (`AgentSessionController`, `AIConversationListController`, `MessageComposerController`) and `LiveValueBuilder` / `.toValueListenable()` |
+| `stream_agents_ui` / `ui` | Self-contained Material 3 chat UI: `AgentSessionView`, `MessageList`, `MessageComposer`, `AgentSessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `ToolApprovalCard`, `ToolAuthorizationCard`, `ToolCallsPanel`, `AIStarterGrid`, `SuggestionsView`, `SourcesRow`, `AIAudioNoteBubble`, `SessionErrorState`, `OfflineBanner`, and `StreamAgentsTheme` / `AITheme` |
+| `stream_agents_voice` / `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `VoiceAgentState`, `VoicePresence`, and paced `VoiceCaptionTracker` |
+| `stream_agents_voice` / `state` | Unified voice state holder (`VoiceController`) and `session.voice` (`AgentSessionVoice`) handoff |
+| `stream_agents_voice` / `ui` | Drop-in voice screen (`VoiceView`), GLSL visualizers (`VoiceGlow`, `VoiceWave`), headless builder (`VoiceBuilder`), voice theming (`VoiceTheme`, `StreamAgentsVoiceThemeData`), and building blocks (`VoiceIndicator`, `VoiceControls`, `VoiceCameraPreview`, `VoiceCaptions`, `VoiceToolApprovalCard`) |
 
 ## Getting Started
 
@@ -59,25 +59,25 @@ void main() {
     user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
     token: () => yourBackend.agentToken(),
   );
-  final session = AISessionController(agents: agents, agent: 'support');
+  final session = AgentSessionController(agents: agents, agent: 'support');
 
   runApp(
     MaterialApp(
       home: Builder(
         builder: (context) => Scaffold(
           appBar: AppBar(title: const Text('Support')),
-          body: AIChatView(
+          body: AgentSessionView(
             controller: session,
-            starters: const ['Where is order A-1042?', 'I need a refund'],
+            suggestions: const ['Where is order A-1042?', 'I need a refund'],
             onVoicePressed: () {
               session.voice.start();
               Navigator.of(context)
                   .push<void>(
                     MaterialPageRoute(
                       builder: (route) => Scaffold(
-                        body: AIVoiceView(
+                        body: VoiceView(
                           voice: session.voice,
-                          style: AIVoiceStyle.orb,
+                          visual: VoiceVisual.glow,
                           onClose: () => Navigator.pop(route),
                         ),
                       ),
