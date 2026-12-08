@@ -50,7 +50,7 @@ What the version does not move:
   `sdk-react-native` (`sdks/react/release.config.mjs`, `sdks/react-native/release.config.mjs`, on
   the JS rules). A core commit scoped `sdk-js` never releases them: a change that should ship in
   the views too gets a commit with their scope. Their `@stream-io/stream-agents` peer range is
-  one core minor (`~0.8.0`), because a breaking core change moves only the minor: move it in a
+  one core minor (`~0.8.1`; npm's 0.8.0 was published by mistake), because a breaking core change moves only the minor: move it in a
   `sdk-react` or `sdk-react-native` commit when the views take a new core minor.
 - **Dart** releases the version committed in `sdks/dart/stream_agents_core/pubspec.yaml`,
   `sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`, if
@@ -124,8 +124,8 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
 - **npm for `@stream-io/stream-agents-react` and `@stream-io/stream-agents-react-native`**: npm
   takes a trusted publisher only for a package that exists, and semantic-release with no tag would
   pick 1.0.0, which the 0.x.y check refuses (see Rules), so nothing is released until the package
-  has an `sdk-react-v*` or `sdk-react-native-v*` tag. Release the core first: both need `@stream-io/stream-agents` 0.8.0
-  or newer. Then, for each package, once, from a clean `main` and signed in to npm with publish
+  has an `sdk-react-v*` or `sdk-react-native-v*` tag. Release the core first: both need
+  `@stream-io/stream-agents` 0.8.1 or newer. Then, for each package, once, from a clean `main` and signed in to npm with publish
   rights on `@stream-io` (shown for React; React Native is the same in `sdks/react-native`, with
   its own tag):
 
