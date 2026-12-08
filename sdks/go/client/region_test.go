@@ -642,3 +642,35 @@ func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
 	s.Equal("wss://router.example.com/x", anotherRouter.SocketURL("/x"))
 	s.Equal("wss://"+otherHost+"/x", api.Backend().SocketURL("/x"))
 }
+
+func (s *followSuite) TestAKeptRegionThatNamesItselfIsNotSentTheRequestTwice() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{})
+	_, err := api.Settings().App(s.T().Context())
+	s.Require().NoError(err)
+
+	s.mu.Lock()
+	s.hosts[otherHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.mu.Unlock()
+	_, err = api.Settings().App(s.T().Context())
+
+	var refused *stream.RouterError
+	s.Require().ErrorAs(err, &refused)
+	s.Equal(stream.WrongRegionCode, refused.Code)
+	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
+}
+
+func (s *followSuite) TestACodePastTheReadLimitIsNotFollowed() {
+	s.hosts[homeHost] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(stream.RegionURLHeader, "https://"+otherHost)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(strings.Repeat(" ", 64<<10) + `{"error":{"code":"wrong_region"}}`))
+	}
+	s.hosts[otherHost] = serveSettings
+
+	_, err := s.client(stream.Backend{}).Settings().App(s.T().Context())
+
+	s.Require().Error(err)
+	s.Equal([]string{homeHost}, s.hostsSeen())
+}
