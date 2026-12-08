@@ -67,7 +67,8 @@ export type VoiceStateValue = {
   readonly pendingApproval: VoiceToolApproval | undefined;
   /**
    * The tool calls of the agent's answer on the call, as the chat shows them: all of them until the
-   * agent starts to talk, then only those still running, and none once the answer is done.
+   * agent starts to talk; then only those running, waiting on the person, or failed; none once the
+   * answer is done.
    */
   readonly toolCalls: readonly AIToolCall[];
   /** What went wrong, or undefined. */

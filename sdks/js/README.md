@@ -1160,8 +1160,8 @@ what moved.
   the device lost its network, as its browser's `offline` event says (a first reading of none
   is not believed), or that the router could not be reached; `retry()` opens the session again.
 - **`activeToolCalls`** are the calls of the answer the agent is working on, every one since the
-  person last spoke, until it starts to write; then only those still running or waiting on the
-  person, and a sign-in to retry. None once it is done.
+  person last spoke: all of them until the agent starts to talk; then only those running, waiting
+  on the person, or failed; none once the answer is done.
 - **Actions** answer at once and report a failure through `status`, `connection` or the call's
   card, never by throwing: `createResponse(text, { images, audio, reasoningEffort, uiAction })`,
   `interrupt()`, `retry()`, `clearError()`, `loadOlderMessages()`, `regenerate`, `edit` and

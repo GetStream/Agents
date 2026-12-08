@@ -342,7 +342,7 @@ describe("VoiceState", () => {
     assert.deepEqual(await connection.next(), { type: "tool_approval", tool_call_id: "call_1", allowed: true });
   });
 
-  it("shows the tools the agent calls on the call until it starts to talk, then only those still running", async () => {
+  it("shows the tools the agent calls on the call until it starts to talk, then only those running or failed", async () => {
     const { voice, value, connection, state } = await opened();
     const call = (id: string, turn: string) => ({ tool_call_id: id, tool: "look_up_order", turn_id: turn, started_at: "2026-01-01T00:00:00Z" });
     const turns = () => state.state.getLatestValue().session?.state.getLatestValue().turns ?? [];
@@ -383,6 +383,15 @@ describe("VoiceState", () => {
     connection.send({ type: "response_delta", turn_id: "t2", text: "It ships today." });
     await until(() => turns().some((turn) => turn.id === "t2" && turn.text !== ""), "the answer never began");
     assert.deepEqual(value().toolCalls, []);
+
+    // A failure stays once the agent talks: it says what went wrong, and a call has no reply to
+    // show it on later.
+    connection.send({ type: "tool_call.started", ...call("c3", "t2"), status: "in_progress" });
+    connection.send({ type: "tool_call.finished", ...call("c3", "t2"), status: "failed", error: "Orders are down", duration_ms: 90 });
+    await until(
+      () => value().toolCalls.map((shown) => `${shown.id} ${shown.status} ${shown.detail}`).join() === "c3 failed Orders are down",
+      "the failed call went once it ended while the agent talked",
+    );
   });
 
   it("shows a failure of the agent's while the call stays up, until the agent hears again", async () => {
