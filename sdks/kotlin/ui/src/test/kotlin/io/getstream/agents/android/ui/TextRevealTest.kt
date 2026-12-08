@@ -1,63 +1,42 @@
 package io.getstream.agents.android.ui
 
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class TextRevealTest {
 
     @Test
-    fun chunksSplitWordsAndWhitespaceAndKeepLineBreaks() {
-        val text = "Hello  world\n\n- item one\n"
-        val chunks = revealChunks(text)
-        assertEquals(text, chunks.joinToString(""))
-        assertEquals(listOf("Hello", "  ", "world", "\n", "\n", "-", " ", "item", " ", "one", "\n"), chunks)
+    fun eachFrameShowsASixthOfTheBacklogAndAtLeastOneCharacter() {
+        val target = "a".repeat(60)
+        assertEquals(10, revealStep("", target).length)
+        assertEquals(51, revealStep("a".repeat(50), target).length)
+        assertEquals(target, revealStep("a".repeat(59), target))
+        assertEquals(target, revealStep(target, target))
     }
 
     @Test
-    fun revealTypesOnFromWhatIsAlreadyShown() = runTest {
-        val updates = ArrayList<String>()
-        revealText("Hello", "Hello big world", chunkDelayMs = 30) { updates += it }
-        assertEquals(listOf("Hello ", "Hello big", "Hello big ", "Hello big world"), updates)
+    fun aLongBacklogCatchesUpWithinAboutASecond() {
+        // About 300 words that arrived at once.
+        val target = "word ".repeat(300)
+        var shown = ""
+        var frames = 0
+        while (shown != target) {
+            shown = revealStep(shown, target)
+            frames++
+        }
+        assertTrue(frames <= 45, "took $frames frames")
     }
 
     @Test
-    fun continuationWhileWritingStartsFromTheShownText() {
-        assertEquals(
-            "Hel",
-            revealStart(previousText = "Hello", displayedText = "Hel", text = "Hello world", writing = true, stoppedWriting = false),
-        )
-    }
-
-    @Test
-    fun newTextWhileWritingStartsFromTheBeginning() {
-        assertEquals(
-            "",
-            revealStart(previousText = "Hello", displayedText = "Hello", text = "Goodbye", writing = true, stoppedWriting = false),
-        )
-        assertEquals(
-            "",
-            revealStart(previousText = "", displayedText = "", text = "First words", writing = true, stoppedWriting = false),
-        )
-    }
-
-    @Test
-    fun stoppingMidwayFinishesTheTypingButNotWritingShowsAtOnce() {
-        assertEquals(
-            "Hello",
-            revealStart(previousText = "Hello world", displayedText = "Hello", text = "Hello world", writing = false, stoppedWriting = true),
-        )
-        assertNull(
-            revealStart(previousText = "", displayedText = "", text = "From history", writing = false, stoppedWriting = false),
-        )
-        assertNull(
-            revealStart(previousText = "Hello", displayedText = "Hello", text = "Other text", writing = false, stoppedWriting = true),
-        )
+    fun aSurrogatePairIsNeverSplit() {
+        val target = "😀".repeat(12)
+        var shown = ""
+        while (shown != target) {
+            shown = revealStep(shown, target)
+            assertFalse(Character.isHighSurrogate(shown.last()))
+        }
     }
 
     @Test
