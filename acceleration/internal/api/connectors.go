@@ -15,6 +15,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -40,7 +41,8 @@ const usesNamed = 10
 // out: a built-in's endpoints, vars, authorize and token parameters, capture and identity rules,
 // refresh and rate limits, the sources' endpoints, headers and tools, hooks and the operator's
 // client variables. A custom connector's endpoint is left out too: an MCP URL can carry a
-// secret in its path (AI-837), and an http API's base URL can.
+// secret in its path (AI-837), and an http API's base URL can. A custom connector shows the
+// protections the app set on it, as the create took them, so a client can send them back.
 type Connector struct {
 	ID          string                      `json:"id" doc:"Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does."`
 	Revision    int                         `json:"revision" readOnly:"true" doc:"The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected."`
@@ -61,15 +63,25 @@ type Connector struct {
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"When this revision was stored."`
+
+	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data. Shown only on a custom connector."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector."`
+	Identity          []string                `json:"identity,omitempty" nullable:"false" doc:"The claims of the id_token that make the account id, in order. Shown only on a custom connector."`
+	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector."`
+	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" doc:"How long a refresh token lives, in seconds. Shown only on a custom connector."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"What a 429 from the provider holds calls for. Shown only on a custom connector."`
 }
 
 // ConnectorSource is one source of a connector's tools, as the catalog shows it.
 type ConnectorSource struct {
-	Kind ConnectorSourceKind `json:"kind"`
+	Kind          ConnectorSourceKind `json:"kind"`
+	ReadOnly      bool                `json:"read_only,omitempty" doc:"If true, every tool of the source only reads. Shown only on a custom connector."`
+	ReadOnlyTools []string            `json:"read_only_tools,omitempty" nullable:"false" doc:"The tools of the source that only read, by name. Shown only on a custom connector."`
 }
 
 func (*ConnectorSource) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "One way a connector's tools are reached. Only its kind is shown."
+	schema.Description = "One way a connector's tools are reached: its kind, and on a custom connector which tools only read. " +
+		"Never a URL, a path or a credential."
 	schema.AdditionalProperties = false
 	return schema
 }
@@ -86,6 +98,23 @@ func (ConnectorSourceKind) Schema(registry huma.Registry) *huma.Schema {
 	// ConnectionOwnerType's constants are.
 	registry.Map()["ConnectorSourceKind"].Extensions = map[string]any{
 		"x-enum-varnames": []string{"ConnectorSourceKindMCP", "ConnectorSourceKindHTTP"},
+	}
+	return ref
+}
+
+// ConnectorRateLimitScope is what a provider's rate limit is counted per (core.RateLimitScope).
+type ConnectorRateLimitScope string
+
+func (ConnectorRateLimitScope) Schema(registry huma.Registry) *huma.Schema {
+	const name = "ConnectorRateLimitScope"
+	ref := namedEnum(registry, name,
+		"app counts the calls of every connection of the app together, tenant those to one organization at the provider, "+
+			"and user those to one account.",
+		string(core.RateLimitPerApp), string(core.RateLimitPerTenant), string(core.RateLimitPerUser))
+	// Named, since ConnectionOwnerType has app and user too: unnamed, the Go SDK would rename
+	// both enums' constants.
+	registry.Map()[name].Extensions = map[string]any{
+		"x-enum-varnames": []string{"ConnectorRateLimitScopeApp", "ConnectorRateLimitScopeTenant", "ConnectorRateLimitScopeUser"},
 	}
 	return ref
 }
@@ -231,6 +260,15 @@ type CustomConnectorRequest struct {
 	SyncHash    string           `json:"sync_hash,omitempty" doc:"The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one."`
 
 	CheckChanges bool `json:"check_changes,omitempty" doc:"Refuse the create, with unsynced_changes (409), when the newest revision of the id carries no sync_hash, because no sync wrote it, and says something else than this definition: a sync would write over an edit made outside it, in the dashboard, say. The same definition is not refused. Omitted, the create stores the next revision, as a sync that means to write over the edit wants."`
+
+	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes."`
+	Identity          []string                `json:"identity,omitempty" uniqueItems:"true" doc:"The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes."`
+	ReadOnly          bool                    `json:"read_only,omitempty" doc:"If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write."`
+	ReadOnlyTools     []string                `json:"read_only_tools,omitempty" uniqueItems:"true" doc:"The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only."`
+	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes."`
+	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" minimum:"1" doc:"How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call."`
 }
 
 func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -247,7 +285,46 @@ func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Sch
 	properties["scopes"].Items.Pattern, properties["scopes"].Items.PatternDescription = core.ScopeTokenPattern, core.ScopeTokenDescription
 	properties["sync_hash"].MaxLength = new(store.SyncHashMaxLength)
 	properties["sync_hash"].Pattern, properties["sync_hash"].PatternDescription = store.SyncHashPattern, store.SyncHashDescription
+	identity, readOnlyTools := properties["identity"], properties["read_only_tools"]
+	identity.MaxItems = new(core.CustomIdentityMaxItems)
+	identity.Items.Pattern, identity.Items.PatternDescription = core.CustomClaimPattern, core.CustomClaimPatternDescription
+	readOnlyTools.MaxItems = new(core.CustomReadOnlyToolsMaxItems)
+	readOnlyTools.Items.MinLength, readOnlyTools.Items.MaxLength = new(1), new(core.CustomToolNameMaxLength)
+	properties["refresh_ttl_seconds"].Maximum = new(float64(core.CustomRefreshTTLMax / core.Duration(time.Second)))
 	return schema
+}
+
+// Validate refuses a protection that depends on another field the request does not set, naming
+// it, before the manifest is built.
+func (r *CustomConnectorRequest) Validate(context.Context) error {
+	var errs []*field.Error
+	for _, refused := range r.custom().ProtectionErrors() {
+		errs = append(errs, field.Invalid(refused.Field, refused.Message, nil))
+	}
+	return field.List(errs...).Err()
+}
+
+// custom is the request as core's custom connector, before anything checks it.
+func (r *CustomConnectorRequest) custom() core.CustomConnector {
+	var client core.ClientPolicy
+	if r.Client != nil {
+		for _, registration := range r.Client.Registration {
+			client.Registration = append(client.Registration, core.ClientRegistrationMethod(registration))
+		}
+		client.AuthMethod = core.ClientAuthMethod(r.Client.AuthMethod)
+		client.Alg = r.Client.Alg
+	}
+	custom := core.CustomConnector{
+		ID: r.ID, Name: r.Name, Category: r.Category, Description: r.Description,
+		Endpoint: r.Endpoint, Schemes: r.Schemes, Scopes: r.Scopes, Client: client,
+		Sensitive: r.Sensitive, OwnerEmail: r.OwnerEmail, Identity: r.Identity, ReadOnly: r.ReadOnly,
+		ReadOnlyTools: r.ReadOnlyTools, RevokeOnDelete: r.RevokeOnDelete,
+		RefreshTTL: core.Duration(time.Duration(r.RefreshTTLSeconds) * time.Second), RateLimitPer: core.RateLimitScope(r.RateLimitPer),
+	}
+	if r.HTTP != nil {
+		custom.BaseURL, custom.Tools = r.HTTP.BaseURL, httpTools(r.HTTP.Tools)
+	}
+	return custom
 }
 
 // CustomHTTPAPI is an http connector's API and its tools (core.CustomConnector's BaseURL and
@@ -635,26 +712,13 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 				scheme, strings.Join(known, ", ")))
 		}
 	}
-	var client core.ClientPolicy
-	if sent.Client != nil {
-		for _, registration := range sent.Client.Registration {
-			client.Registration = append(client.Registration, core.ClientRegistrationMethod(registration))
-		}
-		client.AuthMethod = core.ClientAuthMethod(sent.Client.AuthMethod)
-		client.Alg = sent.Client.Alg
-	}
-	custom := core.CustomConnector{
-		ID: sent.ID, Name: sent.Name, Category: sent.Category, Description: sent.Description,
-		Endpoint: sent.Endpoint, Schemes: sent.Schemes, Scopes: sent.Scopes, Client: client,
-	}
 	if sent.HTTP != nil {
 		// Before the manifest's rules, so every base_url refused gets one answer.
 		if err := core.CheckBaseURL(ctx, sent.HTTP.BaseURL); err != nil {
 			return core.Manifest{}, err
 		}
-		custom.BaseURL, custom.Tools = sent.HTTP.BaseURL, httpTools(sent.HTTP.Tools)
 	}
-	manifest, err := core.CustomManifest(custom)
+	manifest, err := core.CustomManifest(sent.custom())
 	if err != nil {
 		return core.Manifest{}, err
 	}
@@ -714,7 +778,11 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 	}
 	sources := make([]ConnectorSource, 0, len(manifest.ToolSources))
 	for _, source := range manifest.ToolSources {
-		sources = append(sources, ConnectorSource{Kind: ConnectorSourceKind(source.Kind)})
+		shown := ConnectorSource{Kind: ConnectorSourceKind(source.Kind)}
+		if custom {
+			shown.ReadOnly, shown.ReadOnlyTools = !source.SendsOut(), slices.Clone(source.ReadOnlyTools)
+		}
+		sources = append(sources, shown)
 	}
 	var sandbox *ConnectorSandbox
 	if manifest.Sandbox != nil {
@@ -732,7 +800,7 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 			providerApp.EventsURLPrefix = providerAppEventsURLPrefix(publicURL, definition.ID)
 		}
 	}
-	return Connector{
+	shown := Connector{
 		Sandbox:     sandbox,
 		ProviderApp: providerApp,
 		Setup:       setup,
@@ -757,4 +825,11 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 		SyncHash:  definition.SyncHash,
 		CreatedAt: definition.CreatedAt,
 	}
+	// A built-in's protections stay with the router, as its capture rules and limits do.
+	if custom {
+		shown.Sensitive, shown.OwnerEmail, shown.Identity = manifest.Sensitive, manifest.OwnerEmail, slices.Clone(manifest.Identity)
+		shown.RevokeOnDelete, shown.RateLimitPer = manifest.RevokeOnDelete, ConnectorRateLimitScope(manifest.RateLimit.Per)
+		shown.RefreshTTLSeconds = int(time.Duration(manifest.Refresh.RefreshTTL) / time.Second)
+	}
+	return shown
 }

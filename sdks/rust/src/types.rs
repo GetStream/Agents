@@ -4085,18 +4085,33 @@ pub struct Connector {
     pub description: ::std::option::Option<::std::string::String>,
     ///Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does.
     pub id: ::std::string::String,
+    ///The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///What a connection is created with, such as a region or a shop.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub inputs: ::std::option::Option<::std::vec::Vec<ConnectorInput>>,
     pub name: ::std::string::String,
+    ///If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub owner_email: ::std::option::Option<bool>,
     ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
+    ///What a 429 from the provider holds calls for. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub redirect_uri: ::std::option::Option<::std::string::String>,
+    ///How long a refresh token lives, in seconds. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refresh_ttl_seconds: ::std::option::Option<i64>,
     ///The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
     pub revision: i64,
+    ///If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revoke_on_delete: ::std::option::Option<bool>,
     ///How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sandbox: ::std::option::Option<ConnectorSandbox>,
@@ -4106,6 +4121,9 @@ pub struct Connector {
     ///The scopes a consent asks for.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///If true, the connector's tools read private data. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sensitive: ::std::option::Option<bool>,
     ///What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub setup: ::std::option::Option<ConnectorSetup>,
@@ -4759,6 +4777,56 @@ pub struct ConnectorProviderAppRequest {
     ///The app's name in the customer's workspace.
     pub name: ::std::string::String,
 }
+///app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum ConnectorRateLimitScope {
+    #[serde(rename = "app")]
+    App,
+    #[serde(rename = "tenant")]
+    Tenant,
+    #[serde(rename = "user")]
+    User,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for ConnectorRateLimitScope {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::App => f.write_str("app"),
+            Self::Tenant => f.write_str("tenant"),
+            Self::User => f.write_str("user"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for ConnectorRateLimitScope {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "app" => Ok(Self::App),
+            "tenant" => Ok(Self::Tenant),
+            "user" => Ok(Self::User),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConnectorRateLimitScope {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConnectorRateLimitScope {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///How code in an agent's sandbox reaches the provider's API with a connection's credential.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -4788,11 +4856,17 @@ pub struct ConnectorSetupStep {
     pub description: ::std::string::String,
     pub title: ::std::string::String,
 }
-///One way a connector's tools are reached. Only its kind is shown.
+///One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorSource {
     pub kind: ConnectorSourceKind,
+    ///If true, every tool of the source only reads. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only: ::std::option::Option<bool>,
+    ///The tools of the source that only read, by name. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 ///mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
 #[derive(
@@ -5469,13 +5543,37 @@ pub struct CustomConnectorRequest {
     pub http: ::std::option::Option<CustomHttpapi>,
     ///Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same.
     pub id: ::std::string::String,
+    ///The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub name: ::std::string::String,
+    ///If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub owner_email: ::std::option::Option<bool>,
+    ///What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
+    ///If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only: ::std::option::Option<bool>,
+    ///The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refresh_ttl_seconds: ::std::option::Option<i64>,
+    ///If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revoke_on_delete: ::std::option::Option<bool>,
     ///How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub schemes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///The scopes a consent asks for, each an RFC 6749 scope token.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sensitive: ::std::option::Option<bool>,
     ///The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sync_hash: ::std::option::Option<::std::string::String>,

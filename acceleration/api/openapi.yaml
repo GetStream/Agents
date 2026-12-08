@@ -3592,6 +3592,11 @@ components:
         id:
           description: Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does.
           type: string
+        identity:
+          description: The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+          items:
+            type: string
+          type: array
         inputs:
           description: What a connection is created with, such as a region or a shop.
           items:
@@ -3600,20 +3605,33 @@ components:
           type: array
         name:
           type: string
+        owner_email:
+          description: If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+          type: boolean
         provider_app:
           $ref: '#/components/schemas/ConnectorProviderAppFields'
           description: The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
           readOnly: true
+        rate_limit_per:
+          $ref: '#/components/schemas/ConnectorRateLimitScope'
+          description: What a 429 from the provider holds calls for. Shown only on a custom connector.
         redirect_uri:
           description: 'The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.'
           format: uri
           readOnly: true
           type: string
+        refresh_ttl_seconds:
+          description: How long a refresh token lives, in seconds. Shown only on a custom connector.
+          format: int64
+          type: integer
         revision:
           description: The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
           format: int64
           readOnly: true
           type: integer
+        revoke_on_delete:
+          description: If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+          type: boolean
         sandbox:
           $ref: '#/components/schemas/ConnectorSandbox'
           description: How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access.
@@ -3630,6 +3648,9 @@ components:
             type: string
           nullable: true
           type: array
+        sensitive:
+          description: If true, the connector's tools read private data. Shown only on a custom connector.
+          type: boolean
         setup:
           $ref: '#/components/schemas/ConnectorSetup'
           description: What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
@@ -4139,6 +4160,17 @@ components:
       required:
         - name
       type: object
+    ConnectorRateLimitScope:
+      description: app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+      enum:
+        - app
+        - tenant
+        - user
+      type: string
+      x-enum-varnames:
+        - ConnectorRateLimitScopeApp
+        - ConnectorRateLimitScopeTenant
+        - ConnectorRateLimitScopeUser
     ConnectorSandbox:
       additionalProperties: false
       description: How code in an agent's sandbox reaches the provider's API with a connection's credential.
@@ -4185,10 +4217,18 @@ components:
       type: object
     ConnectorSource:
       additionalProperties: false
-      description: One way a connector's tools are reached. Only its kind is shown.
+      description: 'One way a connector''s tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.'
       properties:
         kind:
           $ref: '#/components/schemas/ConnectorSourceKind'
+        read_only:
+          description: If true, every tool of the source only reads. Shown only on a custom connector.
+          type: boolean
+        read_only_tools:
+          description: The tools of the source that only read, by name. Shown only on a custom connector.
+          items:
+            type: string
+          type: array
       required:
         - kind
       type: object
@@ -4829,10 +4869,48 @@ components:
           pattern: ^custom_[a-z][a-z0-9_]{0,56}$
           patternDescription: custom_ then a lowercase letter, then up to 56 lowercase letters, digits or underscores
           type: string
+        identity:
+          description: The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+          items:
+            pattern: ^[a-z][a-z0-9_]{0,63}$
+            patternDescription: a lowercase letter, then up to 63 lowercase letters, digits or underscores
+            type: string
+          maxItems: 8
+          nullable: true
+          type: array
+          uniqueItems: true
         name:
           maxLength: 120
           minLength: 1
           type: string
+        owner_email:
+          description: If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+          type: boolean
+        rate_limit_per:
+          $ref: '#/components/schemas/ConnectorRateLimitScope'
+          description: 'What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call.'
+        read_only:
+          description: If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+          type: boolean
+        read_only_tools:
+          description: The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+          items:
+            maxLength: 128
+            minLength: 1
+            type: string
+          maxItems: 128
+          nullable: true
+          type: array
+          uniqueItems: true
+        refresh_ttl_seconds:
+          description: How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+          format: int64
+          maximum: 315360000
+          minimum: 1
+          type: integer
+        revoke_on_delete:
+          description: If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+          type: boolean
         schemes:
           description: 'How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.'
           items:
@@ -4850,6 +4928,9 @@ components:
           nullable: true
           type: array
           uniqueItems: true
+        sensitive:
+          description: If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+          type: boolean
         sync_hash:
           description: 'The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.'
           maxLength: 128

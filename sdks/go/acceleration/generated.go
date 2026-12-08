@@ -1024,6 +1024,27 @@ func (e ConnectorOnInterrupt) Valid() bool {
 	}
 }
 
+// Defines values for ConnectorRateLimitScope.
+const (
+	ConnectorRateLimitScopeApp    ConnectorRateLimitScope = "app"
+	ConnectorRateLimitScopeTenant ConnectorRateLimitScope = "tenant"
+	ConnectorRateLimitScopeUser   ConnectorRateLimitScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the ConnectorRateLimitScope enum.
+func (e ConnectorRateLimitScope) Valid() bool {
+	switch e {
+	case ConnectorRateLimitScopeApp:
+		return true
+	case ConnectorRateLimitScopeTenant:
+		return true
+	case ConnectorRateLimitScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConnectorSourceKind.
 const (
 	ConnectorSourceKindHTTP ConnectorSourceKind = "http"
@@ -5983,18 +6004,33 @@ type Connector struct {
 	// Id Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does.
 	Id string `json:"id"`
 
+	// Identity The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+	Identity *[]string `json:"identity,omitempty"`
+
 	// Inputs What a connection is created with, such as a region or a shop.
 	Inputs *[]ConnectorInput `json:"inputs"`
 	Name   string            `json:"name"`
 
+	// OwnerEmail If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+	OwnerEmail *bool `json:"owner_email,omitempty"`
+
 	// ProviderApp The customer's own provider app a channel's events are verified with.
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty"`
+
+	// RateLimitPer app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
 
 	// RedirectUri The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
 	RedirectUri *string `json:"redirect_uri,omitempty"`
 
+	// RefreshTtlSeconds How long a refresh token lives, in seconds. Shown only on a custom connector.
+	RefreshTtlSeconds *int64 `json:"refresh_ttl_seconds,omitempty"`
+
 	// Revision The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
 	Revision *int64 `json:"revision,omitempty"`
+
+	// RevokeOnDelete If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+	RevokeOnDelete *bool `json:"revoke_on_delete,omitempty"`
 
 	// Sandbox How code in an agent's sandbox reaches the provider's API with a connection's credential.
 	Sandbox *ConnectorSandbox `json:"sandbox,omitempty"`
@@ -6004,6 +6040,9 @@ type Connector struct {
 
 	// Scopes The scopes a consent asks for.
 	Scopes *[]string `json:"scopes"`
+
+	// Sensitive If true, the connector's tools read private data. Shown only on a custom connector.
+	Sensitive *bool `json:"sensitive,omitempty"`
 
 	// Setup What a person does at the provider before the first consent.
 	Setup *ConnectorSetup `json:"setup,omitempty"`
@@ -6315,6 +6354,9 @@ type ConnectorProviderAppRequest struct {
 	Name string `json:"name"`
 }
 
+// ConnectorRateLimitScope app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+type ConnectorRateLimitScope string
+
 // ConnectorSandbox How code in an agent's sandbox reaches the provider's API with a connection's credential.
 type ConnectorSandbox struct {
 	// Env The env var code in the sandbox reads, such as GITHUB_TOKEN. Its value is a placeholder: the sandbox's egress puts the connection's credential in its place, only in a request header and only to one of hosts.
@@ -6339,10 +6381,16 @@ type ConnectorSetupStep struct {
 	Title       string `json:"title"`
 }
 
-// ConnectorSource One way a connector's tools are reached. Only its kind is shown.
+// ConnectorSource One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.
 type ConnectorSource struct {
 	// Kind mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
 	Kind ConnectorSourceKind `json:"kind"`
+
+	// ReadOnly If true, every tool of the source only reads. Shown only on a custom connector.
+	ReadOnly *bool `json:"read_only,omitempty"`
+
+	// ReadOnlyTools The tools of the source that only read, by name. Shown only on a custom connector.
+	ReadOnlyTools *[]string `json:"read_only_tools,omitempty"`
 }
 
 // ConnectorSourceKind mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
@@ -6799,14 +6847,38 @@ type CustomConnectorRequest struct {
 	Http *CustomHTTPAPI `json:"http,omitempty"`
 
 	// Id Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same.
-	Id   string `json:"id"`
-	Name string `json:"name"`
+	Id string `json:"id"`
+
+	// Identity The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+	Identity *[]string `json:"identity,omitempty"`
+	Name     string    `json:"name"`
+
+	// OwnerEmail If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+	OwnerEmail *bool `json:"owner_email,omitempty"`
+
+	// RateLimitPer app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
+
+	// ReadOnly If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+	ReadOnly *bool `json:"read_only,omitempty"`
+
+	// ReadOnlyTools The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+	ReadOnlyTools *[]string `json:"read_only_tools,omitempty"`
+
+	// RefreshTtlSeconds How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+	RefreshTtlSeconds *int64 `json:"refresh_ttl_seconds,omitempty"`
+
+	// RevokeOnDelete If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+	RevokeOnDelete *bool `json:"revoke_on_delete,omitempty"`
 
 	// Schemes How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
 	Schemes *[]string `json:"schemes"`
 
 	// Scopes The scopes a consent asks for, each an RFC 6749 scope token.
 	Scopes *[]string `json:"scopes,omitempty"`
+
+	// Sensitive If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+	Sensitive *bool `json:"sensitive,omitempty"`
 
 	// SyncHash The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.
 	SyncHash *string `json:"sync_hash,omitempty"`
