@@ -149,3 +149,30 @@ func (s *StreamEdgeSuite) TestSpeechQueuedWhenTheCallIsLeftIsCountedAsDropped() 
 	s.EqualValues(5, stats.Dropped)
 	s.Zero(stats.Sent)
 }
+
+type recordingMarks struct {
+	queued int
+	pulled int
+}
+
+func (m *recordingMarks) FirstFrameQueued(time.Time)   { m.queued++ }
+func (m *recordingMarks) FirstAudiblePulled(time.Time) { m.pulled++ }
+
+func (s *StreamEdgeSuite) TestPublishAudioGatedDropsChunkAbandonedBeforeLockAcquisition() {
+	edge, err := New(Options{CallID: "demo", User: User{ID: "agent"}, APIKey: "key", APISecret: "secret"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	marks := &recordingMarks{}
+	abandoned := true
+	s.Require().NoError(edge.PublishAudioGated(speech(opusSampleRate, 100), marks, func() bool { return abandoned }))
+	s.Zero(edge.PlayoutStats().Waiting, "abandoned chunk must not enqueue frames")
+	s.Zero(marks.queued, "abandoned chunk must not fire FirstFrameQueued")
+	s.Zero(marks.pulled, "abandoned chunk must not fire FirstAudiblePulled")
+
+	// Non-abandoned chunk queues normally.
+	abandoned = false
+	s.Require().NoError(edge.PublishAudioGated(speech(opusSampleRate, 100), marks, func() bool { return abandoned }))
+	s.Equal(100*time.Millisecond, edge.PlayoutStats().Waiting)
+	s.Equal(1, marks.queued)
+}

@@ -65,8 +65,7 @@ module GetStream
       # @param usage_categories [Array<String>] the customer's own groupings the work is
       #   counted against, such as project:onboarding: each 1 to 64 of A-Za-z0-9_.:-, none
       #   starting team:, and at most 10 with the team. Kept sorted, each once. The team and
-      #   the categories are signed into every token minted here, and sent in
-      #   X-Stream-Usage-Categories to a router with no proxy in front of it. A token handed in
+      #   the categories are signed into every token minted here. A token handed in
       #   carries the ones it was signed with, so neither can be passed with one.
       def initialize(url: nil, customer_id: nil, api_key: nil, api_secret: nil, token: nil,
                      user_id: nil, authenticate: nil, user: nil, acting_for: nil, region: nil,
@@ -122,7 +121,7 @@ module GetStream
       #
       # Unlike #as_user no token is minted for the user, in any mode: the request is still the
       # server's, so what it writes is answered by the model rather than handed to a dispatch
-      # worker. The user is named in X-Stream-User-Id.
+      # worker. The user is named in the token's user_id claim.
       #
       # @deprecated Pass the user to the call instead, as the user_id: keyword of Client#get,
       #   #post, #put, #patch, #delete and #socket, and of Client#connections: one client
@@ -154,10 +153,8 @@ module GetStream
 
       # The JWT sent in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS).
       def request_token(acting = "")
-        effective_user = acting.empty? ? @user_id : acting
         if @api_key.empty?
-          claims = { kind: "server", app_id: @customer_id }
-          claims[:user_id] = effective_user unless effective_user.empty?
+          claims = user_claims(acting).merge(app_id: @customer_id)
           claims[:team] = @team if @team
           claims[:usage_categories] = @usage_categories unless @usage_categories.empty?
           return Backend.unsigned(claims)
@@ -165,10 +162,19 @@ module GetStream
 
         return @token unless @token.empty?
 
-        claims = { kind: "server" }
-        claims[:user_id] = effective_user unless effective_user.empty?
-        sign(claims)
+        sign(user_claims(acting))
       end
+
+      # The kind and user a request is made as: the app acting for a user is a server naming the
+      # user, a backend built for a user is that user, and neither is the app. The router hands an
+      # end user's message to the app's dispatch worker and answers a server's with the model.
+      def user_claims(acting)
+        return { kind: "server", user_id: acting } unless acting.empty?
+        return { kind: "authenticated", user_id: @user_id } unless @user_id.empty?
+
+        { kind: "server" }
+      end
+      private :user_claims
 
       # The team, or ConfigurationError naming why the router would refuse it.
       def self.check_team(team)
@@ -281,8 +287,11 @@ module GetStream
 
       def validate
         if @authenticate && @api_key.empty?
-          raise ConfigurationError,
-                "a router behind the proxy is reached with a credential; pass api_key or set #{API_KEY_ENV}"
+          if @customer_id.empty? || ENV.fetch(API_KEY_ENV, "").empty?
+            raise ConfigurationError,
+                  "#{API_KEY_ENV} is not set: pass api_key or set the #{API_KEY_ENV} environment variable"
+          end
+          raise ConfigurationError, "#{API_KEY_ENV} is not read when a customer id is set: pass api_key"
         end
         if @api_key.empty? && @customer_id.empty?
           raise ConfigurationError,
@@ -296,7 +305,9 @@ module GetStream
         end
         return unless !@api_key.empty? && @api_secret.empty? && @token.empty?
 
-        raise ConfigurationError, "api_key needs the secret it belongs to, or a token minted with it"
+        raise ConfigurationError,
+              "#{API_SECRET_ENV} is not set: pass api_secret or set the #{API_SECRET_ENV} environment variable, " \
+              "or pass a token minted with api_key"
       end
 
       # The token the proxy is given, which names a user where there is one: the proxy has no

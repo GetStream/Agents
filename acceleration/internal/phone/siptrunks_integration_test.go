@@ -301,7 +301,7 @@ func (s *SIPTrunkSuite) shareLine(id string) {
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, store.TrunkGroup{CustomerID: "acme", Vendor: SIPTrunkVendor},
 		func(_ context.Context, tx *store.TrunkGroupTx) error {
-			return tx.SaveTrunk(store.StreamTrunk{
+			return tx.UpsertTrunk(store.StreamTrunk{
 				ID: id, BridgeURI: "sip:old@shared.example.test",
 				BridgeUsername: "bridge-user", BridgePasswordSealed: sealed,
 				BridgePasswordKEKVersion: s.service.sealer.CurrentVersion(),

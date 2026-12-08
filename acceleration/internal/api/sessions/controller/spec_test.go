@@ -60,7 +60,7 @@ func (s *SpecSuite) TestEveryFieldOfTheRequestReachesTheSession() {
 		VideoSource: "camera", VideoMaxFrames: 2,
 		Tools:      []harness.Tool{{Name: "lookup"}},
 		CallerKind: auth.KindServer,
-	}, BuildSessionSpec(payload.CreateSessionRequest{
+	}, NewSessionSpec(payload.CreateSessionRequest{
 		Id: new("id"), Call: &payload.SessionCall{Type: "default", Id: "call"}, StartVoice: new(true), Team: new("sales"),
 		LegacyConversationId: new("agent:held"), Incognito: new(true), Instructions: new("be brief"), Ui: new(false),
 		Title: new("title"), Description: new("about"),
@@ -97,7 +97,7 @@ func (s *SpecSuite) TestARequestThatSaysNothingLeavesTheConfigAsItIs() {
 	want := session.FromConfig(config)
 	want.CustomerID, want.Text, want.PersistConversation, want.CallerKind = "app", true, true, auth.KindServer
 	want.AgentID, want.AgentIDName, want.UserID, want.UserName = "support", "Support", "support-bot", "Support"
-	s.Equal(want, BuildSessionSpec(payload.CreateSessionRequest{Instructions: new(""), Ui: new(true)}, backendIdentity("app"), &config))
+	s.Equal(want, NewSessionSpec(payload.CreateSessionRequest{Instructions: new(""), Ui: new(true)}, backendIdentity("app"), &config))
 }
 
 // A cost label dropped from either side would leave that spend out of the bill it belongs to.
@@ -105,19 +105,19 @@ func (s *SpecSuite) TestTheTagsOfARequestAreAddedToTheConfigs() {
 	config := store.AgentConfig{Tags: map[string]string{"agent": "docs", "cost": "x"}}
 
 	s.Equal(routing.Tags{"agent": "docs", "cost": "y", "call": "c"},
-		BuildSessionSpec(payload.CreateSessionRequest{Tags: &map[string]string{"cost": "y", "call": "c"}}, backendIdentity("app"), &config).Tags)
+		NewSessionSpec(payload.CreateSessionRequest{Tags: &map[string]string{"cost": "y", "call": "c"}}, backendIdentity("app"), &config).Tags)
 }
 
 // A phone call held in writing would be a call on which nobody speaks.
 func (s *SpecSuite) TestAPhoneSessionSpeaksFromTheStart() {
-	s.False(BuildSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Number: "+1"}}, backendIdentity("app"), nil).Text)
-	s.False(BuildSessionSpec(payload.CreateSessionRequest{StartVoice: new(true)}, backendIdentity("app"), nil).Text)
-	s.True(BuildSessionSpec(payload.CreateSessionRequest{StartVoice: new(false)}, backendIdentity("app"), nil).Text)
+	s.False(NewSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Number: "+1"}}, backendIdentity("app"), nil).Text)
+	s.False(NewSessionSpec(payload.CreateSessionRequest{StartVoice: new(true)}, backendIdentity("app"), nil).Text)
+	s.True(NewSessionSpec(payload.CreateSessionRequest{StartVoice: new(false)}, backendIdentity("app"), nil).Text)
 }
 
 // A plan to hang up that kept its message would have it spoken to an answering machine.
 func (s *SpecSuite) TestAVoicemailPlanToHangUpHasNoMessage() {
-	spec := BuildSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Voicemail: &payload.SessionVoicemail{
+	spec := NewSessionSpec(payload.CreateSessionRequest{Phone: &payload.SessionPhone{Voicemail: &payload.SessionVoicemail{
 		Action: payload.VoicemailActionHangUp, Message: new("call back"),
 	}}}, backendIdentity("app"), nil)
 
@@ -179,7 +179,7 @@ func (s *SpecSuite) TestAConfigsIdentityFieldLeftEmptyNamesNothing() {
 // An agent id overwritten here would replace the one the config's identity gave a device's voice session.
 func (s *SpecSuite) TestADevicesVoiceSessionKeepsAnAgentIDItAlreadyHas() {
 	cfg := &store.AgentConfig{Identity: store.AgentIdentity{AgentID: "support"}}
-	spec := BuildSessionSpec(payload.CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, deviceIdentity(auth.KindAuthenticated, "alice"), cfg)
+	spec := NewSessionSpec(payload.CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, deviceIdentity(auth.KindAuthenticated, "alice"), cfg)
 
 	s.Equal("support", spec.AgentID)
 }
@@ -187,8 +187,8 @@ func (s *SpecSuite) TestADevicesVoiceSessionKeepsAnAgentIDItAlreadyHas() {
 // A missing check here would key a device's voice session under its call id, which the device chose.
 func (s *SpecSuite) TestOnlyADevicesVoiceSessionIsGivenAnAgentID() {
 	req := payload.CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}
-	device := BuildSessionSpec(req, deviceIdentity(auth.KindAuthenticated, "alice"), nil)
-	backend := BuildSessionSpec(req, backendIdentity("app"), nil)
+	device := NewSessionSpec(req, deviceIdentity(auth.KindAuthenticated, "alice"), nil)
+	backend := NewSessionSpec(req, backendIdentity("app"), nil)
 
 	s.NotEmpty(device.AgentID)
 	s.NotEqual("bob", device.AgentID)
@@ -197,7 +197,7 @@ func (s *SpecSuite) TestOnlyADevicesVoiceSessionIsGivenAnAgentID() {
 
 // A direct audio-socket session always carries voice and gets a fresh device agent id even without start_voice.
 func (s *SpecSuite) TestWithAudioEdgeEnforcesVoiceAndDeviceAgentID() {
-	device := BuildSessionSpec(payload.CreateSessionRequest{Id: new("bob")}, deviceIdentity(auth.KindAuthenticated, "alice"), nil, WithAudioEdge(nil))
+	device := NewSessionSpec(payload.CreateSessionRequest{Id: new("bob")}, deviceIdentity(auth.KindAuthenticated, "alice"), nil, WithAudioEdge(nil))
 
 	s.False(device.Text)
 	s.NotEmpty(device.AgentID)
@@ -251,7 +251,7 @@ func (s *SpecSuite) TestAModelOverwriteLeftOutIsEmpty() {
 
 // resolvedMemory builds a spec for identity with memory and returns its MemorySpec.
 func (s *SpecSuite) resolvedMemory(identity reqctx.Identity, memory *payload.SessionMemory) session.MemorySpec {
-	return BuildSessionSpec(payload.CreateSessionRequest{Memory: memory}, identity, nil).Memory
+	return NewSessionSpec(payload.CreateSessionRequest{Memory: memory}, identity, nil).Memory
 }
 
 // A device's memory is the user's in its token, and what else it sends about memory is kept.

@@ -461,7 +461,7 @@ func (s *Server) failKnowledge(ctx context.Context, documents []postedDocument) 
 	}
 }
 
-// auditedKnowledgeOf is a document as a change records it: the text, because that is what
+// toAuditedKnowledge is a document as a change records it: the text, because that is what
 // somebody edited, and the namespace it was filed under. The passage count is left out,
 // since it is the router's arithmetic rather than anybody's edit.
 func toAuditedKnowledge(document store.KnowledgeDocument) map[string]any {
@@ -605,7 +605,7 @@ func (s *Server) knowledgeFor(ctx context.Context, customerID, region string) me
 	return s.knowledge.For(routing.Owner{CustomerID: customerID, Attribution: routing.AttributionFrom(ctx), Region: region})
 }
 
-// indexedKnowledgeDocumentOf is the stored row as the API describes it.
+// toIndexedKnowledgeDocument is the stored row as the API describes it.
 func toIndexedKnowledgeDocument(document store.KnowledgeDocument) IndexedKnowledgeDocument {
 	state := KnowledgeDocumentState(document.State)
 	if state == "" {
@@ -629,7 +629,7 @@ func toIndexedKnowledgeDocument(document store.KnowledgeDocument) IndexedKnowled
 
 // registerKnowledge declares the operations served in knowledge.go.
 func (s *Server) registerKnowledge(route *apirouting.Router) {
-	route.Post("/v1/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "ingestKnowledge",
 		MaxBodyBytes:    MaxKnowledgeBody,
 		BodyReadTimeout: uploadReadTimeout,
@@ -650,7 +650,7 @@ func (s *Server) registerKnowledge(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict},
 	}, s.ingestKnowledge))
-	route.Delete("/v1/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/knowledge", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledge",
 		Summary:     "Delete a knowledge base",
 		Description: "Everything in it goes, for good: its passages, the documents it was filled with and the " +
@@ -666,7 +666,7 @@ func (s *Server) registerKnowledge(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteKnowledge))
-	route.Get("/v1/agents/knowledge/documents", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/documents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeDocuments",
 		Summary:     "The documents a knowledge base was filled with",
 		Description: "What was posted to /v1/agents/knowledge or synced from an agent directory's knowledge " +
@@ -676,7 +676,7 @@ func (s *Server) registerKnowledge(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listKnowledgeDocuments))
-	route.Get("/v1/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getKnowledgeDocument",
 		Summary:     "One document, with the text it was posted as",
 		Description: "What to start from when editing it: post it again under the same source to replace it. " +
@@ -686,7 +686,7 @@ func (s *Server) registerKnowledge(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getKnowledgeDocument))
-	route.Delete("/v1/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/knowledge/documents/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledgeDocument",
 		Summary:     "Take a document out of a knowledge base",
 		Description: "The passages it was cut into are removed too, so the agent stops answering out of it. " +
@@ -701,7 +701,7 @@ func (s *Server) registerKnowledge(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteKnowledgeDocument))
-	route.Get("/v1/agents/knowledge/documents/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/knowledge/documents/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeDocumentPassages",
 		Summary:     "What a document was cut into, in order",
 		Description: "The passages as the agent finds them, which is what shows what a lookup can answer out " +

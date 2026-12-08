@@ -327,7 +327,7 @@ func (s *ChatEpisodesSuite) TestAConfigWithoutCardsNeverAsksStreamWhetherTheAppC
 // config without episode_cards writes nothing, and its row is read once at most. At base
 // c9a61fc90 the probe of each delivery read it: naming the row's config, none; naming none or
 // another config, none; with a voice recording, once (unopenedSpec). Here naming the row's
-// config reads it once (heldConfigOf), as a channel with no row does at base: the one read the
+// config reads it once (loadHeldConfig), as a channel with no row does at base: the one read the
 // cards' gate needs. Catches a second read, a read for a channel naming no config, and a card
 // written for a config the channel names other than the one that answers.
 func (s *ChatEpisodesSuite) TestAConfigWithoutCardsInAChannelASessionAnsweredReadsItOnceAtMost() {
@@ -368,7 +368,7 @@ func (s *ChatEpisodesSuite) TestAConfigWithoutCardsInAChannelASessionAnsweredRea
 }
 
 // Catches a chat a worker's session answered before losing its cards: the session leaves a
-// calls row for the channel, which ownerOf finds first, so without heldConfigOf the next
+// calls row for the channel, which ownerOf finds first, so without loadHeldConfig the next
 // message keeps no episode open, and the one after the episode closed opens none.
 func (s *ChatEpisodesSuite) TestAChatASessionAnsweredGoesOnWritingCards() {
 	ctx := context.Background()

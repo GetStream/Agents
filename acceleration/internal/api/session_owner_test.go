@@ -831,12 +831,13 @@ func (s *SessionOwnershipSuite) TestAnotherCustomersConversationARowNamesIsLeftA
 	s.False(s.kindRecorded(theirs))
 }
 
-// An anonymous caller's own conversation has no owner and is left as it is.
+// An anonymous caller's own conversation is left as it is: the name it went by is one nobody
+// checked.
 func (s *SessionOwnershipSuite) TestAnAnonymousCallersConversationIsLeftAlone() {
 	someone := s.data.createAnonymous()
 	opened := s.withNoKindRecorded(s.ended(someone), someone.userID)
 
-	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindNoOwner: 1}, s.backfilled(true))
+	s.Equal(map[conversation.OwnerKindBackfill]int{conversation.OwnerKindLeftAlone: 1}, s.backfilled(true))
 
 	s.False(s.kindRecorded(opened))
 }
@@ -892,7 +893,7 @@ func (s *SessionOwnershipSuite) TestTheBackfillListsEachChannelWithWhatItDoesOrD
 		}), "in the order of the walk")
 		action := map[bool]string{false: "would stamp", true: "stamped"}[write]
 		s.Equal([3]string{s.customerID(), "authenticated", action}, s.lineOf(lines, stamped))
-		s.Equal([3]string{s.customerID(), "", "skipped:no owner"}, s.lineOf(lines, left))
+		s.Equal([3]string{s.customerID(), "", "skipped:left alone"}, s.lineOf(lines, left))
 		s.Equal([3]string{s.customerID(), "", "skipped:already recorded"}, s.lineOf(lines, recorded))
 		s.Equal(write, s.kindRecorded(stamped))
 	}
@@ -1278,14 +1279,26 @@ func (s *SessionOwnershipSuite) TestTheBackfillWritesOnlyWhenToldAndOnce() {
 }
 
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerReachesTheSessionItOpenedAndNotAnothers() {
-	// Anonymous is a supported way to hold a conversation without a user_id: the caller
-	// reaches its session by id, while verified users cannot reach an anonymous session.
+	// Anonymous is a supported way to hold a conversation, not a way to be refused one:
+	// the name is unverified, so it is kept apart from every verified user of the same
+	// name, and from other anonymous callers by being a different name.
 	someone := s.data.createAnonymous()
 
 	opened := someone.createSession(textSession(nil))
 
 	s.assertReaches(someone, opened.Id)
-	s.assertDoesNotReach(s.data.createUser(), opened.Id)
+	s.assertDoesNotReach(s.data.createAnonymous(), opened.Id)
+}
+
+func (s *SessionOwnershipSuite) TestAnotherAnonymousDeviceNeitherWatchesNorEndsTheSession() {
+	someone := s.data.createAnonymous()
+	opened := someone.createSession(textSession(nil))
+	stranger := s.data.createAnonymous()
+
+	_, status := stranger.watch("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Equal(http.StatusNotFound, status, "the stranger's socket")
+	s.Equal(http.StatusNotFound, stranger.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id, nil, nil), "the stranger's delete")
+	s.assertReaches(someone, opened.Id)
 }
 
 func (s *SessionOwnershipSuite) TestAnAnonymousCallerThatNamesNobodyIsListedNothing() {
@@ -1320,7 +1333,7 @@ func (s *SessionOwnershipSuite) TestEachKindOfCallerOfOneNameIsListedOnlyItsOwnS
 	callers := map[string]*testClient{
 		"signed in": s.data.signedInAs(name),
 		"guest":     s.guestNamed(name),
-		"anonymous": s.data.createAnonymous(),
+		"anonymous": s.data.claiming(name),
 	}
 	opened := map[string]string{}
 	for kind, caller := range callers {
@@ -1328,11 +1341,6 @@ func (s *SessionOwnershipSuite) TestEachKindOfCallerOfOneNameIsListedOnlyItsOwnS
 	}
 
 	for kind, caller := range callers {
-		if kind == "anonymous" {
-			s.Empty(caller.querySessions(SessionQuery{}).Items, "an anonymous caller has no user_id and lists nothing")
-			s.Empty(caller.querySessions(s.searchingFor("refund")).Items, "an anonymous caller searches nothing")
-			continue
-		}
 		s.Equal([]string{opened[kind]}, ids(caller.querySessions(SessionQuery{}).Items), "the %s caller's list", kind)
 		s.Equal([]string{opened[kind]}, ids(caller.querySessions(s.searchingFor("refund")).Items), "the %s caller's search", kind)
 	}
@@ -1351,15 +1359,15 @@ func (s *SessionOwnershipSuite) TestASessionABackendOpenedForAUserIsListedToThem
 	s.Empty(s.data.claiming(alice.userID).querySessions(s.searchingFor("refund")).Items)
 }
 
-func (s *SessionOwnershipSuite) TestAGuestCallersPagesAreFullAmongANamesakesSessions() {
+func (s *SessionOwnershipSuite) TestAnAnonymousCallersPagesAreFullAmongANamesakesSessions() {
 	// The namesake's sessions sit between the caller's own, so a page cut before the rows
 	// were narrowed by kind would come back short or empty.
 	alice := s.data.createUser()
-	guest := s.guestNamed(alice.userID)
+	claimant := s.data.claiming(alice.userID)
 	var own []string
 	for range 3 {
 		alice.createSession(textSession(nil))
-		own = append(own, guest.createSession(textSession(nil)).Id)
+		own = append(own, claimant.createSession(textSession(nil)).Id)
 		alice.createSession(textSession(nil))
 	}
 	slices.Reverse(own)
@@ -1368,7 +1376,7 @@ func (s *SessionOwnershipSuite) TestAGuestCallersPagesAreFullAmongANamesakesSess
 	var sizes []int
 	query := SessionQuery{Limit: 2}
 	for {
-		page := guest.querySessions(query)
+		page := claimant.querySessions(query)
 		listed = append(listed, ids(page.Items)...)
 		sizes = append(sizes, len(page.Items))
 		if !page.HasMore {

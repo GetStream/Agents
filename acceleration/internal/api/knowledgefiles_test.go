@@ -37,7 +37,8 @@ type KnowledgeFilesSuite struct {
 }
 
 func TestKnowledgeFilesSuite(t *testing.T) {
-	runSuite(t, &KnowledgeFilesSuite{RouterSuite: RouterSuite{withKnowledgeFiles: true}})
+	// A database of its own: its tests put triggers on knowledge_documents.
+	runSuite(t, &KnowledgeFilesSuite{RouterSuite: RouterSuite{withKnowledgeFiles: true, database: "knowledge_files"}})
 }
 
 func (s *KnowledgeFilesSuite) SetupTest() {

@@ -170,11 +170,11 @@ pub struct ClientOptions {
     pub api_secret: Option<String>,
     /// A token minted for `user_id` to hold, in place of the secret.
     pub token: Option<String>,
-    /// The end user this client acts for. With a secret it is sent as `X-Stream-User-Id`, so
+    /// The end user this client acts for. With a secret the token names this user, so
     /// the sessions opened belong to that user and their own device can reach them.
     pub user_id: Option<String>,
-    /// Whether the router is reached through Stream's authenticating proxy, which wants the
-    /// credential spelled its own way. On for the hosted router, in any region; anywhere else
+    /// Whether the router is reached through Stream's authenticating proxy, which wants the key
+    /// as `?api_key=` and a signed token. On for the hosted router, in any region; anywhere else
     /// it falls back to `STREAM_ACCELERATION_AUTHENTICATE`.
     pub authenticate: Option<bool>,
     /// The customer's team this client's work is counted against, its spend limits included,
@@ -184,8 +184,7 @@ pub struct ClientOptions {
     /// `project:onboarding`: at most 10 together with the team, each 1 to 64 characters of
     /// A-Z, a-z, 0-9, `_`, `.`, `:` and `-`, and none starting `team:`. Kept sorted, each once.
     ///
-    /// The team and the categories are signed into every token minted here, and sent in
-    /// `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+    /// The team and the categories are signed into every token minted here. A token handed in
     /// carries whatever it was signed with, so neither can be set beside one.
     pub usage_categories: Vec<String>,
     /// The HTTP client to send with, for a caller that wants its own proxy or timeouts.
@@ -262,9 +261,16 @@ impl Backend {
             .unwrap_or_else(|| flag(env(AUTHENTICATE_ENV)) || hosted(&url));
 
         if authenticate && api_key.is_empty() {
-            return Err(Error::configuration(format!(
-                "a router behind the proxy is reached with a credential; pass api_key or set {API_KEY_ENV}"
-            )));
+            let unread = options.api_key.is_none() && options.customer_id.is_some();
+            return Err(Error::configuration(
+                if unread && env(API_KEY_ENV).is_some() {
+                    format!("{API_KEY_ENV} is not read when customer_id is passed: pass api_key")
+                } else {
+                    format!(
+                        "{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} environment variable"
+                    )
+                },
+            ));
         }
         if api_key.is_empty() && customer_id.is_empty() {
             return Err(Error::configuration(format!(
@@ -273,9 +279,10 @@ impl Backend {
             )));
         }
         if !api_key.is_empty() && api_secret.is_empty() && token.is_empty() {
-            return Err(Error::configuration(
-                "api_key needs the secret it belongs to, or a token minted with it",
-            ));
+            return Err(Error::configuration(format!(
+                "{API_SECRET_ENV} is not set: pass api_secret or set the {API_SECRET_ENV} environment \
+                 variable, or pass a token minted with api_key"
+            )));
         }
         let team = options.team.clone().filter(|team| !team.is_empty());
         let usage_categories = checked_categories(team.as_deref(), &options.usage_categories)?;
@@ -319,15 +326,8 @@ impl Backend {
     /// The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
     pub fn request_token(&self) -> Result<String> {
         if self.api_key.is_empty() {
-            let mut claims = json!({"kind": "server", "app_id": self.customer_id});
-            let acting = if !self.acting_for.is_empty() {
-                self.acting_for.as_str()
-            } else {
-                self.user_id.as_str()
-            };
-            if !acting.is_empty() {
-                claims["user_id"] = json!(acting);
-            }
+            let mut claims = self.user_claims();
+            claims["app_id"] = json!(self.customer_id);
             return Ok(unsigned(self.claimed(claims)));
         }
 
@@ -335,16 +335,20 @@ impl Backend {
             return Ok(self.token.clone());
         }
 
-        let mut claims = json!({"kind": "server"});
-        let acting = if !self.acting_for.is_empty() {
-            self.acting_for.as_str()
+        sign(self.claimed(self.user_claims()), &self.api_secret)
+    }
+
+    /// The kind and user a request is made as: the app acting for a user is a server naming the
+    /// user, a backend built for a user is that user, and neither is the app. The router hands
+    /// an end user's message to the app's dispatch worker and answers a server's with the model.
+    fn user_claims(&self) -> Value {
+        if !self.acting_for.is_empty() {
+            json!({"kind": "server", "user_id": self.acting_for})
+        } else if !self.user_id.is_empty() {
+            json!({"kind": "authenticated", "user_id": self.user_id})
         } else {
-            self.user_id.as_str()
-        };
-        if !acting.is_empty() {
-            claims["user_id"] = json!(acting);
+            json!({"kind": "server"})
         }
-        sign(self.claimed(claims), &self.api_secret)
     }
 
     /// The WebSocket URL for a path on the router, including `?api_key=` when using an API key.

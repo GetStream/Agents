@@ -218,7 +218,7 @@ type connectionResponse struct {
 // end user's device only ever sees the consent that backend sends it to (architecture doc,
 // one-way door 7: owner identity comes only from the trusted principal).
 func (s *Server) registerConnections(route *apirouting.Router) {
-	route.Post("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createConnection",
 		Summary:       "Create a connection",
 		DefaultStatus: http.StatusCreated,
@@ -232,7 +232,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"201": {Description: "The pending connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.createConnection))
-	route.Get("/v1/agents/connections", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnections",
 		Summary:     "List connections",
 		Description: "Connections, newest first: the app's own, those of the user the backend " +
@@ -242,7 +242,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of connections"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnections))
-	route.Get("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnection",
 		Summary:     "Read a connection",
 		Description: "An app-owned connection, or a user-owned one of the user the backend " +
@@ -252,7 +252,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The connection"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnection))
-	route.Post("/v1/agents/connections/{id}/token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "exportConnectionToken",
 		Summary:     "Export a connection's access token",
 		Description: "The connection's current access credential, for the app's backend to call the " +
@@ -270,7 +270,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.exportConnectionToken))
-	route.Delete("/v1/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connections/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnection",
 		Summary:       "Delete a connection",
 		DefaultStatus: http.StatusNoContent,
@@ -679,7 +679,7 @@ func (s *Server) recordClient(ctx context.Context, customerID, connectionID stri
 	}
 	ctx, cancel := detachedWrite(ctx)
 	defer cancel()
-	err := s.store.ConnectorConnections.PutClient(ctx, customerID, connectionID, store.ConnectorConnectionClient{
+	err := s.store.ConnectorConnections.SetClient(ctx, customerID, connectionID, store.ConnectorConnectionClient{
 		Registration: client.Registration, ClientID: client.ID,
 	})
 
@@ -720,7 +720,7 @@ func mayReach(ctx context.Context, connection store.ConnectorConnection) bool {
 	return connection.OwnerType == store.OwnerUser && user != "" && user == connection.OwnerID
 }
 
-// ownerOf is the owner id a new connection is filed under, or why the owner cannot be it.
+// resolveConnectionOwner is the owner id a new connection is filed under, or why the owner cannot be it.
 func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string, error) {
 	userID := strings.TrimSpace(owner.UserID)
 	switch owner.Type {
@@ -754,7 +754,7 @@ func actingUser(ctx context.Context) string {
 	return CallerFrom(ctx).UserID
 }
 
-// connectionOf is the part of a stored connection a caller is shown. Each field is
+// toConnection is the part of a stored connection a caller is shown. Each field is
 // copied by name, so a column added to the row stays hidden until it is added here. Sealed
 // credentials, cached tools and last_error are left out: the first is never shown, and the
 // other two are for the operations that write them (T18, T12). uses are the bindings that
@@ -796,7 +796,7 @@ func toConnection(connection store.ConnectorConnection, uses []store.ConnectionU
 	}
 }
 
-// lastValidationOf is the recorded last validate of connection, nil when there is none or when
+// toLastValidation is the recorded last validate of connection, nil when there is none or when
 // it no longer describes the connection's grant: new credentials since (a token saved, a
 // consent, a refresh) moved the connection's revision past the validate's, or a grant began
 // after it ran. The second is a token saved again as it was, which leaves the revision
@@ -812,7 +812,7 @@ func toLastValidation(connection store.ConnectorConnection) *ConnectionLastValid
 		Error: validation.Error, CheckedAt: validation.CheckedAt}
 }
 
-// clientOf is the recorded client of a connection, nil when there is none.
+// toConnectionClient is the recorded client of a connection, nil when there is none.
 func toConnectionClient(client store.ConnectorConnectionClient) *ConnectionClient {
 	if client.ClientID == "" {
 		return nil

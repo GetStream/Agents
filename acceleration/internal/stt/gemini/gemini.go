@@ -193,7 +193,9 @@ type STT struct {
 	// one is over so the next transcript starts a new one.
 	utterance int64
 	ended     bool
+	readDone  chan struct{}
 	started   bool
+	closing   bool
 	closed    bool
 }
 
@@ -246,6 +248,10 @@ func New(options Options) (*STT, error) {
 // reports it is ready for audio.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed || s.closing {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("gemini: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("gemini: already started"))
@@ -263,15 +269,25 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("gemini: dial: %w", err))
 	}
-	s.conn = conn
 
-	if err := s.handshake(ctx); err != nil {
-		conn.Close()
+	if err := s.handshake(ctx, conn); err != nil {
+		_ = conn.Close()
 		return err
 	}
 
+	s.mu.Lock()
+	if s.closed || s.closing {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("gemini: session closed"))
+	}
+	readDone := make(chan struct{})
+	s.conn = conn
+	s.readDone = readDone
+	s.mu.Unlock()
+
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	goroutine.Go(ctx, s.readLoop)
+	goroutine.Go(ctx, func() { s.readLoop(conn, readDone) })
 	return nil
 }
 
@@ -283,15 +299,17 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed || s.closing, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("gemini: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("gemini: not started")
 	}
 
@@ -299,7 +317,7 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 		Data:     base64.StdEncoding.EncodeToString(pcm.Bytes()),
 		MimeType: audioMimeType,
 	}}}
-	if err := s.send(frame); err != nil {
+	if err := s.sendOn(conn, frame); err != nil {
 		return fmt.Errorf("gemini: write audio: %w", err)
 	}
 	return nil
@@ -312,11 +330,13 @@ func (s *STT) Events() <-chan stt.Event { return s.emitter.Events() }
 // connection down.
 func (s *STT) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.closing {
 		s.mu.Unlock()
 		return nil
 	}
+	s.closing = true
 	conn := s.conn
+	readDone := s.readDone
 	heard := !s.lastAudioAt.IsZero()
 	// An outstanding hypothesis is the server holding an utterance it has not finalized,
 	// which is the tail worth waiting the full timeout for. With nothing outstanding the
@@ -329,7 +349,7 @@ func (s *STT) Close() error {
 	s.mu.Unlock()
 
 	if conn != nil && heard {
-		s.flush(patience)
+		s.flush(conn, readDone, patience)
 	}
 
 	s.mu.Lock()
@@ -337,7 +357,7 @@ func (s *STT) Close() error {
 	s.mu.Unlock()
 
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 	}
 	s.emitter.Close()
 	return nil
@@ -355,7 +375,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the Live API directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket with key attached, which is how this API authenticates.
 func (s *STT) endpoint(key string) string {
@@ -376,7 +400,11 @@ func refusesKey(err error) bool {
 }
 
 // handshake configures the session and waits for the server to accept it.
-func (s *STT) handshake(ctx context.Context) error {
+func (s *STT) handshake(ctx context.Context, conn *websocket.Conn) error {
+	// Close unblocks ReadMessage immediately if ctx is cancelled mid-handshake.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
 	frame := clientMessage{Setup: &setup{
 		Model: "models/" + s.options.Model,
 		// Text, because a spoken reply is neither wanted nor free. What the model would
@@ -384,21 +412,21 @@ func (s *STT) handshake(ctx context.Context) error {
 		GenerationConfig:        generationConfig{ResponseModalities: []string{"TEXT"}},
 		InputAudioTranscription: s.transcription(),
 	}}
-	if err := s.send(frame); err != nil {
+	if err := s.sendOn(conn, frame); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: send setup: %w", err))
 	}
 
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
+	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: read setup: %w", err))
 	}
-	_, raw, err := s.conn.ReadMessage()
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		if refusesKey(err) {
 			s.keys.InvalidKey(ctx)
 		}
 		return stack.Wrap(fmt.Errorf("gemini: read setup: %w", err))
 	}
-	if err := s.conn.SetReadDeadline(time.Time{}); err != nil {
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return stack.Wrap(fmt.Errorf("gemini: read setup: %w", err))
 	}
 
@@ -408,6 +436,13 @@ func (s *STT) handshake(ctx context.Context) error {
 	}
 	if message.SetupComplete == nil {
 		return stack.Wrap(fmt.Errorf("gemini: setup rejected: %s", strings.TrimSpace(string(raw))))
+	}
+	if !stop() || ctx.Err() != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return stack.Wrap(fmt.Errorf("gemini: read setup: %w", err))
 	}
 	return nil
 }
@@ -424,7 +459,7 @@ func (s *STT) transcription() *audioTranscription {
 
 // flush tells the server the audio has stopped and waits for it to settle the turn, so
 // the tail of a call is not lost. A dead connection must not stop teardown.
-func (s *STT) flush(patience time.Duration) {
+func (s *STT) flush(conn *websocket.Conn, readDone <-chan struct{}, patience time.Duration) {
 	// Forget the boundaries of turns that are already over, so the wait below is for one
 	// that comes after the audio stopped.
 	select {
@@ -432,19 +467,22 @@ func (s *STT) flush(patience time.Duration) {
 	default:
 	}
 
-	if err := s.send(clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}); err != nil {
+	if err := s.sendOn(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}); err != nil {
 		s.logger.Debug("audio stream end not delivered", "error", err)
 		return
 	}
 
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
 	select {
 	case <-s.settled:
-	case <-time.After(patience):
+	case <-readDone:
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the last words", "patience", patience)
 	}
 }
 
-func (s *STT) send(frame clientMessage) error {
+func (s *STT) sendOn(conn *websocket.Conn, frame clientMessage) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
@@ -452,13 +490,14 @@ func (s *STT) send(frame clientMessage) error {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return stack.Wrap(s.conn.WriteMessage(websocket.TextMessage, payload))
+	return stack.Wrap(conn.WriteMessage(websocket.TextMessage, payload))
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn, readDone chan struct{}) {
+	defer close(readDone)
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -475,7 +514,7 @@ func (s *STT) readLoop() {
 
 func (s *STT) handleReadError(err error) {
 	s.mu.Lock()
-	closed := s.closed
+	closed := s.closed || s.closing
 	s.mu.Unlock()
 	if closed {
 		return

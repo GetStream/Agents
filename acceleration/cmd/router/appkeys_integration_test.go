@@ -631,7 +631,7 @@ func (s *RouterStartSuite) TestARunningRouterSendsACallToATrunkUnderTheAppsDataK
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + rand.Text(), CallType: "default"}
 	group := store.TrunkGroup{CustomerID: customer, Vendor: "twilio"}
 	s.Require().NoError(s.db.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(store.StreamTrunk{
+		if err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: attachment.TrunkID, BridgeURI: "sip:" + e164 + "@y", BridgeUsername: "x",
 			BridgePasswordSealed:         appkeystest.Seal(s.T(), key, []byte("data-key-password"), aad),
 			BridgePasswordDataKeyVersion: &version, Own: true,

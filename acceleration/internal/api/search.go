@@ -119,7 +119,7 @@ var errSearchAbandoned = invalidRequest("the request ended before the search was
 
 // registerSearch declares the operations served in search.go.
 func (s *Server) registerSearch(route *apirouting.Router) {
-	route.Post("/v1/search", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/search", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "search",
 		Summary:     "Answer a question out of what is true now",
 		Description: "The fourth routed modality, reachable on its own rather than only as a tool an agent " +

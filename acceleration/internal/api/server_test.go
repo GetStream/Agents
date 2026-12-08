@@ -261,6 +261,27 @@ func (s *ServerSuite) TestStatsAreReportedPerModality() {
 	s.EqualValues(6400, synthesis[0].CostMicrosTotal, "cost is aggregated alongside usage")
 }
 
+// Defect: the statistics by model named the decision model behind the router's checks
+// (typesafe/jev-latest) as though the customer had chosen it.
+func (s *ServerSuite) TestTheDecisionModelsStatsAreNamedForWhatItDidAndKeepTheirModel() {
+	s.recordTurn(s.base.Add(5*time.Minute), 3000, 100, true)
+	s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
+		Modality: "decision_model", CustomerID: s.customerID(), Provider: "typesafe", Model: "jev-latest",
+		StartedAt: s.base.Add(6 * time.Minute), InputTokens: 443, OutputTokens: 21, Success: true,
+	}))
+	s.rollup(time.Hour)
+
+	checks := s.stats("decision_model", "", time.Hour)
+	s.Require().Len(checks, 1)
+	s.Equal("Guardrail and turn-taking checks", checks[0].Label)
+	s.Equal("typesafe", checks[0].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", checks[0].Model)
+
+	transcription := s.stats("stt", "", time.Hour)
+	s.Require().Len(transcription, 1)
+	s.Empty(transcription[0].Label, "a model the customer chose is shown as it is")
+}
+
 func (s *ServerSuite) TestStatsAreScopedToTheCallingCustomer() {
 	s.recordTurn(s.base.Add(5*time.Minute), 3000, 100, true)
 

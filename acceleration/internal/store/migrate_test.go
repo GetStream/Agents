@@ -328,6 +328,80 @@ AFTER INSERT OR UPDATE OR DELETE ON provider_keys FOR EACH ROW EXECUTE FUNCTION 
 	s.NotContains(string(byTable["provider_keys"][0].Payload), "api_key_sealed")
 }
 
+// The auth rebuild copies what the old tables hold into organizations and apps, and
+// copy_legacy_organizations() copies again what routers of the release before wrote since.
+func (s *MigrateSuite) TestTheLegacyOrganizationTablesAreCopiedAndThenCopiedAgain() {
+	opened, err := Open(s.emptyDatabase("legacy_orgs"))
+	s.Require().NoError(err)
+	defer opened.Close()
+	s.upTo(opened, globalSet, 20270301009900)
+	exec := func(query string, args ...any) {
+		_, err := opened.global.ExecContext(s.ctx, query, args...)
+		s.Require().NoError(err)
+	}
+	// An app registered under one organization that an old router saw under another is the
+	// other organization's, as OrganizationOf answered before the rebuild, and a registered app
+	// no old router saw stays where it is.
+	exec(`INSERT INTO organizations (id, name) VALUES ('org-registered', 'org-registered')`)
+	exec(`INSERT INTO apps (id, organization_id, name, settings) VALUES
+		('app-seen-elsewhere', 'org-registered', 'a', '{"guest":true}'), ('app-registered-only', 'org-registered', 'b', '{}')`)
+	exec(`INSERT INTO app_organizations (app_id, organization_id, seen_at) VALUES ('app-seen-elsewhere', 'org-old', now())`)
+	exec(`INSERT INTO organization_tiers (organization_id, tier, seen_at) VALUES ('org-old', 'pro', now()), ('org-moved', 'free', now())`)
+	exec(`INSERT INTO app_organizations (app_id, organization_id, seen_at) VALUES ('app-old', 'org-old', now()), ('app-moved', 'org-moved', now())`)
+
+	s.upTo(opened, globalSet, 20270301009910)
+	s.Equal(map[string]string{"org-old": "pro", "org-moved": "free", "org-registered": ""}, s.organizationTiers(opened), "the first copy brings the tiers")
+	s.Equal(map[string]string{"app-old": "org-old", "app-moved": "org-moved", "app-seen-elsewhere": "org-old", "app-registered-only": "org-registered"},
+		s.appOrganizations(opened), "the first copy brings the apps")
+	var settings string
+	s.Require().NoError(opened.global.QueryRowContext(s.ctx, `SELECT settings::text FROM apps WHERE id = 'app-seen-elsewhere'`).Scan(&settings))
+	s.JSONEq(`{"guest":true}`, settings, "the copy keeps the settings of an app it moves")
+
+	// An old router writes on: a new app, an app seen under another organization and a new tier.
+	exec(`INSERT INTO app_organizations (app_id, organization_id, seen_at) VALUES ('app-late', 'org-late', now())`)
+	exec(`UPDATE app_organizations SET organization_id = 'org-old' WHERE app_id = 'app-moved'`)
+	exec(`INSERT INTO organization_tiers (organization_id, tier, seen_at) VALUES ('org-late', 'team', now())
+		ON CONFLICT (organization_id) DO NOTHING`)
+	exec(`UPDATE organization_tiers SET tier = 'enterprise' WHERE organization_id = 'org-old'`)
+	exec(`INSERT INTO organizations (id, name) VALUES ('org-untiered', 'org-untiered')`)
+	exec(`INSERT INTO organization_tiers (organization_id, tier, seen_at) VALUES ('org-untiered', 'late', now())`)
+
+	s.upTo(opened, globalSet, math.MaxInt64)
+	_, err = opened.global.ExecContext(s.ctx, `SELECT copy_legacy_organizations()`)
+	s.Require().NoError(err)
+
+	s.Equal(map[string]string{"app-old": "org-old", "app-moved": "org-old", "app-late": "org-late", "app-seen-elsewhere": "org-old", "app-registered-only": "org-registered"}, s.appOrganizations(opened),
+		"an app an old router saw late is copied, and one it saw under another organization moves")
+	s.Equal(map[string]string{"org-old": "enterprise", "org-moved": "free", "org-late": "team", "org-untiered": "late", "org-registered": ""}, s.organizationTiers(opened),
+		"an organization an old router saw late is copied, and a tier it changed is copied over the first one")
+}
+
+func (s *MigrateSuite) organizationTiers(opened *Store) map[string]string {
+	var rows []struct {
+		ID   string
+		Tier string
+	}
+	s.Require().NoError(opened.global.NewRaw(`SELECT id, tier FROM organizations`).Scan(s.ctx, &rows))
+	tiers := map[string]string{}
+	for _, row := range rows {
+		tiers[row.ID] = row.Tier
+	}
+	return tiers
+}
+
+func (s *MigrateSuite) appOrganizations(opened *Store) map[string]string {
+	var rows []struct {
+		ID             string
+		OrganizationID string
+	}
+	s.Require().NoError(opened.global.NewRaw(`SELECT id, organization_id FROM apps`).Scan(s.ctx, &rows))
+	apps := map[string]string{}
+	for _, row := range rows {
+		apps[row.ID] = row.OrganizationID
+	}
+	return apps
+}
+
 // upTo applies set's migrations to the store's one database up to version.
 func (s *MigrateSuite) upTo(opened *Store, set migrationSet, version int64) {
 	s.upToOn(opened.global, set, version)

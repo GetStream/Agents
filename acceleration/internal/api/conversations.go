@@ -131,7 +131,7 @@ func (s *Server) answerToolApproval(ctx context.Context, req *answerToolApproval
 
 // registerConversations declares the operations served in conversations.go.
 func (s *Server) registerConversations(route *apirouting.Router) {
-	route.Get("/v1/agents/conversations/{cid}/messages", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/conversations/{cid}/messages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationMessages",
 		Summary:     "Read a persistent text conversation",
 		Responses: map[string]*huma.Response{
@@ -139,7 +139,7 @@ func (s *Server) registerConversations(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getConversationMessages))
-	route.Get("/v1/agents/conversations/{cid}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/conversations/{cid}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationCommand",
 		Summary:     "What a command in this conversation ended as",
 		Description: "Reads one command's receipt from the conversation's own durable record. It opens " +
@@ -152,7 +152,7 @@ func (s *Server) registerConversations(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getConversationCommand))
-	route.Post("/v1/agents/conversations/{cid}/tool_approvals", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/conversations/{cid}/tool_approvals", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "answerConversationToolApproval",
 		Summary:     "Answer a call waiting for a person's approval",
 		Description: "Allows or declines a connector call whose binding sets `require_approval`. The router " +

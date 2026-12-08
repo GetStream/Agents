@@ -223,11 +223,16 @@ func (c *Call) Listen() (*Line, error) {
 // opens only once their audio does, and the voice going out before then is still what their
 // echo will be of: the last second of it is kept for the line.
 func (c *Call) Expect(delta int) {
-	if c.expected.Add(int32(delta)) <= 0 {
-		c.mu.Lock()
+	c.mu.Lock()
+	// Update expected and kept under c.mu so a departing Expect(-1) cannot clear recent
+	// voice queued for a newly arrived participant, and clamp so unmatched departures never
+	// go negative.
+	next := max(0, c.expected.Load()+int32(delta))
+	c.expected.Store(next)
+	if next == 0 {
 		c.kept = 0
-		c.mu.Unlock()
 	}
+	c.mu.Unlock()
 }
 
 // Wanted reports whether the voice is of use: a line is being cleaned or a participant whose

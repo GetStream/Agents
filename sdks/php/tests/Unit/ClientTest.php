@@ -162,7 +162,7 @@ final class ClientTest extends TestCase
         }
     }
 
-    public function testCustomerHeaderAndUser(): void
+    public function testABackendBuiltForAUserIsThatUserInANoauthToken(): void
     {
         $this->router->answer('GET', '/v1/agents/configs', 200, []);
         $client = new Client(new Backend(url: $this->router->url, customerId: 'examples', userId: 'ada'));
@@ -173,7 +173,7 @@ final class ClientTest extends TestCase
         self::assertArrayNotHasKey('x-customer-id', $sent->headers);
         self::assertArrayNotHasKey('x-stream-user-id', $sent->headers);
         $claims = self::claims($sent->headers['authorization']);
-        self::assertSame('server', $claims['kind']);
+        self::assertSame('authenticated', $claims['kind']);
         self::assertSame('examples', $claims['app_id']);
         self::assertSame('ada', $claims['user_id']);
     }
@@ -222,7 +222,7 @@ final class ClientTest extends TestCase
         self::assertArrayNotHasKey('x-api-key', $sent->headers);
     }
 
-    public function testBehindTheProxyActingForSignsTheUsersTokenAndOnBehalfOfKeepsTheServers(): void
+    public function testBehindTheProxyActingForIsTheUserAndOnBehalfOfIsAServerNamingThem(): void
     {
         $this->router->answer('GET', '/v1/agents/configs', 200, []);
         $backend = new Backend(url: $this->router->url, apiKey: 'key', apiSecret: 'secret', authenticate: true);
@@ -231,7 +231,7 @@ final class ClientTest extends TestCase
         (new Client($backend->onBehalfOf('ada')))->get('/v1/agents/configs');
 
         [$acting, $behalf] = $this->router->received();
-        self::assertSame('server', self::claims($acting->headers['authorization'])['kind']);
+        self::assertSame('authenticated', self::claims($acting->headers['authorization'])['kind']);
         self::assertSame('ada', self::claims($acting->headers['authorization'])['user_id']);
         self::assertArrayNotHasKey('x-stream-user-id', $acting->headers);
         self::assertSame('server', self::claims($behalf->headers['authorization'])['kind']);
@@ -259,7 +259,7 @@ final class ClientTest extends TestCase
         new Backend(url: $this->router->url, apiKey: 'key', token: 'tok', userId: 'anya')->onBehalfOf('ada');
     }
 
-    public function testOnBehalfOfKeepsTheCustomerHeader(): void
+    public function testOnBehalfOfKeepsTheAppInTheToken(): void
     {
         $this->router->answer('GET', '/v1/agents/configs', 200, []);
 
@@ -271,7 +271,7 @@ final class ClientTest extends TestCase
         self::assertSame('ada', $claims['user_id']);
     }
 
-    public function testWithNoProxyTheTeamAndCategoriesAreAHeaderAndClaims(): void
+    public function testWithNoProxyTheTeamAndCategoriesAreClaims(): void
     {
         $this->router->answer('GET', '/v1/agents/configs', 200, []);
         $categories = ['project:onboarding', 'cost-center.7', 'project:onboarding'];
@@ -309,7 +309,7 @@ final class ClientTest extends TestCase
         self::assertSame('ada', self::claims($this->router->received()[1]->headers['authorization'])['user_id']);
     }
 
-    public function testNoTeamSendsNoHeaderAndNoClaims(): void
+    public function testNoTeamSendsNoClaims(): void
     {
         $this->router->answer('GET', '/v1/agents/configs', 200, []);
 
@@ -326,6 +326,7 @@ final class ClientTest extends TestCase
 
         $claims = self::claims('Bearer ' . $backend->userToken('user-42', team: 'finance', usageCategories: ['b', 'a', 'b'], validitySeconds: 60));
 
+        self::assertSame('authenticated', $claims['kind']);
         self::assertSame('user-42', $claims['user_id']);
         self::assertSame('finance', $claims['team']);
         self::assertSame(['a', 'b'], $claims['usage_categories']);

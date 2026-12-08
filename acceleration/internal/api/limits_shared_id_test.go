@@ -287,7 +287,7 @@ func (s *SelfHostedLimitsSuite) recorded(app string) string {
 
 // Once a member app is registered under an organization id, an app with that same id calling
 // without an organization claim is refused as managed.
-func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasALimit() {
+func (s *SelfHostedLimitsSuite) TestAnAppWithAMembersOrganizationIdIsRefusedAfterALimit() {
 	id, member := s.utils.uuid(), s.utils.uuid()
 	s.seen(member, id)
 	organization := s.backend(member, id)
@@ -298,7 +298,7 @@ func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasALimit() {
 	s.Equal(id, s.recorded(member))
 }
 
-func (s *SelfHostedLimitsSuite) TestAnOrganizationIsKnownOnceItHasAGrant() {
+func (s *SelfHostedLimitsSuite) TestAnAppWithAMembersOrganizationIdIsRefusedAfterAGrant() {
 	id, member := s.utils.uuid(), s.utils.uuid()
 	s.seen(member, id)
 	organization := s.backend(member, id)
@@ -383,9 +383,11 @@ func (s *SelfHostedLimitsSuite) TestStaffManageTheLimitsOfASharedId() {
 
 // What cannot be looked up is the router's failure, and no limit is read or written on it.
 func (s *SelfHostedLimitsSuite) TestLimitsAreNotReadWhileAnOrganizationsAppsCannotBe() {
-	own, organization, _ := s.sharedID()
+	own, organization, id := s.sharedID()
 	s.limitAs(organization, teamLimit(4242))
-	s.failQueries("WHERE (organization_id =")
+	// Only the read of the organization's member apps fails, so a call that went on past it
+	// would read the limit.
+	s.failQueries(`FROM "apps" AS "ap" WHERE (organization_id = '` + id + `') ORDER BY "id"`)
 
 	s.Equal(http.StatusInternalServerError, own.do(http.MethodGet, "/v1/spend/limits", nil, nil))
 }

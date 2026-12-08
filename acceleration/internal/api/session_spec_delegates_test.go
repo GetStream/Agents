@@ -15,7 +15,7 @@ import (
 )
 
 func testSessionSpec(request CreateSessionRequest, customerID string, config *store.AgentConfig) session.Spec {
-	return controller.BuildSessionSpec(request, reqctx.Identity{AppID: customerID, Kind: auth.KindServer, ServerSide: true}, config)
+	return controller.NewSessionSpec(request, reqctx.Identity{AppID: customerID, Kind: auth.KindServer, ServerSide: true}, config)
 }
 
 type SessionSpecDelegatesSuite struct {

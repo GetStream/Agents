@@ -14,7 +14,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -341,17 +340,23 @@ func debit(t *testing.T, limiter *quota.Limiter, customerID string, caller routi
 }
 
 func (s *QuotaSuite) TestAnAnonymousCallerClaimingAUsersIDIsHeldToTheAppsQuota() {
-	// The user's own quota of 0 is no cap. Under JWT auth, an anonymous token may not claim
-	// a user_id at all (rejected with 401), so an impostor cannot steal the VIP's uncapped quota.
+	// The user's own quota of 0 is no cap. A device going by their id with no token is
+	// anybody, so it is held to the app's two messages and spends nothing of the user's day.
 	vip := s.data.createUser()
 	s.putQuota(2)
 	none := int64(0)
 	s.Require().NoError(s.enforcer.Save(s.T().Context(), store.ScopeUser, store.UserScopeID(s.customerID(), vip.userID),
 		store.PolicyDocument{Quota: &store.Quota{MessagesPerUserPerDay: &none}}))
-	impostor := s.signedIn(auth.KindAnonymous, vip.userID, anonymous)
+	impostor := s.data.claiming(vip.userID)
 
-	status, _ := impostor.call(http.MethodPost, "/v1/agents/sessions", textSession(nil))
-	s.Equal(http.StatusUnauthorized, status, "an anonymous JWT carrying a user_id is refused")
+	response := s.raw(impostor)
+	s.Equal("2", response.Header.Get("X-Quota-Limit"), "the app's cap, not the user's own")
+	s.spend(impostor)
+	s.spend(impostor)
+
+	status, refused := impostor.failure(http.MethodPost, "/v1/agents/sessions", textSession(nil))
+	s.Equal(http.StatusTooManyRequests, status)
+	s.Contains(refused, "every user of app "+s.customerID())
 	answered := s.raw(vip)
 	s.Empty(answered.Header.Get("X-Quota-Limit"), "the user themselves is held to their own: no cap")
 }

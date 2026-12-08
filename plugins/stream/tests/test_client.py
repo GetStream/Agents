@@ -2418,11 +2418,51 @@ class TestBackendCredentials:
         with pytest.raises(ValueError, match="who is calling"):
             stream.Backend(url="http://router")
 
-    def test_a_key_without_a_secret_or_a_token_is_refused(self, monkeypatch):
+    def test_a_key_without_a_secret_or_a_token_is_refused_naming_the_secret(
+        self, monkeypatch
+    ):
         monkeypatch.delenv("STREAM_API_SECRET", raising=False)
 
-        with pytest.raises(ValueError, match="needs the secret"):
+        with pytest.raises(ValueError) as refused:
             stream.Backend(url="http://router", api_key="key")
+        assert str(refused.value) == (
+            "STREAM_API_SECRET is not set: pass api_secret or set the STREAM_API_SECRET "
+            "environment variable, or pass a token minted with api_key"
+        )
+
+    def test_the_hosted_router_without_a_key_is_refused_naming_the_variable(
+        self, monkeypatch
+    ):
+        for name in (
+            "STREAM_ACCELERATION_URL",
+            "STREAM_ACCELERATION_REGION",
+            "STREAM_ACCELERATION_APP_ID",
+            "STREAM_ACCELERATION_CUSTOMER_ID",
+            "STREAM_API_KEY",
+            "STREAM_API_SECRET",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+        with pytest.raises(ValueError) as refused:
+            stream.Backend()
+        assert str(refused.value) == (
+            "STREAM_API_KEY is not set: pass api_key or set the STREAM_API_KEY "
+            "environment variable"
+        )
+
+    def test_a_key_in_the_environment_beside_an_app_id_is_said_to_be_unread(
+        self, monkeypatch
+    ):
+        for name in ("STREAM_ACCELERATION_URL", "STREAM_ACCELERATION_REGION"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("STREAM_ACCELERATION_APP_ID", "acme")
+        monkeypatch.setenv("STREAM_API_KEY", "key")
+
+        with pytest.raises(ValueError) as refused:
+            stream.Backend()
+        assert str(refused.value) == (
+            "STREAM_API_KEY is not read when an app id is set: pass api_key"
+        )
 
     def test_a_user_needs_an_id_and_a_token(self):
         backend = stream.Backend(

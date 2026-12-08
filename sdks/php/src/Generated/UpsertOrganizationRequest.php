@@ -13,7 +13,7 @@ final readonly class UpsertOrganizationRequest
     public function __construct(
         // The organization's display name.
         public string $name,
-        // The organization's billing tier.
+        // The organization's billing tier. When left out, an existing organization keeps its tier.
         public ?string $tier = null,
     ) {
     }

@@ -156,7 +156,7 @@ func ConnectorOperatorApps(getenv func(string) string) OperatorAppLookup {
 // app the router creates and deletes in the customer's workspace (managed, server-side only),
 // and Stream's own app set for one customer by Stream staff (operator).
 func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
-	route.Put("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorProviderApp",
 		Summary:     "Create or update the app the router keeps at the connector's provider",
 		Description: "Creates the customer's own Slack app in its workspace with Slack's " +
@@ -171,6 +171,7 @@ func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
 			"refuses it. No response carries a token or a secret.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
+		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The app exists; its manifest was applied again"},
 			"201": {Description: "The app was created", Content: map[string]*huma.MediaType{
@@ -180,7 +181,7 @@ func (s *Server) registerConnectorProviderApps(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable},
 	}, s.setConnectorProviderApp))
-	route.Delete("/v1/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}/provider-app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorProviderApp",
 		Summary:       "Delete the app the router keeps at the connector's provider",
 		DefaultStatus: http.StatusNoContent,
@@ -507,7 +508,7 @@ func (s *Server) applyProviderAppManifest(ctx context.Context, manifest core.Man
 	// The route receiveProviderAppEvent serves, POST providerAppEventsPath{connector_id}/{provider_app_id}.
 	// A connector without a channel reads no events, so its app gets no request URL.
 	if manifest.Channel != nil {
-		template.RequestURL = strings.TrimRight(s.publicURL, "/") + providerAppEventsPath + manifest.ID + "/" + appID
+		template.RequestURL = providerAppEventsURLPrefix(s.publicURL, manifest.ID) + appID
 	}
 	applied, err := slackapps.ManifestFor(manifest, template)
 	if err != nil {
@@ -628,7 +629,7 @@ func (s *Server) resealConfigToken(ctx context.Context, stored store.ConnectorCo
 	}
 }
 
-// configTokenOf returns the appkeys.Record of a configuration token, as the counters and the
+// newConfigTokenRecord returns the appkeys.Record of a configuration token, as the counters and the
 // log lines name it.
 func newConfigTokenRecord(customerID, connectorID string) appkeys.Record {
 	return appkeys.Record{Kind: configTokenRecord, CustomerID: customerID,

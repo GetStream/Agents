@@ -5,10 +5,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
 
-// Manage registers Stream staff Management API routes under /v1/manage with
+// Manage registers Stream staff Management API routes under /manage with
 // scope-checked HS256 JWT authentication middleware from Deps.
 func Manage(route *routing.Router, d *Deps) {
-	manage := route.Prefix("/v1/manage")
+	manage := route.Prefix("/manage")
 
 	manage.Middleware(d.RequireManage(auth.ScopeManage, auth.ScopeActivityRead)).Group(func(route *routing.Router) {
 		if d.RegisterLegacyActivity != nil {

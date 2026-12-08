@@ -162,8 +162,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 	spec.CustomerID = customerID
 	spec.NameProject(body.ProjectId, KindFrom(ctx))
-	// A voice fork is keyed under the call it joins, which the request names.
-	ctx = s.threadConversation(ctx, customerID, &spec)
 	spec.Caller = CallerFrom(ctx)
 	// The parent's tools go to the fork only for the kind of caller that declared them, as
 	// they do for a conversation carried on (rowTools): a backend's tool on its end user's
@@ -458,7 +456,7 @@ func (s *Server) interruptSessionCommand(ctx context.Context, request *interrupt
 	return &interruptSessionCommandResponse{Body: toCommandReceipt(receipt)}, nil
 }
 
-// receiptOf renders a durable command receipt for the wire.
+// toCommandReceipt renders a durable command receipt for the wire.
 func toCommandReceipt(receipt conversation.CommandReceipt) CommandReceipt {
 	return CommandReceipt{
 		RequestId:          receipt.CommandID,
@@ -954,7 +952,7 @@ func (s *Server) unreadForkRecall(ctx context.Context, fork string, err error) {
 	}
 }
 
-// selectionsOf are the connections a stored session's caller chose for its session bindings.
+// toConnectorSelections are the connections a stored session's caller chose for its session bindings.
 func toConnectorSelections(row store.AgentSession) []session.ConnectorSelection {
 	var chosen []session.ConnectorSelection
 	for _, selection := range row.ConnectorSelections {
@@ -1007,7 +1005,7 @@ func (s *Server) latestCall(ctx context.Context, row store.AgentSession) (store.
 	return calls[row.ID], err
 }
 
-// sessionsOf renders a query's results, taking the live half where there is one: a session
+// renderSessions renders a query's results, taking the live half where there is one: a session
 // in flight knows what routing resolved its models to, which the row does not carry. calls
 // is the latest call of each session found only as a row.
 func renderSessions(ctx context.Context, found []session.Found, calls map[string]store.Call) []Session {
@@ -1046,7 +1044,7 @@ func renderSession(ctx context.Context, found *session.Session) Session {
 	return controller.RenderSession(ServerSideFrom(ctx), found)
 }
 
-// storedSessionOf renders a session that ended, from the row that outlived it and its latest
+// renderStoredSession renders a session that ended, from the row that outlived it and its latest
 // call.
 //
 // The resolved models are absent rather than guessed. The row carries what the session was
@@ -1205,7 +1203,7 @@ func forkSpec(parent session.Found, request ForkSessionRequest, config, current 
 	// A thread channel's conversation is everyone's in the external thread (Spec.Shared). A
 	// fork would carry their words into a conversation one caller owns, outside the thread
 	// and the shared session's connector rule, so none is made, whoever asks: the backend
-	// carries on in the thread by opening it again by its agent id (threadConversation).
+	// carries on in the thread by opening it again by its agent id (session.Manager.resolveThreadChannel).
 	if thread {
 		return session.Spec{}, stack.Wrap(errors.New("a thread channel's conversation is not forked"))
 	}
@@ -1365,7 +1363,7 @@ func canReadSession(ctx context.Context, spec session.Spec) bool {
 
 // registerSessions declares the operations served in sessions.go.
 func (s *Server) registerSessions(route *apirouting.Router) {
-	route.Get("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSession",
 		Summary:     "One session",
 		Description: "Reading a session is open to the device holding it, for the same reason listing and " +
@@ -1381,7 +1379,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSession))
-	route.Get("/v1/agents/sessions/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSessionTokens",
 		Summary:     "What a session's models read and wrote, and what their prompts were made of",
 		Description: "Read while the session is running as well as after it, unlike the session's usage, " +
@@ -1394,7 +1392,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSessionTokens))
-	route.Post("/v1/agents/sessions/{id}/fork", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/fork", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "forkSession",
 		Summary:     "Continue a conversation as a new one",
 		Description: "Opens a session from another's spec, carrying its history across by default, and " +
@@ -1414,7 +1412,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.forkSession))
-	route.Post("/v1/agents/sessions/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeSession",
 		Summary:     "Carry a conversation on, with the caller's tool settings",
 		Description: "Carries on a conversation held in writing under its own id, as a message to it does, " +
@@ -1427,7 +1425,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resumeSession))
-	route.Post("/v1/agents/sessions/{id}/rewind", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/rewind", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "rewindSession",
 		Summary:     "Go back to a response and carry on from there",
 		Description: "The conversation continues as though nothing after the named response had been said: " +
@@ -1454,7 +1452,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
 	}, s.rewindSession))
-	route.Post("/v1/agents/sessions/{id}/say", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/say", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saySession",
 		Summary:     "Speak a piece of text without going through the model",
 		Description: "For when the caller already knows what should be said, such as a greeting. A model " +
@@ -1465,7 +1463,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.saySession))
-	route.Post("/v1/agents/sessions/{id}/respond", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/respond", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "respondSession",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
@@ -1482,7 +1480,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.respondSession))
-	route.Post("/v1/agents/sessions/{id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSession",
 		Summary:     "Abandon the reply being spoken",
 		Description: "What a caller outside the call has instead of a voice. A murmur is not interrupted, " +
@@ -1493,7 +1491,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.interruptSession))
-	route.Get("/v1/agents/sessions/{id}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSessionCommand",
 		Summary:     "What is known about one durable command",
 		Description: "Reads a command's receipt without accepting, running or stopping anything. It is how a " +
@@ -1504,7 +1502,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getSessionCommand))
-	route.Post("/v1/agents/sessions/{id}/commands/{request_id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/commands/{request_id}/interrupt", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "interruptSessionCommand",
 		Summary:     "Stop one named command, and nothing else",
 		Description: "Abandons the reply that command is generating. Unlike interrupting the session, a stop " +
@@ -1522,7 +1520,7 @@ func (s *Server) registerSessions(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.interruptSessionCommand))
-	route.Patch("/v1/agents/sessions/{id}/settings", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/sessions/{id}/settings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setSessionSettings",
 		Summary:     "Change the models and voice of one running session",
 		Description: "Deprecated: use updateSession. Swaps what the agent runs on without leaving the call, " +

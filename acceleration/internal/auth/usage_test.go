@@ -112,6 +112,20 @@ func TestTheProxyNamesKYC(t *testing.T) {
 	}
 }
 
+// Behind a proxy only the signed claim says whether an organization passed verification. The
+// header the router read before is not read, so a caller that sends it buys nothing.
+func TestTheProxyIgnoresTheKYCHeader(t *testing.T) {
+	for _, claim := range []string{"", KYCNotVerified} {
+		r := proxiedRequestWithKYC(t, nil, claim)
+		r.Header.Set("X-Stream-Organization-KYC", KYCVerified)
+
+		principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), r)
+
+		require.NoError(t, err)
+		require.Equal(t, KYCNotVerified, principal.OrganizationKYC, "claim %q", claim)
+	}
+}
+
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
 	principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, nil))
 

@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
@@ -1789,7 +1791,7 @@ class AgentSessionTest {
 
     @Test
     fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         val stop = async { chat.awaitStop() }
         delay(200)
@@ -1937,6 +1939,14 @@ class AgentSessionTest {
         assertEquals(
             listOf("Bearer token-1", "Bearer token-2"),
             router.handshakes.map { it.header("Authorization") },
+        )
+        assertEquals(
+            listOf("stream-agents.v1, stream-auth.token-1", "stream-agents.v1, stream-auth.token-2"),
+            router.handshakes.map { it.header("Sec-WebSocket-Protocol") },
+        )
+        assertEquals(
+            listOf(listOf("key"), listOf("key")),
+            router.handshakes.map { it.query["api_key"] },
         )
         chat.close()
         signedIn.close()
@@ -2937,7 +2947,7 @@ class AgentSessionTest {
     fun `attaching follows a session that is already open`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1")
+        val chat = agents.sessions.resume("s1")
 
         assertEquals("GET /v1/agents/sessions/s1", router.requests.single().let { "${it.method} ${it.path}" })
         until { router.handshakes.isNotEmpty() }
@@ -2949,7 +2959,7 @@ class AgentSessionTest {
     fun `attaching without starting comes back before the socket opens`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         assertEquals("s1", chat.id)
         assertTrue(router.handshakes.isEmpty())
@@ -2965,7 +2975,7 @@ class AgentSessionTest {
         router.answer = { Reply(200, SESSION) }
         router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
 
-        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.attach("s1") }
+        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.resume("s1") }
 
         assertEquals(403, refused.status)
         assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })

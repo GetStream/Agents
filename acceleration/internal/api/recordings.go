@@ -147,7 +147,7 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	return &transcribeRecordingResponse{Body: toTranscription(job)}, nil
 }
 
-// recordingOf is a recording as held asks for it to be transcribed, from url or audio, and
+// buildRecording is a recording as held asks for it to be transcribed, from url or audio, and
 // held with its target defaulted to the batch model for its languages.
 func buildRecording(held options.STT, url string, audio []byte) (options.STT, stt.Recording) {
 	if held.Target == "" {
@@ -466,7 +466,7 @@ type speechResult struct {
 	Voice           string `json:"voice,omitempty"`
 }
 
-// transcriptionOf renders a transcription job for the wire, result and all when it has
+// toTranscription renders a transcription job for the wire, result and all when it has
 // one.
 func toTranscription(job store.Recording) Transcription {
 	rendered := Transcription{
@@ -499,7 +499,7 @@ func toTranscription(job store.Recording) Transcription {
 	return rendered
 }
 
-// speechOf renders a speech job for the wire, audio and all when it has some.
+// toSpeech renders a speech job for the wire, audio and all when it has some.
 func toSpeech(job store.Recording) Speech {
 	rendered := Speech{
 		Id:        job.ID,
@@ -614,7 +614,7 @@ func recordingReason(failure error) (reason, code string) {
 
 // registerRecordings declares the operations served in recordings.go.
 func (s *Server) registerRecordings(route *apirouting.Router) {
-	route.Post("/v1/stt/recordings", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/stt/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "transcribeRecording",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
@@ -632,7 +632,7 @@ func (s *Server) registerRecordings(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.transcribeRecording))
-	route.Get("/v1/stt/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stt/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTranscription",
 		Summary:     "One transcription job, and its transcript once it has one",
 		Responses: map[string]*huma.Response{
@@ -640,7 +640,7 @@ func (s *Server) registerRecordings(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getTranscription))
-	route.Post("/v1/tts/recordings", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/tts/recordings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "recordSpeech",
 		Summary:     "Speak a whole text into one audio file, off the live path",
 		Description: "The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same " +
@@ -654,7 +654,7 @@ func (s *Server) registerRecordings(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.recordSpeech))
-	route.Get("/v1/tts/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/tts/recordings/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpeech",
 		Summary:     "One speech job, and its audio once it has some",
 		Responses: map[string]*huma.Response{

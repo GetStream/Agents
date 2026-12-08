@@ -287,6 +287,34 @@ func (s *AccountSuite) TestUsageEventsAreTheAppsOwnAsTheCustomerMaySeeThem() {
 	s.Equal(usageIDs(page), usageIDs(s.events("app_id="+url.QueryEscape(s.customerID()))), "the calling app named is the default")
 }
 
+// Defect: the usage log named the decision model behind the router's checks
+// (typesafe/jev-latest) as though the customer had chosen it.
+func (s *AccountSuite) TestTheDecisionModelsUsageIsNamedForWhatItDidAndKeepsItsModel() {
+	at := time.Now().UTC().Truncate(time.Second)
+	checked := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.AgentID = at, "agent-1"
+		event.Meter, event.Provider, event.Model = "decision_model", "typesafe", "jev-latest"
+	})
+	classified := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-time.Second), "decision_model", "typesafe", "jev-latest"
+		event.Purpose = "classify"
+	})
+	// The prompt injection screen of a model call made with no agent, such as a review's.
+	screened := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-2*time.Second), "decision_model", "typesafe", "jev-latest"
+	})
+	answered := s.spend(1_000, func(event *usage.Event) { event.OccurredAt, event.AgentID = at.Add(-time.Minute), "agent-1" })
+
+	page := s.events("")
+	s.Require().Equal([]string{checked.UsageID.String(), classified.UsageID.String(), screened.UsageID.String(), answered.UsageID.String()}, usageIDs(page))
+	s.Equal("Guardrail and turn-taking checks", page.Items[0].Label)
+	s.Equal("typesafe", page.Items[0].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", page.Items[0].Model)
+	s.Empty(page.Items[1].Label, "a customer's own classify request named the model it asked for")
+	s.Equal("Guardrail and turn-taking checks", page.Items[2].Label, "a check the router made for no agent is still its own")
+	s.Empty(page.Items[3].Label, "a model the customer chose is shown as it is")
+}
+
 func (s *AccountSuite) TestUsageEventsFilter() {
 	at := time.Now().UTC().Truncate(time.Second)
 	finance := s.spend(1_000, func(event *usage.Event) {

@@ -937,14 +937,14 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 	withNotFound := append(slices.Clone(customerErrors), http.StatusNotFound)
 	withConflict := append(slices.Clone(withNotFound), http.StatusConflict)
 
-	route.Get("/v1/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getBusinessProfile",
 		Summary:     "Get the business profile",
 		Description: "Who the app said it is, and the brand a vendor registered it as.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The profile"}},
 		Errors:      withNotFound,
 	}, s.getBusinessProfile))
-	route.Put("/v1/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saveBusinessProfile",
 		Summary:     "Save the business profile",
 		Description: "Replaces who the app says it is. Every use case is registered under it, so " +
@@ -952,14 +952,14 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The profile as saved"}},
 		Errors:    customerErrors,
 	}, s.saveBusinessProfile))
-	route.Get("/v1/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCases",
 		Summary:     "List 10DLC use cases",
 		Description: "The app's use cases, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:      customerErrors,
 	}, s.listUseCases))
-	route.Post("/v1/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createUseCase",
 		Summary:     "Create a 10DLC use case",
 		Description: "Saves a draft use case. Nothing is checked beyond its shape until it is " +
@@ -968,14 +968,14 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"201": {Description: "The draft"}},
 		Errors:        customerErrors,
 	}, s.createUseCase))
-	route.Get("/v1/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUseCase",
 		Summary:     "Get a 10DLC use case",
 		Description: "Server-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      withNotFound,
 	}, s.getUseCase))
-	route.Put("/v1/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUseCase",
 		Summary:     "Update a 10DLC use case",
 		Description: "Replaces what the app wrote. Only a draft, or one handed back by Stream or " +
@@ -983,7 +983,7 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:    withConflict,
 	}, s.updateUseCase))
-	route.Delete("/v1/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUseCase",
 		Summary:       "Delete a 10DLC use case",
 		Description:   "Refused once the vendor holds it.\n\nServer-side only.",
@@ -991,7 +991,7 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Deleted"}},
 		Errors:        withConflict,
 	}, s.deleteUseCase))
-	route.Post("/v1/phone/use-cases/{id}/submit", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/use-cases/{id}/submit", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "submitUseCase",
 		Summary:     "Submit a 10DLC use case for review",
 		Description: "Sends a use case to Stream's review, once it and the business profile have " +
@@ -1000,21 +1000,21 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The submitted use case"}},
 		Errors:    withConflict,
 	}, s.submitUseCase))
-	route.Get("/v1/phone/use-cases/{id}/reviews", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/use-cases/{id}/reviews", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCaseReviews",
 		Summary:     "List a use case's review history",
 		Description: "Every move the use case made and who made it, oldest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of moves"}},
 		Errors:      withNotFound,
 	}, s.listUseCaseReviews))
-	route.Get("/v1/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listOptOuts",
 		Summary:     "List opt-outs",
 		Description: "The people who asked not to be reached, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of opt-outs"}},
 		Errors:      customerErrors,
 	}, s.listOptOuts))
-	route.Post("/v1/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createOptOut",
 		Summary:     "Record an opt-out",
 		Description: "Stops every text and call to a recipient on a channel, or on all of them. " +
@@ -1023,7 +1023,7 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"201": {Description: "The opt-out, or the one already recorded"}},
 		Errors:        customerErrors,
 	}, s.createOptOut))
-	route.Delete("/v1/phone/opt-outs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/phone/opt-outs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "revokeOptOut",
 		Summary:       "Revoke an opt-out",
 		Description:   "Lifts an opt-out. The record of it is kept.\n\nServer-side only.",
@@ -1031,7 +1031,7 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Revoked"}},
 		Errors:        withNotFound,
 	}, s.revokeOptOut))
-	route.Get("/v1/phone/sandbox", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/phone/sandbox", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPhoneSandbox",
 		Summary:     "Get the sandbox",
 		Description: "What the app may text and call before a use case is approved, and how much " +
@@ -1039,7 +1039,7 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:    customerErrors,
 	}, s.getPhoneSandbox))
-	route.Put("/v1/phone/sandbox/recipients", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/phone/sandbox/recipients", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setSandboxRecipients",
 		Summary:     "Set the sandbox recipients",
 		Description: "Replaces the numbers a sandboxed app may text and call.\n\nServer-side only.",

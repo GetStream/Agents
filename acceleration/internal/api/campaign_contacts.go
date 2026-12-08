@@ -308,7 +308,7 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	return &campaignContactResponse{Body: answer}, nil
 }
 
-// contactsOf renders a campaign's contacts for the wire, counting the attempts of all of them
+// loadCampaignContacts renders a campaign's contacts for the wire, counting the attempts of all of them
 // at once.
 func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
 	hours, err := campaign.ParseCallingHours(current.CallingHours)
@@ -367,7 +367,7 @@ func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaig
 // registerCampaignContacts declares the operations served in campaign_contacts.go.
 func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	route.Get("/v1/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaignContacts",
 		Summary:     "Who a campaign rings, and how far it has got",
 		Description: "In the order they are rung.\n" + serverSideOnly,
@@ -376,7 +376,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: failures,
 	}, s.listCampaignContacts))
-	route.Post("/v1/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addCampaignContacts",
 		Summary:     "Add people to ring",
 		Description: "A draft, or an auto_enroll campaign that is scheduled, running or paused: there they " +
@@ -392,7 +392,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.addCampaignContacts))
-	route.Delete("/v1/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaignContacts",
 		Summary:       "Remove every contact of a draft",
 		Description:   "A draft only: once launched, the list is fixed (409 campaign_locked).\n" + serverSideOnly,
@@ -402,7 +402,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaignContacts))
-	route.Get("/v1/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignContact",
 		Summary:     "One contact, with every dial made to them",
 		Description: serverSideOnly,
@@ -411,7 +411,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: failures,
 	}, s.getCampaignContact))
-	route.Patch("/v1/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCampaignContact",
 		Summary:     "Change one contact of a draft",
 		Description: "A field left out keeps its value; variables, when sent, replace them all, and an empty " +
@@ -424,7 +424,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.updateCampaignContact))
-	route.Delete("/v1/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaignContact",
 		Summary:       "Remove one contact of a draft",
 		Description:   "Once the campaign has launched, 409 campaign_locked: stop the contact instead.\n" + serverSideOnly,
@@ -434,7 +434,7 @@ func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaignContact))
-	route.Post("/v1/agents/campaigns/{id}/contacts/{contact_id}/stop", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/contacts/{contact_id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaignContact",
 		Summary:     "Ring a contact no more",
 		Description: "One waiting for their next attempt is stopped now. One on a call is not cut off: they " +

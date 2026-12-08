@@ -220,7 +220,7 @@ func (s *Server) configAndSequence(ctx context.Context, customerID string, body 
 	return config, raw, nil
 }
 
-// sequenceOf reads a sequence sent on the wire as a draft may hold it.
+// parseCampaignSequence reads a sequence sent on the wire as a draft may hold it.
 func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	raw, err := json.Marshal(sent)
 	if err != nil {
@@ -236,7 +236,7 @@ func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	return sequence, nil
 }
 
-// callingHoursOf reads calling hours sent on the wire, nil when none were.
+// parseCallingHours reads calling hours sent on the wire, nil when none were.
 func parseCallingHours(sent *CallingHours) (json.RawMessage, error) {
 	if sent == nil {
 		return nil, nil
@@ -268,7 +268,7 @@ func (s *Server) campaignAnswer(ctx context.Context, found store.Campaign) (*cam
 	return &campaignResponse{Body: rendered[0]}, nil
 }
 
-// campaignsOf renders campaigns for the wire, counting the contacts of all of them at once.
+// loadCampaigns renders campaigns for the wire, counting the contacts of all of them at once.
 func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
 	ids := make([]string, 0, len(campaigns))
 	for _, one := range campaigns {
@@ -294,7 +294,7 @@ func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) 
 	return rendered, nil
 }
 
-// campaignOf renders a campaign with its contacts counted by stage.
+// toCampaign renders a campaign with its contacts counted by stage.
 func toCampaign(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
 	rendered := Campaign{
 		Id:             found.ID,
@@ -641,7 +641,7 @@ const serverSideOnly = "Server-side only: it needs a server-side token, so it ca
 // registerCampaigns declares the operations served in campaigns.go.
 func (s *Server) registerCampaigns(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	route.Get("/v1/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaigns",
 		Summary:     "The campaigns the calling customer has",
 		Description: "Newest first.\n" + serverSideOnly,
@@ -650,7 +650,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCampaigns))
-	route.Post("/v1/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCampaign",
 		Summary:     "Make a draft campaign",
 		Description: "A campaign rings a list of people with one agent config. It is made a draft, with the " +
@@ -662,7 +662,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: failures,
 	}, s.createCampaign))
-	route.Get("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaign",
 		Summary:     "One campaign, with its contacts counted by stage",
 		Description: serverSideOnly,
@@ -671,7 +671,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: failures,
 	}, s.getCampaign))
-	route.Patch("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCampaign",
 		Summary:     "Change a campaign's settings",
 		Description: "Sets only what it sends. Once a campaign is launched only its name, number and " +
@@ -682,7 +682,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.updateCampaign))
-	route.Delete("/v1/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaign",
 		Summary:       "Delete a campaign and its contacts",
 		Description:   "A draft, stopped or completed campaign only. Its calls stay.\n" + serverSideOnly,
@@ -692,7 +692,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.deleteCampaign))
-	route.Post("/v1/agents/campaigns/{id}/launch", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/launch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "launchCampaign",
 		Summary:     "Launch a draft",
 		Description: "Records the customer's consent and rings the contacts from start_at. A draft missing " +
@@ -705,7 +705,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
 	}, s.launchCampaign))
-	route.Post("/v1/agents/campaigns/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseCampaign",
 		Summary:     "Stop ringing anybody new",
 		Description: "A running or scheduled campaign only. The calls already happening are left alone: a campaign is " +
@@ -716,7 +716,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.pauseCampaign))
-	route.Post("/v1/agents/campaigns/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeCampaign",
 		Summary:     "Ring people again",
 		Description: "A paused campaign only. It carries on from whoever is left, and clears paused_reason. " +
@@ -727,7 +727,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
 	}, s.resumeCampaign))
-	route.Post("/v1/agents/campaigns/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaign",
 		Summary:     "End a campaign for good",
 		Description: "Nobody waiting is rung; calls in progress finish.\n" + serverSideOnly,
@@ -736,7 +736,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.stopCampaign))
-	route.Post("/v1/agents/campaigns/{id}/duplicate", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/campaigns/{id}/duplicate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "duplicateCampaign",
 		Summary:       "Make a draft with a campaign's settings",
 		Description:   "Its contacts are copied as asked, starting over with no attempts.\n" + serverSideOnly,
@@ -746,7 +746,7 @@ func (s *Server) registerCampaigns(route *apirouting.Router) {
 		},
 		Errors: append(failures, http.StatusConflict),
 	}, s.duplicateCampaign))
-	route.Get("/v1/agents/campaigns/{id}/analytics", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/campaigns/{id}/analytics", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignAnalytics",
 		Summary:     "How a campaign's calls went",
 		Description: "A dial is a call placed: answered, unanswered, taken by an answering machine or still happening. dialed, connected and " +

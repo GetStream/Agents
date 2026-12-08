@@ -1,5 +1,5 @@
 import Foundation
-import StreamAgents
+import StreamAgentsCore
 import StreamChat
 
 /// Where the router is, where the token backend is, and who this phone is.

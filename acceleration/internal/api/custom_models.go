@@ -212,7 +212,7 @@ func (s *Server) endpointComplaint(ctx context.Context, raw string) error {
 	return nil
 }
 
-// customModelOf renders a model for the wire. The api key never goes back out.
+// toCustomModel renders a model for the wire. The api key never goes back out.
 func toCustomModel(model store.CustomModel) CustomModel {
 	return CustomModel{
 		Id:                     model.ID,
@@ -234,7 +234,7 @@ func toCustomModel(model store.CustomModel) CustomModel {
 
 // registerCustomModels declares the operations served in custom_models.go.
 func (s *Server) registerCustomModels(route *apirouting.Router) {
-	route.Get("/v1/agents/models", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/models", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCustomModels",
 		Summary:     "The language models the calling customer serves themselves",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -244,7 +244,7 @@ func (s *Server) registerCustomModels(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCustomModels))
-	route.Post("/v1/agents/models", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/models", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCustomModel",
 		Summary:     "Add a model of the customer's own",
 		Description: "A model the customer serves behind an OpenAI-compatible chat completions endpoint: a " +
@@ -260,7 +260,7 @@ func (s *Server) registerCustomModels(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict, http.StatusNotImplemented},
 	}, s.createCustomModel))
-	route.Get("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCustomModel",
 		Summary:     "One of the customer's models",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -270,7 +270,7 @@ func (s *Server) registerCustomModels(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCustomModel))
-	route.Put("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCustomModel",
 		Summary:     "Replace a model",
 		Description: "Everything is replaced but the api key, which is kept when left out and removed when " +
@@ -283,7 +283,7 @@ func (s *Server) registerCustomModels(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict, http.StatusNotImplemented},
 	}, s.updateCustomModel))
-	route.Delete("/v1/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/models/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteCustomModel",
 		Summary:     "Delete a model",
 		Description: "Sessions that name it are refused from then on.\n" +

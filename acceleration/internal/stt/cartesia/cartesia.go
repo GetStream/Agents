@@ -161,6 +161,7 @@ type STT struct {
 	// utterance counts the turns the server has announced, so a caller can tell the model
 	// going back over words from the caller saying them again.
 	utterance int64
+	ended     bool
 	started   bool
 	closed    bool
 }
@@ -213,6 +214,10 @@ func New(options Options) (*STT, error) {
 // setup frame and no acknowledgement to wait for before sending audio.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("cartesia: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("cartesia: already started"))
@@ -230,10 +235,18 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("cartesia: dial: %w", err))
 	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("cartesia: session closed"))
+	}
 	s.conn = conn
+	s.mu.Unlock()
 
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	goroutine.Go(ctx, s.readLoop)
+	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	return nil
 }
 
@@ -245,19 +258,21 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("cartesia: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("cartesia: not started")
 	}
 
-	if err := s.write(websocket.BinaryMessage, pcm.Bytes()); err != nil {
+	if err := s.write(conn, websocket.BinaryMessage, pcm.Bytes()); err != nil {
 		return fmt.Errorf("cartesia: write audio: %w", err)
 	}
 	return nil
@@ -279,8 +294,8 @@ func (s *STT) Close() error {
 	s.mu.Unlock()
 
 	if conn != nil {
-		s.flush()
-		conn.Close()
+		s.flush(conn)
+		_ = conn.Close()
 	}
 	s.emitter.Close()
 	return nil
@@ -297,7 +312,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the session directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket with the session's configuration attached, which is the only
 // place this API takes it.
@@ -335,29 +354,32 @@ func (s *STT) endpoint() string {
 // flush tells the server the audio has stopped and waits for it to hang up, which it does
 // once it has emitted the events for everything it was still holding. A dead connection
 // must not stop teardown.
-func (s *STT) flush() {
-	if err := s.write(websocket.TextMessage, []byte(`{"type":"`+controlTypeClose+`"}`)); err != nil {
+func (s *STT) flush(conn *websocket.Conn) {
+	if err := s.write(conn, websocket.TextMessage, []byte(`{"type":"`+controlTypeClose+`"}`)); err != nil {
 		s.logger.Debug("close command not delivered", "error", err)
 		return
 	}
 
+	timer := time.NewTimer(s.options.FlushTimeout)
+	defer timer.Stop()
 	select {
 	case <-s.finished:
-	case <-time.After(s.options.FlushTimeout):
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the last words")
 	}
 }
 
-func (s *STT) write(messageType int, payload []byte) error {
+func (s *STT) write(conn *websocket.Conn, messageType int, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return stack.Wrap(s.conn.WriteMessage(messageType, payload))
+	return stack.Wrap(conn.WriteMessage(messageType, payload))
 }
 
 // readLoop translates server events into stt events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn) {
+	defer s.finishedOnce.Do(func() { close(s.finished) })
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.finishedOnce.Do(func() { close(s.finished) })
 			s.handleReadError(err)
@@ -369,7 +391,9 @@ func (s *STT) readLoop() {
 			s.logger.Debug("undecodable frame", "error", err, "payload", string(raw))
 			continue
 		}
-		s.handleMessage(message)
+		if s.handleMessage(message) {
+			return
+		}
 	}
 }
 
@@ -399,7 +423,7 @@ func (s *STT) handleReadError(err error) {
 	})
 }
 
-func (s *STT) handleMessage(message serverMessage) {
+func (s *STT) handleMessage(message serverMessage) (fatal bool) {
 	switch message.Type {
 	case eventTurnStart:
 		s.startTurn()
@@ -414,6 +438,7 @@ func (s *STT) handleMessage(message serverMessage) {
 		// restate it, so there is nothing to undo here.
 	case eventTurnEnd:
 		s.sendTranscript(message.Transcript, stt.ModeFinal)
+		s.endTurn()
 	case eventError:
 		s.emitter.Send(stt.Error{
 			Provider: ProviderName,
@@ -422,11 +447,13 @@ func (s *STT) handleMessage(message serverMessage) {
 			Context:  "server",
 			Fatal:    true,
 		})
+		return true
 	case eventConnected:
 		// Audio may be sent before this arrives, so there is nothing to do with it.
 	default:
 		s.logger.Debug("unhandled frame", "type", message.Type)
 	}
+	return false
 }
 
 func (s *STT) sendTranscript(transcript string, mode stt.Mode) {
@@ -453,6 +480,16 @@ func (s *STT) startTurn() {
 	defer s.mu.Unlock()
 
 	s.utterance++
+	s.ended = false
+}
+
+// endTurn marks the current run of speech as over so an unannounced turn (such as a flush
+// tail without a preceding turn.start) still gets a fresh utterance number.
+func (s *STT) endTurn() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.ended = true
 }
 
 // snapshot returns the current speaker, the turn being spoken and how long ago audio was
@@ -464,8 +501,9 @@ func (s *STT) snapshot() (stt.Participant, int64, float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.utterance == 0 {
-		s.utterance = 1
+	if s.utterance == 0 || s.ended {
+		s.utterance++
+		s.ended = false
 	}
 	var latencyMs float64
 	if !s.lastAudioAt.IsZero() {

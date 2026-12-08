@@ -24,7 +24,7 @@ type ChildAgent struct {
 	MaxToolRounds *int    `json:"max_tool_rounds,omitempty" doc:"The reply to a tool result, counted since the agent was handed its input, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for an agent that chains many lookups."`
 }
 
-// childAgentsOf is agents as stored: nil when there are none.
+// toStoreChildAgents is agents as stored: nil when there are none.
 func toStoreChildAgents(sent *[]ChildAgent) []store.ChildAgent {
 	if sent == nil || len(*sent) == 0 {
 		return nil
@@ -187,7 +187,7 @@ func (s *Server) childConfig(ctx context.Context, customerID, named string) (sto
 	return found, !teams.Refuses(ctx, found), nil
 }
 
-// parentOf is the name of a config of the app, other than self, that hands work to the
+// findParentAgent is the name of a config of the app, other than self, that hands work to the
 // config called name, and empty when none does.
 func (s *Server) findParentAgent(ctx context.Context, customerID, name, self string) (string, error) {
 	parents, err := s.store.AgentConfigs.Calling(ctx, customerID, name, self)

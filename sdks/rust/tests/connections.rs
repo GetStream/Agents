@@ -222,7 +222,7 @@ async fn behind_the_proxy_a_user_is_named_by_the_header_beside_a_server_token() 
     let token = unnamed
         .header("authorization")
         .trim_start_matches("Bearer ");
-    assert_eq!(claims(token)["kind"], json!("server"));
+    assert_eq!(claims(token)["kind"], json!("authenticated"));
     assert_eq!(claims(token)["user_id"], json!("bob"));
 }
 

@@ -161,20 +161,26 @@ func openTag(text string) (directive, string, tagState) {
 		return directive{}, "", tagAbsent
 	}
 
-	head, rest, closed := strings.Cut(text, ">")
+	head, rest, closed := splitTagEnd(text)
 	if !closed {
 		return directive{}, "", tagIncomplete
 	}
 
-	found := directive{kind: kind, skill: attribute(head, "skill"), source: attribute(head, "source"), frames: attribute(head, "frames")}
+	attrs := parseAttributes(head, kind)
+	found := directive{
+		kind:   kind,
+		skill:  quotedAttr(attrs, "skill"),
+		source: quotedAttr(attrs, "source"),
+		frames: quotedAttr(attrs, "frames"),
+	}
 	if kind == kindCall {
 		// A call names its tool. Without one, "<call>" is something the model said, and
 		// read as a tag it would hold back the rest of the reply for a close never coming.
-		found.skill = attribute(head, "tool")
+		found.skill = quotedAttr(attrs, "tool")
 		if found.skill == "" {
 			return directive{}, "", tagAbsent
 		}
-		found.arguments = callArguments(head)
+		found.arguments = callArguments(attrs)
 	}
 	if strings.HasSuffix(head, "/") {
 		return found, rest, tagSelfClosed
@@ -191,7 +197,7 @@ func openingKind(text string) (string, bool) {
 		if !strings.HasPrefix(text, prefix) {
 			continue
 		}
-		if rest := text[len(prefix):]; rest == "" || rest[0] == ' ' || rest[0] == '>' || rest[0] == '/' {
+		if rest := text[len(prefix):]; rest == "" || isTagSpace(rest[0]) || rest[0] == '>' || rest[0] == '/' {
 			return kind, true
 		}
 	}
@@ -214,37 +220,100 @@ func splitClosing(text, kind string) (string, string, bool) {
 	return body, rest, found
 }
 
-// attribute reads a quoted attribute out of an opening tag.
-func attribute(tag, name string) string {
-	_, rest, found := strings.Cut(tag, name+"=\"")
-	if !found {
-		return ""
-	}
-	value, _, closed := strings.Cut(rest, "\"")
-	if !closed {
-		return ""
-	}
-	return value
+// isTagSpace reports whether b is ASCII whitespace permitted inside an opening directive tag.
+func isTagSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
 }
 
-// callArguments reads a call tag's attributes, other than its tool, as the call's arguments.
-// A quoted value is a string. A bare one is a number or a boolean when it reads as one, as in
-// nights=3, and a string otherwise.
-func callArguments(head string) map[string]any {
-	arguments := map[string]any{}
-	rest := strings.TrimSuffix(strings.TrimPrefix(head, "<"+kindCall), "/")
+// splitTagEnd splits text at the first '>' outside double-quoted attribute values so
+// expressions such as query="price > 100" do not prematurely close an opening tag. Only a '"'
+// immediately following '=' opens a quoted value, matching parseAttributes so bare values
+// containing '"' (such as size=5") do not desynchronise quoting.
+func splitTagEnd(text string) (head, rest string, closed bool) {
+	inQuote := false
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			if inQuote && i+1 < len(text) {
+				i++
+			}
+		case '"':
+			if inQuote {
+				inQuote = false
+			} else if i > 0 && text[i-1] == '=' {
+				inQuote = true
+			}
+		case '>':
+			if !inQuote {
+				return text[:i], text[i+1:], true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// cutQuoted reads the body of a double-quoted value starting after its opening '"', handling
+// escaped quotes and backslashes, and returns the decoded value and remaining tail.
+func cutQuoted(text string) (value, tail string, closed bool) {
+	var out strings.Builder
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case '\\':
+			if i+1 < len(text) && (text[i+1] == '"' || text[i+1] == '\\') {
+				out.WriteByte(text[i+1])
+				i++
+				continue
+			}
+			out.WriteByte(text[i])
+		case '"':
+			return out.String(), text[i+1:], true
+		default:
+			out.WriteByte(text[i])
+		}
+	}
+	return "", "", false
+}
+
+type tagAttr struct {
+	key    string
+	value  string
+	quoted bool
+}
+
+// parseAttributes reads key=value pairs from an opening tag head left to right, skipping
+// quoted strings intact and skipping valueless tokens so neither values containing '>' or
+// 'key="val"' nor stray flags interfere with subsequent attributes.
+func parseAttributes(head, kind string) []tagAttr {
+	var attrs []tagAttr
+	rest := strings.TrimSuffix(strings.TrimPrefix(head, "<"+kind), "/")
 	for {
 		rest = strings.TrimLeft(rest, " \t\r\n")
-		key, value, found := strings.Cut(rest, "=")
-		if !found || key == "" || strings.ContainsAny(key, " \t\r\n\"") {
+		if rest == "" {
 			break
 		}
+		eq := strings.IndexByte(rest, '=')
+		if eq < 0 {
+			break
+		}
+		space := strings.IndexAny(rest, " \t\r\n")
+		if space >= 0 && space < eq {
+			rest = rest[space+1:]
+			continue
+		}
+		key, value := rest[:eq], rest[eq+1:]
+		if key == "" || strings.ContainsRune(key, '"') {
+			if space < 0 {
+				break
+			}
+			rest = rest[space+1:]
+			continue
+		}
 		if strings.HasPrefix(value, `"`) {
-			quoted, tail, closed := strings.Cut(value[1:], `"`)
+			quoted, tail, closed := cutQuoted(value[1:])
 			if !closed {
 				break
 			}
-			arguments[key] = quoted
+			attrs = append(attrs, tagAttr{key: key, value: quoted, quoted: true})
 			rest = tail
 			continue
 		}
@@ -252,10 +321,37 @@ func callArguments(head string) map[string]any {
 		if end < 0 {
 			end = len(value)
 		}
-		arguments[key] = bareValue(value[:end])
+		attrs = append(attrs, tagAttr{key: key, value: value[:end]})
 		rest = value[end:]
 	}
-	delete(arguments, "tool")
+	return attrs
+}
+
+// quotedAttr returns the first quoted attribute named name, or empty if absent or unquoted.
+func quotedAttr(attrs []tagAttr, name string) string {
+	for _, a := range attrs {
+		if a.key == name && a.quoted {
+			return a.value
+		}
+	}
+	return ""
+}
+
+// callArguments turns parsed tag attributes other than tool into call arguments. A quoted
+// value is a string. A bare one is a number or a boolean when it reads as one, as in
+// nights=3, and a string otherwise.
+func callArguments(attrs []tagAttr) map[string]any {
+	arguments := make(map[string]any, len(attrs))
+	for _, a := range attrs {
+		if a.key == "tool" {
+			continue
+		}
+		if a.quoted {
+			arguments[a.key] = a.value
+		} else {
+			arguments[a.key] = bareValue(a.value)
+		}
+	}
 	return arguments
 }
 

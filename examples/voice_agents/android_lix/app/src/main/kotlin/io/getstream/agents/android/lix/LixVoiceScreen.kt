@@ -40,15 +40,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.agents.android.compose.CallConnectionState
-import io.getstream.agents.android.compose.VoiceScreen
-import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.VoiceVisual
-import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.VoiceIndicator
+import io.getstream.agents.android.voice.AgentVoiceScreen
+import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.VoiceCaption
+import io.getstream.agents.android.voice.VoiceIndicator
+import io.getstream.agents.android.voice.VoiceState
+import io.getstream.agents.android.voice.VoiceVisual
 
 /**
- * Implements Screen 2 ("Speaking to LIX") directly on top of [VoiceScreen]:
+ * Implements Screen 2 ("Speaking to LIX") directly on top of [AgentVoiceScreen]:
  * - Auto-requests `RECORD_AUDIO` permission and joins the voice call on entry
  * - Uses Stream's real audio-reactive `AIVoiceGlow` tinted with LIX's purple-magenta-pink palette
  * - Replaces `captions` slot with LIX's large centered gradient-fading live transcript
@@ -72,7 +72,7 @@ fun LixVoiceScreen(
 
     BackHandler(onBack = leaveAndReturnToChat)
 
-    VoiceScreen(
+    AgentVoiceScreen(
         state = voiceState,
         modifier = modifier,
         visual = VoiceVisual.Glow,
@@ -127,6 +127,7 @@ fun LixVoiceScreen(
     )
 }
 
+@Composable
 private fun lixVoiceSubtitle(phase: CallConnectionState, isMuted: Boolean): String = when {
     isMuted -> "Microphone muted"
     phase == CallConnectionState.Connecting -> "Connecting to LIX…"

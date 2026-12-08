@@ -164,7 +164,7 @@ type getOAuthClientResponse struct {
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
 func (s *Server) registerOAuthClients(route *apirouting.Router) {
-	route.Put("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorOAuthClient",
 		Summary:     "Set the app's own OAuth client for a connector",
 		Description: "Stores the OAuth client the app registered with the connector's provider, " +
@@ -180,6 +180,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 			"takes the provider app alone: provider_app_id and signing_secret without client_id.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
+		// Huma describes the body of the default status (200) alone, so 201 names it here.
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The client was replaced"},
 			"201": {Description: "The client was stored", Content: map[string]*huma.MediaType{
@@ -189,7 +190,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.setConnectorOAuthClient))
-	route.Get("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnectorOAuthClient",
 		Summary:     "Read the OAuth client the router keeps for the app and a connector",
 		Description: "Says which OAuth client and provider app the app's connections to the " +
@@ -202,7 +203,7 @@ func (s *Server) registerOAuthClients(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConnectorOAuthClient))
-	route.Delete("/v1/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
 		Summary:       "Remove the app's own OAuth client for a connector",
 		DefaultStatus: http.StatusNoContent,
@@ -556,14 +557,14 @@ func resealSigningSecret(ctx context.Context, records *store.Store, secrets *aut
 		})
 }
 
-// clientSecretOf returns the appkeys.Record of the client secret: its Kind is the label of the
+// newClientSecretRecord returns the appkeys.Record of the client secret: its Kind is the label of the
 // counters, and its Attrs are the ids the log lines carry.
 func newClientSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: clientSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID)}}
 }
 
-// signingSecretOf is clientSecretOf for the signing secret.
+// newSigningSecretRecord is newClientSecretRecord for the signing secret.
 func newSigningSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: signingSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID), slog.String("provider_app", record.ProviderAppID)}}

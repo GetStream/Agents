@@ -389,11 +389,16 @@ func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 			a.mu.Unlock()
 			return stack.Wrap(ErrSpeechEnded)
 		}
-		if a.turnPhaseLocked() == turnIdle && len(a.streams) == 0 && len(a.generatingCancel) == 0 &&
+		if a.turnPhaseLocked() == turnIdle && !a.playoutPaused && !a.hasUnifiedSpeculationLocked() &&
+			len(a.streams) == 0 && len(a.generatingCancel) == 0 &&
 			(!toolsDone || len(a.toolsRunning) == 0 && len(a.nativeResponses) == 0) {
 			a.toolsChanging = toolsDone
 			a.switching.Store(true)
+			stale := a.takePrefetchesLocked()
 			a.mu.Unlock()
+			for _, spec := range stale {
+				spec.drop()
+			}
 			return nil
 		}
 		a.mu.Unlock()
@@ -599,6 +604,7 @@ func (a *Agent) stopPipeline(keepHarness bool) []error {
 func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 	a.dropSpeculations()
 	a.mu.Lock()
+	closing := a.closed
 	p := a.pipe
 	listeners := make([]*sttrouter.Session, 0, len(a.listeners))
 	for _, listener := range a.listeners {
@@ -621,13 +627,14 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 	// The harness goes before the model: it owns the subagent, and abandoning work
 	// nobody will hear is the last useful thing either of them does. Its consumer is
 	// waited on here rather than at the end, so what it abandoned is still reported: the
-	// events channel is about to close.
+	// events channel is about to close. If the caller stopped draining Agent.Events(),
+	// closing the emitter unblocks the consumer so shutdown does not deadlock.
 	if !keepHarness && conversation != nil {
 		if err := conversation.Close(); err != nil {
 			failures = append(failures, fmt.Errorf("close harness: %w", err))
 		}
 		if drained != nil {
-			<-drained
+			a.waitBeforeEmitterClose(closing, drained)
 		}
 	}
 	// Closing the model abandons every reply still being generated, which is what lets the
@@ -639,7 +646,16 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 			failures = append(failures, fmt.Errorf("close llm: %w", err))
 		}
 	}
-	a.pumps.Wait()
+	if closing {
+		pumpsDone := make(chan struct{})
+		goroutine.Go(a.ctx, func() {
+			a.pumps.Wait()
+			close(pumpsDone)
+		})
+		a.waitBeforeEmitterClose(true, pumpsDone)
+	} else {
+		a.pumps.Wait()
+	}
 	if replies != nil {
 		close(replies)
 	}
@@ -947,17 +963,23 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 				a.held.unsaid = unsaid
 			}
 		} else if !a.generating {
-			cut = a.speakingTurn
-			a.abandoned[cut] = struct{}{}
+			// What the edge already queued plays out, so losing an idle voice after TTS
+			// finished cleanly (or after a silent tool-only turn) cuts nothing off unless
+			// utterances were still unsaid or TTS itself terminated interrupted.
+			if len(unsaid) > 0 || a.cutByVoice {
+				cut = a.speakingTurn
+				a.markAbandonedLocked(cut)
+			}
 			a.speakingTurn = ""
 			a.saying = ""
+			a.cutByVoice = false
 		}
 	}
 	held, current := a.held, a.harness
 	a.mu.Unlock()
 	if greeted != "" {
 		a.converse.wentOnUnheard(greeter)
-		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard})
+		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard}, true)
 	}
 	if cut != "" {
 		a.resumePlayout()
@@ -1091,6 +1113,8 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 	a.mu.Lock()
 	performs := a.performs
 	a.mu.Unlock()
+	streaming := voice.Streaming()
+	first := true
 	for {
 		a.mu.Lock()
 		if a.held != held {
@@ -1112,6 +1136,20 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		// The lost voice may have acted directions this one would read out.
 		if !performs {
 			text = tts.Unperformed(text)
+		}
+		// A mid-reply failover starts a fresh utterance on the replacement voice, so drop
+		// any separating space that was prepended to continue the lost voice's sentence.
+		if first && strings.TrimSpace(text) != "" {
+			text = strings.TrimLeft(text, " ")
+			first = false
+		}
+		if !streaming {
+			var send bool
+			text, send = a.coalesceUnsaidLocked(held, &heard, text, performs)
+			if !send {
+				a.mu.Unlock()
+				continue
+			}
 		}
 		// Kept with the taking, so a voice lost while it is being sent hands it over too. A
 		// request that only ends the utterance has nothing to keep.
@@ -1147,10 +1185,59 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 			}
 			a.takeUtterance(heard.synthesisID)
 			a.unsay(held)
-			a.fail(err, "tts")
+			if !errors.Is(err, ttsrouter.ErrInterrupted) {
+				a.fail(err, "tts")
+			}
 		}
 		return
 	}
+}
+
+// coalesceUnsaidLocked merges consecutive queued chunks of heard's synthesis into one
+// Final: true request for a non-streaming fallback voice (which runs through tts.InOrder and
+// waits for Final: true while closeUtterance skips non-streaming voices), keeping a.utterances
+// balanced. Reports whether the resulting request has speakable text to send.
+// Agent.mu must be held.
+func (a *Agent) coalesceUnsaidLocked(held *heldReply, heard *unsaidUtterance, text string, performs bool) (string, bool) {
+	for len(held.unsaid) > 0 && held.unsaid[0].synthesisID == heard.synthesisID {
+		next := held.unsaid[0]
+		held.unsaid = held.unsaid[1:]
+		nextText := next.text
+		if !performs {
+			nextText = tts.Unperformed(nextText)
+		}
+		if trimmed := strings.TrimSpace(nextText); trimmed != "" {
+			if text != "" {
+				text = strings.TrimRight(text, " ") + " " + trimmed
+			} else {
+				text = nextText
+			}
+		}
+		heard.message.End = max(heard.message.End, next.message.End)
+		if next.counted {
+			if heard.counted {
+				a.utterances = max(0, a.utterances-1)
+			} else {
+				heard.counted = true
+			}
+		}
+		heard.counts = heard.counts || next.counts
+	}
+	if strings.TrimSpace(text) == "" {
+		if heard.counted {
+			a.utterances = max(0, a.utterances-1)
+		}
+		return "", false
+	}
+	heard.final = true
+	if !heard.counted {
+		// Sending an uncounted tail chunk as its own Final: true synthesis produces
+		// its own SynthesisComplete, so count it to keep a.utterances balanced.
+		a.utterances++
+		heard.counts = true
+		heard.counted = true
+	}
+	return text, true
 }
 
 // unsentLocked lets go of what of a held reply will not be sent: counted as being said, it
@@ -1183,7 +1270,7 @@ func (a *Agent) unsay(held *heldReply) {
 		a.stopReleasingLocked()
 	}
 	if owed {
-		a.abandoned[held.turnID] = struct{}{}
+		a.markAbandonedLocked(held.turnID)
 		a.speakingTurn = ""
 		a.saying = ""
 	}

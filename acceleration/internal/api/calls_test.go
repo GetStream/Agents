@@ -455,6 +455,31 @@ func (s *CallsSuite) TestACallsTokensAreReadWhileItRunsByModelAndByWhatThePrompt
 	s.Equal(InputParts{Video: 50}, spent.Models[1].InputParts)
 }
 
+// Defect: a session's costs named the decision model behind its checks (typesafe/jev-latest)
+// as though the customer had chosen it.
+func (s *CallsSuite) TestTheModelBehindTheChecksIsNamedForWhatItDidAndKeepsItsModel() {
+	call := s.inSession("", store.Call{})
+	for _, request := range []store.Request{
+		{Modality: "llm", Provider: "gemini", Model: "gemini-3.8-flash", InputTokens: 900, OutputTokens: 150},
+		{Modality: "decision_model", Provider: "typesafe", Model: "jev-latest", InputTokens: 443, OutputTokens: 21},
+	} {
+		request.CustomerID, request.AgentID = s.customerID(), call.AgentID
+		request.StartedAt, request.Success = s.base.Add(time.Second), true
+		s.Require().NoError(insertRequest(context.Background(), s.store, &request))
+	}
+
+	var spent CallTokens
+	s.Require().Equal(http.StatusOK,
+		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+call.SessionID+"/tokens", nil, &spent))
+	s.Require().Len(spent.Models, 2)
+	s.Equal("gemini-3.8-flash", spent.Models[0].Model)
+	s.Empty(spent.Models[0].Label, "the agent's own model is shown as it is")
+	s.Equal("Guardrail and turn-taking checks", spent.Models[1].Label)
+	s.Equal("typesafe", spent.Models[1].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", spent.Models[1].Model)
+	s.Equal(int64(443), spent.Models[1].InputTokens)
+}
+
 func (s *CallsSuite) TestACallsCostIsSplitByWhereItCameFrom() {
 	call := s.inSession("", store.Call{})
 	for _, request := range []store.Request{

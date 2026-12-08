@@ -3954,7 +3954,7 @@ func (s *ScheduledTasksSuite) TestACreateNamingASessionThatEndedBeforeItsRowWasW
 		var created ScheduledTask
 		answered <- s.serverClient.actingFor(user).do(http.MethodPost, "/v1/agents/scheduled-tasks", body, &created)
 	}()
-	// Well under recordWriteTimeout (5s, internal/session/records.go), so only the create
+	// Well under lock_timeout (3s, internal/store/store.go), the writer's own way out, so only the create
 	// waiting for the writer keeps it unanswered this long.
 	s.Never(func() bool { return len(answered) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"the create answered before the writer had written the session's row")

@@ -146,7 +146,7 @@ type updateCustomerPolicyRequest struct {
 func (s *Server) registerUserPolicies(app, manage *apirouting.Router) {
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	serverSide := "\n\nServer-side only: it needs a server-side token, so it cannot be reached from an end user's device."
-	app.Get("/v1/policies/users", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/policies/users", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUserPolicies",
 		Summary:     "List the calling app's users with a policy of their own",
 		Description: "By user id, in byte order. A user with no policy of their own is held to the app's " +
@@ -154,7 +154,7 @@ func (s *Server) registerUserPolicies(app, manage *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of users"}},
 		Errors:    errs,
 	}, s.listUserPolicies))
-	app.Get("/v1/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUserPolicy",
 		Summary:     "Read one end user's quota",
 		Description: "The user's own quota, if they have one, the quota they are held to and who set each " +
@@ -163,7 +163,7 @@ func (s *Server) registerUserPolicies(app, manage *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota"}},
 		Errors:    errs,
 	}, s.getUserPolicy))
-	app.Put("/v1/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
+	app.Put("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUserPolicy",
 		Summary:     "Replace one end user's own quota",
 		Description: "The user's own quota wins over the app's, the organization's and the router's " +
@@ -174,7 +174,7 @@ func (s *Server) registerUserPolicies(app, manage *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user's quota as it now stands"}},
 		Errors:    errs,
 	}, s.updateUserPolicy))
-	app.Delete("/v1/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
+	app.Delete("/policies/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUserPolicy",
 		Summary:       "Remove one end user's own quota",
 		Description:   "The user falls back to the app's quota, the organization's, or the router's default. A user with none of their own answers 204 too." + serverSide,
@@ -344,7 +344,7 @@ func (s *Server) saveUserPolicy(ctx context.Context, appID, userID string, sent 
 	return nil
 }
 
-// userPolicyOf is a user's own quota, what they are held to and what they spent today.
+// loadUserPolicy is a user's own quota, what they are held to and what they spent today.
 func (s *Server) loadUserPolicy(ctx context.Context, appID, userID string) (UserPolicy, error) {
 	own, err := s.store.Policies.Get(ctx, store.ScopeUser, store.UserScopeID(appID, userID))
 	if err != nil {

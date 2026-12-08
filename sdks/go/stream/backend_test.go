@@ -3,6 +3,7 @@ package stream
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -237,8 +238,44 @@ func TestABackendNobodyIsBilledForIsRefused(t *testing.T) {
 	t.Setenv(APIKeyEnv, "")
 	t.Setenv(APISecretEnv, "")
 
-	if _, err := (Backend{}).Resolve(); err != ErrNoCredential {
-		t.Errorf("resolved with %v, want a refusal naming the missing credential", err)
+	_, err := (Backend{}).Resolve()
+	if !errors.Is(err, ErrNoCredential) {
+		t.Fatalf("resolved with %v, want a refusal naming the missing credential", err)
+	}
+	want := "stream: STREAM_API_KEY is not set: set Backend.APIKey or the STREAM_API_KEY environment variable, " +
+		"or STREAM_ACCELERATION_APP_ID for a local noauth router"
+	if err.Error() != want {
+		t.Errorf("refused with %q, want %q", err, want)
+	}
+}
+
+func TestTheHostedRouterWithoutAKeyNamesTheVariable(t *testing.T) {
+	t.Setenv(URLEnv, "")
+	t.Setenv(RegionEnv, "")
+	t.Setenv(AppEnv, "")
+	t.Setenv(CustomerEnv, "")
+	t.Setenv(APIKeyEnv, "")
+	t.Setenv(APISecretEnv, "")
+
+	// An app id is no way into the hosted router, so the refusal does not offer one.
+	_, err := (Backend{}).Resolve()
+	want := "stream: STREAM_API_KEY is not set: set Backend.APIKey or the STREAM_API_KEY environment variable"
+	if !errors.Is(err, ErrNoCredential) || err.Error() != want {
+		t.Errorf("resolved with %v, want %q", err, want)
+	}
+}
+
+func TestAKeyWithoutASecretNamesTheSecret(t *testing.T) {
+	t.Setenv(URLEnv, "")
+	t.Setenv(RegionEnv, "")
+	t.Setenv(APIKeyEnv, "ntv9")
+	t.Setenv(APISecretEnv, "")
+
+	_, err := (Backend{}).Resolve()
+	want := "stream: STREAM_API_SECRET is not set: set Backend.APISecret or the STREAM_API_SECRET environment " +
+		"variable, or Backend.Token"
+	if !errors.Is(err, ErrNoCredential) || err.Error() != want {
+		t.Errorf("resolved with %v, want %q", err, want)
 	}
 }
 
@@ -299,8 +336,10 @@ func TestAskingToAuthenticateWithNothingToAuthenticateWithIsRefused(t *testing.T
 
 	// Falling back to the customer header would send a request the proxy refuses, and
 	// report it as whatever the proxy says rather than as the missing credential it is.
-	if _, err := (Backend{Authenticate: true}).Resolve(); err != ErrNoCredential {
-		t.Errorf("resolved with %v, want a refusal naming the missing credential", err)
+	_, err := (Backend{Authenticate: true}).Resolve()
+	want := "stream: STREAM_API_KEY is not set: set Backend.APIKey or the STREAM_API_KEY environment variable"
+	if !errors.Is(err, ErrNoCredential) || err.Error() != want {
+		t.Errorf("resolved with %v, want %q", err, want)
 	}
 }
 
@@ -830,5 +869,80 @@ func TestTheVersionIsAReleaseNumber(t *testing.T) {
 	// copied from the tag keeps its v: neither is what the release is called on the log.
 	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(Version) {
 		t.Errorf("Version %q is not X.Y.Z", Version)
+	}
+}
+
+func TestATokenHandedInCannotActForAnotherUser(t *testing.T) {
+	backend := Backend{URL: DefaultURL, APIKey: "ntv9", Token: "minted.elsewhere", ActingFor: "anya"}
+	_, err := backend.Resolve()
+	if err == nil || !strings.Contains(err.Error(), "cannot act for another user") {
+		t.Errorf("a token handed in beside ActingFor resolved with %v, want it refused", err)
+	}
+	backend.ActingFor = ""
+	if _, err := backend.Resolve(); err != nil {
+		t.Errorf("a token handed in alone is refused: %v", err)
+	}
+}
+
+// noauthPayload is the header and claims of the unsigned token a noauth backend sends, with the
+// signature that must be empty.
+func noauthPayload(t *testing.T, backend Backend) (header string, claims map[string]any) {
+	t.Helper()
+	credentials, err := backend.Credentials()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(strings.TrimPrefix(credentials.Get(AuthorizationHeader), "Bearer "), ".")
+	if len(parts) != 3 || parts[2] != "" {
+		t.Fatalf("a noauth token is three parts with an empty signature, got %q", parts)
+	}
+	decoded := func(part string) []byte {
+		raw, err := base64.RawURLEncoding.DecodeString(part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if err := json.Unmarshal(decoded(parts[1]), &claims); err != nil {
+		t.Fatal(err)
+	}
+	return string(decoded(parts[0])), claims
+}
+
+func TestANoauthTokenHasNoAlgAndNamesTheAppAndOrganization(t *testing.T) {
+	header, claims := noauthPayload(t, Backend{CustomerID: "acme", OrganizationID: "org-1"})
+
+	if header != `{"typ":"JWT"}` {
+		t.Errorf("the header is %s, want one with no alg", header)
+	}
+	if claims["app_id"] != "acme" || claims["organization_id"] != "org-1" || claims["kind"] != "server" {
+		t.Errorf("the claims are %v", claims)
+	}
+}
+
+func TestTheAppAndOrganizationOfANoauthTokenComeFromTheEnvironment(t *testing.T) {
+	t.Setenv(AppEnv, "acme")
+	t.Setenv(OrganizationEnv, "org-9")
+	resolved, err := Backend{URL: "http://localhost:8080"}.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, claims := noauthPayload(t, resolved)
+
+	if claims["app_id"] != "acme" || claims["organization_id"] != "org-9" {
+		t.Errorf("the claims are %v", claims)
+	}
+}
+
+func TestABackendBuiltForAUserIsThatUserAndActingForOneIsAServer(t *testing.T) {
+	_, built := noauthPayload(t, Backend{CustomerID: "acme", UserID: "jean"})
+	_, acting := noauthPayload(t, Backend{CustomerID: "acme", UserID: "jean", ActingFor: "anya"})
+
+	if built["kind"] != "authenticated" || built["user_id"] != "jean" {
+		t.Errorf("a backend built for a user sent %v", built)
+	}
+	if acting["kind"] != "server" || acting["user_id"] != "anya" {
+		t.Errorf("a backend acting for a user sent %v", acting)
 	}
 }

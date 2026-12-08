@@ -79,7 +79,7 @@ public sealed class ClientTests
         var seen = router.Only("GET", "/v1/agents/configs");
         Assert.Equal("key", seen.Query["api_key"]);
         Assert.False(seen.Headers.ContainsKey("stream-auth-type"));
-        Assert.Equal("server", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
+        Assert.Equal("authenticated", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
         Assert.Equal("ada", Fixtures.Claims(seen.Headers["Authorization"]).Text("user_id"));
     }
 
@@ -118,6 +118,26 @@ public sealed class ClientTests
         var backend = new Backend(new VisionAgentsOptions { Url = "http://router", CustomerId = "examples" });
 
         Assert.False(backend.Authenticate);
+    }
+
+    [Fact]
+    public void TheHostedRouterWithoutAKeyNamesTheVariable()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() => new Backend(new VisionAgentsOptions(), Env(new())));
+
+        Assert.Equal("STREAM_API_KEY is not set: pass ApiKey or set the STREAM_API_KEY environment variable", refused.Message);
+    }
+
+    [Fact]
+    public void AKeyWithoutASecretNamesTheSecret()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() =>
+            new Backend(new VisionAgentsOptions(), Env(new() { [Backend.ApiKeyEnv] = "key" })));
+
+        Assert.Equal(
+            "STREAM_API_SECRET is not set: pass ApiSecret or set the STREAM_API_SECRET environment variable, "
+            + "or pass a Token minted with ApiKey",
+            refused.Message);
     }
 
     [Fact]

@@ -66,6 +66,10 @@ const finishedKept = 256
 // than those sent, each logged once a process.
 var miscounted sync.Map
 
+// ErrInterrupted is returned by Synthesize when Interrupt cancelled an utterance while its
+// character reservation was in flight, before the text reached the provider.
+var ErrInterrupted = errors.New("tts: synthesis interrupted")
+
 // pending is the text sent under an id for one synthesis of it, until that settles.
 type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
@@ -78,6 +82,9 @@ type pending struct {
 	// so its final text ends it. A streaming voice completes once for the utterance and speaks
 	// text sent after the final text in it, so only a barge-in ends it before it settles.
 	ended bool
+	// interrupted is set by Interrupt so a Synthesize call still in reserve() aborts before
+	// sending audio to the provider.
+	interrupted bool
 	// abandoned is set once it has the timing line of a sentence that ended with no
 	// completion, so it never has a second.
 	abandoned bool
@@ -183,16 +190,25 @@ func (s *Session) Synthesize(request tts.Request) error {
 	}
 	unpaid := err != nil
 	if err == nil {
+		s.mu.Lock()
+		if current.interrupted {
+			err = ErrInterrupted
+		}
+		s.mu.Unlock()
+	}
+	if err == nil {
 		err = s.provider.Synthesize(request)
 	}
 	if err != nil {
-		// Refused, it was never sent: what is held goes back to what was.
+		// Refused or interrupted before send: what is held goes back to what was.
 		s.mu.Lock()
 		current.characters -= characters
 		left := current.characters
 		// Its last text refused for money, what was sent of it is still to be spoken.
 		finish := unpaid && left > 0 && request.Final
-		current.ended = finish && !s.provider.Streaming()
+		if !current.interrupted {
+			current.ended = finish && !s.provider.Streaming()
+		}
 		if !speaking || left <= 0 {
 			s.forget(request.ID, current)
 		}
@@ -255,6 +271,7 @@ func (s *Session) Interrupt() error {
 	for id, queue := range s.sentences {
 		var kept []*pending
 		for i, sentence := range queue {
+			sentence.interrupted = true
 			if !streaming && !sentence.ended {
 				dropped = append(dropped, sentence.reserved)
 				if abandoned, ok := s.abandon(id, sentence, i == 0); ok {

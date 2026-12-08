@@ -446,7 +446,7 @@ func (s *Server) updateScheduledTask(ctx context.Context, request *updateSchedul
 // to the agent on, and a call.
 var scheduledTaskChannels = []string{"conversation", "sms", "whatsapp", "imessage", "phone"}
 
-// deliverToOf reads a written deliver_to, in the order written, each
+// parseDeliverTo reads a written deliver_to, in the order written, each
 // channel once. Left out or empty is the conversation alone, as every task
 // before channels was. A name nothing carries is refused here rather than
 // at three in the morning.
@@ -467,7 +467,7 @@ func parseDeliverTo(written []string) ([]string, error) {
 	return where, nil
 }
 
-// quietHoursOf reads a written quiet_hours, or nil for no hold: both
+// parseQuietHours reads a written quiet_hours, or nil for no hold: both
 // boundaries left empty is the hold cleared, which is also what an update
 // that clears one sends.
 func parseQuietHours(written *ScheduledTaskQuietHours) (*store.ScheduledTaskQuietHours, error) {
@@ -798,7 +798,7 @@ func (s *Server) listScheduledTaskRuns(ctx context.Context, request *listSchedul
 	return &listScheduledTaskRunsResponse{Body: listed}, nil
 }
 
-// scheduledTaskOf renders one task, as scheduledTasksOf does. It answers a
+// renderScheduledTask renders one task, as renderScheduledTasks does. It answers a
 // change already saved, so a failed read of when the task last ran leaves
 // last_run_at out rather than failing a change that stands, which a client
 // retrying a create would make twice.
@@ -811,7 +811,7 @@ func (s *Server) renderScheduledTask(ctx context.Context, task store.ScheduledTa
 	return scheduledTaskRendered(task, last[task.ID])
 }
 
-// scheduledTasksOf renders tasks, reading when each last ran in one query.
+// renderScheduledTasks renders tasks, reading when each last ran in one query.
 func (s *Server) renderScheduledTasks(ctx context.Context, customerID string, tasks []store.ScheduledTask) ([]ScheduledTask, error) {
 	ids := make([]string, 0, len(tasks))
 	for _, task := range tasks {
@@ -879,7 +879,7 @@ func scheduledTaskRendered(task store.ScheduledTask, lastRunAt time.Time) Schedu
 	return rendered
 }
 
-// scheduledTaskRunOf renders a run, its due time in its task's zone.
+// toScheduledTaskRun renders a run, its due time in its task's zone.
 func toScheduledTaskRun(task store.ScheduledTask, run store.ScheduledTaskRun) ScheduledTaskRun {
 	loc, err := scheduling.LoadZone(task.Timezone)
 	if err != nil {
@@ -902,7 +902,7 @@ func toScheduledTaskRun(task store.ScheduledTask, run store.ScheduledTaskRun) Sc
 
 // registerScheduledTasks declares the operations served in scheduled_tasks.go.
 func (s *Server) registerScheduledTasks(route *apirouting.Router) {
-	route.Get("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTasks",
 		Summary:     "The scheduled tasks of the user, or of the customer",
 		Description: "Newest first, cursor-paged. A device lists its own user's tasks, including the ones " +
@@ -914,7 +914,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotImplemented},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.listScheduledTasks))
-	route.Post("/v1/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createScheduledTask",
 		Summary:     "Schedule a task for a user",
 		Description: "Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without " +
@@ -933,7 +933,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.createScheduledTask))
-	route.Get("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getScheduledTask",
 		Summary:     "One scheduled task",
 		Description: "A task that is not the caller's to reach is answered as not there.",
@@ -941,7 +941,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:      []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:  map[string]any{clientAccessibleExtension: true},
 	}, s.getScheduledTask))
-	route.Patch("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateScheduledTask",
 		Summary:     "Change a scheduled task",
 		Description: "A field left out is kept. A schedule given replaces the whole schedule, except a " +
@@ -956,7 +956,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.updateScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseScheduledTask",
 		Summary:     "Pause a scheduled task",
 		Description: "Nothing comes due while a task is paused; what it slept through is never replayed.",
@@ -967,7 +967,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.pauseScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeScheduledTask",
 		Summary:     "Resume a scheduled task",
 		Description: "The next occurrence is counted from now, so missed occurrences are never replayed, " +
@@ -984,7 +984,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:     []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.resumeScheduledTask))
-	route.Post("/v1/agents/scheduled-tasks/{id}/run", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/scheduled-tasks/{id}/run", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "runScheduledTask",
 		Summary:     "Run a scheduled task now",
 		Description: "Server-side only. Sets one occurrence going by hand and answers with its run while it " +
@@ -995,7 +995,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusNotImplemented},
 	}, s.runScheduledTask))
-	route.Delete("/v1/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/scheduled-tasks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteScheduledTask",
 		Summary:       "Delete a scheduled task",
 		Description:   "This is cancel: the task and its runs are gone, and there is no cancelled state to clutter lists.",
@@ -1004,7 +1004,7 @@ func (s *Server) registerScheduledTasks(route *apirouting.Router) {
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions:    map[string]any{clientAccessibleExtension: true},
 	}, s.deleteScheduledTask))
-	route.Get("/v1/agents/scheduled-tasks/{id}/runs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/scheduled-tasks/{id}/runs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listScheduledTaskRuns",
 		Summary:     "A scheduled task's runs",
 		Description: "Newest first, cursor-paged. Only occurrences that came due, or were run by hand, " +

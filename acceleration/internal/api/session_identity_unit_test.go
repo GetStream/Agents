@@ -115,7 +115,7 @@ func TestABackendActingForAReservedUserIdIsRefusedBeforeAWrongField(t *testing.T
 
 	failure := refusedAlike(t, actingFor("!anon"), `{"return_url":"ftp://example.com"}`)
 
-	require.Equal(t, "the user acted for (user_id claim) may not start with !: Stream keeps those user ids for itself",
+	require.Equal(t, actingForRefusal,
 		failure.Message)
 }
 
@@ -204,7 +204,7 @@ func TestABackendMayTurnMemoryOnForAUserOrLeaveItOff(t *testing.T) {
 // is given an agent id nobody chose instead.
 func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest, auth.KindAnonymous} {
-		spec := controller.BuildSessionSpec(
+		spec := controller.NewSessionSpec(
 			CreateSessionRequest{Id: new("bob"), StartVoice: new(true)},
 			reqctx.Identity{AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: kind},
 			nil,
@@ -218,15 +218,15 @@ func TestADevicesVoiceSessionIsNotKeyedUnderTheIdItChose(t *testing.T) {
 // Two sessions under one agent id would write to one Chat channel.
 func TestADevicesVoiceSessionsAreEachGivenAnAgentIdOfTheirOwn(t *testing.T) {
 	id := reqctx.Identity{AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: auth.KindAuthenticated}
-	first := controller.BuildSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
-	second := controller.BuildSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
+	first := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
+	second := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
 
 	require.NotEqual(t, first.AgentID, second.AgentID)
 }
 
 // A device that names no user is still a device, so the user id does not tell one from a backend.
 func TestADeviceThatNamesNoUserIsGivenAnAgentIdToo(t *testing.T) {
-	spec := controller.BuildSessionSpec(
+	spec := controller.NewSessionSpec(
 		CreateSessionRequest{Id: new("bob"), StartVoice: new(true)},
 		reqctx.Identity{AppID: "app", Kind: auth.KindAnonymous},
 		nil,
@@ -241,7 +241,7 @@ func TestABackendsVoiceSessionIsStillKeyedUnderItsCall(t *testing.T) {
 		"for itself": {AppID: "app", Kind: auth.KindServer, ServerSide: true},
 		"for a user": {AppID: "app", Caller: routing.Caller{UserID: "alice"}, Kind: auth.KindServer, ServerSide: true},
 	} {
-		spec := controller.BuildSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
+		spec := controller.NewSessionSpec(CreateSessionRequest{Id: new("bob"), StartVoice: new(true)}, id, nil)
 
 		require.Empty(t, spec.AgentID, name+": Normalize keys it under its call id")
 	}
@@ -254,7 +254,7 @@ func TestADevicesTextOrResumedSessionKeepsItsAgentIDUnset(t *testing.T) {
 		"text":    {Id: new("bob")},
 		"resumed": {Id: new("bob"), StartVoice: new(true), LegacyConversationId: new("agent:mine")},
 	} {
-		spec := controller.BuildSessionSpec(req, id, nil)
+		spec := controller.NewSessionSpec(req, id, nil)
 
 		require.Empty(t, spec.AgentID, name)
 	}

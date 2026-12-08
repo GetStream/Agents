@@ -261,6 +261,54 @@ async fn an_invalid_region_with_a_url_is_refused() {
     );
 }
 
+/// The message a client refused before any request gives, or a panic naming what it got.
+fn refusal(refused: Result<Client, Error>) -> String {
+    match refused {
+        Err(Error::Configuration(message)) => message,
+        other => panic!("not refused as a configuration: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_hosted_router_without_a_key_names_the_variable() {
+    let _environment = environment(&[]).await;
+    // SAFETY: the guard is held.
+    unsafe { std::env::remove_var("STREAM_API_KEY") };
+
+    assert_eq!(
+        refusal(Client::new(ClientOptions::default())),
+        "STREAM_API_KEY is not set: pass api_key or set the STREAM_API_KEY environment variable"
+    );
+}
+
+#[tokio::test]
+async fn a_key_in_the_environment_beside_a_customer_id_is_said_to_be_unread() {
+    let _environment = environment(&[]).await;
+
+    let refused = Client::new(ClientOptions {
+        customer_id: Some("acme".into()),
+        ..Default::default()
+    });
+
+    assert_eq!(
+        refusal(refused),
+        "STREAM_API_KEY is not read when customer_id is passed: pass api_key"
+    );
+}
+
+#[tokio::test]
+async fn a_key_without_a_secret_names_the_secret() {
+    let _environment = environment(&[]).await;
+    // SAFETY: the guard is held.
+    unsafe { std::env::remove_var("STREAM_API_SECRET") };
+
+    assert_eq!(
+        refusal(Client::new(ClientOptions::default())),
+        "STREAM_API_SECRET is not set: pass api_secret or set the STREAM_API_SECRET environment \
+         variable, or pass a token minted with api_key"
+    );
+}
+
 #[tokio::test]
 async fn a_regional_client_can_act_for_a_user() {
     let _environment = environment(&[]).await;

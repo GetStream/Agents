@@ -91,6 +91,8 @@ type Message struct {
 	Error                   string                   `json:"persistence_error,omitempty"`
 	// Refused is a reply the prompt injection screen refused (RefusedField).
 	Refused bool `json:"refused,omitempty"`
+	// Blocked is a reply that is a guardrail's refusal, and which guardrail (BlockedField).
+	Blocked *Blocked `json:"blocked,omitempty"`
 	// Branch is the message's place among the conversation's branches (BranchField), nil on
 	// a message written without a response id.
 	Branch *Branch `json:"branch,omitempty"`
@@ -433,28 +435,11 @@ type threadOpen struct{}
 
 // RouterOpensThread is ctx carrying the Router's word that it opens the conversation on the
 // thread channel cid itself, having found the channel's channel_threads row
-// (internal/api/threadhooks.go and internal/api/sessions/controller/thread.go). A conversation id a request names is a session command
+// (internal/api/threadhooks.go and internal/session/manager.go). A conversation id a request names is a session command
 // channel, as it always was: only a ctx from here opens one on a thread channel, and only on
 // the one channel it names.
 func RouterOpensThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadOpen{}, cid)
-}
-
-// threadBarred is the context key BarThread keeps its channel under.
-type threadBarred struct{}
-
-// BarThread is ctx carrying the Router's word that cid is a thread channel the caller may not
-// write in: an end user's device named it by its agent id
-// (internal/api/sessions/controller/thread.go). A session it opens writes no transcript there
-// (Barred), as a request naming it opens no conversation there (Openable).
-func BarThread(ctx context.Context, cid string) context.Context {
-	return context.WithValue(ctx, threadBarred{}, cid)
-}
-
-// Barred is whether ctx bars the caller from writing in the channel cid (BarThread).
-func Barred(ctx context.Context, cid string) bool {
-	barred, _ := ctx.Value(threadBarred{}).(string)
-	return barred != "" && barred == cid
 }
 
 // Openable is whether cid names a channel a conversation can be held on: an agent channel,
@@ -588,6 +573,27 @@ const SessionCommandTrigger = "session_commands"
 // rather than a state, because a client waiting for a reply to settle knows the states it
 // settles in, and a refused reply has failed as far as it is concerned.
 const RefusedField = "refused"
+
+// BlockedField marks a reply that is a guardrail's refusal rather than the model's answer. A
+// refused turn completes as any other does, so without it the refusal reads as an answer.
+const BlockedField = "blocked"
+
+// Blocked is the guardrail that refused a turn, by its kind: decision_model, llm or webhook.
+// The model that answered is internal to Stream and is not written where end users read.
+type Blocked struct {
+	Kind string `json:"kind"`
+}
+
+// blockedFrom reads BlockedField back as Chat returns it, a JSON object. One with no kind is
+// not the router's: a person's message can carry a custom field of the same name.
+func blockedFrom(custom map[string]any) *Blocked {
+	field, _ := custom[BlockedField].(map[string]any)
+	kind, _ := field["kind"].(string)
+	if kind == "" {
+		return nil
+	}
+	return &Blocked{Kind: kind}
+}
 
 // moneyRefusalField keeps, on a reply that failed on a refusal for money, the refusal's code
 // (policy.Code) and whether the money could not be checked (policy.Transient), so a conversation
@@ -1442,6 +1448,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			msg.ConnectorAuthorizations = connectorAuthorizationsFromAttachments(m.Attachments)
 			msg.Saved = true
 			msg.Refused = m.Custom[RefusedField] == true
+			msg.Blocked = blockedFrom(m.Custom)
 			msg.authorID = m.User.ID
 			if m.User.Name != nil {
 				msg.authorName = *m.User.Name
@@ -2231,6 +2238,11 @@ func (c *Conversation) Observe(event agent.Event) {
 		}
 		c.finish("cancelled")
 		return
+	case agent.Blocked:
+		if !c.acceptTurn(e.TurnID, false) {
+			return
+		}
+		m.Blocked = &Blocked{Kind: e.Kind}
 	default:
 		return
 	}
@@ -2543,6 +2555,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	if m.Refused {
 		fields[RefusedField] = true
+	}
+	if m.Blocked != nil {
+		fields[BlockedField] = m.Blocked
 	}
 	if m.refusal != nil {
 		fields[moneyRefusalField] = map[string]any{"code": policy.Code(m.refusal), "unchecked": policy.Transient(m.refusal)}

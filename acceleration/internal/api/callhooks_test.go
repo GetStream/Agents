@@ -1300,7 +1300,7 @@ func (s *CallHooksSuite) holdBridged(callType, callID, bridgeURI string) {
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: callType, CallID: callID}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
+		if err := tx.UpsertTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
 			return err
 		}
 		return tx.Attach(s.e164, attachment)

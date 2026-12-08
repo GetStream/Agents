@@ -48,7 +48,7 @@ type sessionResponse struct {
 }
 
 func (s *Server) registerSessionUpdate(route *apirouting.Router) {
-	route.Patch("/v1/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSession",
 		Summary:     "Change a session",
 		Description: "Renames a session, relabels it or moves it onto other models, for this session " +
@@ -172,7 +172,7 @@ func (s *Server) livePinnedAt(ctx context.Context, live *session.Session) *time.
 	return row.PinnedAt
 }
 
-// settingsOf reads the models and voice an update asks for, and reports whether it asks
+// toSessionSettings reads the models and voice an update asks for, and reports whether it asks
 // for any.
 func toSessionSettings(body UpdateSessionRequest) (session.Settings, bool) {
 	settings := session.Settings{

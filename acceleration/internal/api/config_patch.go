@@ -149,7 +149,7 @@ type agentConfigResponse struct {
 }
 
 func (s *Server) registerConfigPatch(route *apirouting.Router) {
-	route.Patch("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "patchAgentConfig",
 		Summary:     "Change some of an agent config",
 		Description: "Writes only the fields sent, so a guardrail can be set without restating " +
@@ -190,7 +190,11 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if message, ok := s.residencyComplaint(patch.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, patch.Connectors); err != nil {
+	groups := patch.Tools
+	if groups == nil {
+		groups = existing.Tools
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, patch.Connectors, groups); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -340,7 +344,7 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 
 	// Only over original, which may have come from the cache: every field this patch does not
 	// send is what another save since then wrote.
-	if err := s.store.AgentConfigs.Save(ctx, &config, original.UpdatedAt, value(patch.UpdatedAt)); err != nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, original.UpdatedAt, value(patch.UpdatedAt)); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
 	stored := toAgentConfig(config)

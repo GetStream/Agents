@@ -14,12 +14,6 @@ use GetStream\VisionAgents\Exception\ConfigurationException;
  */
 final class UsageCategories
 {
-    /**
-     * Where a caller the proxy is not in front of names its usage categories, its team among
-     * them as team:<name>, joined with commas. Behind the proxy they are claims on the token,
-     * and the proxy deletes the header.
-     */
-    public const string HEADER = 'X-Stream-Usage-Categories';
     public const string TEAM_PREFIX = 'team:';
     public const int MAX = 10;
 
@@ -78,19 +72,5 @@ final class UsageCategories
             ...($team !== null ? ['team' => $team] : []),
             ...($categories !== [] ? ['usage_categories' => $categories] : []),
         ];
-    }
-
-    /**
-     * @param list<string> $categories
-     * @return array<string, string>
-     */
-    public static function header(?string $team, array $categories): array
-    {
-        $named = $team !== null ? [...$categories, self::TEAM_PREFIX . $team] : $categories;
-        if ($named === []) {
-            return [];
-        }
-        sort($named, SORT_STRING);
-        return [self::HEADER => implode(',', $named)];
     }
 }

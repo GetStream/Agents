@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
@@ -76,6 +77,11 @@ func decodeSocketSession(ctx context.Context, raw json.RawMessage) (req CreateSe
 	huma.Validate(schemas, schema, huma.NewPathBuffer([]byte("body"), 0), huma.ModeWriteToServer, untyped, &result)
 	if len(result.Errors) > 0 {
 		return req, validationRefusal(result.Errors), true, false
+	}
+	// Build the error detail that Huma builds for this body on POST /v1/agents/sessions, so the socket and the HTTP
+	// endpoint answer with the same text.
+	if err := jsonkeys.Check(trimmed, bodyLocation, &req); err != nil {
+		return req, validationRefusal([]error{&huma.ErrorDetail{Location: bodyLocation, Message: err.Error()}}), true, false
 	}
 	if failure, refused = refuseSessionRequest(ctx, req); refused {
 		return req, failure, true, false

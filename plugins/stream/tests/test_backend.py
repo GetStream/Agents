@@ -3,11 +3,14 @@ import hashlib
 import hmac
 import json
 from dataclasses import replace
-from typing import Any
+from typing import Any, AsyncIterator
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from vision_agents.plugins import stream
+from vision_agents.plugins.stream._socket import Socket
 from vision_agents.plugins.stream._backend import (
     AUTHENTICATE_ENV,
     CLIENT_HEADER,
@@ -108,9 +111,7 @@ class TestBackend:
             )
 
     def test_a_region_survives_being_copied(self):
-        backend = Backend(
-            region="us-east4", api_key="vak_live_x", token="token-for-jim"
-        )
+        backend = Backend(region="us-east4", api_key="vak_live_x", api_secret="shh")
 
         copied = replace(backend, acting_for="jlahey")
 
@@ -297,6 +298,68 @@ class TestTeamsAndCategories:
         with pytest.raises(ValueError, match="signed with"):
             Backend(url="http://router", api_key="key", token="t", team="finance")
 
+    def test_a_token_handed_in_cannot_act_for_another_user(self):
+        with pytest.raises(ValueError, match="cannot act for another user"):
+            Backend(url="http://router", api_key="key", token="t", acting_for="user-42")
+
+    @pytest.mark.parametrize("secret", [False, True])
+    def test_a_backend_for_a_user_is_that_user_and_acting_for_one_is_a_server(
+        self, secret: bool
+    ):
+        """The router hands an end user's message to the dispatch worker and answers a
+        server's with the model, so the two cannot be told apart by user_id alone."""
+
+        def claims(**options: str) -> dict[str, Any]:
+            if secret:
+                backend = Backend(
+                    url="http://router", api_key="key", api_secret="shh", **options
+                )
+            else:
+                backend = Backend(url="http://router", customer_id="acme", **options)
+            return _claims(backend.headers["Authorization"].removeprefix("Bearer "))
+
+        user = claims(user_id="jean")
+        assert (user["kind"], user["user_id"]) == ("authenticated", "jean")
+        acting = claims(acting_for="anya")
+        assert (acting["kind"], acting["user_id"]) == ("server", "anya")
+        both = claims(user_id="jean", acting_for="anya")
+        assert (both["kind"], both["user_id"]) == ("server", "anya")
+        nobody = claims()
+        assert nobody["kind"] == "server"
+        assert "user_id" not in nobody
+
+    def test_the_unsigned_noauth_token_has_no_alg_and_names_the_app_and_organization(
+        self,
+    ):
+        backend = Backend(
+            url="http://router", customer_id="acme", organization_id="org-1"
+        )
+
+        token = backend.headers["Authorization"].removeprefix("Bearer ")
+        header, payload, signature = token.split(".")
+        assert json.loads(
+            base64.urlsafe_b64decode(header + "=" * (-len(header) % 4))
+        ) == {"typ": "JWT"}
+        assert signature == ""
+        claims = _claims(token)
+        assert claims["app_id"] == "acme"
+        assert claims["organization_id"] == "org-1"
+
+    def test_the_app_and_organization_come_from_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setenv("STREAM_ACCELERATION_APP_ID", "acme")
+        monkeypatch.setenv("STREAM_ACCELERATION_ORGANIZATION_ID", "org-9")
+
+        claims = _claims(
+            Backend(url="http://router")
+            .headers["Authorization"]
+            .removeprefix("Bearer ")
+        )
+
+        assert claims["app_id"] == "acme"
+        assert claims["organization_id"] == "org-9"
+
     def test_for_user_keeps_the_apps_credential_and_names_the_user(self):
         api = stream.Client(
             url="http://router", api_key="key", api_secret="secret", team="ops"
@@ -385,3 +448,66 @@ class TestTeamsAndCategories:
 
         with pytest.raises(ValueError, match="only a backend"):
             device.for_user("user-42")
+
+
+@pytest.mark.usefixtures("no_router_env")
+class TestSocketHandshake:
+    @pytest.fixture
+    async def handshakes(self) -> AsyncIterator[tuple[str, list[dict[str, str]]]]:
+        seen: list[dict[str, str]] = []
+
+        async def handler(request: web.Request) -> web.WebSocketResponse:
+            seen.append(
+                {
+                    "path": request.path,
+                    "query": request.query_string,
+                    "protocol": request.headers.get("Sec-WebSocket-Protocol", ""),
+                    "authorization": request.headers.get("Authorization", ""),
+                }
+            )
+            socket = web.WebSocketResponse(protocols=("stream-agents.v1",))
+            await socket.prepare(request)
+            await socket.close()
+            return socket
+
+        app = web.Application()
+        app.router.add_get("/v1/dispatch", handler)
+        server = TestServer(app)
+        await server.start_server()
+        try:
+            yield f"http://{server.host}:{server.port}", seen
+        finally:
+            await server.close()
+
+    async def test_the_token_goes_in_the_subprotocol_and_the_key_in_the_query(
+        self, handshakes: tuple[str, list[dict[str, str]]]
+    ):
+        url, seen = handshakes
+        backend = Backend(url=url, api_key="key", api_secret="shh")
+        socket = Socket(backend.socket("/v1/dispatch"), backend.headers)
+
+        await socket.connect()
+        await socket.close()
+
+        assert seen[0]["path"] == "/v1/dispatch"
+        assert seen[0]["query"] == "api_key=key"
+        offered = [name.strip() for name in seen[0]["protocol"].split(",")]
+        assert offered[0] == "stream-agents.v1"
+        assert offered[1].startswith("stream-auth.")
+        claims = _verified(offered[1].removeprefix("stream-auth."), "shh")
+        assert claims["kind"] == "server"
+
+    async def test_a_noauth_socket_has_no_api_key(
+        self, handshakes: tuple[str, list[dict[str, str]]]
+    ):
+        url, seen = handshakes
+        backend = Backend(url=url, customer_id="acme")
+        socket = Socket(backend.socket("/v1/dispatch"), backend.headers)
+
+        await socket.connect()
+        await socket.close()
+
+        assert seen[0]["query"] == ""
+        offered = [name.strip() for name in seen[0]["protocol"].split(",")]
+        assert offered[0] == "stream-agents.v1"
+        assert offered[1].startswith("stream-auth.")

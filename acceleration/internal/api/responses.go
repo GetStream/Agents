@@ -383,7 +383,7 @@ func (s *Server) listResponseItems(ctx context.Context, request *listResponseIte
 	return &listResponseItemsResponse{Body: listed}, nil
 }
 
-// responseOf renders one turn.
+// toAgentResponse renders one turn.
 func toAgentResponse(row store.AgentResponse) AgentResponse {
 	rendered := AgentResponse{
 		Id: row.ID, SessionId: row.SessionID,
@@ -405,7 +405,7 @@ func toAgentResponse(row store.AgentResponse) AgentResponse {
 	return rendered
 }
 
-// itemOf renders one thing the agent did.
+// toAgentResponseItem renders one thing the agent did.
 func toAgentResponseItem(row store.AgentResponseItem) AgentResponseItem {
 	rendered := AgentResponseItem{
 		ResponseId: row.ResponseID, Ordinal: row.Ordinal,
@@ -429,7 +429,7 @@ func toAgentResponseItem(row store.AgentResponseItem) AgentResponseItem {
 
 // registerResponses declares the operations served in responses.go.
 func (s *Server) registerResponses(route *apirouting.Router) {
-	route.Get("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponses",
 		Summary:     "The turns the agent took in a session",
 		Description: "Oldest first, which read in order are the conversation. This is the shape of it rather " +
@@ -441,7 +441,7 @@ func (s *Server) registerResponses(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponses))
-	route.Post("/v1/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "createResponse",
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
@@ -472,7 +472,7 @@ func (s *Server) registerResponses(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createResponse))
-	route.Get("/v1/agents/sessions/{id}/responses/items", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/sessions/{id}/responses/items", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseItems",
 		Summary:     "What the agent did, turn by turn, in the order it happened",
 		Description: "One flat stream across every turn rather than a list per turn, because that is how a " +

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 )
 
 // PeerHandlers wires node-to-node internal peer forwarding endpoints.
@@ -16,17 +17,17 @@ type PeerHandlers struct {
 	TellMachine       http.HandlerFunc
 }
 
-// Peers registers node-to-node internal forwarding routes under /internal.
+// Peers registers node-to-node internal forwarding routes, whose paths all start with /internal.
 // Peer requests are authenticated at the transport layer by node.Serve.
 func Peers(route *routing.Router, d *Deps) {
 	h := d.Peers
-	route.Prefix("/internal").Middleware(d.RequestLog).Group(func(route *routing.Router) {
-		route.Post("/scheduled-tasks/deliver", routing.HTTP(h.DeliverScheduled)).Name("ScheduledTaskDeliver")
-		route.Post("/chat-inbound/answer", routing.HTTP(h.AnswerChatInbound)).Name("ChatInboundAnswer")
-		route.Post("/tasks/enqueue", routing.HTTP(h.AcceptTask)).Name("InternalTaskEnqueue")
-		route.Post("/events/dispatch", routing.HTTP(h.AcceptTask)).Name("InternalEventDispatch")
-		route.Post("/thread/answer", routing.HTTP(h.AnswerThreadTurn)).Name("ThreadTurnAnswer")
-		route.Post("/phone/end-unanswered", routing.HTTP(h.EndUnanswered)).Name("PhoneEndUnanswered")
-		route.Post("/phone/machine", routing.HTTP(h.TellMachine)).Name("PhoneMachine")
+	route.Middleware(d.RequestLog).Group(func(route *routing.Router) {
+		route.Post(ScheduledPeerPath, routing.HTTP(h.DeliverScheduled)).Name("ScheduledTaskDeliver")
+		route.Post(ChatInboundPeerPath, routing.HTTP(h.AnswerChatInbound)).Name("ChatInboundAnswer")
+		route.Post(shardroute.TaskEnqueuePath, routing.HTTP(h.AcceptTask)).Name("InternalTaskEnqueue")
+		route.Post(shardroute.EventDispatchPath, routing.HTTP(h.AcceptTask)).Name("InternalEventDispatch")
+		route.Post(ThreadTurnPeerPath, routing.HTTP(h.AnswerThreadTurn)).Name("ThreadTurnAnswer")
+		route.Post(UnansweredPeerPath, routing.HTTP(h.EndUnanswered)).Name("PhoneEndUnanswered")
+		route.Post(MachinePeerPath, routing.HTTP(h.TellMachine)).Name("PhoneMachine")
 	})
 }

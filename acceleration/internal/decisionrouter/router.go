@@ -54,7 +54,14 @@ type Request struct {
 	// Options is the rest of what the caller asked for, which for a classifier is only
 	// where to send it.
 	Options options.Classifier
+	// Purpose is recorded on every row this session writes: PurposeClassify for a
+	// customer's own classification, and empty for the router's own checks.
+	Purpose string
 }
+
+// PurposeClassify marks the rows of a customer's own POST /v1/classify, the decision model's
+// only work that is not one of the router's own checks.
+const PurposeClassify = "classify"
 
 // Router selects a classifier and opens sessions.
 type Router struct {
@@ -102,10 +109,11 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		Region:      request.Region,
 		Tags:        request.Tags,
 		Target:      target,
+		Purpose:     request.Purpose,
 	}
 	provider, config, err := r.Select(ctx, core)
 	if err != nil {
 		return nil, err
 	}
-	return newSession(provider, config, core.Owner(), r.Recorder()), nil
+	return newSession(provider, config, core.Owner(), request.Purpose, r.Recorder()), nil
 }

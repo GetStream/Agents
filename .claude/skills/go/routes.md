@@ -8,7 +8,7 @@ High-level index and patterns for HTTP, WebSocket, and Huma/OpenAPI routing in `
 cmd/router/main.go
   ├─ builds deps + auth from config -> server.RouteDeps() (*routes.Deps)
   ├─ creates *routing.Router        -> server.NewRouter()
-  ├─ mounts route surfaces          -> routes.Public / API / Manage / Webhooks / Consent / Peers
+  ├─ mounts route surfaces          -> routes.All (Public, Consent, Peers; API, Manage, Webhooks under /v1)
   └─ binds router to *http.Server   -> apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), ...)
 ```
 
@@ -20,7 +20,7 @@ cmd/router/main.go
 | `internal/api/routes/deps.go` | `routes.Deps` (embeds `deps.Container`, auth middleware helpers, handlers), `routes.All` |
 | `internal/api/routes/public.go` | `routes.Public` — `GET /health` (`d.RequestLog`, no auth) |
 | `internal/api/routes/api.go` | `routes.API` — customer Router API (`d.AllowAnonymous()`, `d.RequireApp()`, `d.ServerOnly()`) |
-| `internal/api/routes/manage.go` | `routes.Manage` — `/v1/manage/*` (`d.RequireManage(scopes...)`) |
+| `internal/api/routes/manage.go` | `routes.Manage` — `/manage/*` under `/v1` (`d.RequireManage(scopes...)`) |
 | `internal/api/routes/webhooks.go` | `routes.Webhooks` — `/v1/{phone,chat,agents,connectors}/*` (`d.RequestLog`, vendor-verified) |
 | `internal/api/routes/consent.go` | `routes.Consent` — OAuth consent & `/.well-known/oauth-client-metadata` (`d.RequestLog`) |
 | `internal/api/routes/peers.go` | `routes.Peers` — `/internal/*` (`d.RequestLog`, transport-authenticated by `node.Serve`) |
@@ -69,16 +69,16 @@ func Register(route *routing.Router, d Deps) {
 ```go
 func API(route *routing.Router, d *Deps) {
 	route.Middleware(d.AllowAnonymous()).Group(func(route *routing.Router) {
-		route.Post("/v1/agents/guests", d.CreateGuest)
+		route.Post("/agents/guests", d.CreateGuest)
 	})
 
 	route.Middleware(d.RequireApp()).Group(func(route *routing.Router) {
-		route.Prefix("/v1/agents").Group(func(route *routing.Router) {
+		route.Prefix("/agents").Group(func(route *routing.Router) {
 			route.Get("/socket", routing.HTTP(d.OpenSocketSession)).Name("OpenSocketSession")
 			sessions.Register(route, d.Sessions)
 		})
 
-		route.Prefix("/v1").Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
+		route.Middleware(d.ServerOnly()).Group(func(route *routing.Router) {
 			route.Get("/data/export", routing.HTTP(d.ExportData)).Name("ExportData")
 		})
 	})
@@ -90,12 +90,7 @@ func API(route *routing.Router, d *Deps) {
 ```go
 routeDeps := server.RouteDeps()
 apiRouter := server.NewRouter()
-routes.Public(apiRouter, routeDeps)
-routes.API(apiRouter, routeDeps)
-routes.Manage(apiRouter, routeDeps)
-routes.Webhooks(apiRouter, routeDeps)
-routes.Consent(apiRouter, routeDeps)
-routes.Peers(apiRouter, routeDeps)
+routes.All(apiRouter, routeDeps)
 
 httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
 apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
@@ -104,6 +99,7 @@ apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
 ## Rules
 
 - Keep route files declarative (prefixes, groups, middleware, handlers). No business logic.
+- Never write the version in a route path: `routes.All` puts API, Manage and Webhooks under `/v1`. A breaking change is a new controller in a `/v2` group there (`acceleration/docs/routing.md`, «Versions»).
 - Always `.Name("...")` raw `routing.HTTP` routes so access logs record `operation_type`.
 - Never mutate `huma.Operation` in-place inside a modifier; Huma calls modifiers twice per op.
 - After adding or changing any Huma route, regenerate and verify OpenAPI parity from `acceleration/`:

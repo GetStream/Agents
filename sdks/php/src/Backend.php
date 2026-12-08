@@ -70,7 +70,7 @@ final readonly class Backend
      * @param string $token a token minted for `$userId` to hold, in place of the secret
      * @param string $userId the end user this is acting for, if it is acting for one
      * @param ?bool $authenticate whether the router sits behind Stream's authenticating proxy,
-     *     which wants the credential spelled `api_key` and `stream-auth-type: jwt`. On for the
+     *     which wants the key as `api_key` and a signed token. On for the
      *     hosted router, in any region; anywhere else `STREAM_ACCELERATION_AUTHENTICATE`
      * @param string $onBehalfOf the end user a server-side caller speaks for, keeping its own credential
      * @param ?string $region holds this to the hosted router in one region, such as us-east4;
@@ -81,8 +81,7 @@ final readonly class Backend
      *     against, such as `project:onboarding`: at most 10 together with the team, each 1 to 64
      *     characters of A-Z, a-z, 0-9, _ . : and -, and none starting `team:`
      *
-     * The team and the categories are signed into every token minted here, and sent in
-     * `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+     * The team and the categories are signed into every token minted here. A token handed in
      * carries whatever it was signed with, so neither can be passed beside one.
      */
     public function __construct(
@@ -118,7 +117,9 @@ final readonly class Backend
             ?? (self::flag(self::env(self::AUTHENTICATE_ENV)) || self::hosted($this->url));
 
         if ($this->authenticate && $this->apiKey === '') {
-            throw new ConfigurationException('a router behind the proxy is reached with a credential; pass apiKey, or ' . self::API_KEY_ENV);
+            throw new ConfigurationException($apiKey === null && $customerId !== null && self::env(self::API_KEY_ENV) !== null
+                ? self::API_KEY_ENV . ' is not read when customerId is passed: pass apiKey'
+                : self::API_KEY_ENV . ' is not set: pass apiKey or set the ' . self::API_KEY_ENV . ' environment variable');
         }
     }
 
@@ -239,7 +240,6 @@ final readonly class Backend
      */
     public function requestToken(): string
     {
-        $effectiveUser = $this->onBehalfOf !== '' ? $this->onBehalfOf : $this->userId;
         if ($this->apiKey === '') {
             if ($this->customerId === '') {
                 throw new ConfigurationException(
@@ -247,23 +247,34 @@ final readonly class Backend
                     . ' for a router that trusts one, or apiKey with apiSecret or a token',
                 );
             }
-            $claims = ['kind' => 'server', 'app_id' => $this->customerId, ...$this->categoryClaims()];
-            if ($effectiveUser !== '') {
-                $claims['user_id'] = $effectiveUser;
-            }
-            return self::unsigned($claims);
+            return self::unsigned([...$this->userClaims(), 'app_id' => $this->customerId, ...$this->categoryClaims()]);
         }
         if ($this->apiSecret === '' && $this->token === '') {
-            throw new ConfigurationException('apiKey needs the secret it belongs to, or a token minted with it');
+            throw new ConfigurationException(self::API_SECRET_ENV . ' is not set: pass apiSecret or set the '
+                . self::API_SECRET_ENV . ' environment variable, or pass a token minted with apiKey');
         }
         if ($this->token !== '') {
             return $this->token;
         }
-        $claims = ['kind' => 'server', ...$this->categoryClaims()];
-        if ($effectiveUser !== '') {
-            $claims['user_id'] = $effectiveUser;
+        return self::sign([...$this->userClaims(), ...$this->categoryClaims()], $this->apiSecret);
+    }
+
+    /**
+     * The kind and user a request is made as: the app acting for a user is a server naming the
+     * user, a backend built for a user is that user, and neither is the app. The router hands an
+     * end user's message to the app's dispatch worker and answers a server's with the model.
+     *
+     * @return array<string, string>
+     */
+    private function userClaims(): array
+    {
+        if ($this->onBehalfOf !== '') {
+            return ['kind' => 'server', 'user_id' => $this->onBehalfOf];
         }
-        return self::sign($claims, $this->apiSecret);
+        if ($this->userId !== '') {
+            return ['kind' => 'authenticated', 'user_id' => $this->userId];
+        }
+        return ['kind' => 'server'];
     }
 
     /**

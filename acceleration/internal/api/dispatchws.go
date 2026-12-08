@@ -41,9 +41,9 @@ const maxCapacity = 1024
 //
 // Server-side only, and this is the clearest case of why: a worker is offered other
 // people's callers, so anything that can open this socket can answer for the whole app.
-// withServerSide already refuses a client-side caller in the middleware; the same question
-// is asked again here because this is the socket where being wrong is worst, and a second
-// check costs one comparison.
+// routes/api.go mounts this socket in the ServerOnly group, which already refuses a device.
+// The handler asks the same question again. This socket is the one where a wrong answer
+// costs most. A second check costs one comparison.
 func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 	customerID, ok := CustomerFrom(r.Context())
 	if !ok {
@@ -188,7 +188,7 @@ func (s *Server) workerShards(ctx context.Context, customerID string) ([]string,
 	return s.shards.Allowed(policy), nil
 }
 
-// registrationOf reads what a worker says about itself off its query string, returning why
+// parseDispatchRegistration reads what a worker says about itself off its query string, returning why
 // it cannot be registered if anything in there is not something a worker can be.
 //
 // Saying `active` at all, even as zero, is what says the worker reports each piece of work

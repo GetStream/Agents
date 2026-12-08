@@ -17,7 +17,7 @@ backend/main.go      the backend half that stays up: Stream tokens, sending from
 a2ui/                how the agent writes interactive UI in A2UI, generated from the app's components
 openui/              the same in OpenUI
 prompts/             what generates a2ui/ and openui/, with the SDK's renderers
-app/                 the phone half: SwiftUI over StreamAgents and StreamChatAI
+app/                 the phone half: SwiftUI over StreamAgents and StreamAgentsUI
 ```
 
 ## Run it
@@ -55,9 +55,9 @@ It listens on `:8098`, beside the Swift demo's on `:8099`.
 Put the `STREAM_API_KEY` the router runs with in `Assistant.streamAPIKey`, in
 `app/SwiftAssistant/Assistant.swift`, then open `app/SwiftAssistant.xcodeproj` in Xcode 26 or newer and
 run it on a simulator. The app
-takes `stream-chat-swift` from its `develop` branch, because what it shows is not released
-yet: `StreamChatAI`'s `AIConversation` and generative UI, and its renderers of A2UI and OpenUI,
-`StreamChatA2UI` and `StreamChatOpenUI`.
+takes `stream-chat-swift` from its `develop` branch, and its views from the repository's own
+package: `StreamAgentsUI`, with its renderers of A2UI and OpenUI, `StreamAgentsA2UI` and
+`StreamAgentsOpenUI`.
 Close `SwiftDemo.xcodeproj` first: it opens the same local package, the repository's root, and Xcode
 gives a local package to one window at a time, so the other reports "Missing package product".
 
@@ -86,9 +86,9 @@ finished within ten minutes, ends it the same way, and stopping the reply ends i
 
 The credentials stay sealed in the router, and the app never sees them. Every connector signs in
 this way, Gmail included. The router writes the sign-in on the call's `ai_tool_call` step
-(`awaiting_authorization`, with an `authorization`), StreamChatAI's `AIToolAuthorizationView`
-shows it when the `AIToolApprover` has an `AIToolAuthorizer`, and Not now calls
-`AgentSession.declineLogin`.
+(`awaiting_authorization`, with an `authorization`), StreamAgentsUI's `AIToolAuthorizationView`
+shows it and Connect opens it with the `signIn` the chat's `AgentSessionState` was made with
+(`AIWebAuthentication`), and Not now calls `AgentSession.declineLogin`.
 
 Google's Gmail MCP server searches, reads, labels and drafts, but cannot send, so sending is
 `send_email`, a tool on the phone that asks first and has the backend post to Gmail's REST API
@@ -121,9 +121,9 @@ a change), and `go run ./configure` again, which binds both:
   finds them by title, and the router titles each one as it goes. A new chat has no session
   until its first message. One that ended carries on when it is next asked something.
 - **Chat** is Stream's AI components over the session's channel: the reply streaming in, its
-  reasoning, each tool call and the approval a tool asks for. StreamChatAI's `AIConversation`
-  holds it, over `AgentChat`, a transport that asks through the session and follows the channel:
-  what the person asks shows at once, Stop interrupts the reply, a question that failed can be
+  reasoning, each tool call and the approval a tool asks for. StreamAgentsUI's
+  `MessageList` shows the `AgentSessionState` that `AgentChat` holds, which asks through
+  the session and follows the channel: what the person asks shows at once, Stop interrupts the reply, a question that failed can be
   tried again, and replies are rated on the phone, since the router takes no ratings yet. A reply
   is not written again and a message is not edited: the router cannot rewind a conversation kept
   in Chat. The composer's options sheet has Think harder, which asks with a higher
@@ -137,8 +137,8 @@ a change), and `go run ./configure` again, which binds both:
   router uploads them to the conversation's channel and writes them on the person's message,
   where the chat shows them; the model sees them with that question's reply.
 - **Voice mode** starts voice on the open conversation, so the agent joins its call with the
-  chat so far, and everything said on the call lands back in the chat. The chat's socket stays
-  open and runs the tools; the call is followed by a second session with none.
+  chat so far, and everything said on the call lands back in the chat. The call is followed on
+  the chat's session too, whose socket runs the tools.
 - **The camera** button in voice mode shows Juno what the phone is pointing at, with a preview
   of it. Ask "what's this?" and the agent's `vision` skill asks for what the camera showed at
   that moment (`get_video_frames`), which the call's session answers with the last few frames.
@@ -170,22 +170,20 @@ after one sentence saying what it shows: as [A2UI](https://github.com/a2ui-proje
 messages in a ```` ```ui:a2ui@1.0 ```` block, or in [OpenUI](https://github.com/thesysdev/openui)
 Lang in an ```` ```openui-lang ```` block. The router keeps that sentence as the message's text,
 which push notifications and the Android app show, and moves the block into the message's
-`custom.ai_ui` with its format, which StreamChatAI's `AIUIHost` shows in place of the text with
-`StreamChatA2UI`'s `A2UIRenderer` or `StreamChatOpenUI`'s `OpenUIRenderer`.
+`custom.ai_ui` with its format, which StreamAgentsUI's `AIUIHost` shows in place of the text with
+`StreamAgentsA2UI`'s `A2UIRenderer` or `StreamAgentsOpenUI`'s `OpenUIRenderer`.
 
 The map, the place cards and the calendar are the app's own views (`TripComponents.swift`),
 described once in `app/SwiftAssistant/UIComponents.json`, and both formats place them. They
 load what they show on the phone: the photos from Wikipedia and the calendar from EventKit, which
 the agent never sees. The agent learns them with the format, from `a2ui/instructions.md` or
 `openui/instructions.md`, which the backend stores as the agent's UI instructions, and which are generated
-from the same file with the renderers' own code, from a clone of `stream-chat-swift` beside this
-repository on the branch the app takes:
+from the same file with the renderers' own code, `StreamAgentsA2UI` and `StreamAgentsOpenUI` in
+`sdks/swift/ui`:
 
 ```bash
 prompts/generate.sh
 ```
-
-Pass the path of a `stream-chat-swift` checkout when it is elsewhere.
 
 Each `prompt.json` picks the components the agent may use and says when to write UI, and its
 example has to render, or nothing is written. Choose the format again in the settings after
@@ -223,7 +221,7 @@ also the app's own views (`TripComponents.swift`). Tapping a free table asks to 
 - **The UI shows on a call too.** In voice mode the agent says a sentence or two and writes the
   same UI, which the router keeps out of what is spoken. Voice mode shows the newest of it under
   the glow, from the call's session, and tapping it asks the agent as in the chat.
-- **Settings › Brand** chooses the accent and corners the UI wears: Stream Default, Ember
+- **Settings › Brand** chooses the accent and corners of the UI: Stream Default, Ember
   Hospitality or Nordic Mobility (`Brand.swift`). The open conversation shows it at once: its
   renderers are made again with the brand's OpenUI and A2UI themes, and the app's components
   read it from the environment. The agent writes the same UI whichever is chosen.
@@ -232,7 +230,7 @@ also the app's own views (`TripComponents.swift`). Tapping a free table asks to 
 
 - **Sources.** A reply lists what it read in `support_message.sources` only when a shown
   tool's result is a citations object, and the built-in search answers in prose, so a searched
-  reply never carries any. Neither SDK nor `StreamChatAI` has a view for them yet either.
+  reply never carries any. Neither SDK nor `StreamAgentsUI` has a view for them yet either.
 - A sign-in is not asked for on a call. A call's words are written by its transcript, so there
   is no reply to show it on, and an account not connected yet is not available by voice.
   Connect it in writing first.

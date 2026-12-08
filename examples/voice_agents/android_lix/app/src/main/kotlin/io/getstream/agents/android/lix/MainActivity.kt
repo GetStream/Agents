@@ -14,16 +14,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
-import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.AIMessage
-import io.getstream.agents.android.compose.MessageRole
-import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.CallConnectionState
-import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
+import io.getstream.agents.android.ui.AIMessage
+import io.getstream.agents.android.ui.AgentSessionState
+import io.getstream.agents.android.ui.MessageRole
+import io.getstream.agents.android.ui.rememberAgentSessionState
+import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.VoiceCaption
+import io.getstream.agents.android.voice.VoiceState
+import io.getstream.agents.android.voice.rememberVoiceState
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -69,7 +70,6 @@ private fun LixApp(
         )
     }
 
-    // One unified AgentSessionState owns BOTH the text conversation AND `.voice`!
     val sessionState = if (liveMode) {
         rememberAgentSessionState(key = "lix-live") {
             agents.agent(BuildConfig.STREAM_AGENT_ID).sessions.create(
@@ -80,16 +80,20 @@ private fun LixApp(
         remember {
             AgentSessionState.preview(
                 messages = emptyList(),
-                voice = previewVoice,
                 reply = ::lixDemoReply,
             )
         }
     }
 
+    val voiceState = if (liveMode) {
+        rememberVoiceState(session = sessionState.session, key = "lix-live-voice")
+    } else {
+        previewVoice
+    }
+
     val seededChatState = remember {
         AgentSessionState.preview(
             messages = lixDemoMessages(),
-            voice = previewVoice,
             reply = ::lixDemoReply,
         )
     }
@@ -102,7 +106,7 @@ private fun LixApp(
                 onMenuClick = { mode = LixMode.Chat },
             )
             LixMode.Voice -> LixVoiceScreen(
-                voiceState = sessionState.voice,
+                voiceState = voiceState,
                 onSwitchToChat = { mode = LixMode.Chat },
                 onMenuClick = { mode = LixMode.Welcome },
             )
@@ -206,9 +210,8 @@ private fun LixWelcomePreview() {
 @Composable
 private fun LixVoicePreview() {
     LixTheme {
-        val state = remember { AgentSessionState.preview() }
         LixVoiceScreen(
-            voiceState = state.voice,
+            voiceState = remember { VoiceState.preview() },
             onSwitchToChat = {},
         )
     }

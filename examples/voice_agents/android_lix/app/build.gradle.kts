@@ -38,7 +38,8 @@ android {
 }
 
 dependencies {
-    implementation(libs.stream.agents.android.compose)
+    implementation(libs.stream.agents.android.ui)
+    implementation(libs.stream.agents.android.voice)
 
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

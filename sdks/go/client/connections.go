@@ -17,7 +17,7 @@ const connectionsPage = 200
 // holding a user's token (SetUser) is refused when it names a user.
 //
 // Every method takes the user as a parameter, named once per call. The user goes to the router
-// as the owner and as X-Stream-User-Id alike, so the two never differ. A user-owned connection
+// as the owner and in the token as the user the call acts for, so the two never differ. A user-owned connection
 // is reached only naming that user; an app-owned one is reached by every call of a backend,
 // one naming a user included. No user is the app's own connection.
 type Connections struct {

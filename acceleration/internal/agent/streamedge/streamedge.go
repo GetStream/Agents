@@ -324,6 +324,13 @@ func (e *Edge) PublishAudioMarked(pcm audio.PcmData, marks agent.PlayoutMarks) e
 	return e.speaker.WriteMarked(pcm, marks)
 }
 
+// PublishAudioGated sends a chunk like PublishAudioMarked, dropping it under the speaker
+// queue lock if abandoned reports true so a chunk mid-flight across DropSpeech cannot leak
+// onto the WebRTC track after an interruption.
+func (e *Edge) PublishAudioGated(pcm audio.PcmData, marks agent.PlayoutMarks, abandoned func() bool) error {
+	return e.speaker.WriteGated(pcm, marks, abandoned)
+}
+
 // SpeechPending reports whether published speech is still waiting to go out, satisfying
 // agent.Playout.
 func (e *Edge) SpeechPending() bool { return e.speaker.pending() }
@@ -547,21 +554,31 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 		return
 	}
 
+	trackID := remote.Track.ID()
 	stop := make(chan struct{})
 	e.mu.Lock()
 	if e.left {
 		e.mu.Unlock()
 		return
 	}
-	if previous, ok := e.listening[remote.Track.ID()]; ok {
+	if previous, ok := e.listening[trackID]; ok {
 		close(previous)
 	}
-	e.listening[remote.Track.ID()] = stop
+	e.listening[trackID] = stop
 	e.mu.Unlock()
 	e.quality.listening(stream)
 
 	e.logger.Debug("listening to a participant", "participant", participant.UserID)
-	goroutine.Go(e.ctx, func() { e.hear(reader, stream, participant, stop) })
+	goroutine.Go(e.ctx, func() {
+		defer func() {
+			e.mu.Lock()
+			if e.listening[trackID] == stop {
+				delete(e.listening, trackID)
+			}
+			e.mu.Unlock()
+		}()
+		e.hear(reader, stream, participant, stop)
+	})
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is
@@ -692,11 +709,16 @@ func (e *Edge) trackPublished(ctx context.Context, published *sfu_events.TrackPu
 		e.mu.Unlock()
 		return
 	}
-	e.subscribed = append(e.subscribed, &signal_rpc.TrackSubscriptionDetails{
-		UserId:    published.GetUserId(),
-		SessionId: published.GetSessionId(),
-		TrackType: published.GetType(),
+	already := slices.ContainsFunc(e.subscribed, func(sub *signal_rpc.TrackSubscriptionDetails) bool {
+		return sub.GetSessionId() == published.GetSessionId() && sub.GetTrackType() == published.GetType()
 	})
+	if !already {
+		e.subscribed = append(e.subscribed, &signal_rpc.TrackSubscriptionDetails{
+			UserId:    published.GetUserId(),
+			SessionId: published.GetSessionId(),
+			TrackType: published.GetType(),
+		})
+	}
 	subscriptions := slices.Clone(e.subscribed)
 	e.mu.Unlock()
 
@@ -760,6 +782,9 @@ func (e *Edge) report(participant *sfu_models.Participant, joined bool) {
 		e.present[participant.GetSessionId()] = participant.GetName()
 	} else if !joined {
 		delete(e.present, participant.GetSessionId())
+		e.subscribed = slices.DeleteFunc(e.subscribed, func(sub *signal_rpc.TrackSubscriptionDetails) bool {
+			return sub.GetSessionId() == participant.GetSessionId()
+		})
 	}
 	// Whoever will be cleaned of the agent's voice is told to the canceller as they arrive,
 	// before their audio does: what the agent says to them meanwhile comes back as echo too.

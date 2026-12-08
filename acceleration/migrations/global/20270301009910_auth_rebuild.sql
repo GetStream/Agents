@@ -3,7 +3,9 @@ SET LOCAL lock_timeout = '5s';
 
 -- Organizations carry their own billing tier directly. Keep organization_tiers and
 -- app_organizations intact during rollout so the previous release can still read/write them;
--- drop both in a follow-up migration once no running build references them.
+-- drop both in a follow-up migration once no running build references them. Old builds write
+-- them until then: 20270301009960 can copy those writes again, and the follow-up migration
+-- runs that copy before it drops the tables.
 ALTER TABLE organizations ADD COLUMN IF NOT EXISTS tier text NOT NULL DEFAULT '';
 
 -- Backfill organizations from organization_tiers (both existing and proxy-only orgs).

@@ -12,6 +12,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -94,6 +95,7 @@ type UsageEvent struct {
 	Meter           string            `json:"meter" doc:"The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added."`
 	Provider        string            `json:"provider,omitempty" doc:"Who did the work, such as openai."`
 	Model           string            `json:"model,omitempty" doc:"The model that did it."`
+	Label           string            `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	Purpose         string            `json:"purpose,omitempty" doc:"What within the request the work was for, such as subagent."`
 	Quantities      map[string]int64  `json:"quantities" doc:"How much work was done, by what it is priced by: input_tokens, output_tokens, audio_ms, seconds, bytes and the like."`
 	Attributes      map[string]string `json:"attributes,omitempty" doc:"What chose the price or explains the work, such as country or direction."`
@@ -195,7 +197,7 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 		"It gives the same answer for an app in no organization. A suspended organization can also use " +
 		"this operation."
 	errs := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
-	app.Get("/v1/account", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/account", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAccount",
 		Summary:     "Read the organization's account",
 		Description: "The balance, credit, spend, status and tier of the organization of the caller. It also gives " +
@@ -205,13 +207,13 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 			"agrees with X-Stream-Balance-Micros." + notEnabled + serverSide,
 		Errors: errs,
 	}, s.getAccount))
-	app.Get("/v1/account/credits", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/account/credits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCredits",
 		Summary:     "List the organization's credit entries",
 		Description: "The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments." + notEnabled + serverSide,
 		Errors:      errs,
 	}, s.listCredits))
-	app.Get("/v1/usage/events", apirouting.LegacyHumaController(huma.Operation{
+	app.Get("/usage/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUsageEvents",
 		Summary:     "List the usage events",
 		Description: "Each unit of work that the router recorded for the calling app, newest first. With " +
@@ -233,7 +235,7 @@ func (s *Server) registerAccount(app, manage *apirouting.Router) {
 			"rows summed." + serverSide,
 		Errors: errs,
 	}
-	app.Get("/v1/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
+	app.Get("/teams", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListTeamsParams) (*teamsResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -391,7 +393,7 @@ func (s *Server) listUsageEvents(ctx context.Context, request *listUsageEventsRe
 	return &usageEventPageResponse{Body: page}, nil
 }
 
-// usageEventOf is the event as the organization's dashboard lists it, its team read off its
+// toUsageEvent is the event as the organization's dashboard lists it, its team read off its
 // categories.
 func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 	listed := UsageEvent{
@@ -401,6 +403,10 @@ func toUsageEvent(event usage.CustomerUsageEvent) UsageEvent {
 		Purpose: event.Purpose, Quantities: event.Quantities, Attributes: event.Attributes, Sku: event.SKU,
 		CostMicros: event.CostMicros, Billable: event.Billable, Success: event.Success, ErrorCode: event.ErrorCode,
 		Tags: event.Tags,
+	}
+	// A customer's own /v1/classify request is no check of the router's: it named its model.
+	if event.Purpose != decisionrouter.PurposeClassify {
+		listed.Label = checksLabelFor(event.Meter)
 	}
 	if listed.UsageCategories == nil {
 		listed.UsageCategories = []string{}

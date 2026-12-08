@@ -262,7 +262,7 @@ func (s *TelnyxHookSuite) TestACallWhoseTrunkPasswordCannotBeOpenedIsCountedRefu
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: "default"}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "telnyx"}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		err := tx.SaveTrunk(store.StreamTrunk{
+		err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: attachment.TrunkID, BridgeURI: "sip:" + s.e164 + "@trunk.sip.example.test", BridgeUsername: "trunk-user",
 			// Bytes no key sealed, so no version of the suite's key opens them.
 			BridgePasswordSealed: []byte("not sealed by any key"), BridgePasswordKEKVersion: 1, Own: true,

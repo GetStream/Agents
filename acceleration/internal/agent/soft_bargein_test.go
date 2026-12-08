@@ -150,14 +150,14 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.replyWentOut()
 
 		edge.holdSpeech(true)
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		pauseAsker{s.agent}.Overheard(caller, audiofloor.Ruled{
 			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}}, Words: "uh huh", AudioMs: 400, WordsMs: 20,
 		})
 		s.False(edge.paused.Load())
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		pauseAsker{s.agent}.Overheard(caller, audiofloor.Ruled{
 			Check: audiofloor.Check{Ruling: harness.Decided{Disposition: harness.Respond, Floor: harness.Shorten}}, Words: "just Porto", AudioMs: 500, WordsMs: 20,
@@ -177,7 +177,7 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.Require().NotNil(u)
 		u.publishedUs.Store(5_000_000)
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.agent.mu.Lock()
 		heardAtPause := s.agent.cutShortLocked(said.TurnID, time.Now()).heardMs
 		s.agent.mu.Unlock()
@@ -193,9 +193,50 @@ func (s *AgentSuite) TestSoftBargeInShortenWatchdogAndClose() {
 		s.InDelta(heardAtPause+200.0, s.agent.cutShortLocked(said.TurnID, time.Now()).heardMs, 30.0)
 		s.agent.mu.Unlock()
 
-		pauseAsker{s.agent}.PausePlayout()
+		pauseAsker{s.agent}.PausePlayout(caller.ID)
 		s.Require().True(edge.paused.Load())
 		s.Require().NoError(s.agent.Close())
 		s.False(edge.paused.Load())
+	})
+}
+
+func (s *AgentSuite) TestMultiSpeakerPlayoutHoldsPreventPrematureResume() {
+	s.onFakeClock(func() {
+		var edge *pausableTestEdge
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			edge = &pausableTestEdge{loopbackEdge: base}
+			return edge
+		}
+		s.actsOnChorusASR()
+		s.join(true)
+
+		alice := stt.Participant{ID: "alice"}
+		bob := stt.Participant{ID: "bob"}
+		s.speak(alice)
+		s.eventually(s.agent.actsOnChorusASR, "chorus-asr never heard caller")
+		said := s.sayQuietly("Here is a long answer for both of you.")
+		edge.holdSpeech(true)
+		s.synthesises(said.TurnID)
+		s.replyWentOut()
+
+		// Both participants hold soft playout pause; Bob releasing or a silent participant with an
+		// empty holder releasing must not unmute Alice.
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.Require().True(edge.paused.Load())
+		pauseAsker{s.agent}.PausePlayout(bob.ID)
+		pauseAsker{s.agent}.ResumePlayout(bob.ID)
+		s.True(edge.paused.Load(), "Bob releasing playout hold must not unmute while Alice still holds it")
+		pauseAsker{s.agent}.ResumePlayout("")
+		s.True(edge.paused.Load(), "empty-participant release (e.g. silent participant closing) must not clear Alice's hold")
+
+		// Alice releasing (or leaving) resumes playout.
+		pauseAsker{s.agent}.ResumePlayout(alice.ID)
+		s.False(edge.paused.Load(), "playout must resume once the last participant releases its hold")
+
+		// Departing participant releases its hold cleanly.
+		pauseAsker{s.agent}.PausePlayout(alice.ID)
+		s.Require().True(edge.paused.Load())
+		s.agent.attend(Attendance{Participant: alice, Joined: false})
+		s.False(edge.paused.Load(), "participant departure must release their playout hold")
 	})
 }

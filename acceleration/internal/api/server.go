@@ -93,9 +93,10 @@ import (
 var tracer = tracing.Tracer("api")
 
 // clientAccessibleExtension is what the spec marks the few operations an end user's device
-// may reach with. Everything else is server-side only, and the check reads the mark from
-// the operations themselves rather than from a list kept here, so what a generated SDK documents
-// and what the server refuses cannot drift apart.
+// may reach with. Everything else is server-side only. For a Huma operation, the check reads the
+// mark from the operation itself, not from a list kept here. So what a generated SDK
+// documents and what the server refuses cannot drift apart. For a hand-written route, the
+// ServerOnly group in routes/api.go refuses a device. The mark of that route only documents it.
 //
 // The default is that way round because the two mistakes do not cost the same. An
 // operation nobody thought about is refused to a browser, which arrives as a bug report;
@@ -901,6 +902,10 @@ func (s *Server) WrapHTTP(router *apirouting.Router) func(http.Handler) http.Han
 
 // Handler returns the HTTP handler for the whole API with all route surfaces
 // mounted.
+//
+// The sockets are written by hand because an operation returns a response and an upgrade
+// returns a connection, and the logs, exports and imports because they stream;
+// documentHandWritten declares them in the spec.
 func (s *Server) Handler() http.Handler {
 	router := s.NewRouter()
 	routes.All(router, s.RouteDeps())
@@ -1071,11 +1076,16 @@ func withTrace(mux *chi.Mux, next http.Handler) http.Handler {
 
 // withRequestLog records one line per request served.
 //
-// It sits inside withCustomer so it can name the caller, and outside withServerSide so a
-// refusal is a logged 403 rather than a request that appears not to have arrived. It is
-// inside withCORS, which means a preflight goes unlogged: it carries nothing worth routing
-// and doubling the volume to record that a browser asked permission is a poor trade. What
-// withCustomer refuses itself is logged through it all the same (refuseLogged).
+// It sits inside the authentication of wrapAppHTTP, so it can name the caller. It sits outside
+// the server-side check, so a refusal is a logged 403, not a request that appears not to have
+// arrived. The server-side check is auth.RequireApp for an operation and auth.ServerOnly for a
+// hand-written route.
+// It is inside withCORS, so it does not log a preflight. A preflight carries nothing worth
+// routing. A log line for each one doubles the volume and records only that a browser
+// asked permission.
+// wrapAppHTTP refuses a request for a level or for usage categories it does not accept.
+// refuseLogged logs that refusal too. Sometimes wrapAppHTTP cannot check a credential. Then
+// refuseUnchecked logs the refusal where it makes it.
 //
 // The path is logged without the query, because a socket names its customer there and a
 // vendor names a token, and an access log is the last place either should end up.
@@ -1217,9 +1227,10 @@ const maxLoggedValue = 256
 // its id would name a trace nobody can open.
 // operation_type is the name the operation's handler gave itself (nameOperation), so a request
 // no handler took has none: an unknown path, a method its route does not take, a caller withQuota
-// refused. withServerSide names what it refuses. user_id is the end user's: a backend's request
-// is its own, whichever user it says it acts for. request_size is the declared Content-Length, so
-// a chunked body names none.
+// refused. The server-side check does name what it refuses. auth.RequireApp records the
+// operation. A hand-written route gets its name from its declaration in routes/api.go. user_id
+// is the end user's. A backend's request is its own, whichever user it says it acts for.
+// request_size is the declared Content-Length, so a chunked body names none.
 func (s *Server) accessFields(r *http.Request, answered *loggedResponse, operation string) []any {
 	var fields []any
 	if span := trace.SpanContextFromContext(r.Context()); span.IsValid() && span.IsSampled() {
@@ -1358,6 +1369,8 @@ const statusClientClosed = 499
 // wrapAppHTTP authenticates a Router API request and checks its tenant and guest level before
 // calling next.
 func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handler {
+	// Only a Server built without New has no authenticator: Spec and unit tests that put the
+	// caller in the context themselves. New always sets one, noauth included.
 	if s.authenticator == nil {
 		return next
 	}
@@ -1427,10 +1440,14 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
-			if recordsActingFor(principal) {
+			recorded := recordsActingFor(principal)
+			if recorded {
 				s.recordUser(ctx, principal)
 			}
 			s.recordShard(ctx, principal)
+			if recorded {
+				s.recordEmail(ctx, principal)
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -1492,7 +1509,7 @@ func (s *Server) guestAdmitted(ctx context.Context, principal auth.Principal) (b
 	return principal.Levels.Admits(auth.KindGuest), nil
 }
 
-// attributionOf is who a request's usage is recorded as asked for by. The user is recorded as
+// toAttribution is who a request's usage is recorded as asked for by. The user is recorded as
 // given, a backend's included, since per-user usage and limits are counted by it, unless the
 // usage service would refuse its events for the id (routing.RecordedUser); an anonymous
 // caller's is a name nobody checked, so it is not, as recordUser does not keep it either.
@@ -1586,6 +1603,20 @@ func (s *Server) recordShard(ctx context.Context, principal auth.Principal) {
 	if err := s.store.Users.Served(ctx, principal.AppID, principal.UserID, s.directory.Shard()); err != nil {
 		s.logger.Error("could not record the shard serving an end user",
 			"app_id", principal.AppID, "user", principal.UserID, "error", err)
+	}
+}
+
+// recordEmail keeps the address a backend said its user signs in with (the email claim of its
+// server token), which a consent for a connector whose manifest sets owner_email is checked
+// against. Only a server-side caller has one (auth.Principal.Email), and store.Users.Email does
+// nothing without one or without a user, nor for the address it last wrote. A failure is logged,
+// as recordUser's is: the consent it would have served then finds no address and is refused.
+func (s *Server) recordEmail(ctx context.Context, principal auth.Principal) {
+	if s.store == nil {
+		return
+	}
+	if err := s.store.Users.Email(ctx, principal.AppID, principal.UserID, principal.Email); err != nil {
+		s.logger.Error("could not record an end user's email", "app_id", principal.AppID, "user", principal.UserID, "error", err)
 	}
 }
 
@@ -1800,7 +1831,7 @@ func (s *Server) listProviders(ctx context.Context, request *listProvidersReques
 	return &listProvidersResponse{Body: providers}, nil
 }
 
-// voicesOf renders a model's built-in voices for the wire, nil when it declares none.
+// toModelVoices renders a model's built-in voices for the wire, nil when it declares none.
 func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	if len(voices) == 0 {
 		return nil
@@ -1821,7 +1852,7 @@ func toModelVoices(voices []routing.ModelVoice) []ModelVoice {
 	return listed
 }
 
-// supportsOf is the terms a model declared, as the names a request's options use.
+// supportedTerms is the terms a model declared, as the names a request's options use.
 func supportedTerms(terms []options.Term) []string {
 	var names []string
 	for _, term := range terms {
@@ -1882,7 +1913,7 @@ func (s *Server) resolveTarget(ctx context.Context, request *resolveTargetReques
 	return &resolveTargetResponse{Body: s.renderCandidates(request.Modality, candidates)}, nil
 }
 
-// candidatesOf is what a target resolved to, as the routes say it. Each comes from the live
+// renderCandidates is what a target resolved to, as the routes say it. Each comes from the live
 // router, so a text-to-speech candidate also says whether a recording can use it.
 func (s *Server) renderCandidates(modality Modality, candidates []routing.Candidate) []Candidate {
 	resolved := make([]Candidate, 0, len(candidates))
@@ -1940,6 +1971,7 @@ func (s *Server) getStats(ctx context.Context, request *getStatsRequest) (*getSt
 		stats = append(stats, StatsBucket{
 			Provider:               bucket.Provider,
 			Model:                  bucket.Model,
+			Label:                  checksLabelFor(string(request.Modality)),
 			Bucket:                 bucket.Bucket,
 			AudioMsTotal:           bucket.AudioMsTotal,
 			CharactersTotal:        bucket.CharactersTotal,
@@ -2127,7 +2159,7 @@ func (s *Server) getSpend(ctx context.Context, request *getSpendRequest) (*getSp
 	return &getSpendResponse{Body: spend}, nil
 }
 
-// usageFilterOf is who a spend request narrows the usage to. A team is the category
+// buildUsageFilter is who a spend request narrows the usage to. A team is the category
 // team:<name>, which every row the team's users asked for carries.
 func buildUsageFilter(request *getSpendRequest) (store.UsageFilter, error) {
 	var who store.UsageFilter
@@ -2343,7 +2375,7 @@ func parseTagFilter(raw *[]string) (map[string]string, error) {
 	return tags, nil
 }
 
-// granularityOf defaults to hourly, matching the spec.
+// toStoreGranularity defaults to hourly, matching the spec.
 func toStoreGranularity(requested *Granularity) store.Granularity {
 	if requested != nil && *requested == GranularityDaily {
 		return store.Daily
@@ -2388,7 +2420,7 @@ const (
 // no label key holds a ':', so it would answer the whole spend as one group.
 const spendGroupByOldOrigin = "who:api_key"
 
-// activityGranularityOf defaults to daily, matching the spec.
+// toStoreActivityGranularity defaults to daily, matching the spec.
 func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGranularity {
 	if requested != nil && *requested == ActivityGranularityMonthly {
 		return store.ActivityMonthly
@@ -2396,7 +2428,7 @@ func toStoreActivityGranularity(requested *ActivityGranularity) store.ActivityGr
 	return store.ActivityDaily
 }
 
-// tierOf reports the effective tier, which is low-latency for a model that declares none.
+// toTier reports the effective tier, which is low-latency for a model that declares none.
 func toTier(config routing.ProviderConfig) Tier {
 	if config.Tier == routing.HighQuality {
 		return HighQuality
@@ -2472,7 +2504,7 @@ func unknownModality(modality Modality) APIError {
 
 // registerServer declares the operations served in server.go.
 func (s *Server) registerServer(route *apirouting.Router) {
-	route.Get("/v1/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviders",
 		Summary:     "List the providers configured for a modality and their live health",
 		Responses: map[string]*huma.Response{
@@ -2480,7 +2512,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listProviders))
-	route.Get("/v1/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/routes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listRoutes",
 		Summary:     "List the capability shortcuts offered as a choice, each with the models it resolves to",
 		Description: "The shortcuts a person picking a model is shown, in the order the deployment offers " +
@@ -2491,7 +2523,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listRoutes))
-	route.Get("/v1/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/routes/{target}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resolveTarget",
 		Summary:     "Resolve a provider name or capability shortcut to a ranked candidate list",
 		Responses: map[string]*huma.Response{
@@ -2499,7 +2531,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.resolveTarget))
-	route.Get("/v1/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getStats",
 		Summary:     "Aggregated usage for the calling customer",
 		Responses: map[string]*huma.Response{
@@ -2507,7 +2539,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getStats))
-	route.Get("/v1/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/{modality}/stats/tags", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagStats",
 		Summary:     "Aggregated usage broken down by the values of one cost label",
 		Description: "What drives the spend. Requests are labelled with whatever keys the customer chooses, " +
@@ -2517,7 +2549,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getTagStats))
-	route.Get("/v1/turns/stats", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/turns/stats", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTurnStats",
 		Summary:     "Conversational latency for the calling customer",
 		Description: "One row per bucket and agent. A request row measures one provider call; a turn measures " +
@@ -2529,7 +2561,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTurnStats))
-	route.Get("/v1/stats/spend", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/spend", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSpend",
 		Summary:     "What the calling customer spent, grouped",
 		Description: "Spend across every modality at once, which is what a bill is. group_by decides what the " +
@@ -2549,6 +2581,8 @@ func (s *Server) registerServer(route *apirouting.Router) {
 			"value, so the rows still add up to the total.\n" +
 			"Reads the request rows rather than the rollups, so today's spend is there without a " +
 			"rollup having run.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "group_by", In: "query", Description: "\"modality\", who asked (who:app, who:origin, who:user, who:team or who:category), or the cost label to group by.", Schema: &huma.Schema{Type: huma.TypeString, Default: "modality"}},
 			{Name: "limit", In: "query", Description: "How many values keep a series of their own.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(50), Default: 6}},
@@ -2558,7 +2592,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getSpend))
-	route.Get("/v1/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/tags/keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTagKeys",
 		Summary:     "Which cost labels the calling customer's spend carries",
 		Description: "Cost labels are the customer's own, so nothing here knows in advance whether spend is " +
@@ -2572,7 +2606,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getTagKeys))
-	route.Get("/v1/stats/activity", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/activity", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivity",
 		Summary:     "Who used the calling customer's agents, and how much",
 		Description: "Sessions opened, responses produced and calls held, counted per bucket, alongside how " +
@@ -2586,7 +2620,7 @@ func (s *Server) registerServer(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.getActivity))
-	route.Get("/v1/stats/agents", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/stats/agents", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentStats",
 		Summary:     "How the calling customer's agents ran, across all of them",
 		Description: "The most agents that were running at once, and which tools they called: how often, " +
@@ -2925,6 +2959,7 @@ type StatsBucket struct {
 	ErrorCount             int64     `json:"error_count"`
 	ImagesTotal            int64     `json:"images_total" doc:"Pictures drawn. Zero outside image."`
 	InputTokensTotal       int64     `json:"input_tokens_total" doc:"Prompt tokens read, cached ones included. Zero outside llm."`
+	Label                  string    `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	LatencyP50Ms           *float64  `json:"latency_p50_ms,omitempty" nullable:"true"`
 	LatencyP95Ms           *float64  `json:"latency_p95_ms,omitempty" nullable:"true"`
 	Model                  string    `json:"model"`

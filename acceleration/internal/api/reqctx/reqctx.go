@@ -34,11 +34,6 @@ type Identity struct {
 	ServerSide     bool
 }
 
-// Verified reports whether the caller's token was verified (server, authenticated, or guest).
-func (id Identity) Verified() bool {
-	return id.Kind.Verified()
-}
-
 // IsEndUser reports whether the request came from a verified end-user device (not server-side
 // and not anonymous).
 func (id Identity) IsEndUser() bool {

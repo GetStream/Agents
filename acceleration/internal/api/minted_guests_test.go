@@ -16,17 +16,31 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
 // A guest this router minted holds a token that names no role, so it authenticates as a full
 // user does, and the router knows it for a guest by its row.
 
 // mintedGuest is a guest of the suite's app the router minted, holding the token it was handed.
+//
+// The app's Stream secret is its API key's secret here, as it is for an app that holds its token
+// for the router, Chat and Video alike, so the router verifies the token it minted.
 func (s *RouterSuite) mintedGuest() *testClient {
+	identity, err := s.apps.deployment.For(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	identity.Secret = streamapp.NewSecret(s.app.secret)
+	s.apps.mu.Lock()
+	s.apps.own[s.customerID()] = identity
+	s.apps.mu.Unlock()
+	s.stream.Invalidate(s.customerID())
+
 	var minted GuestUser
 	s.Require().Equal(http.StatusCreated, s.data.createAnonymous().do(http.MethodPost, "/v1/agents/guests",
 		GuestUserRequest{}, &minted))
-	return s.data.signedInAs(minted.Id)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+minted.Token)
+	return &testClient{suite: s, header: header, apiKey: s.app.key, secret: s.app.secret, kind: user, userID: minted.Id, token: minted.Token}
 }
 
 // recordedGuest is a minted guest of an app that no longer admits guests, so it is not minted

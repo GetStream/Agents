@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import io.getstream.agents.android.core.generated.AddSessionToolsRequest
@@ -220,7 +222,9 @@ public class AgentSession internal constructor(
     )
 
     /** What the call's camera showed lately while it is on, which answers the router's request for frames. */
-    @Volatile internal var cameraFrames: CameraFrames? = null
+    @InternalAgentsApi
+    @Volatile
+    public var cameraFrames: CameraFrames? = null
 
     /** The session the router opened, as [update] last left it. */
     @Volatile public var session: Session = session
@@ -743,7 +747,8 @@ public class AgentSession internal constructor(
      * is not this: the router sends one whenever the agent moves between a call and writing, and
      * the socket stays open; a session that ends closes it.
      */
-    internal suspend fun awaitStop(): AgentsException? {
+    @InternalAgentsApi
+    public suspend fun awaitStop(): AgentsException? {
         hasStopped.first { it }
         return stoppedBy.value
     }

@@ -506,3 +506,25 @@ func TestEchoStripsInterruptedReplyOpeningGreetingBeforeWindowAndEmDash(t *testi
 	require.False(t, a.isShortEchoPrefix(tr, "Stop by"), "explicit barge-in word must never be suppressed")
 	require.False(t, a.isShortEchoPrefix(tr, "Make it"), "non-echo caller words must never be suppressed")
 }
+
+func TestEchoChronologicalOrderLastBeforeLastInterruptedBeforeSaying(t *testing.T) {
+	now := time.Now()
+	a := &Agent{
+		history: []llm.Message{
+			{Role: llm.Assistant, Content: "Your departure gate is B twelve."},
+		},
+		lastInterrupted: "Boarding begins at noon.",
+		saying:          "Let me check your seat assignment.",
+		voiceOut:        voiceOut{from: now.Add(-3 * time.Second), to: now},
+	}
+
+	// Cross-turn acoustic echo arrives in chronological order: end of previous reply,
+	// interrupted reply, then current saying, followed by the caller's actual words.
+	left, n := a.withoutEcho(stt.Transcript{
+		Provider:        audiofloor.ProviderName,
+		Text:            "gate is B twelve. Boarding begins at noon. Let me check your seat. Can I upgrade?",
+		AudioDurationMs: 2500,
+	})
+	require.Equal(t, "Can I upgrade?", left)
+	require.GreaterOrEqual(t, n, 10)
+}

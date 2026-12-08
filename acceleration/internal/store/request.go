@@ -1193,6 +1193,19 @@ func vendorCostGaps(ctx context.Context, db bun.IDB, since time.Time, widest int
 	return models, nil
 }
 
+// RequestLogModality is the modality of the request a provider_request log row records, read
+// from the message requestLogEntry writes, and empty for any other row.
+func RequestLogModality(row AgentLog) string {
+	if row.EventType != "provider_request" {
+		return ""
+	}
+	modality, _, found := strings.Cut(row.Message, " request ")
+	if !found {
+		return ""
+	}
+	return modality
+}
+
 // requestLogEntry is the provider_request agent log row of a written request in call, as the
 // trigger this replaced wrote it.
 func requestLogEntry(request Request, call requestCall) AgentLog {

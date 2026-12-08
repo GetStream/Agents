@@ -115,7 +115,7 @@ type updateAppSettingsRequest struct {
 }
 
 func (s *Server) registerSettings(route *apirouting.Router) {
-	route.Get("/v1/settings/app", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppSettings",
 		Summary:     "What the router does for the calling app",
 		Description: "Which Stream app the router writes the calling app's conversations and " +
@@ -125,7 +125,7 @@ func (s *Server) registerSettings(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable},
 	}, s.getAppSettings))
-	route.Patch("/v1/settings/app", apirouting.LegacyHumaController(huma.Operation{
+	route.Patch("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppSettings",
 		Summary:     "Change the calling app's settings",
 		Description: "Writes only the fields sent, and answers with the app's settings as they now are. " +

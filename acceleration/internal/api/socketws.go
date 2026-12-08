@@ -175,8 +175,7 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		Kind:           KindFrom(ctx),
 		ServerSide:     ServerSideFrom(ctx),
 	}
-	spec := controller.BuildSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
-	ctx = s.threadConversation(ctx, customerID, &spec)
+	spec := controller.NewSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
 
 	created, err := s.sessions.Create(ctx, spec)
 	if answer, refused := moneyError(err); refused {
