@@ -57,6 +57,7 @@
     <string name="stream_ai_tool_authorization_failed">Authorization didn\'t complete. Please try again.</string>
     <string name="stream_ai_tool_action_not_now">Not now</string>
     <string name="stream_ai_tool_action_connect">Connect</string>
+    <string name="stream_ai_tool_action_try_again">Try again</string>
     <string name="stream_ai_tool_status_running">Running</string>
     <string name="stream_ai_tool_status_awaiting_approval">Awaiting approval</string>
     <string name="stream_ai_tool_status_awaiting_authorization">Awaiting authorization</string>

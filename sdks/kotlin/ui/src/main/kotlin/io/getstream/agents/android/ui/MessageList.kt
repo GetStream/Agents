@@ -170,6 +170,7 @@ private fun MessageListContent(
     val onDecideTool = remember(state) { state::decideTool }
     val onConnectTool = remember(state) { state::connectTool }
     val onDeclineAuthorization = remember(state) { state::declineToolAuthorization }
+    val onRetryAuthorization = remember(state) { state::retryToolAuthorization }
 
     val latestAssistantId = remember(messages) {
         messages.lastOrNull { it.role == MessageRole.Assistant }?.id
@@ -281,6 +282,7 @@ private fun MessageListContent(
                                     onDecideTool = onDecideTool,
                                     onConnectTool = onConnectTool,
                                     onDeclineAuthorization = onDeclineAuthorization,
+                                    onRetryAuthorization = onRetryAuthorization,
                                 ),
                             )
                             factory.ReplyActions(

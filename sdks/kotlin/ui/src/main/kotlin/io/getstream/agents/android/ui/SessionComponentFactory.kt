@@ -21,6 +21,7 @@ public data class AssistantMessageParams(
     public val onDecideTool: (toolCallId: String, allowed: Boolean) -> Unit = { _, _ -> },
     public val onConnectTool: (toolCallId: String, url: String) -> Unit = { _, _ -> },
     public val onDeclineAuthorization: (toolCallId: String) -> Unit = {},
+    public val onRetryAuthorization: (call: ToolCall) -> Unit = {},
     public val modifier: Modifier = Modifier,
 )
 

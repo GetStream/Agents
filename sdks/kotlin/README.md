@@ -378,7 +378,7 @@ the `id` of an `AgentResponse`, not the `turnId` a socket event carries:
 ```kotlin
 val turns = chat.responses.list().items
 chat.responses.rewind(turns[0])
-val branch = agents.sessions.attach(chat.fork(ForkOptions(responseId = turns[0].id)).id)
+val branch = agents.sessions.resume(chat.fork(ForkOptions(responseId = turns[0].id)).id)
 ```
 
 A session, typed or spoken, is kept in Stream Chat unless it is `incognito`, and a conversation

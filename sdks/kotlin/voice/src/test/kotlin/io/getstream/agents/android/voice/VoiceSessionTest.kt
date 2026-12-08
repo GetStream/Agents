@@ -190,7 +190,7 @@ class VoiceSessionTest {
 
     @Test
     fun `a voice session on a chat's own session leaves the call only, and ending it closes the chat`() = runBlocking {
-        val chat = agents.sessions.attach("s1")
+        val chat = agents.sessions.resume("s1")
         val voice = VoiceSession.of(ContextWrapper(null), chat)
 
         voice.leave()
@@ -211,7 +211,7 @@ class VoiceSessionTest {
     @Test
     fun `a chat held in writing has no call to join`() = runBlocking<Unit> {
         router.answer = { Reply(200, VOICE_SESSION.replace("\"call_id\":\"s1\"", "\"call_id\":\"\"")) }
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         assertFailsWith<AgentsException.Configuration> { VoiceSession.of(ContextWrapper(null), chat) }
         chat.close()
@@ -234,7 +234,7 @@ class VoiceSessionTest {
     }
 
     /** A voice session on a session this device attached to, so leaving stops nothing. */
-    private suspend fun attach(): VoiceSession = VoiceSession.attach(ContextWrapper(null), agents, "s1")
+    private suspend fun attach(): VoiceSession = VoiceSession.resume(ContextWrapper(null), agents, "s1")
 
     /** Whether [job] finished within five seconds. */
     private suspend fun finishes(job: Job): Boolean = withTimeoutOrNull(5.seconds) { job.join() } != null

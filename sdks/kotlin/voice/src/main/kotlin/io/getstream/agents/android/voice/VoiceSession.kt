@@ -82,7 +82,7 @@ public fun StreamAgents.use(video: StreamVideo) {
  * [join]: asking for them is a screen's job, not this.
  *
  * Always finish with [leave] or [end]. [end] closes [session]. [leave] closes it for a session
- * this device started, and for one made with [attach] lets go of it with [AgentSession.detach],
+ * this device started, and for one made with [resume] lets go of it with [AgentSession.detach],
  * leaving it running for whoever else follows it; either way [session] stops following the
  * conversation, so its transcript no longer changes. One made with [of] on a chat's own session
  * leaves the call only, and the chat goes on following it. A voice session never left keeps its
@@ -100,7 +100,7 @@ public class VoiceSession private constructor(
         /** [start] opened it: leaving closes it, ending the session. */
         Owned,
 
-        /** [attach] opened a socket of its own on a session something else holds: leaving detaches it. */
+        /** [resume] opened a socket of its own on a session something else holds: leaving detaches it. */
         Watching,
 
         /** Handed over by whoever holds it, such as a chat moved onto its call: leaving leaves the call only. */
@@ -463,12 +463,12 @@ public class VoiceSession private constructor(
          * [sessionId] is the id the router holds the session by. A session this caller did not
          * open is not found, since reading one is reading a conversation.
          */
-        public suspend fun attach(
+        public suspend fun resume(
             context: Context,
             agents: StreamAgents,
             sessionId: String,
             tools: List<AgentTool> = emptyList(),
-        ): VoiceSession = VoiceSession(context, agents.sessions.attach(sessionId, tools), Holding.Watching)
+        ): VoiceSession = VoiceSession(context, agents.sessions.resume(sessionId, tools), Holding.Watching)
 
         /**
          * Joins the call of a session that already has voice on, on that session: a chat moved

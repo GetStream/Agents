@@ -14,7 +14,7 @@ class AgentSessionStateTest {
     @Test
     fun connectCapturesFailureAndRetriesCleanly() = runTest {
         var attempts = 0
-        val state = AgentSessionState.connect(scope = this) {
+        val state = AgentSessionState.create(scope = this) {
             attempts += 1
             throw IllegalStateException("Network unavailable #$attempts")
         }

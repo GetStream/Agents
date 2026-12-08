@@ -110,6 +110,32 @@ public class AgentSessionState internal constructor(
     public fun declineToolAuthorization(toolCallId: String): Unit =
         declineToolAuthAction(toolCallId)
 
+    /**
+     * Retries a connector sign-in that expired or failed.
+     *
+     * If [call] is still waiting for authorization with a launch URL, re-opens that sign-in flow;
+     * otherwise sends a follow-up asking the agent to start a fresh sign-in for the connector.
+     */
+    public fun retryToolAuthorization(call: ToolCall) {
+        val authorization = call.authorization ?: return
+        if (call.status == ToolCallStatus.AwaitingAuthorization && authorization.url.isNotBlank()) {
+            connectTool(call.id, authorization.url)
+            return
+        }
+        if (!authorization.canRetry) return
+        val target = authorization.providerName?.takeIf { it.isNotBlank() }
+            ?: authorization.title.takeIf { it.isNotBlank() }?.let { title ->
+                val prefix = "connect "
+                if (title.startsWith(prefix, ignoreCase = true)) {
+                    title.drop(prefix.length).trim().takeIf { it.isNotEmpty() } ?: title
+                } else {
+                    title
+                }
+            }
+            ?: call.title
+        createResponse("Please try connecting $target again.")
+    }
+
     /** Releases collectors and closes/detaches the [AgentSession]. */
     public fun close(): Unit = closeAction()
 
@@ -120,7 +146,7 @@ public class AgentSessionState internal constructor(
          * When [scope] cancels (for example, when the owning `ViewModel` clears), the session is
          * automatically closed (or detached when [closeOnDispose] is `false`).
          */
-        public fun connect(
+        public fun create(
             scope: CoroutineScope,
             context: Context? = null,
             closeOnDispose: Boolean = true,
@@ -145,7 +171,7 @@ public class AgentSessionState internal constructor(
             context: Context? = null,
             closeOnDispose: Boolean = false,
             signIn: (suspend (url: String) -> Boolean)? = null,
-        ): AgentSessionState = connect(
+        ): AgentSessionState = create(
             scope = scope,
             context = context,
             closeOnDispose = closeOnDispose,
@@ -376,7 +402,7 @@ private class LiveSessionController(
         optionalContext(session)
             ?: throw IllegalStateException(
                 "StreamAgents needs an Android Context: pass context = applicationContext " +
-                    "when creating StreamAgents, or pass context to AgentSessionState.connect().",
+                    "when creating StreamAgents, or pass context to AgentSessionState.create().",
             )
 
     fun send(text: String, attachments: List<Uri>) {

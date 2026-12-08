@@ -166,9 +166,9 @@ public final class io/getstream/agents/android/voice/VoiceSession {
 }
 
 public final class io/getstream/agents/android/voice/VoiceSession$Companion {
-	public final fun attach (Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun attach$default (Lio/getstream/agents/android/voice/VoiceSession$Companion;Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun of (Landroid/content/Context;Lio/getstream/agents/android/core/AgentSession;)Lio/getstream/agents/android/voice/VoiceSession;
+	public final fun resume (Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resume$default (Lio/getstream/agents/android/voice/VoiceSession$Companion;Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun start (Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun start$default (Lio/getstream/agents/android/voice/VoiceSession$Companion;Landroid/content/Context;Lio/getstream/agents/android/core/StreamAgents;Lio/getstream/agents/android/core/SessionOptions;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }

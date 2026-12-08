@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
@@ -99,6 +100,7 @@ public fun ToolCallsPanel(
     showToolCalls: Boolean = LocalShowToolCalls.current,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    onRetryAuthorization: ((ToolCall) -> Unit)? = null,
 ) {
     if (!showToolCalls || toolCalls.isEmpty()) return
 
@@ -112,6 +114,7 @@ public fun ToolCallsPanel(
                     call = call,
                     containerColor = containerColor,
                     borderColor = borderColor,
+                    onRetryAuthorization = onRetryAuthorization,
                 )
             }
         }
@@ -299,6 +302,7 @@ private fun ToolCallRow(
     call: ToolCall,
     containerColor: Color,
     borderColor: Color,
+    onRetryAuthorization: ((ToolCall) -> Unit)?,
 ) {
     val border = remember(borderColor) { BorderStroke(1.dp, borderColor) }
     val typography = MaterialTheme.typography
@@ -351,6 +355,19 @@ private fun ToolCallRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            if (call.authorization?.canRetry == true && onRetryAuthorization != null) {
+                TextButton(
+                    onClick = { onRetryAuthorization(call) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.stream_ai_tool_action_try_again),
+                        style = detailStyle.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }

@@ -1791,7 +1791,7 @@ class AgentSessionTest {
 
     @Test
     fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         val stop = async { chat.awaitStop() }
         delay(200)
@@ -2947,7 +2947,7 @@ class AgentSessionTest {
     fun `attaching follows a session that is already open`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1")
+        val chat = agents.sessions.resume("s1")
 
         assertEquals("GET /v1/agents/sessions/s1", router.requests.single().let { "${it.method} ${it.path}" })
         until { router.handshakes.isNotEmpty() }
@@ -2959,7 +2959,7 @@ class AgentSessionTest {
     fun `attaching without starting comes back before the socket opens`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         assertEquals("s1", chat.id)
         assertTrue(router.handshakes.isEmpty())
@@ -2975,7 +2975,7 @@ class AgentSessionTest {
         router.answer = { Reply(200, SESSION) }
         router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
 
-        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.attach("s1") }
+        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.resume("s1") }
 
         assertEquals(403, refused.status)
         assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })

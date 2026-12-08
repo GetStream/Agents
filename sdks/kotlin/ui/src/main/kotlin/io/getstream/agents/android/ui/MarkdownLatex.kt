@@ -147,7 +147,14 @@ public fun AIMessageItem(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val renderToolCalls = showToolCalls && partitioned.passiveTools.isNotEmpty()
+    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools) {
+        if (showToolCalls) {
+            partitioned.passiveTools
+        } else {
+            partitioned.passiveTools.filter { it.authorization?.canRetry == true }
+        }
+    }
+    val renderToolCalls = visibleToolCalls.isNotEmpty()
     val factory = LocalSessionComponentFactory.current
 
     val liveRegionModifier = if (message.isGenerating) {
@@ -190,8 +197,9 @@ public fun AIMessageItem(
 
             if (renderToolCalls) {
                 ToolCallsPanel(
-                    toolCalls = partitioned.passiveTools,
+                    toolCalls = visibleToolCalls,
                     showToolCalls = true,
+                    onRetryAuthorization = params.onRetryAuthorization,
                 )
             }
 

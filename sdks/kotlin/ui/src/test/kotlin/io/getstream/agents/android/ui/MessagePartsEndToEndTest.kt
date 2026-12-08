@@ -75,7 +75,7 @@ class MessagePartsEndToEndTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         try {
-            val state = AgentSessionState.connect(scope = scope) {
+            val state = AgentSessionState.create(scope = scope) {
                 agents.agent("concierge").chat()
             }
 
@@ -208,7 +208,7 @@ class MessagePartsEndToEndTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         try {
-            val state = AgentSessionState.connect(scope = scope) {
+            val state = AgentSessionState.create(scope = scope) {
                 agents.agent("travel").chat()
             }
 

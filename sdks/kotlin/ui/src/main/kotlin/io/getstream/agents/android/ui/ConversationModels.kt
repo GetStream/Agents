@@ -131,6 +131,7 @@ public data class ToolAuthorization(
     public val declineTitle: String = "",
     public val isSending: Boolean = false,
     public val failed: Boolean = false,
+    public val canRetry: Boolean = false,
     public val providerName: String? = null,
 )
 

@@ -23,7 +23,7 @@ import io.getstream.agents.android.core.AgentSession
  *
  * Internally uses a private `ViewModel` purely as a retention bucket so standalone screens need
  * zero `ViewModel` boilerplate, while production screens with app-level business logic can own
- * [AgentSessionState.connect] directly inside their own `ViewModel`.
+ * [AgentSessionState.create] directly inside their own `ViewModel`.
  */
 @Composable
 public fun rememberAgentSessionState(
@@ -50,7 +50,7 @@ internal class RetainedAgentSessionHolder(
     signIn: (suspend (url: String) -> Boolean)?,
     createSession: suspend () -> AgentSession,
 ) : ViewModel() {
-    val state: AgentSessionState = AgentSessionState.connect(
+    val state: AgentSessionState = AgentSessionState.create(
         scope = viewModelScope,
         context = appContext,
         closeOnDispose = closeOnDispose,

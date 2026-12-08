@@ -282,7 +282,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             try {
                 session.startVoice()
-                val voice = VoiceSession.attach(getApplication(), Assistant.agents, session.id)
+                val voice = VoiceSession.resume(getApplication(), Assistant.agents, session.id)
                 calling.value = voice
                 voice.join()
                 // Voice stopped, here or on another device, carries the conversation on in
@@ -406,7 +406,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             context = getApplication(),
             scope = screenScope,
             start = {
-                sessionId?.let { Assistant.agents.sessions.attach(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
+                sessionId?.let { Assistant.agents.sessions.resume(it, tools) } ?: Assistant.agents.agent(Assistant.AGENT_NAME).sessions.create(
                     SessionOptions(
                         tools = tools,
                         returnUrl = Assistant.RETURN_URL,

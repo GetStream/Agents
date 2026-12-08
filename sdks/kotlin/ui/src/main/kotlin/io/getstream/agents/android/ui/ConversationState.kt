@@ -953,6 +953,13 @@ private fun parseToolAuthorization(
         val providerName = (map["provider_name"] as? String ?: map["provider"] as? String)
             ?.takeIf { it.isNotBlank() }
         val explicitTitle = (map["title"] as? String)?.takeIf { it.isNotBlank() }
+        val authStatus = (map["status"] as? String)?.lowercase(Locale.US)
+        val isRetryableFailure =
+            (status == ToolCallStatus.Cancelled || status == ToolCallStatus.Failed) &&
+                (authStatus == "failed" ||
+                    authStatus == "expired" ||
+                    (authStatus == null &&
+                        (summary == "The sign-in did not go through" || summary == "The sign-in expired")))
         return ToolAuthorization(
             id = id,
             title = explicitTitle ?: if (providerName == null) displayTitle.orEmpty() else "",
@@ -960,6 +967,8 @@ private fun parseToolAuthorization(
             url = fullUrl,
             connectTitle = (map["connect_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
             declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
+            failed = isRetryableFailure,
+            canRetry = isRetryableFailure,
             providerName = providerName,
         )
     }

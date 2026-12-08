@@ -186,4 +186,150 @@ class ToolCallsTest {
         )
         assertFalse(agentErr.canRetry)
     }
+
+    @Test
+    fun marksFailedOrExpiredAuthorizationAsRetryable() {
+        val expiredStep = "ai_tool_call" to mapOf(
+            "id" to "tc-expired",
+            "name" to "linear__list_issues",
+            "status" to "cancelled",
+            "summary" to "The sign-in expired",
+            "authorization" to mapOf(
+                "title" to "Connect Linear",
+                "provider_name" to "Linear",
+                "status" to "expired",
+                "url" to "https://auth.example/linear",
+            ),
+        )
+        val summaryFallbackStep = "ai_tool_call" to mapOf(
+            "id" to "tc-failed",
+            "name" to "github__list_prs",
+            "status" to "failed",
+            "summary" to "The sign-in did not go through",
+            "authorization" to mapOf(
+                "title" to "Connect GitHub",
+                "url" to "https://auth.example/github",
+            ),
+        )
+        val declinedStep = "ai_tool_call" to mapOf(
+            "id" to "tc-declined",
+            "name" to "slack__list_channels",
+            "status" to "cancelled",
+            "summary" to "Declined by user",
+            "authorization" to mapOf(
+                "title" to "Connect Slack",
+                "status" to "declined",
+            ),
+        )
+
+        val parts = parseMessageParts(
+            rawSteps = listOf(expiredStep, summaryFallbackStep, declinedStep),
+        )
+        val calls = parts.filterIsInstance<MessagePart.Tool>().map { it.call }
+        assertEquals(3, calls.size)
+
+        val expiredAuth = calls[0].authorization!!
+        assertTrue(expiredAuth.canRetry)
+        assertTrue(expiredAuth.failed)
+        assertEquals("Linear", expiredAuth.providerName)
+
+        val failedAuth = calls[1].authorization!!
+        assertTrue(failedAuth.canRetry)
+        assertTrue(failedAuth.failed)
+
+        val declinedAuth = calls[2].authorization!!
+        assertFalse(declinedAuth.canRetry)
+        assertFalse(declinedAuth.failed)
+    }
+
+    @Test
+    fun retryToolAuthorizationReconnectsOrAsksAgentToStartFreshSignIn() {
+        val sent = mutableListOf<String>()
+        val connected = mutableListOf<Pair<String, String>>()
+        val state = AgentSessionState(
+            connection = kotlinx.coroutines.flow.MutableStateFlow(SessionConnectionState.Ready),
+            messages = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+            status = kotlinx.coroutines.flow.MutableStateFlow(ThinkingStatus.Idle),
+            hasMessages = kotlinx.coroutines.flow.MutableStateFlow(false),
+            hasOlderMessages = kotlinx.coroutines.flow.MutableStateFlow(false),
+            isOffline = kotlinx.coroutines.flow.MutableStateFlow(false),
+            activeToolCalls = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+            session = kotlinx.coroutines.flow.MutableStateFlow(null),
+            sendAction = { text, _ -> sent += text },
+            interruptAction = {},
+            retryAction = {},
+            clearErrorAction = {},
+            loadOlderAction = {},
+            decideToolAction = { _, _ -> },
+            connectToolAction = { id, url -> connected += id to url },
+            declineToolAuthAction = {},
+            closeAction = {},
+        )
+
+        // Still awaiting authorization with URL -> re-opens sign-in directly.
+        state.retryToolAuthorization(
+            ToolCall(
+                id = "tc-1",
+                name = "linear__list_issues",
+                status = ToolCallStatus.AwaitingAuthorization,
+                authorization = ToolAuthorization(
+                    id = "tc-1",
+                    title = "Connect Linear",
+                    url = "https://auth.example/linear",
+                ),
+            ),
+        )
+        assertEquals(listOf("tc-1" to "https://auth.example/linear"), connected)
+        assertTrue(sent.isEmpty())
+
+        // Expired/failed with canRetry = true -> asks agent to reconnect using providerName.
+        state.retryToolAuthorization(
+            ToolCall(
+                id = "tc-2",
+                name = "linear__list_issues",
+                status = ToolCallStatus.Cancelled,
+                authorization = ToolAuthorization(
+                    id = "tc-2",
+                    title = "Connect Linear",
+                    providerName = "Linear",
+                    failed = true,
+                    canRetry = true,
+                ),
+            ),
+        )
+        // Strips "Connect " prefix when providerName is absent.
+        state.retryToolAuthorization(
+            ToolCall(
+                id = "tc-3",
+                name = "github__list_prs",
+                status = ToolCallStatus.Failed,
+                authorization = ToolAuthorization(
+                    id = "tc-3",
+                    title = "Connect GitHub",
+                    failed = true,
+                    canRetry = true,
+                ),
+            ),
+        )
+        // Non-retryable -> ignored.
+        state.retryToolAuthorization(
+            ToolCall(
+                id = "tc-4",
+                name = "slack__list_channels",
+                status = ToolCallStatus.Cancelled,
+                authorization = ToolAuthorization(
+                    id = "tc-4",
+                    title = "Connect Slack",
+                    canRetry = false,
+                ),
+            ),
+        )
+        assertEquals(
+            listOf(
+                "Please try connecting Linear again.",
+                "Please try connecting GitHub again.",
+            ),
+            sent,
+        )
+    }
 }
