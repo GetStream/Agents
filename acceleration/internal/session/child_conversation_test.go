@@ -368,6 +368,23 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCa
 	s.Empty(run.Spec().Memory.UserID)
 }
 
+// TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt: in shadow the run keeps what its config
+// turned on, and the drop that enforce would make is counted.
+func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt() {
+	s.useManager(config.PermissionsShadow, slog.New(slog.DiscardHandler))
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.TaskManage))
+	before := testutil.ToFloat64(counted)
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.True(run.Spec().Scheduling.Enabled)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+}
+
 // TestAChildOfASignedInUsersScheduledRunKeepsItsConnector is the control for a run: a signed-in
 // user has every permission, so the run's child keeps what its config binds.
 func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsConnector() {
