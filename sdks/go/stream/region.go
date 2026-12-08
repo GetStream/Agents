@@ -30,31 +30,30 @@ const (
 // few hundred bytes, so we never need more.
 const maxRefusal = 64 << 10
 
-// regionRoute is the regional router a backend was sent to, shared by every copy of it so that
-// a client and the clients made from it all talk to the same host.
-type regionRoute struct {
-	mu  sync.Mutex
-	url string
+// keptRegions holds, for the life of the process, the region each app was sent to. An app is
+// its router URL and API key, so a copy of a Backend set to another app or router starts at
+// its own URL, and every Backend of one app, resolved or not, shares one region.
+var keptRegions = struct {
+	mu   sync.Mutex
+	urls map[regionKey]string
+}{urls: map[regionKey]string{}}
+
+type regionKey struct{ home, apiKey string }
+
+// keptRegion is the router to talk to for the app: the region it was sent to, else home.
+func keptRegion(home, apiKey string) string {
+	keptRegions.mu.Lock()
+	defer keptRegions.mu.Unlock()
+	if url, ok := keptRegions.urls[regionKey{home, apiKey}]; ok {
+		return url
+	}
+	return home
 }
 
-// current is the router to talk to: the one this backend was sent to, else fallback. A nil
-// route belongs to a backend that was never resolved, so it has not been sent anywhere.
-func (r *regionRoute) current(fallback string) string {
-	if r == nil {
-		return fallback
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.url == "" {
-		return fallback
-	}
-	return r.url
-}
-
-func (r *regionRoute) keep(url string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.url = url
+func keepRegion(home, apiKey, url string) {
+	keptRegions.mu.Lock()
+	defer keptRegions.mu.Unlock()
+	keptRegions.urls[regionKey{home, apiKey}] = url
 }
 
 // regionFollower sends a request again, once, to the router a 403 wrong_region names, and
@@ -66,15 +65,15 @@ func (r *regionRoute) keep(url string) {
 // token goes with the request, and a URL anywhere else would be handed it. One resend per
 // request is the bound, so a router that names another router in a circle ends after one hop.
 type regionFollower struct {
-	next  acceleration.HttpRequestDoer
-	route *regionRoute
+	next acceleration.HttpRequestDoer
 	// home is the router URL the generated client builds its requests for.
-	home string
+	home   string
+	apiKey string
 }
 
 // Do sends the request and, on a wrong_region answer, sends it once more to the region named.
 func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
-	if kept := f.route.current(f.home); kept != f.home {
+	if kept := keptRegion(f.home, f.apiKey); kept != f.home {
 		request = movedTo(request, kept)
 	}
 	response, err := f.next.Do(request)
@@ -99,7 +98,7 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	// A second wrong_region is returned as it is and the host is not kept, since following it
 	// could go on for ever.
 	if _, refused := wrongRegion(retry, again); !refused {
-		f.route.keep(target)
+		keepRegion(f.home, f.apiKey, target)
 	}
 	return again, nil
 }

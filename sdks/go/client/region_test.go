@@ -137,7 +137,8 @@ func (s *followSuite) SetupTest() {
 	s.T().Setenv(stream.URLEnv, "")
 	s.T().Setenv(stream.RegionEnv, "")
 	s.T().Setenv(stream.CustomerEnv, "")
-	s.T().Setenv(stream.APIKeyEnv, "test-key")
+	// A region is kept for the life of the process, per app, so each test is an app of its own.
+	s.T().Setenv(stream.APIKeyEnv, s.T().Name())
 	s.T().Setenv(stream.APISecretEnv, "test-secret")
 	s.requests = nil
 	s.hosts = map[string]http.HandlerFunc{}
@@ -162,6 +163,10 @@ func (s *followSuite) SetupTest() {
 	transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
+}
+
+func (s *followSuite) SetupSubTest() {
+	s.T().Setenv(stream.APIKeyEnv, s.T().Name())
 }
 
 func (s *followSuite) hostsSeen() []string {
@@ -554,10 +559,61 @@ func (s *followSuite) TestABodyIsSentAgainOnlyWhenItCanBeRead() {
 	s.Require().NoError(err)
 	s.Equal(http.StatusOK, retried.StatusCode)
 	_ = retried.Body.Close()
-	kept, err := s.doer(stream.Backend{}).Do(broken)
+	kept, err := s.doer(stream.Backend{APIKey: "another-app", APISecret: "test-secret"}).Do(broken)
 	s.Require().NoError(err)
 	s.Equal(http.StatusForbidden, kept.StatusCode)
 	_ = kept.Body.Close()
 
 	s.Equal([]string{homeHost, otherHost, homeHost}, s.hostsSeen())
+}
+
+func (s *followSuite) TestABackendThatIsNeverResolvedKeepsTheRegion() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = serveSettings
+	// As agents.New builds it: a pipeline holds the Backend as given and resolves it per use.
+	pipeline := stream.Accelerated(stream.Config{Backend: stream.Backend{HTTPClient: s.httpClient}})
+
+	for range 2 {
+		backend, err := pipeline.Backend()
+		s.Require().NoError(err)
+		generated, err := backend.Client()
+		s.Require().NoError(err)
+		_, err = generated.GetAppSettingsWithResponse(s.T().Context())
+		s.Require().NoError(err)
+	}
+
+	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
+	backend, err := pipeline.Backend()
+	s.Require().NoError(err)
+	s.Equal("wss://"+otherHost+"/x", backend.SocketURL("/x"))
+}
+
+func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
+	first := s.T().Name()
+	s.hosts[homeHost] = func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(stream.APIKeyHeader) == first {
+			refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
+			return
+		}
+		serveSettings(w, r)
+	}
+	s.hosts[otherHost] = serveSettings
+	s.hosts["router.example.com"] = serveSettings
+	api := s.client(stream.Backend{})
+	_, err := api.Settings().App(s.T().Context())
+	s.Require().NoError(err)
+
+	anotherApp := api.Backend()
+	anotherApp.APIKey = "another-app"
+	_, err = s.client(anotherApp).Settings().App(s.T().Context())
+	s.Require().NoError(err)
+	anotherRouter := api.Backend()
+	anotherRouter.URL = "https://router.example.com"
+	_, err = s.client(anotherRouter).Settings().App(s.T().Context())
+	s.Require().NoError(err)
+
+	s.Equal([]string{homeHost, otherHost, homeHost, "router.example.com"}, s.hostsSeen())
+	s.Equal("wss://"+homeHost+"/x", anotherApp.SocketURL("/x"))
+	s.Equal("wss://router.example.com/x", anotherRouter.SocketURL("/x"))
+	s.Equal("wss://"+otherHost+"/x", api.Backend().SocketURL("/x"))
 }

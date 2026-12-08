@@ -186,9 +186,6 @@ type Backend struct {
 	// HTTPClient is used for both the REST calls and the socket handshake. Nil uses the
 	// default client.
 	HTTPClient *http.Client
-
-	// route is the host the router sent this backend to, shared by every copy of it.
-	route *regionRoute
 }
 
 // Resolve fills in whatever the environment knows and refuses a backend nobody is billed for.
@@ -225,9 +222,6 @@ func (b Backend) Resolve() (Backend, error) {
 		b.URL = DefaultURL
 	}
 	b.URL = strings.TrimSuffix(b.URL, "/")
-	if b.route == nil {
-		b.route = &regionRoute{}
-	}
 
 	if b.CustomerID == "" {
 		b.CustomerID = os.Getenv(CustomerEnv)
@@ -376,7 +370,7 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 	}
 	doer = readable{doer: doer}
 	if resolved.URL == DefaultURL {
-		doer = regionFollower{next: doer, route: resolved.route, home: resolved.URL}
+		doer = regionFollower{next: doer, home: resolved.URL, apiKey: resolved.APIKey}
 	}
 	options := []acceleration.ClientOption{
 		acceleration.WithHTTPClient(doer),
@@ -398,7 +392,7 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 
 // SocketURL is the WebSocket URL for a path on the router.
 func (b Backend) SocketURL(path string) string {
-	url := b.route.current(b.URL)
+	url := keptRegion(b.URL, b.APIKey)
 	switch {
 	case strings.HasPrefix(url, "https://"):
 		return "wss://" + strings.TrimPrefix(url, "https://") + path
