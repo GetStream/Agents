@@ -1358,9 +1358,9 @@ func (c Config) validate() error {
 			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
 				"with no spaces around them, got %q", app)
 		}
-		if strings.Contains(app, ",") {
-			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, got %q: "+
-				"write the ids as a YAML list", app)
+		if !enforceAppID.MatchString(app) {
+			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", app)
 		}
 	}
 	if err := c.Async.validate(); err != nil {
@@ -1368,6 +1368,10 @@ func (c Config) validate() error {
 	}
 	return c.validateShard()
 }
+
+// enforceAppID is the shape of an app id in enforce_apps: a comma, a space or a semicolon in it would
+// mean the operator meant two ids, and one id that matches no app leaves that app in shadow.
+var enforceAppID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{

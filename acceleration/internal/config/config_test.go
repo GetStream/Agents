@@ -1003,15 +1003,15 @@ func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
 	}
 }
 
-// A file is not split at commas either, so "a1,b2" would be one id that matches no app.
+// A file is not split at commas either, so "a1,b2", "a1 b2" or "a1;b2" would be one id that matches no app.
 func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
-	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`} {
+	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`, `["a1 b2"]`, `["a1;b2"]`, `["a1\tb2"]`} {
 		path := filepath.Join(s.T().TempDir(), "router.yaml")
 		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
 
 		_, _, err := Load(path)
 
-		s.Require().ErrorContains(err, `permissions.enforce_apps holds one app id per item, got "app-1,app-2"`, apps)
+		s.Require().ErrorContains(err, "permissions.enforce_apps holds one app id per item", apps)
 	}
 }
 
