@@ -111,6 +111,8 @@ func (s Set) Missing(need []Name) []Name {
 
 // DeniedError is a refusal for permissions the caller does not have.
 type DeniedError struct {
+	// Kind is the caller's kind (Set.Line), which the message names.
+	Kind    auth.Kind
 	Missing []Name
 }
 
@@ -119,7 +121,21 @@ func (e *DeniedError) Error() string {
 	for i, name := range e.Missing {
 		quoted[i] = strconv.Quote(string(name))
 	}
-	return "the caller does not have the permissions " + strings.Join(quoted, ", ")
+	return deniedCaller(e.Kind) + " cannot use " + strings.Join(quoted, ", ") +
+		": sign the user in, or send the request from your server"
+}
+
+// deniedCaller names a caller of kind that a permission refuses. A signed-in user has every
+// permission, so signing the user in is the fix for each of them.
+func deniedCaller(kind auth.Kind) string {
+	switch kind {
+	case auth.KindGuest:
+		return "a guest"
+	case auth.KindAnonymous:
+		return "an anonymous user"
+	default:
+		return "this user"
+	}
 }
 
 // Operations lists the permissions a device needs for each client-accessible operation. The

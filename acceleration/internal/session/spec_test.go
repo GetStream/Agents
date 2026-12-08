@@ -552,15 +552,52 @@ func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInK
 // A feature permission takes out of a session but drop leaves on would be counted as dropped and
 // still be offered.
 func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
-	spec := Spec{Scheduling: store.AgentScheduling{Enabled: true}}
+	spec := FromConfig(store.AgentConfig{
+		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+		Scheduling: store.AgentScheduling{Enabled: true},
+	})
 	nothing := permission.For("", routing.Caller{})
 	checker := permission.NewChecker(config.PermissionsEnforce, slog.New(slog.DiscardHandler))
-	dropped := checker.Session(s.T().Context(), nothing, spec.features(), nil, "", "").Drop()
-	s.Require().NotEmpty(dropped)
+	asked, configured := spec.features()
+	dropped := checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
+	s.Require().Equal([]permission.Name{permission.SearchRun, permission.SessionConnectors, permission.SessionVideo,
+		permission.TaskManage}, dropped)
 
 	spec.drop(dropped)
 
-	s.Empty(checker.Session(s.T().Context(), nothing, spec.features(), nil, "", "").Drop())
+	asked, configured = spec.features()
+	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
+}
+
+// The video source of the config is the app's, but a different one is what the device asked for:
+// counted as the config's, a guest asking for video would get a session without it, not a refusal.
+func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave() {
+	spec := FromConfig(store.AgentConfig{Video: store.AgentVideo{Source: "camera"}})
+	asked, configured := spec.features()
+	s.False(asked.Video)
+	s.True(configured.Video)
+
+	spec.VideoSource = "screen"
+	asked, configured = spec.features()
+	s.True(asked.Video)
+	s.False(configured.Video)
+
+	asked, configured = Spec{VideoSource: "camera"}.features()
+	s.True(asked.Video, "a spec with no config asked for its video")
+	s.False(configured.Video)
+}
+
+// Connector bindings come only from the config, and a chosen connection only from a request:
+// counted the other way round, a guest would be refused the config's connectors, or get the
+// session without the connection it chose instead of a refusal.
+func (s *SpecSuite) TestBindingsAreTheConfigsAndChosenConnectionsAreAsked() {
+	asked, configured := Spec{ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}.features()
+	s.False(asked.Connectors)
+	s.True(configured.Connectors)
+
+	asked, configured = Spec{ConnectorSelections: []ConnectorSelection{{Name: "crm"}}}.features()
+	s.True(asked.Connectors)
+	s.False(configured.Connectors)
 }
 
 // A carry-on is checked in full unless the spec says the backend opened the session: a path that

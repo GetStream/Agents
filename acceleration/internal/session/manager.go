@@ -3069,8 +3069,8 @@ func threadShaped(folded string) bool {
 	return err == nil && len(rest) == 36
 }
 
-// checkPermissions removes the features that the caller may not have and refuses the session when a
-// needed permission is missing. In shadow mode it only logs.
+// checkPermissions refuses the session when the device asked for a feature it may not have, and
+// removes the features of the agent config that it may not have. In shadow mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	// The permissions that the carried-on session already used are not checked again. They are not
 	// stored, so a fork of this session is checked in full.
@@ -3080,7 +3080,8 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 		return nil
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
-	result := m.options.Permissions.Session(ctx, set, spec.features(), inherited, spec.CustomerID, spec.ID)
+	asked, configured := spec.features()
+	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	spec.drop(result.Drop())
 	return stack.Wrap(result.Err())
 }

@@ -67,9 +67,17 @@ func (s *PermissionSuite) TestMissingNamesOnlyWhatIsMissing() {
 	s.Nil(For(auth.KindAuthenticated, routing.Caller{}).Missing(need))
 }
 
-func (s *PermissionSuite) TestDeniedErrorNamesEachPermission() {
-	err := &DeniedError{Missing: []Name{SessionVoice, SearchRun}}
-	s.Equal(`the caller does not have the permissions "session.voice", "search.run"`, err.Error())
+func (s *PermissionSuite) TestDeniedErrorNamesEachPermissionAndWhatToDo() {
+	err := &DeniedError{Kind: auth.KindGuest, Missing: []Name{SessionVoice, SearchRun}}
+	s.Equal(`a guest cannot use "session.voice", "search.run": sign the user in, or send the request from your server`,
+		err.Error())
+}
+
+func (s *PermissionSuite) TestDeniedErrorNamesAnAnonymousUserAndAnUnknownKind() {
+	s.Equal(`an anonymous user cannot use "search.run": sign the user in, or send the request from your server`,
+		(&DeniedError{Kind: auth.KindAnonymous, Missing: []Name{SearchRun}}).Error())
+	s.Equal(`this user cannot use "search.run": sign the user in, or send the request from your server`,
+		(&DeniedError{Missing: []Name{SearchRun}}).Error())
 }
 
 func (s *PermissionSuite) TestOperationsOpenToEveryDeviceNeedNothing() {

@@ -3,24 +3,20 @@ package permission
 import (
 	"slices"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 )
 
 // Features are what a session has that a permission guards.
 type Features struct {
-	Voice, Video, Incognito, Navigate, Memory, Tools, Connectors bool
-	// Search and Scheduling are turned on by the agent config, so a caller without their
-	// permission gets a session without them and is not refused. To refuse instead, move them to
-	// required.
-	Search, Scheduling bool
+	Voice, Video, Incognito, Navigate, Memory, Tools, Connectors, Search, Scheduling bool
 }
 
-// required lists the permissions of the features that a caller must have, or the session is
-// refused.
-func (f Features) required() []Name {
-	var need []Name
+// Uses lists the permissions of the features that are on.
+func (f Features) Uses() []Name {
+	var used []Name
 	for _, feature := range []struct {
-		used bool
+		on   bool
 		name Name
 	}{
 		{f.Voice, SessionVoice},
@@ -30,30 +26,14 @@ func (f Features) required() []Name {
 		{f.Memory, SessionMemory},
 		{f.Tools, SessionTools},
 		{f.Connectors, SessionConnectors},
+		{f.Search, SearchRun},
+		{f.Scheduling, TaskManage},
 	} {
-		if feature.used {
-			need = append(need, feature.name)
+		if feature.on {
+			used = append(used, feature.name)
 		}
 	}
-	return need
-}
-
-// optional lists the permissions of the features that the session goes without when the caller
-// lacks the permission.
-func (f Features) optional() []Name {
-	var used []Name
-	if f.Search {
-		used = append(used, SearchRun)
-	}
-	if f.Scheduling {
-		used = append(used, TaskManage)
-	}
 	return used
-}
-
-// Uses lists the permissions of both kinds.
-func (f Features) Uses() []Name {
-	return slices.Concat(f.required(), f.optional())
 }
 
 // SessionResult is what check 2 decided for a session an end user's device opened.
@@ -65,6 +45,8 @@ type SessionResult struct {
 	// Shadow is true when shadow mode let a session through that enforce would have refused or
 	// stripped of features.
 	Shadow bool
+	// kind is the caller's kind, which the refusal names.
+	kind auth.Kind
 }
 
 // Drop lists the permissions whose features to remove from the session.
@@ -80,26 +62,35 @@ func (r SessionResult) Err() error {
 	if r.Shadow || r.Missing == nil {
 		return nil
 	}
-	return &DeniedError{Missing: r.Missing}
+	return &DeniedError{Kind: r.kind, Missing: r.Missing}
 }
 
-// decideSession decides what a device with set may have of a session with features. inherited
-// holds the permissions that the session it carries on already used. They are not checked again.
-func decideSession(mode config.PermissionsMode, set Set, features Features, inherited []Name) SessionResult {
+// decideSession decides what a device with set may have of a session. asked holds the features
+// that the device's request turned on, and configured those that the agent config turned on. A
+// missing permission refuses a feature the device asked for, since the device can leave it out.
+// It only takes a feature of the config out of the session, since the device cannot change the
+// config. inherited holds the permissions that the session it carries on already used. They are
+// not checked again.
+func decideSession(mode config.PermissionsMode, set Set, asked, configured Features, inherited []Name) SessionResult {
 	if mode == config.PermissionsOff {
 		return SessionResult{}
 	}
-	var dropped []Name
-	for _, name := range features.optional() {
-		if !set.Can(name) && !slices.Contains(inherited, name) {
+	lacks := func(name Name) bool {
+		return !set.Can(name) && !slices.Contains(inherited, name)
+	}
+	var missing, dropped []Name
+	for _, name := range asked.Uses() {
+		if lacks(name) {
+			missing = append(missing, name)
+		}
+	}
+	for _, name := range configured.Uses() {
+		if lacks(name) && !slices.Contains(missing, name) {
 			dropped = append(dropped, name)
 		}
 	}
 	slices.Sort(dropped)
-	missing := set.Missing(slices.DeleteFunc(features.required(), func(name Name) bool {
-		return slices.Contains(inherited, name)
-	}))
-	result := SessionResult{Missing: missing, Dropped: dropped}
+	result := SessionResult{Missing: missing, Dropped: dropped, kind: set.Line()}
 	if mode != config.PermissionsShadow || (dropped == nil && missing == nil) {
 		return result
 	}

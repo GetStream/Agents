@@ -404,6 +404,9 @@ type Spec struct {
 
 	VideoSource    string
 	VideoMaxFrames int
+	// configVideo is the video source the agent config gave. The permission check reads it to
+	// tell a video the config turned on from one the device's request asked for.
+	configVideo string
 
 	// Memory scopes what the session recalls and remembers. Without it the agent starts
 	// the call knowing nothing but its instructions.
@@ -479,7 +482,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		LLMFallbacks:   config.Models.LLMFallbacks,
 		Agents:         config.Agents,
 		SubagentTarget: config.Models.Subagent,
-		VideoSource:    config.Video.Source, VideoMaxFrames: config.Video.MaxFrames,
+		VideoSource:    config.Video.Source, VideoMaxFrames: config.Video.MaxFrames, configVideo: config.Video.Source,
 		SearchTarget:       config.Models.Search,
 		ImageTarget:        config.Models.Image,
 		Instructions:       config.Instructions,
@@ -1010,26 +1013,38 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists what the session has that a permission guards. Search also counts on a spec that
-// is not normalized yet.
-func (s Spec) features() permission.Features {
-	return permission.Features{
+// features lists what the session has that a permission guards. asked holds what the device's
+// request turned on, and configured what the agent config turned on. Connector bindings come only
+// from the config and connector_bindings of a request only choose their connections. Search also
+// counts on a spec that is not normalized yet.
+func (s Spec) features() (asked, configured permission.Features) {
+	video := s.VideoSource != ""
+	asked = permission.Features{
 		Voice:      !s.Text,
-		Video:      s.VideoSource != "",
+		Video:      video && s.VideoSource != s.configVideo,
 		Incognito:  s.Incognito,
 		Navigate:   s.Navigating,
 		Memory:     s.Memory.UserID != "",
 		Tools:      len(s.Tools) > 0,
-		Connectors: len(s.ConnectorBindings) > 0 || len(s.ConnectorSelections) > 0,
+		Connectors: len(s.ConnectorSelections) > 0,
+	}
+	configured = permission.Features{
+		Video:      video && s.VideoSource == s.configVideo,
+		Connectors: len(s.ConnectorBindings) > 0,
 		Search:     s.SearchTarget != noSearch,
 		Scheduling: s.Scheduling.Enabled,
 	}
+	return asked, configured
 }
 
 // drop takes features out of the session, by the permission each needs.
 func (s *Spec) drop(names []permission.Name) {
 	for _, name := range names {
 		switch name {
+		case permission.SessionVideo:
+			s.VideoSource = ""
+		case permission.SessionConnectors:
+			s.ConnectorBindings = nil
 		case permission.SearchRun:
 			s.SearchTarget = noSearch
 		case permission.TaskManage:
@@ -1044,7 +1059,8 @@ func (s *Spec) drop(names []permission.Name) {
 func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {
-		s.Inherited = s.features().Uses()
+		asked, configured := s.features()
+		s.Inherited = slices.Concat(asked.Uses(), configured.Uses())
 		if s.CallerKind == kind {
 			s.inheritedTools = s.Tools
 		}

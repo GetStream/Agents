@@ -42,43 +42,58 @@ func (s *CheckSuite) counted(check string, name string) float64 {
 	return testutil.ToFloat64(WouldRefuse.WithLabelValues(check, string(auth.KindGuest), name))
 }
 
-// Catches a feature moved from refused to dropped, or one left out: the refusal names each in order.
-func (s *CheckSuite) TestEnforceRefusesAGuestEachRequiredFeatureInOrder() {
-	result := decideSession(config.PermissionsEnforce, s.guest, s.every, nil)
+// Catches a feature the device asked for taken out instead of refused, or one left out: the refusal
+// names each in order, and the guest it refuses.
+func (s *CheckSuite) TestEnforceRefusesAGuestEachFeatureItAskedForInOrder() {
+	result := decideSession(config.PermissionsEnforce, s.guest, s.every, Features{}, nil)
 
 	s.Equal([]Name{SessionVoice, SessionVideo, SessionIncognito, SessionNavigate, SessionMemory,
-		SessionTools, SessionConnectors}, result.Missing)
-	s.Equal(&DeniedError{Missing: result.Missing}, result.Err())
+		SessionTools, SessionConnectors, SearchRun, TaskManage}, result.Missing)
+	s.Nil(result.Drop())
+	s.Equal(&DeniedError{Kind: auth.KindGuest, Missing: result.Missing}, result.Err())
 }
 
-// Catches search or scheduling refused instead of taken out, or taken out unsorted.
-func (s *CheckSuite) TestEnforceDropsSearchAndSchedulingSorted() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{Search: true, Scheduling: true}, nil)
+// Catches a feature of the agent config refused instead of taken out, or taken out unsorted: the
+// guest cannot change the config, so a refusal would shut it out of every session of it.
+func (s *CheckSuite) TestEnforceDropsEachFeatureOfTheConfigSorted() {
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{}, s.every, nil)
 
 	s.NoError(result.Err())
-	s.Equal([]Name{SearchRun, TaskManage}, result.Drop())
+	s.Equal([]Name{SearchRun, SessionConnectors, SessionIncognito, SessionMemory, SessionNavigate,
+		SessionTools, SessionVideo, SessionVoice, TaskManage}, result.Drop())
+}
+
+// Catches a feature both the request and the config turn on being taken out: the device asked for
+// it, so it is refused, and only once.
+func (s *CheckSuite) TestAFeatureTheDeviceAlsoAskedForIsRefusedAndNotDropped() {
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{Video: true},
+		Features{Video: true, Search: true}, nil)
+
+	s.Equal([]Name{SessionVideo}, result.Missing)
+	s.Equal([]Name{SearchRun}, result.Dropped)
 }
 
 // Catches a feature that is off being dropped or refused anyway.
 func (s *CheckSuite) TestAFeatureThatIsOffIsNeitherDroppedNorRefused() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{Scheduling: true}, nil)
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{}, Features{Scheduling: true}, nil)
 
 	s.Equal([]Name{TaskManage}, result.Drop())
 	s.Nil(result.Missing)
 }
 
-// Catches a carry-on asked again for what the session it carries on already used.
+// Catches a carry-on asked again for what the session it carries on already used, asked for or
+// turned on by the config.
 func (s *CheckSuite) TestInheritedPermissionsAreNotAskedForAgain() {
-	result := decideSession(config.PermissionsEnforce, s.guest, Features{Voice: true, Tools: true, Search: true},
-		[]Name{SessionVoice, SearchRun})
+	result := decideSession(config.PermissionsEnforce, s.guest, Features{Voice: true, Tools: true},
+		Features{Search: true, Video: true}, []Name{SessionVoice, SearchRun})
 
 	s.Equal([]Name{SessionTools}, result.Missing)
-	s.Nil(result.Drop())
+	s.Equal([]Name{SessionVideo}, result.Drop())
 }
 
 // Catches a caller with every permission losing a feature.
 func (s *CheckSuite) TestASignedInUserKeepsEveryFeature() {
-	result := decideSession(config.PermissionsEnforce, s.user, s.every, nil)
+	result := decideSession(config.PermissionsEnforce, s.user, s.every, s.every, nil)
 
 	s.NoError(result.Err())
 	s.Nil(result.Drop())
@@ -88,7 +103,7 @@ func (s *CheckSuite) TestASignedInUserKeepsEveryFeature() {
 func (s *CheckSuite) TestOffChecksNothing() {
 	before := s.counted("session", string(SessionVoice))
 
-	result := s.checker(config.PermissionsOff).Session(s.T().Context(), s.guest, s.every, nil, "app", "session")
+	result := s.checker(config.PermissionsOff).Session(s.T().Context(), s.guest, s.every, s.every, nil, "app", "session")
 
 	s.Equal(SessionResult{}, result)
 	s.Equal(before, s.counted("session", string(SessionVoice)))
@@ -98,8 +113,8 @@ func (s *CheckSuite) TestOffChecksNothing() {
 func (s *CheckSuite) TestShadowRefusesAndDropsNothingButCountsIt() {
 	voice, search := s.counted("session", string(SessionVoice)), s.counted("session", string(SearchRun))
 
-	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{Voice: true, Search: true},
-		nil, "app", "session")
+	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{Voice: true},
+		Features{Search: true}, nil, "app", "session")
 
 	s.NoError(result.Err())
 	s.Nil(result.Drop())
@@ -114,7 +129,7 @@ func (s *CheckSuite) TestShadowRefusesAndDropsNothingButCountsIt() {
 func (s *CheckSuite) TestShadowCountsNoFeatureThatIsOff() {
 	search := s.counted("session", string(SearchRun))
 
-	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{}, nil, "app", "session")
+	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{}, Features{}, nil, "app", "session")
 
 	s.False(result.Shadow)
 	s.Equal(search, s.counted("session", string(SearchRun)))
@@ -195,8 +210,8 @@ func (s *CheckSuite) TestShadowLogsOnceAMinutePerAppAndOperation() {
 	checker.Operation(s.T().Context(), s.guest, "search", "a")
 	checker.Operation(s.T().Context(), s.guest, "search", "b")
 	checker.Operation(s.T().Context(), s.guest, "deleteAgent", "a")
-	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, nil, "a", "s1")
-	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, nil, "a", "s2")
+	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "a", "s1")
+	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "a", "s2")
 
 	s.Equal(3, strings.Count(logs.String(), "would refuse a device an operation"))
 	s.Equal(1, strings.Count(logs.String(), "would refuse a device a session feature"))
