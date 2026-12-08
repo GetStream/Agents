@@ -527,10 +527,12 @@ private fun ActionRequiredToolCalls(
                         val onDecline = remember(onDeclineAuthorization, call.id) {
                             { onDeclineAuthorization(call.id) }
                         }
-                        ToolAuthorizationCard(
-                            authorization = authorization,
-                            onConnect = onConnect,
-                            onDecline = onDecline,
+                        LocalSessionComponentFactory.current.ToolAuthorization(
+                            ToolAuthorizationParams(
+                                authorization = authorization,
+                                onConnect = onConnect,
+                                onDecline = onDecline,
+                            ),
                         )
                     }
                     else -> Unit

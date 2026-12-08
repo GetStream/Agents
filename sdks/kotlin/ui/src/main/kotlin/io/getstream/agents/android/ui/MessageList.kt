@@ -121,16 +121,13 @@ public fun MessageList(
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
     componentFactory: SessionComponentFactory? = null,
-    emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    footer: @Composable () -> Unit = { DefaultConversationFooter(state, showToolCalls) },
 ) {
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
         WithSessionComponentFactory(componentFactory) {
             MessageListContent(
                 state = state,
                 modifier = modifier,
-                emptyContent = emptyContent,
-                footer = footer,
+                showToolCalls = showToolCalls,
             )
         }
     }
@@ -140,9 +137,10 @@ public fun MessageList(
 private fun MessageListContent(
     state: AgentSessionState,
     modifier: Modifier,
-    emptyContent: @Composable () -> Unit,
-    footer: @Composable () -> Unit,
+    showToolCalls: Boolean,
 ) {
+    val factory = LocalSessionComponentFactory.current
+    val footer: @Composable () -> Unit = { factory.Footer(FooterParams(state = state, showToolCalls = showToolCalls)) }
     val messages by state.messages.collectAsStateWithLifecycle()
     val status by state.status.collectAsStateWithLifecycle()
     val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
@@ -156,7 +154,7 @@ private fun MessageListContent(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                emptyContent()
+                factory.EmptyContent(EmptyContentParams(state = state))
             }
             footer()
         }
@@ -166,7 +164,6 @@ private fun MessageListContent(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val animationsEnabled = rememberAnimationsEnabled()
-    val factory = LocalSessionComponentFactory.current
     val onDecideTool = remember(state) { state::decideTool }
     val onConnectTool = remember(state) { state::connectTool }
     val onDeclineAuthorization = remember(state) { state::declineToolAuthorization }

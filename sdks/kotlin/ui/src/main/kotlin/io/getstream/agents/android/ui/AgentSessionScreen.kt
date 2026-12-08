@@ -39,45 +39,17 @@ import kotlinx.coroutines.flow.map
  * and [MessageComposer].
  *
  * Handles connection loading/retry states, `WindowInsets.safeDrawing`, `imePadding()`, and
- * `navigationBarsPadding()` out of the box, passes `hasMessages` to [topBar], and exposes slot
- * lambdas plus [componentFactory] so you can customize any message, reply action, attachment, or
- * composer slot.
+ * `navigationBarsPadding()` out of the box. Every piece of the screen (top bar, empty, connecting,
+ * and connection-failed states, offline banner, footer, suggestions, message list, composer, and
+ * each message) comes from [componentFactory], or [LocalSessionComponentFactory] when it is `null`;
+ * override the [SessionComponentFactory] methods you want to replace.
  */
 @Composable
 public fun AgentSessionScreen(
     state: AgentSessionState,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = true,
-    emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    footer: (@Composable () -> Unit)? = null,
-    messageList: @Composable (Modifier) -> Unit = { listModifier ->
-        MessageList(
-            state = state,
-            modifier = listModifier,
-            showToolCalls = showToolCalls,
-            emptyContent = emptyContent,
-            footer = {
-                if (footer != null) {
-                    footer()
-                } else {
-                    DefaultConversationFooter(
-                        state = state,
-                        showToolCalls = showToolCalls,
-                    )
-                }
-            },
-        )
-    },
-    messageComposer: @Composable () -> Unit = {
-        MessageComposer(state = state)
-    },
     suggestions: List<String> = emptyList(),
-    suggestionsContent: @Composable (suggestions: List<String>, onSuggestionClick: (String) -> Unit) -> Unit =
-        { items, onClick -> Suggestions(suggestions = items, onSuggestionClick = onClick) },
-    topBar: @Composable (hasMessages: Boolean) -> Unit = {},
-    connectingContent: @Composable () -> Unit = { DefaultSessionConnectingState() },
-    connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
-        { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
     componentFactory: SessionComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
@@ -91,11 +63,12 @@ public fun AgentSessionScreen(
 
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
         WithSessionComponentFactory(componentFactory) {
+            val factory = LocalSessionComponentFactory.current
             Scaffold(
                 modifier = modifier,
                 containerColor = containerColor,
                 contentWindowInsets = contentWindowInsets,
-                topBar = { topBar(hasMessages) },
+                topBar = { factory.TopBar(TopBarParams(state = state, hasMessages = hasMessages)) },
                 bottomBar = {
                     if (connection is SessionConnectionState.Ready) {
                         Column(
@@ -108,9 +81,11 @@ public fun AgentSessionScreen(
                                 val onSuggestionClick = remember(state) {
                                     { text: String -> state.createResponse(text) }
                                 }
-                                suggestionsContent(suggestions, onSuggestionClick)
+                                factory.Suggestions(
+                                    SuggestionsParams(suggestions = suggestions, onSuggestionClick = onSuggestionClick),
+                                )
                             }
-                            messageComposer()
+                            factory.MessageComposer(MessageComposerParams(state = state))
                         }
                     }
                 },
@@ -119,35 +94,56 @@ public fun AgentSessionScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    when (val phase = connection) {
-                        SessionConnectionState.Connecting -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            connectingContent()
-                        }
-
-                        is SessionConnectionState.Failed -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val effectiveFailed = remember(phase, isOffline) {
-                                if (phase.isOffline || !isOffline) phase else phase.copy(isOffline = true)
-                            }
-                            connectionFailedContent(effectiveFailed, onRetry)
-                        }
-
-                        SessionConnectionState.Ready -> Column(modifier = Modifier.fillMaxSize()) {
+                    SessionPhaseContent(
+                        connection = connection,
+                        isOffline = isOffline,
+                        onRetry = onRetry,
+                        factory = factory,
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
                             if (isOffline) {
-                                OfflineBanner(onRetry = onRetry)
+                                factory.OfflineBanner(OfflineBannerParams(onRetry = onRetry))
                             }
-                            messageList(Modifier.weight(1f).fillMaxWidth())
+                            factory.MessageList(
+                                MessageListParams(
+                                    state = state,
+                                    showToolCalls = showToolCalls,
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                ),
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * Draws the [factory]'s connecting or connection-failed content for [connection], or [ready] once
+ * connected. A failure reads as offline when the device is.
+ */
+@Composable
+internal fun SessionPhaseContent(
+    connection: SessionConnectionState,
+    isOffline: Boolean,
+    onRetry: () -> Unit,
+    factory: SessionComponentFactory,
+    ready: @Composable () -> Unit,
+) {
+    when (connection) {
+        SessionConnectionState.Connecting -> factory.ConnectingContent(ConnectingContentParams())
+
+        is SessionConnectionState.Failed -> {
+            val effectiveFailed = remember(connection, isOffline) {
+                if (connection.isOffline || !isOffline) connection else connection.copy(isOffline = true)
+            }
+            factory.ConnectionFailedContent(ConnectionFailedContentParams(failed = effectiveFailed, onRetry = onRetry))
+        }
+
+        SessionConnectionState.Ready -> ready()
     }
 }
 
@@ -241,10 +237,11 @@ private fun ConversationErrorBanner(state: AgentSessionState) {
     val onClearError = remember(state) { state::clearError }
 
     if (isOfflineError(error.cause)) {
-        OfflineBanner(
-            onRetry = onRetry,
-            title = stringResource(R.string.stream_ai_offline_title),
-            message = stringResource(R.string.stream_ai_offline_send_message),
+        LocalSessionComponentFactory.current.OfflineBanner(
+            OfflineBannerParams(
+                onRetry = onRetry,
+                message = stringResource(R.string.stream_ai_offline_send_message),
+            ),
         )
     } else {
         val displayMessage = error.message.ifBlank {
@@ -308,8 +305,9 @@ internal fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun DefaultSessionConnectingState() {
+internal fun DefaultSessionConnectingState(modifier: Modifier = Modifier) {
     Column(
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -320,15 +318,4 @@ private fun DefaultSessionConnectingState() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-}
-
-@Composable
-private fun DefaultSessionFailedState(
-    failed: SessionConnectionState.Failed,
-    onRetry: () -> Unit,
-) {
-    SessionErrorState(
-        failed = failed,
-        onRetry = onRetry,
-    )
 }
