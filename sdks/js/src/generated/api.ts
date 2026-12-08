@@ -4999,7 +4999,7 @@ export type components = {
             /** @description Absent when calls are reviewed by Stream's default guide. */
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Absent when the agent follows the app's. */
+            /** @description The regions the agent's work may be placed in. A strict policy of the app wins over it. Absent when the agent follows the app's. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5087,7 +5087,7 @@ export type components = {
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. */
+            /** @description The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5184,7 +5184,7 @@ export type components = {
             /** @description How a finished call under this agent is reviewed. Left out on an update, the stored instructions stay. */
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy. */
+            /** @description The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5472,7 +5472,7 @@ export type components = {
         };
         /** @description What the router does for the calling app. It never carries a secret. */
         readonly AppSettings: {
-            /** @description Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one. */
+            /** @description Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. closest when the app never set one. */
             readonly routing_policy: components["schemas"]["RoutingPolicy"];
             readonly stream: components["schemas"]["StreamSettings"];
         };
@@ -10993,7 +10993,7 @@ export type components = {
             /** @description How a conversation is handed back to the model when a session carries it on. A setting left out keeps what is stored. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description agent.yaml's routing_policy: which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
+            /** @description agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, or when the agent's region is outside that geography: eu_only needs region eu. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -11668,7 +11668,7 @@ export type components = {
             readonly withdrawn?: boolean;
         };
         readonly UpdateAppSettings: {
-            /** @description Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest. */
+            /** @description Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. Empty is closest. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
         };
         readonly UpdateScheduledTaskRequest: {

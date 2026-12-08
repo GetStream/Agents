@@ -102,7 +102,7 @@ final readonly class SyncAgentRequest
         public ?string $uiInstructions = null,
         // agent.yaml's prompt_cache_ttl. Left out, the stored one stays.
         public PromptCacheTtl|string|null $promptCacheTtl = null,
-        // agent.yaml's routing_policy: which regions the agent's work may be placed in, over the app's own routing_po...
+        // agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's p...
         public RoutingPolicy|string|null $routingPolicy = null,
     ) {
     }
