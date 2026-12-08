@@ -286,6 +286,29 @@ func (s *ShardedStoreSuite) SetupTest() {
 	s.emptyTables(s.other.shard)
 }
 
+// countsMetrics names the tests that check how far a process-wide counter moved. Both store suites
+// run their tests at once, so another test's open or refusal could land in the middle of the count.
+var countsMetrics = map[string]bool{
+	"TestAKeySealedUnderAnOlderKEKStillAuthenticatesAfterRotation": true,
+	"TestAUseRefusedOnWhoseTheGrantIsIsCountedOnMetrics":           true,
+}
+
+// metricsMu lets a test in countsMetrics run while no other store test does. Every other test
+// holds it for reading.
+var metricsMu sync.RWMutex
+
+// BeforeTest takes metricsMu once per test method. It is not in SetupTest because some tests call
+// SetupTest again inside a subtest, and a second read lock can deadlock behind a waiting writer.
+func (s *StoreSuite) BeforeTest(_, method string) {
+	if countsMetrics[method] {
+		metricsMu.Lock()
+		s.T().Cleanup(metricsMu.Unlock)
+		return
+	}
+	metricsMu.RLock()
+	s.T().Cleanup(metricsMu.RUnlock)
+}
+
 // keptIdle is how many idle connections trimIdle leaves in each pool, so the statements a test
 // runs one after another reuse one instead of dialing Postgres again. Closing all of them made
 // 176 tests of the sharded suite take twice as long or more on a local Postgres (AI-3960).
