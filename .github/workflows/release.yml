@@ -95,6 +95,11 @@ jobs:
         uses: actions/checkout@v6
       - uses: ./.github/actions/python-uv-setup
 
+      # Not just the core package: the docs' quickstart installs `vision-agents[stream]` into an
+      # empty folder, and a core-only install stayed green while that failed (AI-4911).
       - name: Install core PyPI using uv
         run: |
           uv pip install vision-agents==${{ needs.build-core.outputs.version }}
+
+      - name: The Python quickstart installs from PyPI and its worker loads
+        run: .github/scripts/quickstart-smoke.sh "${{ needs.build-core.outputs.version }}"
