@@ -1,6 +1,6 @@
 import { createContext, type PropsWithChildren, useContext, useMemo, useState } from 'react';
 
-import { StreamTheme } from 'stream-chat-expo/ai-components';
+import { AgentThemeProvider } from '@stream-io/stream-agents-react-native';
 
 /**
  * The brand the agent's UI wears: its accent, and how round its corners are. The settings in the
@@ -51,7 +51,7 @@ const BrandContext = createContext<BrandContextValue>({
 /** The brand the agent's UI wears, and how the settings change it. */
 export const useBrand = () => useContext(BrandContext);
 
-// The AI components' theme in a brand: the A2UI renderer's accent, and its corners.
+// The agent's views' theme in a brand: the A2UI renderer's accent, and its corners.
 const themeOf = ({ accent, cornerRadius }: Brand) => ({
   a2ui: {
     button: { borderRadius: cornerRadius * 0.75 },
@@ -63,7 +63,7 @@ const themeOf = ({ accent, cornerRadius }: Brand) => ({
 });
 
 /**
- * The AI components' theme, in the brand chosen. Kept for as long as the app runs: like the
+ * The agent's views' theme, in the brand chosen. Kept for as long as the app runs: like the
  * conversations, the choice starts afresh on the next launch.
  */
 export const BrandProvider = ({ children }: PropsWithChildren) => {
@@ -72,7 +72,7 @@ export const BrandProvider = ({ children }: PropsWithChildren) => {
   const style = useMemo(() => themeOf(brand), [brand]);
   return (
     <BrandContext.Provider value={value}>
-      <StreamTheme style={style}>{children}</StreamTheme>
+      <AgentThemeProvider style={style}>{children}</AgentThemeProvider>
     </BrandContext.Provider>
   );
 };
