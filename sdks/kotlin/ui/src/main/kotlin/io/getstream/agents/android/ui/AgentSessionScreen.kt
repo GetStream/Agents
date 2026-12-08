@@ -108,22 +108,43 @@ public fun AgentSessionScreen(
                         onRetry = onRetry,
                         factory = factory,
                     ) {
-                        Column(modifier = Modifier.fillMaxSize()) {
-                            if (isOffline) {
-                                factory.OfflineBanner(OfflineBannerParams(onRetry = onRetry))
-                            }
-                            factory.MessageList(
-                                MessageListParams(
-                                    state = state,
-                                    showToolCalls = showToolCalls,
-                                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                                ),
-                            )
-                        }
+                        SessionMessages(
+                            state = state,
+                            showToolCalls = showToolCalls,
+                            isOffline = isOffline,
+                            onRetry = onRetry,
+                            ui = ui,
+                            factory = factory,
+                        )
                     }
                 }
             }
         }
+    }
+}
+
+/** The [factory]'s offline banner while [isOffline], above its message list, which gets [ui]. */
+@Composable
+internal fun SessionMessages(
+    state: AgentSessionState,
+    showToolCalls: Boolean,
+    isOffline: Boolean,
+    onRetry: () -> Unit,
+    ui: AIUIHost?,
+    factory: SessionComponentFactory,
+) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (isOffline) {
+            factory.OfflineBanner(OfflineBannerParams(onRetry = onRetry))
+        }
+        factory.MessageList(
+            MessageListParams(
+                state = state,
+                showToolCalls = showToolCalls,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                ui = ui,
+            ),
+        )
     }
 }
 
