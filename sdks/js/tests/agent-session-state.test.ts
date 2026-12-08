@@ -524,7 +524,7 @@ describe("AgentSessionState", () => {
     assert.equal(asked().length, 0);
   });
 
-  it("reads a message's version, the message it copies and what it carries", async () => {
+  it("reads a message's version, the message it copies and what it carries, leaving out link previews", async () => {
     const carrying = {
       ...question("q1", 3, "Look at these", { ...mark("resp_1", "question", 1, 1), resent_from: "q_old" }),
       attachments: [
@@ -532,6 +532,9 @@ describe("AgentSessionState", () => {
         { type: "file", asset_url: "https://cdn.example/report.pdf", mime_type: "application/pdf", title: "report.pdf", file_size: 2048 },
         { type: "file", asset_url: "https://cdn.example/note.m4a", mime_type: "audio/mp4", title: "note.m4a" },
         { type: "voiceRecording", asset_url: "https://cdn.example/voice.aac", mime_type: "audio/aac" },
+        // Stream Chat's previews of links in the text: not something the person sent.
+        { type: "image", og_scrape_url: "https://getstream.io", image_url: "https://getstream.io/og.png", title: "Stream", title_link: "https://getstream.io" },
+        { type: "video", og_scrape_url: "https://youtu.be/abc", asset_url: "https://www.youtube.com/embed/abc", title: "A video" },
       ],
     };
     const { value } = await opened([

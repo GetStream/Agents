@@ -74,9 +74,9 @@ android {
 dependencies {
     implementation(libs.stream.agents.android.core)
     implementation(libs.stream.agents.android.voice)
-    implementation(libs.stream.chat.ai.compose)
-    implementation(libs.stream.chat.ai.openui)
-    implementation(libs.stream.chat.ai.a2ui)
+    implementation(libs.stream.agents.android.ui)
+    implementation(libs.stream.agents.android.openui)
+    implementation(libs.stream.agents.android.a2ui)
     implementation(libs.okhttp)
     // The connector sign-in opens in an Auth Tab, or a Custom Tab where the browser has none.
     implementation(libs.browser)

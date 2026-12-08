@@ -1,5 +1,5 @@
 public final class io/getstream/agents/android/voice/AgentVoiceScreenKt {
-	public static final fun AgentVoiceScreen-VkC8ne4 (Lio/getstream/agents/android/voice/VoiceState;Landroidx/compose/ui/Modifier;Lio/getstream/agents/android/voice/VoiceVisual;ZLandroidx/compose/foundation/layout/WindowInsets;JLjava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function4;Landroidx/compose/runtime/Composer;III)V
+	public static final fun AgentVoiceScreen-mwpFuRA (Lio/getstream/agents/android/voice/VoiceState;Landroidx/compose/ui/Modifier;Lio/getstream/agents/android/voice/VoiceVisual;ZLio/getstream/agents/android/voice/VoiceComponentFactory;Landroidx/compose/foundation/layout/WindowInsets;JLjava/util/List;Ljava/util/List;Landroidx/compose/runtime/Composer;II)V
 	public static final fun VoiceControls (Lio/getstream/agents/android/voice/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
 	public static final fun VoiceIndicator (Lio/getstream/agents/android/voice/CallConnectionState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lio/getstream/agents/android/voice/VoiceVisual;Ljava/util/List;Ljava/util/List;ZLandroidx/compose/runtime/Composer;II)V
 	public static final fun VoiceToolApprovalCard (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
@@ -104,9 +104,6 @@ public final class io/getstream/agents/android/voice/ComposableSingletons$AgentV
 	public fun <init> ()V
 	public final fun getLambda$-1160428522$voice ()Lkotlin/jvm/functions/Function2;
 	public final fun getLambda$-2048932707$voice ()Lkotlin/jvm/functions/Function3;
-	public final fun getLambda$-275929728$voice ()Lkotlin/jvm/functions/Function4;
-	public final fun getLambda$1689679965$voice ()Lkotlin/jvm/functions/Function2;
-	public final fun getLambda$179364512$voice ()Lkotlin/jvm/functions/Function3;
 	public final fun getLambda$771697224$voice ()Lkotlin/jvm/functions/Function4;
 }
 
@@ -145,6 +142,86 @@ public final class io/getstream/agents/android/voice/VoiceCaption {
 
 public final class io/getstream/agents/android/voice/VoiceCaptionsKt {
 	public static final fun VoiceCaptions (Lio/getstream/agents/android/voice/VoiceCaption;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class io/getstream/agents/android/voice/VoiceCaptionsParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/VoiceCaption;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/voice/VoiceCaption;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/VoiceCaption;
+	public final fun component2 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/voice/VoiceCaption;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/voice/VoiceCaptionsParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceCaptionsParams;Lio/getstream/agents/android/voice/VoiceCaption;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceCaptionsParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCaption ()Lio/getstream/agents/android/voice/VoiceCaption;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/getstream/agents/android/voice/VoiceComponentFactory {
+	public static final field Companion Lio/getstream/agents/android/voice/VoiceComponentFactory$Companion;
+	public fun Captions (Lio/getstream/agents/android/voice/VoiceCaptionsParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Controls (Lio/getstream/agents/android/voice/VoiceControlsParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Indicator (Lio/getstream/agents/android/voice/VoiceIndicatorParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ToolApproval (Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Landroidx/compose/runtime/Composer;I)V
+	public fun TopBar (Lio/getstream/agents/android/voice/VoiceTopBarParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/voice/VoiceComponentFactory$Companion {
+	public final fun getDefault ()Lio/getstream/agents/android/voice/VoiceComponentFactory;
+}
+
+public final class io/getstream/agents/android/voice/VoiceComponentFactory$DefaultImpls {
+	public static fun Captions (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceCaptionsParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Controls (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceControlsParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Indicator (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceIndicatorParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ToolApproval (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun TopBar (Lio/getstream/agents/android/voice/VoiceComponentFactory;Lio/getstream/agents/android/voice/VoiceTopBarParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/voice/VoiceComponentFactoryKt {
+	public static final fun getLocalVoiceComponentFactory ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
+public final class io/getstream/agents/android/voice/VoiceControlsParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/voice/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/VoiceState;
+	public final fun component2 ()Lkotlin/jvm/functions/Function0;
+	public final fun component3 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/voice/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/voice/VoiceControlsParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceControlsParams;Lio/getstream/agents/android/voice/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceControlsParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public final fun getOnStart ()Lkotlin/jvm/functions/Function0;
+	public final fun getState ()Lio/getstream/agents/android/voice/VoiceState;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/voice/VoiceIndicatorParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/CallConnectionState;Lkotlin/jvm/functions/Function0;Lio/getstream/agents/android/voice/VoiceVisual;Ljava/util/List;Ljava/util/List;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/voice/CallConnectionState;Lkotlin/jvm/functions/Function0;Lio/getstream/agents/android/voice/VoiceVisual;Ljava/util/List;Ljava/util/List;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/CallConnectionState;
+	public final fun component2 ()Lkotlin/jvm/functions/Function0;
+	public final fun component3 ()Lio/getstream/agents/android/voice/VoiceVisual;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/voice/CallConnectionState;Lkotlin/jvm/functions/Function0;Lio/getstream/agents/android/voice/VoiceVisual;Ljava/util/List;Ljava/util/List;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/voice/VoiceIndicatorParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceIndicatorParams;Lio/getstream/agents/android/voice/CallConnectionState;Lkotlin/jvm/functions/Function0;Lio/getstream/agents/android/voice/VoiceVisual;Ljava/util/List;Ljava/util/List;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceIndicatorParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAudioLevel ()Lkotlin/jvm/functions/Function0;
+	public final fun getColors ()Ljava/util/List;
+	public final fun getListeningColors ()Ljava/util/List;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public final fun getPhase ()Lio/getstream/agents/android/voice/CallConnectionState;
+	public final fun getVisual ()Lio/getstream/agents/android/voice/VoiceVisual;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class io/getstream/agents/android/voice/VoiceSession {
@@ -249,6 +326,35 @@ public final class io/getstream/agents/android/voice/VoiceToolApproval {
 	public final fun getTitle ()Ljava/lang/String;
 	public fun hashCode ()I
 	public final fun isSending ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/voice/VoiceToolApprovalParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/VoiceToolApproval;
+	public final fun component2 ()Lkotlin/jvm/functions/Function1;
+	public final fun component3 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/voice/VoiceToolApprovalParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceToolApprovalParams;Lio/getstream/agents/android/voice/VoiceToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceToolApprovalParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApproval ()Lio/getstream/agents/android/voice/VoiceToolApproval;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public final fun getOnDecide ()Lkotlin/jvm/functions/Function1;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/voice/VoiceTopBarParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/voice/VoiceState;)V
+	public final fun component1 ()Lio/getstream/agents/android/voice/VoiceState;
+	public final fun copy (Lio/getstream/agents/android/voice/VoiceState;)Lio/getstream/agents/android/voice/VoiceTopBarParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/voice/VoiceTopBarParams;Lio/getstream/agents/android/voice/VoiceState;ILjava/lang/Object;)Lio/getstream/agents/android/voice/VoiceTopBarParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getState ()Lio/getstream/agents/android/voice/VoiceState;
+	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 

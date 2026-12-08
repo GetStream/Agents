@@ -1,0 +1,520 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents_ui/src/chat/chat.dart';
+import 'package:stream_agents_ui/src/state/state.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
+
+import '../support/fake_router.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  HttpOverrides.global = null;
+
+  group('AgentSessionController', () {
+    late FakeTestRouter router;
+    late StreamAgents agents;
+
+    setUp(() async {
+      router = await FakeTestRouter.start();
+      agents = StreamAgents(url: router.url, customerId: 'acme')
+        ..setUser(const StreamUser(id: 'ada'), token: () async => 'token');
+    });
+
+    tearDown(() async {
+      agents.close();
+      await router.close();
+    });
+
+    test(
+      'eager open streams replies and keeps session on close, and sendUIAction sends payloads',
+      () async {
+        final startedIds = <String>[];
+        final ratings = <(String, AIMessageRating?)>[];
+        final controller = AgentSessionController(
+          agents: agents,
+          agent: 'support',
+          requestBuilder: (request) => const AgentRequestOptions(reasoningEffort: 'high'),
+          onRate: (message, rating) async => ratings.add((message.id, rating)),
+          onSessionStarted: startedIds.add,
+        );
+
+        // Synchronous messages & composer are ready on frame 1 before open finishes.
+        expect(controller.messages.value, isEmpty);
+        expect(controller.composer, isNotNull);
+        expect(controller.canSend, isTrue);
+
+        final session = await controller.open();
+        expect(session.id, 's1');
+        expect(controller.session, same(session));
+        expect(controller.activeSessionId.value, 's1');
+        expect(controller.isOpening.value, isFalse);
+        expect(controller.isConnected.value, isTrue);
+        expect(controller.isReconnecting.value, isFalse);
+        expect(startedIds, ['s1']);
+
+        await controller.send('Where is my order?');
+        expect(router.asked.single['text'], 'Where is my order?');
+        expect(router.asked.single['reasoning_effort'], 'high');
+
+        router.latestSocket
+          ..send({'type': 'responding', 'turn_id': 't1'})
+          ..send({'type': 'responded', 'turn_id': 't1', 'text': 'It arrives tomorrow.'});
+
+        await waitUntil(() => controller.messages.value.lastOrNull?.text == 'It arrives tomorrow.');
+
+        // Direct rating updates optimistic ratings map and forwards to onRate.
+        final reply = controller.messages.value.last;
+        await controller.rate(reply, AIMessageRating.positive);
+        expect(controller.ratingOf(reply.id), AIMessageRating.positive);
+        expect(ratings, [(reply.id, AIMessageRating.positive)]);
+
+        await controller.rate(reply, null);
+        expect(controller.ratingOf(reply.id), isNull);
+        expect(ratings, [(reply.id, AIMessageRating.positive), (reply.id, null)]);
+
+        await controller.close();
+        controller.dispose();
+
+        // Eager sessions are never deleted on close.
+        expect(router.deletedIds, isEmpty);
+
+        // sendUIAction opens a lazy session, marks it used, and sends the ui_action payload.
+        final uiActionController = AgentSessionController(agents: agents, lazy: true);
+        const action = AIUIAction(
+          messageId: 'm1',
+          format: AIUIFormat.openUI,
+          name: 'pick_seat',
+          label: 'Pick seat A1',
+          payload: {'seat': 'A1'},
+        );
+
+        await uiActionController.sendUIAction(action);
+
+        expect(uiActionController.activeSessionId.value, 's2');
+        expect(router.asked.last['text'], 'Pick seat A1');
+        expect(router.asked.last['ui_action'], action.toJson());
+
+        await uiActionController.close();
+        uiActionController.dispose();
+        expect(router.deletedIds, isEmpty);
+      },
+    );
+
+    test(
+      'lazy open pre-opens on draft and deletes unused session, or marks used on send and keeps it',
+      () async {
+        final unusedStarted = <String>[];
+        final unused = AgentSessionController(
+          agents: agents,
+          agent: 'support',
+          lazy: true,
+          onSessionStarted: unusedStarted.add,
+        );
+
+        await pumpEventQueue();
+        expect(router.createdBodies, isEmpty);
+        expect(unused.activeSessionId.value, isNull);
+        expect(unused.isOpening.value, isFalse);
+
+        // Typing into the composer warms up the session in the background.
+        unused.composer.textEditingController.text = 'Draft message';
+        await waitUntil(() => unused.session != null);
+
+        expect(router.createdBodies, hasLength(1));
+        // Still not marked used until a message is sent or voice starts.
+        expect(unused.activeSessionId.value, isNull);
+        expect(unusedStarted, isEmpty);
+
+        // Closing without sending deletes the unused lazy session.
+        await unused.close();
+        unused.dispose();
+        expect(router.deletedIds, ['s1']);
+
+        // Sending marks a lazy session used and keeps it on close.
+        final usedStarted = <String>[];
+        final used = AgentSessionController(
+          agents: agents,
+          agent: 'support',
+          lazy: true,
+          onSessionStarted: usedStarted.add,
+        );
+
+        await used.send('Hello Juno');
+        expect(used.activeSessionId.value, 's2');
+        expect(usedStarted, ['s2']);
+        expect(router.asked.single['text'], 'Hello Juno');
+
+        await used.close();
+        used.dispose();
+        expect(router.deletedIds, ['s1']);
+      },
+    );
+
+    test(
+      'progressive attach supports retryOpen recovery and unreadable photos restore draft cleanly',
+      () async {
+        router.failGet = true;
+        final controller = AgentSessionController(agents: agents, sessionId: 'existing-42');
+
+        expect(controller.activeSessionId.value, 'existing-42');
+        expect(controller.canSend, isFalse);
+
+        await waitUntil(() => !controller.isOpening.value);
+        expect(controller.error.value, isA<RouterException>());
+        expect(controller.canSend, isFalse);
+
+        // Retrying once the router recovers succeeds and enables sending.
+        router.failGet = false;
+        await controller.retryOpen();
+
+        expect(controller.error.value, isNull);
+        expect(controller.session?.id, 'existing-42');
+        expect(controller.isConnected.value, isTrue);
+        expect(controller.canSend, isTrue);
+        expect(router.createdBodies, isEmpty);
+        expect(router.arrived, contains('GET /v1/agents/sessions/existing-42'));
+
+        // Unreadable photo restores draft to composer, reports error, and avoids retry-stuck state.
+        final badFile = ComposerAttachment.fromBytes(
+          bytes: Uint8List.fromList([1, 2, 3]),
+          name: 'notes.pdf',
+          path: 'notes.pdf',
+        );
+        await controller.send('Please read this', attachments: [badFile]);
+        await pumpEventQueue();
+
+        expect(controller.error.value, isA<ConfigurationException>());
+        expect(controller.error.value!.message, contains('notes.pdf'));
+        expect(controller.composer.text, 'Please read this');
+        expect(controller.composer.attachments, isEmpty);
+        expect(controller.status.value, AIConversationStatus.ready);
+        expect(router.asked, isEmpty);
+
+        await controller.close();
+        controller.dispose();
+      },
+    );
+
+    test(
+      'tracks pendingApprovals, decideTool, authorizeTool, and socket drop reconnecting state',
+      () async {
+        final openedUrls = <String>[];
+        final tool = AgentTool(
+          name: 'send_email',
+          description: 'Send an email',
+          approval: const ToolApproval(title: 'Send email?'),
+          run: (_) async => 'sent',
+        );
+        final controller = AgentSessionController(
+          agents: agents,
+          options: SessionOptions(tools: [tool]),
+          onSignIn: (url) async {
+            openedUrls.add(url);
+            return true;
+          },
+        );
+        await controller.open();
+
+        // Tool approval arrives on socket.
+        router.latestSocket.send({
+          'type': 'tool_call',
+          'id': 'call-1',
+          'name': 'send_email',
+          'arguments': '{}',
+          'run': true,
+        });
+        await waitUntil(() => controller.pendingApprovals.value.length == 1);
+        expect(controller.pendingApprovals.value.single.id, 'call-1');
+
+        await controller.decideTool('call-1', allowed: true);
+        expect(controller.approvalStateOf('call-1'), isA<AIToolApprovalSent>());
+
+        // Sign-in authorization delegates to onSignIn.
+        await controller.authorizeTool(
+          AIToolCallPart(
+            id: 'call-auth',
+            name: 'connect_calendar',
+            authorization: AIToolAuthorization(
+              title: 'Connect Calendar',
+              url: Uri.parse('https://example.com/login'),
+            ),
+          ),
+        );
+        expect(openedUrls, ['https://example.com/login']);
+        expect(controller.authorizationStateOf('call-auth'), isA<AIToolAuthorizationConnected>());
+
+        // Dropping the socket while router refuses reconnect temporarily enters reconnecting state.
+        router.socketGate = Completer<void>();
+        await router.latestSocket.drop();
+        await waitUntil(() => !controller.isConnected.value);
+        expect(controller.isReconnecting.value, isTrue);
+
+        // Reconnecting clears isReconnecting.
+        router.socketGate!.complete();
+        await waitUntil(() => controller.isConnected.value);
+        expect(controller.isReconnecting.value, isFalse);
+        router.socketGate = null;
+
+        await controller.close();
+        controller.dispose();
+      },
+    );
+
+    test('supports preview mode, live tool call tracking, offline error classification, and '
+        'tool-call formatting', () async {
+      // Offline classification & user-facing error formatting.
+      expect(isOfflineError(const TransportException('failed host lookup')), isTrue);
+      expect(isOfflineError(const SocketClosedException(1006, 'connection dropped')), isTrue);
+      expect(isOfflineError(TimeoutException('timed out')), isTrue);
+      for (final phrase in const [
+        'Unable to resolve host "api.example.com"',
+        'Failed host lookup: example.com',
+        'Network is unreachable',
+        'Connection refused',
+        'Connection reset by peer',
+        'Connection aborted',
+        'SocketException: OS Error',
+        'No internet connection',
+        'Device is offline',
+        'Request timed out',
+        'could not get through',
+      ]) {
+        expect(isOfflineError(Exception(phrase)), isTrue, reason: phrase);
+      }
+      expect(isOfflineError(null), isFalse);
+      expect(isOfflineError(const RouterException(404, 'no such session')), isFalse);
+      expect(isOfflineError(const RouterException(500, 'internal server error')), isFalse);
+      expect(isOfflineError(const RouterException(503, 'agent offline')), isFalse);
+      expect(isOfflineError(const ConfigurationException('no user set')), isFalse);
+      expect(isOfflineError(ReportedException(message: 'Rate limited')), isFalse);
+      expect(isOfflineError(StateError('unexpected internal state')), isFalse);
+
+      const offlineCopy = "You're offline. Check your internet connection and try again.";
+      const fallbackCopy = "Couldn't connect to the agent.";
+      expect(
+        userFacingErrorMessage(const TransportException('SocketException: Failed host lookup')),
+        offlineCopy,
+      );
+      expect(
+        userFacingErrorMessage(const RouterException(500, 'internal'), isOffline: true),
+        offlineCopy,
+      );
+      expect(
+        userFacingErrorMessage(const RouterException(404, 'no such session')),
+        'the router answered 404: no such session',
+      );
+      expect(
+        userFacingErrorMessage(ReportedException(message: 'Model overloaded')),
+        'Model overloaded',
+      );
+      expect(userFacingErrorMessage(StateError('raw trace details')), fallbackCopy);
+      expect(userFacingErrorMessage(null), fallbackCopy);
+
+      // Tool name humanization, duration formatting, and AIToolCallPart.
+      expect(const AIToolCallPart(id: '1', name: 'get_weather').displayName, 'Get weather');
+      expect(
+        const AIToolCallPart(id: '2', name: 'searchPortfolio').displayName,
+        'Search portfolio',
+      );
+      expect(
+        const AIToolCallPart(id: '3', name: 'fetch-user-profile').displayName,
+        'Fetch user profile',
+      );
+      expect(
+        const AIToolCallPart(id: '4', name: 'getHTTPResponse').displayName,
+        'Get http response',
+      );
+      expect(const AIToolCallPart(id: '5', name: '').displayName, '');
+
+      expect(formatToolCallDuration(const Duration(milliseconds: 42), isRunning: true), '0.0s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 400), isRunning: true), '0.4s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 2750), isRunning: true), '2.7s');
+      expect(formatToolCallDuration(const Duration(seconds: 64), isRunning: true), '1m 04s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 42)), '42ms');
+      expect(formatToolCallDuration(const Duration(milliseconds: 99)), '99ms');
+      expect(formatToolCallDuration(const Duration(milliseconds: 100)), '0.1s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 800)), '0.8s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 2500)), '2.5s');
+      expect(formatToolCallDuration(const Duration(milliseconds: 59960)), '1m 00s');
+      expect(formatToolCallDuration(const Duration(seconds: 64)), '1m 04s');
+      expect(formatToolCallDuration(const Duration(milliseconds: -5)), '0ms');
+
+      final startedAt = DateTime.utc(2026, 1, 1, 12);
+      final running = AIToolCallPart(
+        id: 'tc-1',
+        name: 'get_weather',
+        startedAt: startedAt,
+        durationMs: 500,
+      );
+      expect(running.displayName, 'Get weather');
+      expect(running.isRunning, isTrue);
+      expect(
+        running.elapsedAt(startedAt.add(const Duration(milliseconds: 200))),
+        const Duration(milliseconds: 500),
+      );
+      expect(
+        running.elapsedAt(startedAt.add(const Duration(milliseconds: 1400))),
+        const Duration(milliseconds: 1400),
+      );
+      expect(
+        const AIToolCallPart(
+          id: 'tc-1',
+          name: 'get_weather',
+          status: AIToolCallStatus.awaitingApproval,
+        ).isRunning,
+        isTrue,
+      );
+      expect(
+        const AIToolCallPart(
+          id: 'tc-1',
+          name: 'get_weather',
+          status: AIToolCallStatus.awaitingAuthorization,
+        ).isRunning,
+        isTrue,
+      );
+      expect(
+        const AIToolCallPart(
+          id: 'tc-1',
+          name: 'get_weather',
+          status: AIToolCallStatus.awaitingClient,
+        ).isRunning,
+        isTrue,
+      );
+      final completed = AIToolCallPart(
+        id: 'tc-1',
+        name: 'get_weather',
+        displayTitle: 'Checking forecast',
+        status: AIToolCallStatus.completed,
+        summary: 'Sunny, 22C',
+        startedAt: startedAt,
+        durationMs: 650,
+      );
+      expect(completed.displayName, 'Checking forecast');
+      expect(completed.isRunning, isFalse);
+      expect(
+        completed.elapsedAt(startedAt.add(const Duration(seconds: 30))),
+        const Duration(milliseconds: 650),
+      );
+      final completedCopy = AIToolCallPart(
+        id: 'tc-1',
+        name: 'get_weather',
+        displayTitle: 'Checking forecast',
+        status: AIToolCallStatus.completed,
+        summary: 'Sunny, 22C',
+        startedAt: startedAt,
+        durationMs: 650,
+      );
+      expect(completed, equals(completedCopy));
+      expect(completed.hashCode, equals(completedCopy.hashCode));
+
+      // Preview mode: seeded messages, retryOpen, onSend, sendUIAction, close.
+      final previewTool = AIToolCallPart(
+        id: 'preview-tc-1',
+        name: 'search_docs',
+        startedAt: startedAt,
+      );
+      final preview = AgentSessionController.preview(
+        messages: [
+          AIMessage(id: 'm-1', role: MessageRole.user, text: 'Hello agent'),
+          AIMessage(id: 'm-2', role: MessageRole.assistant, text: 'Hi! How can I help?'),
+        ],
+        onSend: (text) async => 'Echo: $text',
+        isOffline: true,
+        error: const TransportException('no internet'),
+        activeToolCalls: [previewTool],
+      );
+      expect(preview.messages.value.map((m) => m.text), ['Hello agent', 'Hi! How can I help?']);
+      expect(preview.activeToolCalls.value, [previewTool]);
+      expect(preview.toolCallStartTimes.value['preview-tc-1'], startedAt);
+      expect(preview.isOffline.value, isTrue);
+      expect(preview.error.value, isA<TransportException>());
+      expect(preview.canSend, isTrue);
+      await expectLater(preview.open(), throwsA(isA<AIConversationCancelledException>()));
+
+      await preview.retryOpen();
+      expect(preview.error.value, isNull);
+      expect(preview.isOffline.value, isFalse);
+      expect(preview.isConnected.value, isTrue);
+
+      await preview.send('Check weather');
+      expect(preview.messages.value.map((m) => m.text), [
+        'Hello agent',
+        'Hi! How can I help?',
+        'Check weather',
+        'Echo: Check weather',
+      ]);
+      expect(preview.status.value, AIConversationStatus.ready);
+
+      await preview.sendUIAction(
+        const AIUIAction(
+          messageId: 'm-2',
+          format: AIUIFormat.openUI,
+          name: 'select',
+          label: 'Select Tokyo',
+          payload: {'city': 'Tokyo'},
+        ),
+      );
+      expect(preview.messages.value.last.text, 'Echo: Select Tokyo');
+
+      await preview.stop();
+      await preview.close();
+      expect(preview.canSend, isFalse);
+      expect(preview.isConnected.value, isFalse);
+      expect(preview.activeToolCalls.value, isEmpty);
+      preview.dispose();
+
+      // Live AgentSessionController tracks activeToolCalls & preserves toolCallStartTimes.
+      final live = AgentSessionController(agents: agents);
+      await live.open();
+      router.latestSocket
+        ..send({'type': 'responding', 'turn_id': 't-live'})
+        ..send({
+          'type': 'tool_call.started',
+          'turn_id': 't-live',
+          'tool_call_id': 'tc-live-1',
+          'tool': 'get_weather',
+          'status': 'in_progress',
+          'started_at': '2026-01-01T12:00:00Z',
+        });
+
+      await waitUntil(() => live.activeToolCalls.value.length == 1);
+      final startedCall = live.activeToolCalls.value.single;
+      expect(startedCall.id, 'tc-live-1');
+      expect(startedCall.displayName, 'Get weather');
+      expect(startedCall.status, AIToolCallStatus.running);
+      final firstSeenStart = live.toolCallStartTimes.value['tc-live-1'];
+      expect(firstSeenStart, DateTime.utc(2026, 1, 1, 12));
+
+      router.latestSocket.send({
+        'type': 'tool_call.progress',
+        'turn_id': 't-live',
+        'tool_call_id': 'tc-live-1',
+        'tool': 'get_weather',
+        'status': 'in_progress',
+        'progress': 'Fetching forecast...',
+      });
+      await waitUntil(() => live.activeToolCalls.value.single.summary == 'Fetching forecast...');
+      expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
+
+      router.latestSocket.send({
+        'type': 'tool_call.finished',
+        'turn_id': 't-live',
+        'tool_call_id': 'tc-live-1',
+        'tool': 'get_weather',
+        'status': 'success',
+        'duration_ms': 420,
+      });
+      await waitUntil(() => live.activeToolCalls.value.single.status == AIToolCallStatus.completed);
+      final finishedCall = live.activeToolCalls.value.single;
+      expect(finishedCall.duration, const Duration(milliseconds: 420));
+      expect(finishedCall.startedAt, firstSeenStart);
+      expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
+
+      await live.close();
+      live.dispose();
+    });
+  });
+}

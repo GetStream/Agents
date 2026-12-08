@@ -274,3 +274,15 @@ Past those limits, usage costs:
 | Tokens, telephony, knowledge, search & other forwarded costs | cost + 5% + payment fees |
 
 See [agent pricing](https://getstream.io/agents/pricing/).
+
+## FAQ
+
+### Is Stream Agents HIPAA compliant?
+
+Yes. Stream is HIPAA compliant with a Business Associate Agreement (BAA), alongside SOC 2 Type II,
+ISO 27001, and GDPR compliance, encryption in transit and at rest, audit logs, and dedicated
+single-tenant shards. Because Stream Agents is built around Sovereign AI, you also control which
+providers touch PHI: route only to HIPAA-eligible model and telephony vendors, use zero-retention
+sessions, or self-host the open-source Go stack and open-weight models on your own infrastructure.
+See [Stream security](https://getstream.io/security/) and
+[healthcare solutions](https://getstream.io/chat/solutions/healthcare/).

@@ -44,6 +44,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +70,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [VoiceGlow] /
  * [VoiceWave], synchronized two-line [VoiceCaptions], inline [VoiceToolApprovalCard], automatic
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
+ *
+ * The top bar, indicator, captions, controls, and tool approval prompt come from
+ * [componentFactory], or [LocalVoiceComponentFactory] when it is `null`; override the
+ * [VoiceComponentFactory] methods you want to replace. [visual], [indicatorColors], and
+ * [listeningColors] reach the indicator through [VoiceIndicatorParams].
  */
 @Composable
 public fun AgentVoiceScreen(
@@ -76,29 +82,11 @@ public fun AgentVoiceScreen(
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,
     autoStart: Boolean = false,
+    componentFactory: VoiceComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
     indicatorColors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
-    topBar: @Composable () -> Unit = {},
-    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit = { phase, level ->
-        VoiceIndicator(
-            phase = phase,
-            audioLevel = level,
-            visual = visual,
-            colors = indicatorColors,
-            listeningColors = listeningColors,
-        )
-    },
-    captions: @Composable (VoiceCaption?) -> Unit = { caption ->
-        VoiceCaptions(caption = caption)
-    },
-    controls: @Composable (VoiceState, onStart: () -> Unit) -> Unit = { voiceState, onStart ->
-        VoiceControls(
-            state = voiceState,
-            onStart = onStart,
-        )
-    },
 ) {
     val readAudioLevel: () -> Float? = remember(state) { { state.audioLevel.value } }
     val context = LocalContext.current
@@ -133,61 +121,93 @@ public fun AgentVoiceScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        containerColor = containerColor,
-        contentWindowInsets = contentWindowInsets,
-        topBar = topBar,
-        bottomBar = {
-            controls(state, startWithPermission)
-        },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.weight(1f))
+    WithVoiceComponentFactory(componentFactory) {
+        val factory = LocalVoiceComponentFactory.current
+        Scaffold(
+            modifier = modifier,
+            containerColor = containerColor,
+            contentWindowInsets = contentWindowInsets,
+            topBar = { factory.TopBar(VoiceTopBarParams(state = state)) },
+            bottomBar = {
+                factory.Controls(VoiceControlsParams(state = state, onStart = startWithPermission))
+            },
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.weight(1f))
 
-            VoiceIndicatorSlot(
-                state = state,
-                readAudioLevel = readAudioLevel,
-                indicator = indicator,
-            )
-
-            if (permissionDenied) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = stringResource(R.string.stream_ai_voice_mic_permission_required),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                VoiceIndicatorSlot(
+                    state = state,
+                    readAudioLevel = readAudioLevel,
+                    factory = factory,
+                    visual = visual,
+                    colors = indicatorColors,
+                    listeningColors = listeningColors,
                 )
+
+                if (permissionDenied) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = stringResource(R.string.stream_ai_voice_mic_permission_required),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+
+                VoiceFeedbackSlot(state = state, factory = factory)
+
+                Spacer(Modifier.weight(1f))
+                VoiceCaptionsSlot(state = state, factory = factory)
             }
-
-            VoiceFeedbackSlot(state = state)
-
-            Spacer(Modifier.weight(1f))
-            VoiceCaptionsSlot(state = state, captions = captions)
         }
     }
+}
+
+/** Provides [factory] as [LocalVoiceComponentFactory] to [content], or the current one when it is `null`. */
+@Composable
+internal fun WithVoiceComponentFactory(
+    factory: VoiceComponentFactory?,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalVoiceComponentFactory provides (factory ?: LocalVoiceComponentFactory.current),
+        content = content,
+    )
 }
 
 @Composable
 private fun VoiceIndicatorSlot(
     state: VoiceState,
     readAudioLevel: () -> Float?,
-    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit,
+    factory: VoiceComponentFactory,
+    visual: VoiceVisual,
+    colors: List<Color>,
+    listeningColors: List<Color>,
 ) {
     val phase by state.phase.collectAsStateWithLifecycle()
-    indicator(phase, readAudioLevel)
+    factory.Indicator(
+        VoiceIndicatorParams(
+            phase = phase,
+            audioLevel = readAudioLevel,
+            visual = visual,
+            colors = colors,
+            listeningColors = listeningColors,
+        ),
+    )
 }
 
 @Composable
-private fun VoiceFeedbackSlot(state: VoiceState) {
+internal fun VoiceFeedbackSlot(
+    state: VoiceState,
+    factory: VoiceComponentFactory,
+) {
     val error by state.error.collectAsStateWithLifecycle()
     val pendingApproval by state.pendingApproval.collectAsStateWithLifecycle()
 
@@ -204,10 +224,12 @@ private fun VoiceFeedbackSlot(state: VoiceState) {
 
     pendingApproval?.let { approval ->
         Spacer(Modifier.height(16.dp))
-        VoiceToolApprovalCard(
-            approval = approval,
-            onDecide = { allowed -> state.decideTool(approval.id, allowed) },
-            modifier = Modifier.fillMaxWidth(),
+        factory.ToolApproval(
+            VoiceToolApprovalParams(
+                approval = approval,
+                onDecide = { allowed -> state.decideTool(approval.id, allowed) },
+                modifier = Modifier.fillMaxWidth(),
+            ),
         )
     }
 }
@@ -215,10 +237,10 @@ private fun VoiceFeedbackSlot(state: VoiceState) {
 @Composable
 private fun VoiceCaptionsSlot(
     state: VoiceState,
-    captions: @Composable (VoiceCaption?) -> Unit,
+    factory: VoiceComponentFactory,
 ) {
     val caption by state.caption.collectAsStateWithLifecycle()
-    captions(caption)
+    factory.Captions(VoiceCaptionsParams(caption = caption))
 }
 
 /** Inline Material 3 approval prompt for a tool call raised during a voice session. */

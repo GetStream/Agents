@@ -15,7 +15,7 @@ import 'voice_screen.dart';
 
 /// One conversation: the messages, the frosted composer, and the way into voice mode.
 ///
-/// Backed by [AISessionController] (via [AgentChat]), which opens a new session lazily on draft
+/// Backed by [AgentSessionController] (via [AgentChat]), which opens a new session lazily on draft
 /// and deletes it if left unsent, attaches progressively to existing sessions so history renders
 /// while the socket connects, and hands off seamlessly into [VoiceScreen] via `controller.voice`.
 class ChatScreen extends StatefulWidget {
@@ -47,7 +47,7 @@ class _ChatScreenState extends State<ChatScreen> {
     icon: StreamIcons().bolt,
   );
 
-  final _composer = ChatComposerController(chatOptions: [_thinkHarder], maxAttachments: 10);
+  final _composer = MessageComposerController(chatOptions: [_thinkHarder], maxAttachments: 10);
 
   late final _chat = AgentChat(
     widget.sessionId,
@@ -66,7 +66,7 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  /// Switches to voice mode on this conversation, using the session's attached [AIVoiceController].
+  /// Switches to voice mode on this conversation, using the session's attached [VoiceController].
   Future<void> _talk() async {
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -77,10 +77,10 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  String? _failureText(AISessionSnapshot snapshot, String? toolFailure) =>
+  String? _failureText(AgentSessionSnapshot snapshot, String? toolFailure) =>
       snapshot.error?.message ?? toolFailure;
 
-  VoidCallback? _retryAction(AISessionSnapshot snapshot) {
+  VoidCallback? _retryAction(AgentSessionSnapshot snapshot) {
     if (snapshot.status == AIConversationStatus.error) {
       return () => unawaited(_chat.controller.retry());
     }
@@ -92,7 +92,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return AISessionBuilder(
+    return AgentSessionBuilder(
       controller: _chat.controller,
       builder: (context, snapshot, _) {
         final activity = snapshot.activity;
@@ -116,7 +116,7 @@ class _ChatScreenState extends State<ChatScreen> {
                       child: AgentChatScope(
                         chat: _chat,
                         child: BrandThemeScope(
-                          child: AIConversationView(
+                          child: MessageList(
                             controller: _chat.controller,
                             uiBuilder: _chat.buildUI,
                             // A reply's text gives way to its UI as the UI arrives, rather than
@@ -167,7 +167,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// The starters, status/error pills, and frosted composer over the bottom of the conversation.
   Widget _composerBar({
-    required AISessionSnapshot snapshot,
+    required AgentSessionSnapshot snapshot,
     required bool isWelcoming,
     required String? toolFailure,
   }) {
@@ -191,7 +191,7 @@ class _ChatScreenState extends State<ChatScreen> {
           mainAxisSize: MainAxisSize.min,
           children: [
             if (isWelcoming && snapshot.canSend)
-              AISuggestionsView(
+              SuggestionsView(
                 suggestions: _starters,
                 onSuggestionSelected: (text) => unawaited(_chat.controller.send(text)),
               ),
@@ -258,7 +258,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ignoring: !snapshot.canSend,
               child: Opacity(
                 opacity: snapshot.canSend ? 1 : 0.5,
-                child: ChatComposer(
+                child: MessageComposer(
                   session: _chat.controller,
                   safeArea: false,
                   fillColor: colors.backgroundSurfaceStrong.withValues(alpha: 0.6),

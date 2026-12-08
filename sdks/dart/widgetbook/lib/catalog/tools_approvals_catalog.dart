@@ -60,19 +60,19 @@ WidgetbookComponent _buildToolCallViewComponent() => WidgetbookComponent(
 );
 
 WidgetbookComponent _buildToolCallsPanelComponent() => WidgetbookComponent(
-  name: 'AIToolCallsPanel',
+  name: 'ToolCallsPanel',
   useCases: [
     WidgetbookUseCase(
       name: 'Multi-Step Panel (Running + Completed + Failed)',
       builder: (context) {
         final showToolCalls = context.knobs.boolean(
-          label: 'AIShowToolCalls Enabled',
+          label: 'ShowToolCalls Enabled',
           initialValue: true,
         );
         return WidgetbookSurface(
-          child: AIShowToolCalls(
+          child: ShowToolCalls(
             showToolCalls: showToolCalls,
-            child: AIToolCallsPanel(toolCalls: previewActiveToolCalls),
+            child: ToolCallsPanel(toolCalls: previewActiveToolCalls),
           ),
         );
       },
@@ -83,7 +83,7 @@ WidgetbookComponent _buildToolCallsPanelComponent() => WidgetbookComponent(
 enum _ApprovalPreviewState { idle, sendingAllow, sendingDecline, sentAllowed, sentDeclined, failed }
 
 WidgetbookComponent _buildToolApprovalCardComponent() => WidgetbookComponent(
-  name: 'AIToolApprovalCard',
+  name: 'ToolApprovalCard',
   useCases: [
     WidgetbookUseCase(
       name: 'All Submission States',
@@ -114,7 +114,7 @@ WidgetbookComponent _buildToolApprovalCardComponent() => WidgetbookComponent(
           ),
         };
         return WidgetbookSurface(
-          child: AIToolApprovalCard(
+          child: ToolApprovalCard(
             approval: previewToolApproval,
             state: state,
             onApprove: () => showPreviewAction(context, 'Approved refund'),
@@ -126,7 +126,7 @@ WidgetbookComponent _buildToolApprovalCardComponent() => WidgetbookComponent(
     WidgetbookUseCase(
       name: 'From ToolApprovalRequest (.fromRequest)',
       builder: (context) => WidgetbookSurface(
-        child: AIToolApprovalCard.fromRequest(
+        child: ToolApprovalCard.fromRequest(
           request: previewToolApprovalRequest,
           onApprove: (req) => showPreviewAction(context, 'Approved ${req.call.name}'),
           onDecline: (req) => showPreviewAction(context, 'Declined ${req.call.name}'),
@@ -139,7 +139,7 @@ WidgetbookComponent _buildToolApprovalCardComponent() => WidgetbookComponent(
 enum _AuthPreviewState { idle, connecting, declining, connected, declined, failed, expired }
 
 WidgetbookComponent _buildToolAuthorizationCardComponent() => WidgetbookComponent(
-  name: 'AIToolAuthorizationCard',
+  name: 'ToolAuthorizationCard',
   useCases: [
     WidgetbookUseCase(
       name: 'All OAuth States',
@@ -169,7 +169,7 @@ WidgetbookComponent _buildToolAuthorizationCardComponent() => WidgetbookComponen
           _AuthPreviewState.failed => const AIToolAuthorizationFailed('OAuth callback cancelled'),
         };
         return WidgetbookSurface(
-          child: AIToolAuthorizationCard(
+          child: ToolAuthorizationCard(
             authorization: authorization,
             state: state,
             onConnect: () => showPreviewAction(context, 'Opening OAuth flow…'),

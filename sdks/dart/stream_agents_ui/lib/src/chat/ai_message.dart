@@ -6,7 +6,7 @@ import 'ai_message_parts.dart';
 import 'session_chat.dart';
 
 /// Who wrote an [AIMessage].
-enum AIMessageRole {
+enum MessageRole {
   /// A message sent by the user.
   user,
 
@@ -60,25 +60,25 @@ final class AISource {
 }
 
 /// Kind of media or file attachment carried by an [AIMessage].
-extension type const AIMessageAttachmentKind(String _) implements String {
+extension type const MessageAttachmentKind(String _) implements String {
   /// An image attachment.
-  static const image = AIMessageAttachmentKind('image');
+  static const image = MessageAttachmentKind('image');
 
   /// An audio or voice-note attachment.
-  static const audio = AIMessageAttachmentKind('audio');
+  static const audio = MessageAttachmentKind('audio');
 
   /// A video attachment.
-  static const video = AIMessageAttachmentKind('video');
+  static const video = MessageAttachmentKind('video');
 
   /// A generic file attachment.
-  static const file = AIMessageAttachmentKind('file');
+  static const file = MessageAttachmentKind('file');
 }
 
 /// A media or file attachment displayed on an [AIMessage].
 @immutable
-final class AIMessageAttachment {
-  /// Creates an [AIMessageAttachment].
-  const AIMessageAttachment({
+final class MessageAttachment {
+  /// Creates an [MessageAttachment].
+  const MessageAttachment({
     required this.kind,
     this.url,
     this.bytes,
@@ -89,27 +89,27 @@ final class AIMessageAttachment {
   });
 
   /// Creates an image attachment from [url] or in-memory [bytes].
-  const AIMessageAttachment.image({
+  const MessageAttachment.image({
     this.url,
     this.bytes,
     this.name,
     this.size,
     this.mimeType,
     this.extraData = const {},
-  }) : kind = AIMessageAttachmentKind.image;
+  }) : kind = MessageAttachmentKind.image;
 
   /// Creates a generic file attachment pointing at [url].
-  const AIMessageAttachment.file(
+  const MessageAttachment.file(
     Uri this.url, {
     this.name,
     this.size,
     this.mimeType,
     this.extraData = const {},
-  }) : kind = AIMessageAttachmentKind.file,
+  }) : kind = MessageAttachmentKind.file,
        bytes = null;
 
   /// Attachment category (`image`, `audio`, `video`, `file`).
-  final AIMessageAttachmentKind kind;
+  final MessageAttachmentKind kind;
 
   /// Optional remote or local URL.
   final Uri? url;
@@ -132,7 +132,7 @@ final class AIMessageAttachment {
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AIMessageAttachment &&
+      other is MessageAttachment &&
           other.kind == kind &&
           other.url == url &&
           listEquals(other.bytes, bytes) &&
@@ -320,8 +320,8 @@ final class AIMessage {
     required this.role,
     required this.text,
     this.isGenerating = false,
-    List<AIMessagePart> parts = const [],
-    List<AIMessageAttachment> attachments = const [],
+    List<MessagePart> parts = const [],
+    List<MessageAttachment> attachments = const [],
     List<AISource> sources = const [],
     this.uiDocument,
     Map<String, Object?> customData = const {},
@@ -335,10 +335,10 @@ final class AIMessage {
        _directReasoning = reasoningByStepId.isEmpty
            ? const {}
            : Map<String, String>.unmodifiable(reasoningByStepId),
-       parts = parts.isEmpty ? const [] : List<AIMessagePart>.unmodifiable(parts),
+       parts = parts.isEmpty ? const [] : List<MessagePart>.unmodifiable(parts),
        attachments = attachments.isEmpty
            ? const []
-           : List<AIMessageAttachment>.unmodifiable(attachments),
+           : List<MessageAttachment>.unmodifiable(attachments),
        sources = sources.isEmpty ? const [] : List<AISource>.unmodifiable(sources),
        customData = customData.isEmpty
            ? const {}
@@ -355,18 +355,18 @@ final class AIMessage {
        _live = live,
        _directReasoning = const {},
        id = message.id,
-       role = isAssistantStreamMessage(message) ? AIMessageRole.assistant : AIMessageRole.user,
+       role = isAssistantStreamMessage(message) ? MessageRole.assistant : MessageRole.user,
        text = message.text ?? '',
        isGenerating = message.extraData['generating'] == true,
        customData = message.extraData,
        uiDocument = AIUIDocument.fromCustomData(live ?? message.extraData),
-       parts = AIMessagePart.parseAll([
+       parts = MessagePart.parseAll([
          for (final attachment in message.attachments)
            if (attachment.rawType case final type? when !_isSourceType(type))
              (type: type, payload: {'id': attachment.id, ...attachment.extraData}),
        ]),
        sources = _parseSources(message),
-       attachments = List<AIMessageAttachment>.unmodifiable([
+       attachments = List<MessageAttachment>.unmodifiable([
          for (final attachment in message.attachments) ?_shownAttachment(attachment),
        ]),
        turnId = extractStreamTurnId(message.extraData);
@@ -380,12 +380,12 @@ final class AIMessage {
       _reasoningRevision = 0,
       _directReasoning = const {},
       id = turn.id,
-      role = turn.isAgentReply ? AIMessageRole.assistant : AIMessageRole.user,
+      role = turn.isAgentReply ? MessageRole.assistant : MessageRole.user,
       text = turn.text,
       isGenerating = turn.isGenerating,
       customData = turn.customData,
       uiDocument = AIUIDocument.fromCustomData(turn.customData),
-      parts = AIMessagePart.parseAll(turn.steps),
+      parts = MessagePart.parseAll(turn.steps),
       sources = const [],
       attachments = const [],
       turnId = null;
@@ -405,7 +405,7 @@ final class AIMessage {
   final String id;
 
   /// Whether the user or assistant wrote this message.
-  final AIMessageRole role;
+  final MessageRole role;
 
   /// Markdown or plain text body of the message.
   final String text;
@@ -414,10 +414,10 @@ final class AIMessage {
   final bool isGenerating;
 
   /// Ordered AI step parts (reasoning rounds and tool calls).
-  final List<AIMessagePart> parts;
+  final List<MessagePart> parts;
 
   /// Media and file attachments carried on the message.
-  final List<AIMessageAttachment> attachments;
+  final List<MessageAttachment> attachments;
 
   /// Deduplicated web search and knowledge sources cited by this message.
   final List<AISource> sources;
@@ -575,7 +575,7 @@ Map<String, Object?> _durationFields(Map<String, Object?> extra) => {
   if (extra['duration'] case final num seconds) 'duration': seconds,
 };
 
-AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
+MessageAttachment? _shownAttachment(stream.Attachment attachment) {
   final extra = attachment.extraData;
   if (extra['tool_call_id'] != null) return null;
   if (attachment.rawType
@@ -603,8 +603,8 @@ AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
     final url = _parseUri(attachment.assetUrl) ?? _parseUri(attachment.titleLink);
     if (url == null) return null;
     final waveform = extra['waveform'] ?? extra['waveform_data'];
-    return AIMessageAttachment(
-      kind: AIMessageAttachmentKind.audio,
+    return MessageAttachment(
+      kind: MessageAttachmentKind.audio,
       url: url,
       name: name,
       size: size,
@@ -619,7 +619,7 @@ AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
         _parseUri(attachment.thumbUrl) ??
         _parseUri(attachment.assetUrl);
     if (url == null) return null;
-    return AIMessageAttachment.image(url: url, name: name, size: size, mimeType: mime);
+    return MessageAttachment.image(url: url, name: name, size: size, mimeType: mime);
   }
 
   if (type == stream.AttachmentType.video || lowerMime?.startsWith('video/') == true) {
@@ -628,8 +628,8 @@ AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
         _parseUri(attachment.titleLink) ??
         _parseUri(attachment.thumbUrl);
     if (url == null) return null;
-    return AIMessageAttachment(
-      kind: AIMessageAttachmentKind.video,
+    return MessageAttachment(
+      kind: MessageAttachmentKind.video,
       url: url,
       name: name,
       size: size,
@@ -641,7 +641,7 @@ AIMessageAttachment? _shownAttachment(stream.Attachment attachment) {
   if (type == stream.AttachmentType.file) {
     final url = _parseUri(attachment.assetUrl) ?? _parseUri(attachment.titleLink);
     if (url == null) return null;
-    return AIMessageAttachment.file(url, name: name, size: size, mimeType: mime);
+    return MessageAttachment.file(url, name: name, size: size, mimeType: mime);
   }
 
   return null;

@@ -1,9 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
-import 'package:stream_agents_voice/src/rtc/ai_voice_agent_state.dart';
+import 'package:stream_agents_voice/src/rtc/voice_agent_state.dart';
 import 'package:stream_agents_voice/src/rtc/call_phase.dart';
 import 'package:stream_agents_voice/src/rtc/connect_options.dart';
-import 'package:stream_agents_voice/src/rtc/voice_agent_state.dart';
 import 'package:stream_agents_voice/src/rtc/voice_captions.dart';
 import 'package:stream_agents_voice/src/rtc/voice_presence.dart';
 import 'package:stream_agents_voice/src/rtc/voice_speaker.dart';
@@ -65,14 +64,14 @@ void main() {
 
     test('voiceAgentState maps lifecycle, active speakers, and conversation states', () {
       const cases = [
-        (false, false, <bool>[], ConversationState.idle, AIVoiceAgentState.connecting),
-        (true, false, <bool>[], ConversationState.idle, AIVoiceAgentState.idle),
-        (false, true, [true, false], ConversationState.idle, AIVoiceAgentState.speaking),
-        (false, true, [true], ConversationState.responding, AIVoiceAgentState.listening),
-        (false, true, <bool>[], ConversationState.responding, AIVoiceAgentState.thinking),
-        (false, true, <bool>[], Working(['refund_decision']), AIVoiceAgentState.thinking),
-        (false, true, <bool>[], ConversationState.listening, AIVoiceAgentState.listening),
-        (false, true, <bool>[], ConversationState.idle, AIVoiceAgentState.idle),
+        (false, false, <bool>[], ConversationState.idle, VoiceAgentState.connecting),
+        (true, false, <bool>[], ConversationState.idle, VoiceAgentState.idle),
+        (false, true, [true, false], ConversationState.idle, VoiceAgentState.speaking),
+        (false, true, [true], ConversationState.responding, VoiceAgentState.listening),
+        (false, true, <bool>[], ConversationState.responding, VoiceAgentState.thinking),
+        (false, true, <bool>[], Working(['refund_decision']), VoiceAgentState.thinking),
+        (false, true, <bool>[], ConversationState.listening, VoiceAgentState.listening),
+        (false, true, <bool>[], ConversationState.idle, VoiceAgentState.idle),
       ];
       for (final (over, joined, speakers, state, expected) in cases) {
         expect(
@@ -92,11 +91,11 @@ void main() {
 
       expect(
         computeVoicePresence(over: true, joined: false, state: ConversationState.responding),
-        const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: ''),
+        const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: ''),
       );
       expect(
         computeVoicePresence(over: false, joined: false, state: ConversationState.idle),
-        const VoicePresence(agentState: AIVoiceAgentState.connecting, statusLabel: 'Connecting'),
+        const VoicePresence(agentState: VoiceAgentState.connecting, statusLabel: 'Connecting'),
       );
 
       final agentSpeaking = computeVoicePresence(
@@ -105,7 +104,7 @@ void main() {
         state: ConversationState.idle,
         speaker: const VoiceSpeaker(isUser: false, level: 0.9),
       );
-      expect(agentSpeaking.agentState, AIVoiceAgentState.speaking);
+      expect(agentSpeaking.agentState, VoiceAgentState.speaking);
       expect(agentSpeaking.statusLabel, 'Speaking');
       expect(agentSpeaking.audioLevel, 0.9);
       expect(agentSpeaking.isUserSpeaking, isFalse);
@@ -116,7 +115,7 @@ void main() {
         state: const Working(['order_lookup']),
         speaker: const VoiceSpeaker(isUser: true, level: 0.45),
       );
-      expect(userSpeaking.agentState, AIVoiceAgentState.listening);
+      expect(userSpeaking.agentState, VoiceAgentState.listening);
       expect(userSpeaking.statusLabel, 'Listening');
       expect(userSpeaking.audioLevel, 0.45);
       expect(userSpeaking.isUserSpeaking, isTrue);
@@ -125,27 +124,27 @@ void main() {
 
       expect(
         computeVoicePresence(over: false, joined: true, state: ConversationState.listening),
-        const VoicePresence(agentState: AIVoiceAgentState.listening, statusLabel: 'Listening'),
+        const VoicePresence(agentState: VoiceAgentState.listening, statusLabel: 'Listening'),
       );
       expect(
         computeVoicePresence(over: false, joined: true, state: ConversationState.responding),
-        const VoicePresence(agentState: AIVoiceAgentState.thinking, statusLabel: 'Thinking'),
+        const VoicePresence(agentState: VoiceAgentState.thinking, statusLabel: 'Thinking'),
       );
       expect(
         computeVoicePresence(over: false, joined: true, state: const Working(['refund_decision'])),
         const VoicePresence(
-          agentState: AIVoiceAgentState.thinking,
+          agentState: VoiceAgentState.thinking,
           statusLabel: 'Working on refund decision',
           activeSkills: ['refund_decision'],
         ),
       );
       final ready = computeVoicePresence(over: false, joined: true, state: ConversationState.idle);
-      expect(ready, const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: 'Ready'));
+      expect(ready, const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: 'Ready'));
       expect(ready.audioLevel, isNull);
       expect(ready.isUserSpeaking, isFalse);
       expect(
         ready.hashCode,
-        const VoicePresence(agentState: AIVoiceAgentState.idle, statusLabel: 'Ready').hashCode,
+        const VoicePresence(agentState: VoiceAgentState.idle, statusLabel: 'Ready').hashCode,
       );
     });
 

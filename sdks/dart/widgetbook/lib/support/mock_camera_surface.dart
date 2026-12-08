@@ -4,13 +4,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
 
-/// Interactive mock camera viewfinder for previewing [AIVoiceView.cameraPreviewBuilder] without
+/// Interactive mock camera viewfinder for previewing [VoiceView.cameraPreviewBuilder] without
 /// opening a real WebRTC session or hardware camera.
 class MockCameraSurface extends StatelessWidget {
   const MockCameraSurface({super.key, required this.voice, required this.snapshot});
 
-  final AIVoiceController voice;
-  final AIVoiceSnapshot snapshot;
+  final VoiceController voice;
+  final VoiceSnapshot snapshot;
 
   @override
   Widget build(BuildContext context) {

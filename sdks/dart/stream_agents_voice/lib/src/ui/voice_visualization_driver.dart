@@ -1,4 +1,4 @@
-/// Shader motion driver for [AIVoiceGlowView] and [AIVoiceWaveView].
+/// Shader motion driver for [VoiceGlow] and [VoiceWave].
 library;
 
 import 'dart:math' as math;
@@ -13,7 +13,7 @@ import 'package:stream_agents_voice/src/rtc/rtc.dart';
 @internal
 const kVoiceMaxColors = 5;
 
-/// Motion pattern weights for each [AIVoiceAgentState].
+/// Motion pattern weights for each [VoiceAgentState].
 @internal
 @immutable
 final class VoiceMotion {
@@ -28,8 +28,8 @@ final class VoiceMotion {
   });
 
   /// Returns the target motion weights for [state].
-  factory VoiceMotion.of(AIVoiceAgentState state) => switch (state) {
-    AIVoiceAgentState.idle => const VoiceMotion(
+  factory VoiceMotion.of(VoiceAgentState state) => switch (state) {
+    VoiceAgentState.idle => const VoiceMotion(
       speed: 0.4,
       bright: 1,
       sat: 1,
@@ -37,7 +37,7 @@ final class VoiceMotion {
       flow: 0,
       react: 0.12,
     ),
-    AIVoiceAgentState.connecting => const VoiceMotion(
+    VoiceAgentState.connecting => const VoiceMotion(
       speed: 1,
       bright: 1,
       sat: 1,
@@ -45,7 +45,7 @@ final class VoiceMotion {
       flow: 0,
       react: 0,
     ),
-    AIVoiceAgentState.listening => const VoiceMotion(
+    VoiceAgentState.listening => const VoiceMotion(
       speed: 0.9,
       bright: 1,
       sat: 1,
@@ -53,7 +53,7 @@ final class VoiceMotion {
       flow: 0,
       react: 0.45,
     ),
-    AIVoiceAgentState.thinking => const VoiceMotion(
+    VoiceAgentState.thinking => const VoiceMotion(
       speed: 1.25,
       bright: 1,
       sat: 1,
@@ -61,7 +61,7 @@ final class VoiceMotion {
       flow: 1,
       react: 0,
     ),
-    AIVoiceAgentState.speaking => const VoiceMotion(
+    VoiceAgentState.speaking => const VoiceMotion(
       speed: 1.25,
       bright: 1,
       sat: 1,
@@ -122,7 +122,7 @@ final class VoiceInput {
   });
 
   /// Current voice agent state.
-  final AIVoiceAgentState state;
+  final VoiceAgentState state;
 
   /// One to five colors as `(h, s, v)` where `h` is in `[0, 1)`.
   final List<(double, double, double)> colors;

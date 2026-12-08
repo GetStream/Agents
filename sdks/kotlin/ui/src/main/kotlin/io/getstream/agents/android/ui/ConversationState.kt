@@ -77,7 +77,7 @@ internal class ChatEngine(
     val messages: StateFlow<List<AIMessage>>,
     val status: StateFlow<ThinkingStatus>,
     val hasOlderMessages: StateFlow<Boolean>,
-    val send: (String, List<Uri>) -> Unit,
+    val send: (String, List<Uri>, Map<String, Any?>?) -> Unit,
     val stop: () -> Unit,
     val retry: () -> Unit,
     val clearError: () -> Unit,
@@ -90,6 +90,7 @@ internal class ChatEngine(
 private data class PendingAttempt(
     val text: String,
     val attachments: List<Uri> = emptyList(),
+    val uiAction: Map<String, Any?>? = null,
 )
 
 private data class ToolDecisionState(
@@ -129,6 +130,8 @@ internal suspend fun connectChatEngine(
     val hasOlderMessagesFlow = MutableStateFlow(false)
     val inFlightFlow = MutableStateFlow(false)
     val sendErrorFlow = MutableStateFlow<Throwable?>(null)
+    // Kept apart from sendErrorFlow: a page of older messages that failed is no question to ask again.
+    val pagingErrorFlow = MutableStateFlow<Throwable?>(null)
     val agentFailedFlow = MutableStateFlow(false)
     val suppressedStopFlow = MutableStateFlow(false)
     val stoppedMessageIdFlow = MutableStateFlow<String?>(null)
@@ -354,6 +357,7 @@ internal suspend fun connectChatEngine(
         agentFailedFlow,
         suppressedStopFlow,
         stoppedMessageIdFlow,
+        pagingErrorFlow,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val messages = values[0] as List<AIMessage>
@@ -363,6 +367,7 @@ internal suspend fun connectChatEngine(
         val agentFailed = values[4] as Boolean
         val suppressed = values[5] as Boolean
         val stoppedId = values[6] as String?
+        val pagingErr = values[7] as Throwable?
         computeThinkingStatus(
             messages = messages,
             inFlight = inFlight,
@@ -370,17 +375,30 @@ internal suspend fun connectChatEngine(
             sendError = sendErr,
             agentFailed = agentFailed,
             stoppedMessageId = stoppedId,
+            pagingError = pagingErr,
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
-    fun doSend(text: String, attachments: List<Uri>) {
+    fun doSend(text: String, attachments: List<Uri>, sentAction: Map<String, Any?>?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+        // An empty action says nothing, so only the person's words go.
+        val uiAction = sentAction?.takeIf { it.isNotEmpty() }
+        val problem = uiAction?.let(::uiActionProblem)
+        if (problem != null) {
+            // The router would refuse it, and the person's message with it: nothing is sent, and
+            // Retry has nothing to send again.
+            lastAttempt = null
+            pendingAttemptFlow.value = null
+            sendErrorFlow.value = AgentsException.Configuration(problem)
+            return
+        }
 
-        val attempt = PendingAttempt(text = trimmed, attachments = attachments)
+        val attempt = PendingAttempt(text = trimmed, attachments = attachments, uiAction = uiAction)
         lastAttempt = attempt
         pendingAnchor = baseMessagesFlow.value.lastOrNull()?.id
         sendErrorFlow.value = null
+        pagingErrorFlow.value = null
         agentFailedFlow.value = false
         suppressedStopFlow.value = false
         stoppedMessageIdFlow.value = null
@@ -392,7 +410,7 @@ internal suspend fun connectChatEngine(
         sendJob = scope.launch {
             try {
                 if (attachments.isEmpty()) {
-                    session.responses.create(text = trimmed)
+                    session.responses.create(text = trimmed, uiAction = uiAction)
                 } else {
                     val attachmentContext = checkNotNull(app) {
                         "StreamAgents needs an Android Context to send photo or audio attachments."
@@ -400,8 +418,10 @@ internal suspend fun connectChatEngine(
                     val (audioUris, imageUris) = attachments.partition { AudioNotes.isAudioUri(attachmentContext, it) }
                     val images = encodeImageSources(attachmentContext, imageUris)
                     val audio = audioUris.firstOrNull()?.let { AudioNotes.source(attachmentContext, it) }
-                    session.responses.create(text = trimmed, images = images, audio = audio)
+                    session.responses.create(text = trimmed, images = images, audio = audio, uiAction = uiAction)
                 }
+                // Sent: nothing is left for retry() to ask again.
+                if (lastAttempt === attempt) lastAttempt = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -415,6 +435,7 @@ internal suspend fun connectChatEngine(
     fun doClearError() {
         val hadSendError = sendErrorFlow.value != null
         sendErrorFlow.value = null
+        pagingErrorFlow.value = null
         agentFailedFlow.value = false
         if (hadSendError) {
             pendingAttemptFlow.value = null
@@ -450,11 +471,12 @@ internal suspend fun connectChatEngine(
         val currentStatus = statusFlow.value
         if (currentStatus is ThinkingStatus.Error && !currentStatus.canRetry) {
             agentFailedFlow.value = false
+            pagingErrorFlow.value = null
             return
         }
-        val attempt = lastAttempt ?: pendingAttemptFlow.value
+        val attempt = lastAttempt
         if (attempt != null) {
-            doSend(attempt.text, attempt.attachments)
+            doSend(attempt.text, attempt.attachments, attempt.uiAction)
         } else {
             doClearError()
         }
@@ -465,8 +487,10 @@ internal suspend fun connectChatEngine(
         if (!hasOlderMessagesFlow.value || loadOlderJob?.isActive == true) return
         loadOlderJob = scope.launch {
             val page = ChatClient.instance().loadOlderMessages(cid, CHANNEL_PAGE_SIZE).await()
-            if (page is Result.Failure && !page.isCanceled) {
-                sendErrorFlow.value = AgentsException.ChatFailed(page.value.message)
+            if (page is Result.Failure) {
+                if (!page.isCanceled) pagingErrorFlow.value = AgentsException.ChatFailed(page.value.message)
+            } else {
+                pagingErrorFlow.value = null
             }
         }
     }
@@ -659,7 +683,7 @@ internal fun createPreviewChatEngine(
         messages = messagesFlow.asStateFlow(),
         status = statusFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
-        send = ::doSend,
+        send = { text, attachments, _ -> doSend(text, attachments) },
         stop = ::doStop,
         retry = ::doRetry,
         clearError = ::doClearError,
@@ -867,7 +891,8 @@ internal fun parseMessageParts(
 private fun parseUIPart(raw: Any?): MessagePart.UI? {
     val map = raw as? Map<*, *> ?: return null
     val content = (map["content"] as? String)?.takeIf { it.isNotBlank() } ?: return null
-    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: "openui"
+    // Like the document a reply's UI shows from, a field that names no format carries none.
+    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: return null
     val status = (map["status"] as? String)?.lowercase(Locale.US)
     val version = (map["version"] as? String)?.takeIf { it.isNotBlank() }
     return MessagePart.UI(
@@ -875,6 +900,7 @@ private fun parseUIPart(raw: Any?): MessagePart.UI? {
         content = content,
         isStreaming = status == "streaming",
         version = version,
+        raw = map.entries.associate { (key, value) -> key.toString() to value },
     )
 }
 
@@ -1073,6 +1099,7 @@ internal fun computeThinkingStatus(
     sendError: Throwable?,
     agentFailed: Boolean,
     stoppedMessageId: String?,
+    pagingError: Throwable? = null,
 ): ThinkingStatus {
     val isStreaming = messages.any { it.isGenerating && it.id != stoppedMessageId }
     if (isStreaming) return ThinkingStatus.Streaming
@@ -1092,6 +1119,14 @@ internal fun computeThinkingStatus(
             message = sendError.message?.takeIf { it.isNotBlank() }.orEmpty(),
             cause = sendError,
             canRetry = true,
+        )
+    }
+    // Shown, but retry() only dismisses it: it is no question to ask again.
+    if (pagingError != null) {
+        return ThinkingStatus.Error(
+            message = pagingError.message?.takeIf { it.isNotBlank() }.orEmpty(),
+            cause = pagingError,
+            canRetry = false,
         )
     }
     if (agentFailed) {

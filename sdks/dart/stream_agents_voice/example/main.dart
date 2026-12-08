@@ -11,8 +11,8 @@ void main() {
   StreamAgentsFlutter.ensureInitialized();
   runApp(
     MaterialApp(
-      theme: StreamAgentsThemeData.light().toThemeData(),
-      darkTheme: StreamAgentsThemeData.dark().toThemeData(),
+      theme: AITheme.light().toThemeData(),
+      darkTheme: AITheme.dark().toThemeData(),
       home: const Example(),
     ),
   );
@@ -30,7 +30,7 @@ class _ExampleState extends State<Example> {
     user: const StreamUser(id: 'demo-caller'),
     token: () async => const String.fromEnvironment('STREAM_TOKEN'),
   );
-  late final _session = AISessionController(agents: _agents);
+  late final _session = AgentSessionController(agents: _agents);
 
   void _openVoice() {
     unawaited(_session.voice.start());
@@ -39,7 +39,7 @@ class _ExampleState extends State<Example> {
           .push<void>(
             MaterialPageRoute(
               builder: (route) => Scaffold(
-                body: AIVoiceView(voice: _session.voice, onClose: () => Navigator.pop(route)),
+                body: VoiceView(voice: _session.voice, onClose: () => Navigator.pop(route)),
               ),
             ),
           )
@@ -57,9 +57,9 @@ class _ExampleState extends State<Example> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Stream Agents')),
-    body: AIChatView(
+    body: AgentSessionView(
       controller: _session,
-      starters: const ['Where is order A-1042?'],
+      suggestions: const ['Where is order A-1042?'],
       onVoicePressed: _openVoice,
     ),
   );

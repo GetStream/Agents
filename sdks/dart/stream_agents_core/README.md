@@ -9,7 +9,7 @@ pure-Dart tests, and web apps. Building a Flutter app? Depend on
 [`stream_agents_ui`](https://pub.dev/packages/stream_agents_ui) (text/chat) or
 [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) (chat + real-time voice/camera)
 instead — they re-export everything in `stream_agents_core` and add Flutter lifecycle/connectivity
-hooks, `AISessionController`, `AIVoiceController`, `AIConversationListController`, Stream Chat sync,
+hooks, `AgentSessionController`, `VoiceController`, `AIConversationListController`, Stream Chat sync,
 Stream Video voice, and self-contained Material 3 `AI*` UI widgets.
 
 ---
@@ -170,12 +170,11 @@ For Flutter apps, switch your dependency to
 for text/chat or [`stream_agents_voice`](../stream_agents_voice/README.md) for chat + real-time
 voice and camera vision. Together they re-export `stream_agents_core` and provide:
 
-- Drop-in self-contained Material 3 widgets: `AIChatView`, `AIConversationView`, `ChatComposer`,
-  `AIToolApprovalCard`, `AIVoiceView`, `AICameraPreview`, `AICaptionView`, `AITheme`, and
-  `AIVoiceTheme`
-- Flutter state controllers: `AISessionController`, `AIVoiceController`,
-  `AIConversationListController`, `ChatComposerController`, `LiveValueBuilder`, and
-  `.toValueListenable()`
+- Drop-in self-contained Material 3 widgets: `AgentSessionView`, `MessageList`, `MessageComposer`,
+  `ToolApprovalCard`, `VoiceView`, `VoiceCameraPreview`, `VoiceCaptions`, `AITheme`, and
+  `VoiceTheme`
+- Flutter state controllers: `AgentSessionController`, `VoiceController`,
+  `AIConversationListController`, and `MessageComposerController`
 - Direct Stream Chat channel sync (`session.chat()`) and Stream Video voice calls (`VoiceSession`)
 - Automatic Flutter app-lifecycle and network-connectivity reconnection via
   `StreamAgentsFlutter.ensureInitialized()`

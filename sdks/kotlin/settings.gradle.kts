@@ -23,3 +23,5 @@ rootProject.name = "stream-agents-kotlin"
 include(":core")
 include(":ui")
 include(":voice")
+include(":openui")
+include(":a2ui")

@@ -1,7 +1,7 @@
 # Official Flutter Voice SDK for Stream Agents
 
 > Add real-time AI voice calls and camera vision to your Flutter app — powered by Stream Video
-> WebRTC, unified `AIVoiceController` state, seamless chat-to-voice handoff (`session.voice`), and
+> WebRTC, unified `VoiceController` state, seamless chat-to-voice handoff (`session.voice`), and
 > drop-in voice UI widgets.
 
 [![Pub](https://img.shields.io/pub/v/stream_agents_voice.svg)](https://pub.dev/packages/stream_agents_voice)
@@ -22,8 +22,8 @@ dependencies:
   stream_agents_voice: ^0.8.0
 ```
 
-Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AISessionController`,
-and drop `AIChatView` + `AIVoiceView` straight into a plain `MaterialApp`:
+Initialize the Flutter platform hooks, configure `StreamAgents`, create an `AgentSessionController`,
+and drop `AgentSessionView` + `VoiceView` straight into a plain `MaterialApp`:
 
 ```dart
 import 'package:flutter/material.dart';
@@ -38,25 +38,25 @@ void main() {
     user: const StreamUser(id: 'jlahey', name: 'Jim Lahey'),
     token: () => yourBackend.agentToken(),
   );
-  final session = AISessionController(agents: agents, agent: 'support');
+  final session = AgentSessionController(agents: agents, agent: 'support');
 
   runApp(
     MaterialApp(
       home: Builder(
         builder: (context) => Scaffold(
           appBar: AppBar(title: const Text('Support')),
-          body: AIChatView(
+          body: AgentSessionView(
             controller: session,
-            starters: const ['Where is order A-1042?', 'I need a refund'],
+            suggestions: const ['Where is order A-1042?', 'I need a refund'],
             onVoicePressed: () {
               session.voice.start();
               Navigator.of(context)
                   .push<void>(
                     MaterialPageRoute(
                       builder: (route) => Scaffold(
-                        body: AIVoiceView(
+                        body: VoiceView(
                           voice: session.voice,
-                          style: AIVoiceStyle.orb,
+                          visual: VoiceVisual.glow,
                           onClose: () => Navigator.pop(route),
                         ),
                       ),
@@ -87,14 +87,14 @@ configuration.
 
 ## Voice State & UI Components
 
-### Chat-to-Voice Handoff & Standalone Voice (`AIVoiceController`)
+### Chat-to-Voice Handoff & Standalone Voice (`VoiceController`)
 
-Access `session.voice` (from `AISessionVoice`) on any `AISessionController` for zero-boilerplate
+Access `session.voice` (from `AgentSessionVoice`) on any `AgentSessionController` for zero-boilerplate
 chat-to-voice handoff on the same socket and transcript, or create a standalone voice controller
-with `AIVoiceController.standalone(agents: agents, agent: 'support')`:
+with `VoiceController.standalone(agents: agents, agent: 'support')`:
 
 ```dart
-final voice = AIVoiceController.standalone(agents: agents, agent: 'support');
+final voice = VoiceController.standalone(agents: agents, agent: 'support');
 
 // Single-step start + Stream Video call join (errors publish to voice.failure):
 await voice.start(camera: true, facing: CameraFacing.back);
@@ -117,24 +117,25 @@ await voice.end();
 
 ### Drop-in & Headless Voice Widgets
 
-- **`AIVoiceView`**: Full voice call screen with GLSL orb (`AIVoiceStyle.orb` / `AIVoiceGlowView`)
-  or waveform (`AIVoiceStyle.wave` / `AIVoiceWaveView`) visualizer, live captions, camera preview,
+- **`VoiceView`**: Full voice call screen with GLSL orb (`VoiceVisual.glow` / `VoiceGlow`)
+  or waveform (`VoiceVisual.wave` / `VoiceWave`) visualizer, live captions, camera preview,
   live generative UI slot (`uiBuilder`), tool approvals, permission & error banners, and slot
   overrides (`topBarBuilder`, `visualizerBuilder`, `captionBuilder`, `controlsBuilder`,
   `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`).
-- **`AIVoiceBuilder` / `AIVoiceSnapshot`**: Headless builder exposing immutable voice snapshots
+- **`VoiceBuilder` / `VoiceSnapshot`**: Headless builder exposing immutable voice snapshots
   for bespoke voice UIs.
-- **Building blocks**: `AIVoiceGlowView`, `AIVoiceWaveView`, `AIVoiceIndicator`, `AIVoiceControls`,
-  `AICameraPreview`, `AICaptionView`, and `AIVoiceApprovalBanner`.
-- **Zero-network previews & tests**: instantiate `AIVoiceController.preview(...)` (or access
-  `previewSession.voice` on `AISessionController.preview(...)`).
-- **Unified theming**: `AIVoiceTheme.of(context)` automatically inherits brand colors from
-  `StreamAgentsThemeData.brand(primary: ...).toThemeData()` (re-exported from `stream_agents_ui`),
-  and `StreamAgentsThemeData.toVoiceThemeData(...)` attaches explicit `AIVoiceTheme` overrides.
+- **Building blocks**: `VoiceGlow`, `VoiceWave`, `VoiceIndicator`, `VoiceControls`,
+  `VoiceCameraPreview`, `VoiceCaptions`, and `VoiceToolApprovalCard`.
+- **Zero-network previews & tests**: instantiate `VoiceController.preview(...)` (or access
+  `previewSession.voice` on `AgentSessionController.preview(...)`).
+- **Unified theming**: `VoiceTheme.of(context)` automatically inherits brand colors from
+  `AITheme.brand(primary: ...).toThemeData()` (re-exported from `stream_agents_ui`),
+  and you can pass explicit `VoiceTheme` overrides via `toThemeData(extensions: const [VoiceTheme(...)])`
+  or `ThemeData.extensions`.
 
 ### Lower-Level RTC Primitives
 
-For direct Stream Video integration without `AIVoiceController`, `stream_agents_voice` exports:
+For direct Stream Video integration without `VoiceController`, `stream_agents_voice` exports:
 `VoiceSession` (`start`, `attach`, `of`), `agents.useVideo(client)`, `CameraFacing`,
 `VoicePresence`, `describeAgentWork`, `VoiceCaption`, `VoiceCaptionTracker`, `VoiceSpeaker`, and
 `VoiceSpeakerTracker`.

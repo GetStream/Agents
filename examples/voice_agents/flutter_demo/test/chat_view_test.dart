@@ -7,7 +7,7 @@ import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 void main() {
   testWidgets(
-    'ChatView renders AIChatView with regular empty notice and starters',
+    'ChatView renders AgentSessionView with regular empty notice and starters',
     (tester) async {
       final agents = StreamAgents(
         url: Uri.parse('http://127.0.0.1:1'),
@@ -15,7 +15,7 @@ void main() {
         user: const StreamUser(id: 'demo-caller'),
         token: () async => 'token',
       );
-      final controller = AISessionController(
+      final controller = AgentSessionController(
         agents: agents,
         agent: 'swift_demo',
         autoOpen: false,
@@ -24,8 +24,8 @@ void main() {
       await tester.pumpWidget(_testApp(ChatView(controller: controller)));
       await tester.pump();
 
-      expect(find.byType(AIChatView), findsOneWidget);
-      expect(find.byType(AISuggestionsView), findsOneWidget);
+      expect(find.byType(AgentSessionView), findsOneWidget);
+      expect(find.byType(SuggestionsView), findsOneWidget);
       expect(find.text('Ask about an order'), findsOneWidget);
       expect(
         find.text('Orders A-1042 and A-1043 are on this account.'),
@@ -49,7 +49,7 @@ void main() {
         user: const StreamUser(id: 'demo-caller'),
         token: () async => 'token',
       );
-      final controller = AISessionController(
+      final controller = AgentSessionController(
         agents: agents,
         agent: 'swift_demo',
         options: const SessionOptions(incognito: true),
@@ -91,6 +91,6 @@ void main() {
 }
 
 Widget _testApp(Widget body) => MaterialApp(
-  theme: StreamAgentsThemeData.light().toThemeData(),
+  theme: AITheme.light().toThemeData(),
   home: Scaffold(body: body),
 );
