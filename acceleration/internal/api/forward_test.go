@@ -54,8 +54,8 @@ func (s *ForwardedSessionSuite) TestASessionIsToldToAnswerFromANodeThatIsNotRunn
 	opened := s.onTheOtherNode(CreateSessionRequest{
 		Llm: pointerTo("echo/echo-model"), ConfigId: s.data.instructedAgent(answer),
 	})
-	// Watched from here too, which the relay serves. What is under test is that the
-	// request to answer reached the conversation, and the answer is where that shows.
+	// Watched from here too, which is proxied to the owning node. What is under test is
+	// that the request to answer reached the conversation, and the answer is where that shows.
 	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost,

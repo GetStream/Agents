@@ -151,6 +151,7 @@ func reasoningConfig() routing.ModalityConfig {
 		routing.ProviderConfig{Provider: "slow", Model: "slow-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "stuck", Model: "stuck-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "recites", Model: "recites-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "streamed", Model: "streamed-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "holding", Model: "holding-model", Languages: []string{"la"}},
 		routing.ProviderConfig{Provider: "counted", Model: "counted-model", Languages: []string{"la"},
 			Price: routing.Price{PerMillionInputTokens: 1, PerMillionCachedInputTokens: 0.5, PerMillionOutputTokens: 10}},
@@ -190,6 +191,8 @@ type scriptedLLM struct {
 	mu    sync.Mutex
 	turns int
 	reply string
+	// chunks, when set, is streamed one delta per entry instead of one reply.
+	chunks []string
 	// then, when set, is what every turn after the first says instead of reply.
 	then  string
 	calls []llm.ToolCall
@@ -302,7 +305,13 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 		script.Fail(fmt.Errorf("%w: instruction_override", policy.ErrPromptInjection), "llm")
 		return script.Stream(), nil
 	}
-	script.OutputText(reply)
+	if len(s.chunks) > 0 {
+		for _, chunk := range s.chunks {
+			script.OutputText(chunk)
+		}
+	} else {
+		script.OutputText(reply)
+	}
 	if s.usage != (llm.Usage{}) {
 		script.Usage(s.usage)
 	}

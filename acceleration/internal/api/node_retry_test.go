@@ -87,7 +87,7 @@ func (s *RouterSuite) neverMoreSubscribers(channel string, most int64) {
 		"%s is subscribed to by a node that is not there", channel)
 }
 
-// NodeRetrySuite is about the nodes the suites make again when a Redis dial stalls: the
+// NodeRetrySuite is about the workers the suites make again when a Redis dial stalls: the
 // attempt that failed must leave no subscription behind.
 type NodeRetrySuite struct {
 	RouterSuite
@@ -95,26 +95,6 @@ type NodeRetrySuite struct {
 
 func TestNodeRetrySuite(t *testing.T) {
 	runSuite(t, new(NodeRetrySuite))
-}
-
-func (s *NodeRetrySuite) SetupSuite() {
-	// A shard of its own, so the relay channels counted here are the second node's alone.
-	s.otherShard = "retry"
-	s.RouterSuite.SetupSuite()
-}
-
-func (s *NodeRetrySuite) TestAFailedAttemptAtANodeLeavesNoRelaySubscription() {
-	address := s.shardRedisAddr
-	s.shardRedisAddr = holdingProxy(s.T(), 3)
-	s.T().Cleanup(func() { s.shardRedisAddr = address })
-	prefix := s.relayPrefix + s.otherShard
-
-	s.otherNode()
-
-	for _, channel := range []string{prefix + ":session-events", prefix + ":session-commands"} {
-		s.Require().EqualValues(1, s.subscribers(channel), "the node that came up holds %s", channel)
-		s.neverMoreSubscribers(channel, 1)
-	}
 }
 
 func (s *NodeRetrySuite) TestAFailedAttemptAtWorkersLeavesNoRequestSubscription() {
@@ -128,7 +108,7 @@ func (s *NodeRetrySuite) TestAFailedAttemptAtWorkersLeavesNoRequestSubscription(
 	logger := slog.New(slog.DiscardHandler)
 	listener := httptest.NewUnstartedServer(nil)
 	s.T().Cleanup(listener.Close)
-	directory := s.nodeDirectory(listener, s.otherShard, logger)
+	directory := s.nodeDirectory(listener, logger)
 
 	s.deploymentWorkers(dispatch.NewPool(), directory, s.workBus(logger))
 

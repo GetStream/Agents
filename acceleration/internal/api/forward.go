@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -12,6 +13,19 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 )
+
+// socketProxyTransport carries a proxied socket straight to a peer node, without reading
+// outbound proxy env vars (HTTP_PROXY) and bounding the handshake wait without timing out
+// an upgraded WebSocket.
+var socketProxyTransport = &http.Transport{
+	Proxy: nil,
+	DialContext: (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ResponseHeaderTimeout: forwardTimeout,
+	IdleConnTimeout:       90 * time.Second,
+}
 
 // forwardTimeout bounds one request carried to the node that can answer it. Generous,
 // because what is carried is an ordinary API call and the node answering it applies
@@ -76,17 +90,6 @@ func (s *Server) owningNode(r *http.Request) (string, bool) {
 	if address == "" || address == s.directory.Address() {
 		return "", false
 	}
-	// A socket cannot be carried over a call that answers once, and within a shard does not
-	// need to be: the relay reaches a session's events wherever the socket lands. The relay
-	// is the shard's own, so a socket for a session another shard runs is proxied there.
-	if r.Header.Get("Upgrade") != "" {
-		other, err := s.directory.InAnotherShard(r.Context(), address)
-		if err != nil {
-			s.logger.Warn("could not find out which shard a node is in", "node", address, "error", err)
-			return "", false
-		}
-		return address, other
-	}
 	return address, true
 }
 
@@ -128,10 +131,25 @@ func (s *Server) nodeFor(r *http.Request) (string, bool) {
 // as it stays open. The node at the other end answers it as one that landed there.
 func (s *Server) proxySocket(w http.ResponseWriter, r *http.Request, address string) {
 	proxy := &httputil.ReverseProxy{
+		Transport: socketProxyTransport,
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.SetURL(&url.URL{Scheme: "http", Host: address})
 			out.Out.Host = r.Host
 			out.Out.Header.Set(node.ForwardedHeader, "1")
+			if out.Out.Header.Get(RequestIDHeader) == "" {
+				if id := RequestIDFrom(r.Context()); id != "" {
+					out.Out.Header.Set(RequestIDHeader, id)
+				}
+			}
+		},
+		ModifyResponse: func(response *http.Response) error {
+			// The owning node runs the same outer middlewares (CORS, request id, timing), so
+			// clear any headers this node already set before ReverseProxy copies theirs.
+			leaveUntimed(r.Context())
+			for name := range response.Header {
+				w.Header().Del(name)
+			}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.logger.Error("could not reach the node running a session",

@@ -818,7 +818,7 @@ func (s *ChatInboundQueueSuite) dispatchingBesideAWorkerElsewhere() (*websocket.
 func (s *ChatInboundQueueSuite) deafWorkers(logger *slog.Logger) *node.Workers {
 	listener := httptest.NewUnstartedServer(nil)
 	s.T().Cleanup(listener.Close)
-	directory, bus := s.nodeDirectory(listener, s.otherShard, logger), s.workBus(logger)
+	directory, bus := s.nodeDirectory(listener, logger), s.workBus(logger)
 	// Made again as deploymentWorkers are, each attempt with a context of its own.
 	var cancel context.CancelFunc
 	workers, err := redisready.Retry(s.redisAddr, func() (*node.Workers, error) {

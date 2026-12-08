@@ -65,7 +65,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
@@ -151,14 +150,10 @@ type Options struct {
 	// Sessions runs conversations. Absent when the deployment only inspects routing, in
 	// which case the session paths report that there are none rather than 500ing.
 	Sessions *session.Manager
-	// Relay reaches the sessions the other nodes of this deployment are running, so a
-	// watcher's socket need not land on the node holding the conversation. Absent when
-	// there is no Redis to carry it, in which case this node is the whole deployment as
-	// far as a socket is concerned.
-	Relay *relay.Bus
 	// Directory says which node of this deployment is running which session, so a request
-	// only that node can answer is carried to it rather than answered with a 404. Absent
-	// when there is no Redis to keep it in, or no address this node's peers reach it at.
+	// or events socket only that node can answer is carried to it rather than answered with
+	// a 404. Absent when there is no Redis to keep it in, or no address this node's peers
+	// reach it at.
 	Directory *node.Directory
 	// Workers is the deployment's dispatch workers, wherever they are connected: told what
 	// the ones here host, and how a running session's text reaches one elsewhere. Absent
@@ -362,7 +357,6 @@ type Server struct {
 	live               *live.Client
 	phone              *phone.Service
 	sessions           *session.Manager
-	relayed            *relayed
 	directory          *node.Directory
 	workers            *node.Workers
 	forwarder          *node.Forwarder
@@ -672,14 +666,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	}
 	server.serverSide = serverSide
 
-	// The subscriptions outlive every request, so they are held against the process
-	// rather than against a context a handler brought with it. Closing the Redis client
-	// is what ends them, which is what shutting the deployment down already does.
-	if options.Relay != nil {
-		if server.relayed, err = server.newRelayed(context.Background(), options.Relay); err != nil {
-			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
-		}
-	}
 	if options.Directory != nil {
 		var credential []byte
 		if options.Secrets == nil {

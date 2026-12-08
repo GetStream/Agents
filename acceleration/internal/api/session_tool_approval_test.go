@@ -123,8 +123,8 @@ func (s *SessionEventsSuite) TestAnApprovalWhoseAllowedIsNotABooleanIsRefusedWit
 	s.refusedAsUnreadable(watching)
 }
 
-// A socket on a node that is not running the session is answered too: the answer is the
-// session's, and crosses the relay as its other frames do.
+// A socket on a node that is not running the session is answered too: it is proxied to the
+// owning node as its other frames are.
 func (s *RelayedSessionSuite) TestAnApprovalNamingNoCallIsAnsweredOnTheOtherNode() {
 	watching := s.watchFromTheOtherNode(s.inWriting(CreateSessionRequest{}).Id)
 

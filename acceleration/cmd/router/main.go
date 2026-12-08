@@ -1168,9 +1168,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 		defer base.Close()
 	}
 
-	// Which node is running which session. A socket is reached by the relay below, and
-	// everything else a session is asked over HTTP is carried to the node that can answer
-	// it, which first has to be findable.
+	// Which node is running which session, so every HTTP request and events socket for a
+	// session can be carried directly to the node holding it.
 	directory, err := newDirectory(settings, liveClient, logger)
 	if err != nil {
 		return err
@@ -1336,24 +1335,12 @@ func run(settings config.Config, logger *slog.Logger) error {
 		go redactToolOutput(ctx, pgStore, logger)
 	}
 
-	// A session lives in one process's memory, so a deployment running more than one
-	// node needs the sessions reachable from whichever node a socket lands on. The relay
-	// is what reaches them, and Redis is all it takes: a single-node deployment gets one
-	// anyway and nothing is published that nobody asks for.
-	// The relay is the shard's, since a session's frames only travel between the nodes of the
-	// shard running it. Work for a node's workers is asked for from any shard, so it travels
-	// on the shared Redis.
-	var sessionRelay, workBus *relay.Bus
+	// Work for a node's dispatch workers is asked for from any shard, so it travels on the
+	// shared Redis.
+	var workBus *relay.Bus
 	if liveClient != nil {
-		sessionRelay, err = relay.New(relay.Options{Redis: liveClient.ShardRedis(), Logger: logger})
-		if err != nil {
+		if workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger}); err != nil {
 			return err
-		}
-		workBus = sessionRelay
-		if liveClient.ShardRedis() != liveClient.Redis() {
-			if workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger}); err != nil {
-				return err
-			}
 		}
 	} else {
 		logger.Warn("no redis configured, so a session is only reachable on the node running it",
@@ -1429,7 +1416,6 @@ func run(settings config.Config, logger *slog.Logger) error {
 		Live:                  liveClient,
 		Phone:                 telephony,
 		Sessions:              sessions,
-		Relay:                 sessionRelay,
 		Directory:             directory,
 		Workers:               everyWorker,
 		Streams:               streams,
@@ -2033,7 +2019,7 @@ func newDirectory(
 	liveClient *live.Client,
 	logger *slog.Logger,
 ) (*node.Directory, error) {
-	// The absence is already reported where the relay is built, which is missing for the
+	// The absence is already reported where the work bus is built, which is missing for the
 	// same reason.
 	if liveClient == nil {
 		return nil, nil
@@ -2058,7 +2044,6 @@ func newDirectory(
 	return node.NewDirectory(node.DirectoryOptions{
 		Redis:   liveClient.Redis(),
 		Address: address,
-		Shard:   settings.Shard,
 		Logger:  logger,
 	})
 }

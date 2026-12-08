@@ -37,7 +37,7 @@ func (s *ScheduledTasksSuite) looksEvery(d time.Duration) {
 func (s *ScheduledTasksSuite) refusingPeer(sessionID string) (asked <-chan struct{}, move func(here bool)) {
 	got := make(chan struct{}, 16)
 	peer := httptest.NewUnstartedServer(nil)
-	directory := s.nodeDirectory(peer, s.otherShard, slog.New(slog.DiscardHandler))
+	directory := s.nodeDirectory(peer, slog.New(slog.DiscardHandler))
 	peer.Config.Handler = node.Serve(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		select {
 		case got <- struct{}{}:

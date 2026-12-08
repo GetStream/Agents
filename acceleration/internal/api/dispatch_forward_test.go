@@ -50,7 +50,7 @@ func (s *ForwardedDispatchSuite) SetupSuite() {
 	third := httptest.NewUnstartedServer(nil)
 	s.T().Cleanup(third.Close)
 	s.elsewhereWorkers = dispatch.NewPool()
-	s.elsewhere = s.deploymentWorkers(s.elsewhereWorkers, s.nodeDirectory(third, s.shard, logger), s.workBus(logger))
+	s.elsewhere = s.deploymentWorkers(s.elsewhereWorkers, s.nodeDirectory(third, logger), s.workBus(logger))
 }
 
 func (s *ForwardedDispatchSuite) TestARunningSessionsTextReachesAWorkerOnAnotherNode() {

@@ -1,14 +1,14 @@
 // Package node reaches the other nodes of a deployment.
 //
 // A session lives in one process's memory, so an operation on it -- saying something,
-// interrupting, reading what models it settled on -- only works on the node running it. A
-// load balancer has no reason to prefer that node, so the request lands wherever it
-// lands, and the relay beside this package only covers the events socket.
+// interrupting, watching its events socket, reading what models it settled on -- only works
+// on the node running it. A load balancer has no reason to prefer that node, so the request
+// lands wherever it lands.
 //
 // The answer here is to carry the request itself to the node that can answer it: the
-// Directory says which node that is, and the Forwarder hands it over by gRPC. The node
-// receiving it runs its own handler, so it authenticates and authorizes the caller
-// itself; a node is not trusted to have checked.
+// Directory says which node that is, the Forwarder hands HTTP requests over by gRPC, and
+// events sockets are proxied directly over HTTP. The node receiving it runs its own handler,
+// so it authenticates and authorizes the caller itself; a node is not trusted to have checked.
 package node
 
 import (
@@ -40,9 +40,6 @@ type DirectoryOptions struct {
 	Redis rueidis.Client
 	// Address is required: it is the host and port this node's peers reach it at.
 	Address string
-	// Shard is the shard this node is in, empty for a deployment of one. A node in another
-	// shard is not on this one's relay, so a socket for a session it runs is carried there.
-	Shard string
 	// Prefix names the keys, so two deployments sharing one Redis do not forward each
 	// other's requests.
 	Prefix string
@@ -57,13 +54,11 @@ type DirectoryOptions struct {
 type Directory struct {
 	redis    rueidis.Client
 	address  string
-	shard    string
 	sessions string
 	agents   string
 	channels string
 	workers  string
 	hosted   string
-	shards   string
 	handouts string
 	logger   *slog.Logger
 	cancel   context.CancelFunc
@@ -111,13 +106,11 @@ func NewDirectory(options DirectoryOptions) (*Directory, error) {
 	directory := &Directory{
 		redis:    options.Redis,
 		address:  options.Address,
-		shard:    options.Shard,
 		sessions: prefix + ":session:",
 		agents:   prefix + ":agent:",
 		channels: prefix + ":channel:",
 		workers:  prefix + ":workers:",
 		hosted:   prefix + ":hosted:",
-		shards:   prefix + ":shard:",
 		handouts: prefix + ":handout:",
 		logger:   logger,
 		cancel:   cancel,
@@ -125,7 +118,6 @@ func NewDirectory(options DirectoryOptions) (*Directory, error) {
 		waiting:  map[string]int{},
 		offered:  map[offerKey][]byte{},
 	}
-	directory.sayShard(ctx)
 	go directory.renew(ctx)
 
 	return directory, nil
@@ -133,28 +125,6 @@ func NewDirectory(options DirectoryOptions) (*Directory, error) {
 
 // Address is where this node's peers reach it.
 func (d *Directory) Address() string { return d.address }
-
-// InAnotherShard reports whether the node at an address is in a shard other than this one's.
-// A node that has not said is taken to be in this one, which is every node of a deployment of
-// one shard.
-func (d *Directory) InAnotherShard(ctx context.Context, address string) (bool, error) {
-	if d.shard == "" {
-		return false, nil
-	}
-	shard, err := d.lookup(ctx, d.shards+address)
-	return shard != "" && shard != d.shard, err
-}
-
-// sayShard says which shard this node is in, for holdFor.
-func (d *Directory) sayShard(ctx context.Context) {
-	if d.shard == "" {
-		return
-	}
-	command := d.redis.B().Set().Key(d.shards + d.address).Value(d.shard).Ex(holdFor).Build()
-	if err := d.redis.Do(ctx, command).Error(); err != nil {
-		d.logger.Warn("could not say which shard this node is in", "shard", d.shard, "error", err)
-	}
-}
 
 // Hold says this node is running a session, and goes on saying so until Release.
 //
@@ -418,7 +388,6 @@ func (d *Directory) renew(ctx context.Context) {
 		case <-ticker.C:
 		}
 
-		d.sayShard(ctx)
 		d.mu.Lock()
 		held := maps.Clone(d.held)
 		waiting := maps.Clone(d.waiting)

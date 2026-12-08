@@ -1612,24 +1612,22 @@ the node the socket opened on, and that is where it stays.
 ### More than one node
 
 A session lives in one process's memory, and a load balancer has no reason to send a
-caller to the process holding theirs. Two things make the deployment answer anyway, and
-both need `redis.addr`:
+caller to the process holding theirs. `internal/node` keeps a register in Redis
+(`redis.addr`) of which node is running which session, renewed while it runs, and any
+request or events socket naming a session that is not here is carried directly to the node
+running it:
 
-- The events socket is relayed. `internal/relay` publishes a session's frames on one
-  Redis pub/sub channel and the watcher's commands on another, and the node holding the
-  socket attaches a real watcher on the node holding the conversation. Every node is sent
-  every session's events, so each keeps a cuckoo filter of the owners it holds sockets for
-  and drops the rest before they cost anything.
-- Everything else is carried to the node that can answer it. `internal/node` keeps a
-  register in Redis of which node is running which session, renewed while it runs, and a
-  request naming a session that is not here is handed to the node that is by gRPC. Peers
-  are reached over h2c on the API's own port, so there is no second port to open between
-  them, and the node answering runs its own handler: it authenticates and authorizes the
-  caller itself rather than taking a peer's word for either. Since anyone reaching that
-  port can speak gRPC to it, a peer presents a credential derived from the key encryption
-  keyring (`ROUTER_AUTH_KEK`, `ROUTER_AUTH_KEK_V<n>`), and a node accepts the one of any key
-  it holds, so a rotation needs no pause. A node with no keyring refuses every peer, and
-  every node holding one refuses it.
+- Events sockets (`GET /v1/agents/sessions/{id}/events`) are proxied directly to the
+  owning node over HTTP, upgrade and all, preserving strict TCP frame ordering with no
+  Redis pub/sub hop.
+- Every other HTTP request is handed to the owning node by gRPC over h2c on the API's own
+  port, so there is no second port to open between them. The node answering runs its own
+  handler: it authenticates and authorizes the caller itself rather than taking a peer's
+  word for either. Since anyone reaching that port can speak gRPC to it, a peer presents a
+  credential derived from the key encryption keyring (`ROUTER_AUTH_KEK`,
+  `ROUTER_AUTH_KEK_V<n>`), and a node accepts the one of any key it holds, so a rotation
+  needs no pause. A node with no keyring refuses every peer, and every node holding one
+  refuses it.
 
 That register also answers who is writing as an agent, which is what an arriving chat
 message names. Without it a message landing on the wrong node finds nothing running and
@@ -1655,8 +1653,8 @@ redis:
 A hosted deployment runs one shard per region. Every shard shares a global Postgres and
 Redis (tenancy, agents, connectors, phone numbers, the request log, quotas, the node
 register and the worker bus) and keeps its own for what it runs: calls, sessions,
-responses, requests and their rollups in Postgres, provider health and the session relay
-in Redis. Any shard serves any app.
+responses, requests and their rollups in Postgres, and provider health in Redis. Any shard
+serves any app.
 
 ```yaml
 shard: us-west1
@@ -1675,9 +1673,9 @@ redis:
 
 Writes go to this shard's database. Reads of one call, session or recording look in every
 shard, and lists merge every shard's rows, so a session carried on in another region is
-still one session. Migrations run on every database. A socket for a session held in
-another shard is proxied to the node holding it, since that shard's relay is not this
-one's. Empty shard settings fall back to the global ones, which is the single-node setup.
+still one session. Migrations run on every database. A socket for a session held on
+another node — in this shard or another — is proxied directly to the node holding it.
+Empty shard settings fall back to the global ones, which is the single-node setup.
 
 Percentiles merged from several shards' rollups are approximate: they are weighted by request
 count rather than recomputed. A router with shards cannot be a move's source: its shards'

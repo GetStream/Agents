@@ -1996,9 +1996,12 @@ func (m *Manager) Shutdown() error {
 	m.mu.Unlock()
 
 	// Each close may wait for the agent to finish speaking, so every session stops being
-	// billed before the first of them is closed.
+	// billed before the first of them is closed. Claims in the directory are released
+	// before halting so a resumable client told the router is restarting can reconnect to
+	// another node immediately instead of being sent back here.
 	for _, found := range running {
 		found.runtime.Stop()
+		m.release(found.id)
 	}
 	var failures []error
 	for _, found := range running {

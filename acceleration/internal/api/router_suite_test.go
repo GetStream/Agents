@@ -4,7 +4,6 @@ package api
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -276,21 +275,15 @@ type RouterSuite struct {
 	streams       *Streams
 	modalities    map[routing.Modality]routing.Inspector
 	conversations *conversation.Service
-	// relayPrefix names this suite's relay channels and the keys saying which of its
-	// nodes runs what. Pub/sub ignores the database number the rest of a suite's keys are
-	// kept apart by, so this is the only thing stopping one suite's nodes from reading
-	// another's sessions.
+	// relayPrefix names this suite's directory keys and worker bus channels. Pub/sub ignores
+	// the database number the rest of a suite's keys are kept apart by, so this is the only
+	// thing stopping one suite's nodes from reading another's.
 	relayPrefix string
-	// redisAddr and shardRedisAddr are the addresses of the deployment's Redis, which the work
-	// bus is on, and of the one every node's relay is on.
-	redisAddr, shardRedisAddr string
+	// redisAddr is the address of the deployment's Redis, which the work bus is on.
+	redisAddr string
 	// workRedis, set by a test about a node made again, is the client the work bus is on, in
 	// place of the suite's own.
 	workRedis rueidis.Client
-	// shard and otherShard are the shards of the suite's node and of otherNode, for a suite
-	// about shards to set before it starts the harness. Nodes in two shards have a relay
-	// each. Empty is one deployment of one shard.
-	shard, otherShard string
 
 	// unauthenticatedClient sends no credentials. The rest hold the app's key:
 	// anonymousClient goes by a name nothing proves, guestClient and client are signed-in
@@ -600,7 +593,7 @@ func (s *RouterSuite) SetupSuite() {
 		s.Require().NoError(err)
 	}
 
-	s.redisAddr, s.shardRedisAddr = redisAddr, cmp.Or(os.Getenv("ROUTER_REDIS_SHARD_ADDR"), redisAddr)
+	s.redisAddr = redisAddr
 	liveClient, err := redisready.Retry(redisAddr, func() (*live.Client, error) {
 		return live.New(live.Options{Address: redisAddr, Shard: live.Shard{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")}})
 	})
@@ -651,7 +644,7 @@ func (s *RouterSuite) SetupSuite() {
 	// Built before it is served on, because a node says where it is before it has
 	// anything to say it is running.
 	listener := httptest.NewUnstartedServer(nil)
-	directory := s.nodeDirectory(listener, s.shard, logger)
+	directory := s.nodeDirectory(listener, logger)
 	// Before the sessions, whose dispatcher shares the transports with the validate
 	// endpoint, as cmd/router builds them.
 	credentials, err := pgsealed.New(pgStore, s.sealer)
@@ -740,7 +733,7 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
-	server := s.newNode(s.shard, logger, Options{
+	server, err := NewServer(Options{
 		Routers:   s.modalities,
 		Pricer:    s.serverPricer(logger),
 		Prices:    s.prices,
@@ -804,6 +797,7 @@ func (s *RouterSuite) SetupSuite() {
 		SlackApps:             s.slackApps,
 		OperatorProviderApps:  s.operatorApps,
 	})
+	s.Require().NoError(err)
 	listener.Config.Handler = server.Handler()
 	listener.Start()
 	s.server = listener
@@ -1185,6 +1179,13 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	reasoning.Register("vision", func(routing.Spec) (llmrouter.Provider, error) { return s.vision, nil })
 	reasoning.Register("echo", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{echoes: true}, nil })
 	reasoning.Register("recites", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{recites: true}, nil })
+	reasoning.Register("streamed", func(routing.Spec) (llmrouter.Provider, error) {
+		chunks := make([]string, 100)
+		for i := range chunks {
+			chunks[i] = fmt.Sprintf("[%03d]", i)
+		}
+		return &scriptedLLM{chunks: chunks}, nil
+	})
 	s.holding = &scriptedLLM{reply: "Held."}
 	reasoning.Register("holding", func(routing.Spec) (llmrouter.Provider, error) { return s.holding, nil })
 	reasoning.Register("noted", func(routing.Spec) (llmrouter.Provider, error) {
@@ -1756,12 +1757,12 @@ func (s *RouterSuite) voiceService() *voices.Service {
 	return service
 }
 
-// otherNode is a second router over the same Postgres, Redis and relay channels as the
-// suite's own, with sessions of its own.
+// otherNode is a second router over the same Postgres and Redis as the suite's own, with
+// sessions of its own.
 //
 // It is what a deployment of more than one process looks like: a session opened on one
-// node is in the other's memory nowhere, so a socket that lands on the wrong one has to
-// be served over the relay, and anything else asked of it carried to the node running it.
+// node is in the other's memory nowhere, so both HTTP requests and events sockets landing
+// on the wrong node are carried directly to the node running it.
 // The routing is shared because what differs between two nodes is which conversations
 // they are holding, not what they route to.
 func (s *RouterSuite) otherNode() *httptest.Server {
@@ -1791,7 +1792,7 @@ func (s *RouterSuite) otherRouterSealedBy(workers *dispatch.Pool, keyring *auth.
 // them the way a router going down does. Each of adjust changes the node's options.
 func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sealer, logger *slog.Logger, adjust ...func(*Options)) (*httptest.Server, *Server, *session.Manager) {
 	other := httptest.NewUnstartedServer(nil)
-	directory := s.nodeDirectory(other, s.otherShard, logger)
+	directory := s.nodeDirectory(other, logger)
 	sessions, err := session.NewManager(session.ManagerOptions{
 		LLM:           s.streams.LLM,
 		STT:           s.streams.STT,
@@ -1842,7 +1843,8 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 	for _, change := range adjust {
 		change(&options)
 	}
-	server := s.newNode(s.otherShard, logger, options)
+	server, err := NewServer(options)
+	s.Require().NoError(err)
 	// The node shares the suite's phone service, and the last node made takes its unanswered
 	// calls; a deployment's nodes each have their own, so the status path stays the suite's.
 	s.router.phone.OnUnanswered(s.router.endUnanswered)
@@ -1861,8 +1863,8 @@ func (s *RouterSuite) otherNodeServingFrom(served *store.Store, workers *dispatc
 
 // deploymentWorkers is one node's view of the dispatch workers across the deployment.
 //
-// The workers subscribe to the bus as they are made, which is tried again as newNode's relay
-// is; a failed attempt's context is cancelled, which ends the subscriptions it left trying.
+// The workers subscribe to the bus as they are made, which is retried when a Redis dial
+// stalls; a failed attempt's context is cancelled, which ends the subscriptions it left trying.
 func (s *RouterSuite) deploymentWorkers(workers *dispatch.Pool, directory *node.Directory, bus *relay.Bus) *node.Workers {
 	everyWorker, err := redisready.Retry(s.redisAddr, func() (*node.Workers, error) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -1883,47 +1885,16 @@ func (s *RouterSuite) deploymentWorkers(workers *dispatch.Pool, directory *node.
 // The address is the listener's, which is known before anything is served on it, and the
 // prefix is the suite's, because every suite in the run shares one Redis and a node of
 // another suite is a node that is not there.
-func (s *RouterSuite) nodeDirectory(listener *httptest.Server, shard string, logger *slog.Logger) *node.Directory {
+func (s *RouterSuite) nodeDirectory(listener *httptest.Server, logger *slog.Logger) *node.Directory {
 	directory, err := node.NewDirectory(node.DirectoryOptions{
 		Redis:   s.live.Redis(),
 		Address: listener.Listener.Addr().String(),
 		Prefix:  s.relayPrefix,
-		Shard:   shard,
 		Logger:  logger,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(directory.Close)
 	return directory
-}
-
-// newNode is NewServer for one of the suite's nodes, on shard's relay.
-//
-// The node subscribes to its relay as it is made, each subscription on a Redis connection of
-// its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
-// made again until redisready's minute is up, each attempt with a Redis client of its own for
-// the relay, closed when the attempt fails: NewServer holds the subscriptions against the
-// process and goes on trying a failed one, so only closing the client ends what a node nobody
-// holds left subscribed, which would otherwise answer the relay beside the node that came up.
-func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
-	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
-		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
-		if err != nil {
-			return nil, err
-		}
-		if options.Relay, err = relay.New(relay.Options{Redis: redis, Prefix: s.relayPrefix + shard, Logger: logger}); err != nil {
-			redis.Close()
-			return nil, err
-		}
-		server, err := NewServer(options)
-		if err != nil {
-			redis.Close()
-			return nil, err
-		}
-		s.T().Cleanup(redis.Close)
-		return server, nil
-	})
-	s.Require().NoError(err)
-	return server
 }
 
 // workBus is one node's end of the bus its workers take work on, which every shard shares.
@@ -1933,7 +1904,7 @@ func (s *RouterSuite) workBus(logger *slog.Logger) *relay.Bus {
 		redis = s.workRedis
 	}
 	bus, err := relay.New(relay.Options{
-		Redis: redis, Prefix: s.relayPrefix, Logger: logger,
+		Redis: redis, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return bus
