@@ -88,6 +88,9 @@ class PostureTest {
                 arrived.path.endsWith("/responses") && arrived.method == "POST" -> Reply(202, responseJson("r1"))
                 arrived.path.endsWith("/responses") || arrived.path.endsWith("/items") -> Reply(200, pageJson(emptyList()))
                 arrived.path.endsWith("/voice") -> Reply(200, sessionJson())
+                arrived.path == "/v1/agents/sessions/parent" ->
+                    Reply(200, sessionJson(id = "parent").dropLast(1) + ""","conversation_id":"messaging:parent"}""")
+                arrived.path.endsWith("/branch") -> Reply(200, """{"active":false,"has_more":false,"items":[]}""")
                 arrived.path.endsWith("/rewind") || arrived.path.endsWith("/stop") || arrived.method == "DELETE" -> Reply(204)
                 else -> Reply(200, sessionJson())
             }
@@ -106,6 +109,8 @@ class PostureTest {
         sessions.responses("s1").list()
         sessions.responses("s1").items()
         sessions.responses("s1").rewind("r1")
+        val fork = sessions.get("s1").copy(forkedFrom = "parent", forkPoint = ForkPoint(carriedHistory = true, responseId = "r1"))
+        ForkHistory.read(fork, agents.backend) { emptyList() }
         val held = AgentSession(agents.backend, sessions.get("s1"), emptyList())
         held.addTools(listOf(AgentTool("lookup_order", "Look up an order.") { "" }))
         held.removeTool("lookup_order")

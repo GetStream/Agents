@@ -366,6 +366,7 @@ public final class io/getstream/agents/android/ui/AgentSessionState {
 	public final fun getHasMessages ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getHasOlderMessages ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getMessages ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getParentMessages ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getSession ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun getStatus ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun interrupt ()V

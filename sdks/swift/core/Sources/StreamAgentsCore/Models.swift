@@ -19,6 +19,9 @@ public struct Session: Sendable, Hashable, Identifiable {
     public let configID: String
     /// The session this one continued from, as a fork. Empty for one opened fresh.
     public let forkedFrom: String
+    /// Where the history the fork carried from `forkedFrom` stops. Nil for a session opened
+    /// fresh, and for a fork made before the router kept it.
+    public let forkPoint: ForkPoint?
     /// Whether the session writes nothing down: no transcript, no memory.
     public let isIncognito: Bool
     public let isText: Bool
@@ -77,6 +80,7 @@ public struct Session: Sendable, Hashable, Identifiable {
         agent = schema.agent ?? ""
         configID = schema.configId ?? ""
         forkedFrom = schema.forkedFrom ?? ""
+        forkPoint = schema.forkPoint.map { ForkPoint(carriedHistory: $0.messages, responseID: $0.responseId) }
         isIncognito = schema.incognito ?? false
         isText = schema.text ?? false
         state = State(rawValue: schema.state.rawValue)
@@ -94,6 +98,21 @@ public struct Session: Sendable, Hashable, Identifiable {
         lastResponseAt = schema.lastResponseAt
         closedAt = schema.closedAt
         pinnedAt = schema.pinnedAt
+    }
+}
+
+/// Where the history a fork carried from its parent stops: `Session.forkPoint`.
+public struct ForkPoint: Sendable, Hashable {
+    /// Whether the fork carried its parent's history. False for one forked `withoutHistory`.
+    public let carriedHistory: Bool
+    /// The parent's response the carried history ends with. Nil for a fork that carried none, and
+    /// for one of a parent that had recorded no response: its history is the parent's
+    /// conversation as it was at the fork's `createdAt`.
+    public let responseID: String?
+
+    public init(carriedHistory: Bool, responseID: String? = nil) {
+        self.carriedHistory = carriedHistory
+        self.responseID = responseID
     }
 }
 

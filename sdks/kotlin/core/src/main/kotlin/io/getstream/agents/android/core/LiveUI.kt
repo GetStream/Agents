@@ -78,7 +78,7 @@ public class LiveUI {
             }
         }
 
-    private companion object {
+    internal companion object {
         fun isAgentReply(custom: Map<String, Any?>): Boolean =
             custom["ai_generated"] == true || runtime(custom)?.get("role") == "assistant"
 

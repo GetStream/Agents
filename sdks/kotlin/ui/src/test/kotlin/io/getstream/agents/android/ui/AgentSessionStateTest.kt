@@ -4,6 +4,8 @@ import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
+import io.getstream.chat.android.models.Attachment
+import io.getstream.chat.android.models.Message
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -58,6 +60,7 @@ class AgentSessionStateTest {
         val state = AgentSessionState(
             connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
             messages = MutableStateFlow(emptyList()),
+            parentMessages = MutableStateFlow(emptyList()),
             status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
             hasMessages = MutableStateFlow(false),
             hasOlderMessages = MutableStateFlow(false),
@@ -336,6 +339,54 @@ class AgentSessionStateTest {
             agents.close()
             server.close()
         }
+    }
+
+    /**
+     * A fork shows its parent's refund waiting for the person, as the parent left it. Answering
+     * it there would answer on the fork, which never made the call, so it asks nothing.
+     */
+    @Test
+    fun aParentsCallWaitingForThePersonAsksNothingInTheFork() {
+        val waiting = Message(
+            id = "m4",
+            text = "I can refund it.",
+            attachments = mutableListOf(
+                Attachment(
+                    type = "ai_tool_call",
+                    extraData = mutableMapOf(
+                        "id" to "c1",
+                        "name" to "issue_refund",
+                        "status" to "awaiting_approval",
+                        "executor" to "client",
+                        "target_user_id" to "jlahey",
+                        "approval" to mapOf("title" to "Refund order A-1042?"),
+                    ),
+                ),
+                Attachment(
+                    type = "ai_tool_call",
+                    extraData = mutableMapOf(
+                        "id" to "c2",
+                        "name" to "github_search",
+                        "status" to "awaiting_authorization",
+                        "authorization" to mapOf("url" to "https://github.com/login/oauth", "provider_name" to "GitHub"),
+                    ),
+                ),
+            ),
+            extraData = mutableMapOf(
+                "ai_generated" to true,
+                "generating" to true,
+                "support_runtime" to mapOf("role" to "assistant"),
+            ),
+        )
+
+        val shown = historyMessage(waiting)
+
+        val calls = shown.parts.filterIsInstance<MessagePart.Tool>().map { it.call }
+        assertEquals(listOf("c1", "c2"), calls.map { it.id })
+        assertNull(calls[0].approval)
+        assertNull(calls[1].authorization)
+        assertFalse(shown.isGenerating)
+        assertEquals(MessageRole.Assistant, shown.role)
     }
 }
 
