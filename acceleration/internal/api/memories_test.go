@@ -27,7 +27,7 @@ func (s *MemoriesSuite) TestTruncatingAUserForgetsOnlyThatUsersMemories() {
 	theirs := s.remembered(s.utils.uuid())
 	somebodyElses := s.remembered(s.utils.uuid())
 
-	s.Equal(http.StatusOK, s.serverClient.do(
+	s.Equal(http.StatusNoContent, s.serverClient.do(
 		http.MethodDelete, "/v1/agents/users/"+theirs.UserID+"/memories", nil, nil))
 
 	s.False(s.isRemembered(theirs))
@@ -41,7 +41,7 @@ func (s *MemoriesSuite) TestAnotherAppsSameUserIsNotForgotten() {
 	elsewhere := memory.Scope{AppID: s.utils.uuid(), UserID: user, RunID: s.utils.uuid()}
 	s.remember(elsewhere)
 
-	s.Equal(http.StatusOK, s.serverClient.do(
+	s.Equal(http.StatusNoContent, s.serverClient.do(
 		http.MethodDelete, "/v1/agents/users/"+user+"/memories", nil, nil))
 
 	s.False(s.isRemembered(mine))
@@ -55,7 +55,7 @@ func (s *MemoriesSuite) TestForgettingASessionKeepsTheUsersOtherMemories() {
 	s.remember(inTheSession)
 	s.remember(earlier)
 
-	s.Equal(http.StatusOK, s.serverClient.do(
+	s.Equal(http.StatusNoContent, s.serverClient.do(
 		http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
 
 	s.False(s.isRemembered(inTheSession))
@@ -116,17 +116,18 @@ func (s *MemoriesSuite) TestADeleteSaysHowManyMemoriesItRemoved() {
 	opened := s.client.createSession(textSession(nil))
 	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id})
 
-	var truncated, forgotten, nothing MemoriesDeleted
-	s.Require().Equal(http.StatusOK, s.serverClient.do(
-		http.MethodDelete, "/v1/agents/users/"+user+"/memories", nil, &truncated))
-	s.Require().Equal(http.StatusOK, s.serverClient.do(
-		http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/memories", nil, &forgotten))
-	s.Require().Equal(http.StatusOK, s.serverClient.do(
-		http.MethodDelete, "/v1/agents/users/"+s.utils.uuid()+"/memories", nil, &nothing))
+	s.Equal("2", s.deletedCount("/v1/agents/users/"+user+"/memories"))
+	s.Equal("1", s.deletedCount("/v1/agents/sessions/"+opened.Id+"/memories"))
+	s.Equal("0", s.deletedCount("/v1/agents/users/"+s.utils.uuid()+"/memories"), "a user nothing is known about")
+}
 
-	s.Equal(2, truncated.Deleted)
-	s.Equal(1, forgotten.Deleted)
-	s.Equal(0, nothing.Deleted, "a user nothing is known about")
+// deletedCount deletes the memories at path as the app's backend, and is the count the 204
+// carries.
+func (s *MemoriesSuite) deletedCount(path string) string {
+	response := s.serverClient.raw(http.MethodDelete, path, nil)
+	defer response.Body.Close()
+	s.Require().Equal(http.StatusNoContent, response.StatusCode, "an empty 204, as SDKs already released expect")
+	return response.Header.Get("X-Deleted-Count")
 }
 
 func (s *MemoriesSuite) TestABackendListsWhatIsRememberedAboutAUser() {

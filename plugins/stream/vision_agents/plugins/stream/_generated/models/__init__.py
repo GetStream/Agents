@@ -380,6 +380,7 @@ from .manage_limit_reset_input import ManageLimitResetInput
 from .manage_status import ManageStatus
 from .managed_app import ManagedApp
 from .managed_organization import ManagedOrganization
+from .memory_page import MemoryPage
 from .modality import Modality
 from .model_call_timing import ModelCallTiming
 from .model_overwrites import ModelOverwrites
@@ -677,6 +678,7 @@ from .use_case_request import UseCaseRequest
 from .use_case_review import UseCaseReview
 from .use_case_review_vendor_payload import UseCaseReviewVendorPayload
 from .use_case_status import UseCaseStatus
+from .user_memory import UserMemory
 from .user_policy import UserPolicy
 from .user_policy_entry import UserPolicyEntry
 from .user_policy_input import UserPolicyInput
@@ -1072,6 +1074,7 @@ __all__ = (
     "ManageStatus",
     "ManagedApp",
     "ManagedOrganization",
+    "MemoryPage",
     "Modality",
     "ModelCallTiming",
     "ModelOverwrites",
@@ -1369,6 +1372,7 @@ __all__ = (
     "UseCaseReview",
     "UseCaseReviewVendorPayload",
     "UseCaseStatus",
+    "UserMemory",
     "UserPolicy",
     "UserPolicyEntry",
     "UserPolicyInput",

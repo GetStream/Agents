@@ -8629,6 +8629,14 @@ pub struct ManagedOrganization {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tier: ::std::option::Option<::std::string::String>,
 }
+///`MemoryPage`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct MemoryPage {
+    pub has_more: bool,
+    pub items: ::std::vec::Vec<UserMemory>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub next_cursor: ::std::option::Option<::std::string::String>,
+}
 ///`MessageContent`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(untagged)]
@@ -15786,6 +15794,26 @@ impl ::std::convert::TryFrom<::std::string::String> for UseCaseStatus {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`UserMemory`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UserMemory {
+    ///The agent config that learned it, or the agent id of a session that named no config.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent_id: ::std::option::Option<::std::string::String>,
+    ///When it was learned.
+    pub created_at: ::std::string::String,
+    ///The memory store's id for it.
+    pub id: ::std::string::String,
+    ///The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    ///The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+    pub text: ::std::string::String,
+    ///When the memory store last rewrote it, as it does when a later conversation corrects it.
+    pub updated_at: ::std::string::String,
+    ///Who it is about: the memory user id of the session that learned it.
+    pub user_id: ::std::string::String,
 }
 ///One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

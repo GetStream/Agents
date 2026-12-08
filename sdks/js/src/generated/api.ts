@@ -2191,7 +2191,11 @@ export type paths = {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get?: never;
+        /**
+         * What one session taught the memory store
+         * @description Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+         */
+        readonly get: operations["listSessionMemories"];
         readonly put?: never;
         readonly post?: never;
         /**
@@ -2890,7 +2894,13 @@ export type paths = {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get?: never;
+        /**
+         * What is remembered about one user
+         * @description Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+         *
+         *     A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+         */
+        readonly get: operations["listUserMemories"];
         readonly put?: never;
         readonly post?: never;
         /**
@@ -8660,6 +8670,11 @@ export type components = {
             /** @description The scope claim carried by the management JWT. */
             readonly scope: string;
         };
+        readonly MemoryPage: {
+            readonly has_more: boolean;
+            readonly items: readonly components["schemas"]["UserMemory"][];
+            readonly next_cursor?: string;
+        };
         readonly MessageContent: string | readonly components["schemas"]["ContentPart"][];
         /**
          * @description What kind of work was done. The first nine are routed across providers; sts is speech to speech, one native audio model in place of a transcriber, a text model and a voice. decision_model is a decision model: it answers named questions about a piece of text with a typed value and the probability behind it rather than with prose, which is what a guardrail asks before a reply is spoken. image is pictures drawn from a prompt, detection is boxes found in one, and ocr is the text of a page read from a picture of it. Memory, knowledge and phone are recorded but not routed, since there is one memory store, one knowledge base and one vendor per number, so the provider paths do not serve them while the statistics paths do.
@@ -12066,6 +12081,28 @@ export type components = {
          * @enum {string}
          */
         readonly UseCaseStatus: "draft" | "submitted" | "changes_requested" | "rejected" | "vendor_pending" | "approved" | "vendor_rejected";
+        readonly UserMemory: {
+            /** @description The agent config that learned it, or the agent id of a session that named no config. */
+            readonly agent_id?: string;
+            /**
+             * Format: date-time
+             * @description When it was learned.
+             */
+            readonly created_at: string;
+            /** @description The memory store's id for it. */
+            readonly id: string;
+            /** @description The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it. */
+            readonly session_id?: string;
+            /** @description The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves. */
+            readonly text: string;
+            /**
+             * Format: date-time
+             * @description When the memory store last rewrote it, as it does when a later conversation corrects it.
+             */
+            readonly updated_at: string;
+            /** @description Who it is about: the memory user id of the session that learned it. */
+            readonly user_id: string;
+        };
         /** @description One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today. */
         readonly UserPolicy: {
             readonly effective: components["schemas"]["EffectiveQuota"];
@@ -17725,6 +17762,44 @@ export interface operations {
             readonly 503: components["responses"]["Unavailable"];
         };
     };
+    readonly listSessionMemories: {
+        readonly parameters: {
+            readonly query?: {
+                /** @description The next_cursor of the previous page. Omitted is the first page. */
+                readonly cursor?: string;
+                /** @description Up to 200. Omitted is 50. */
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                /** @description The session whose memories to list. */
+                readonly id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of memories */
+            readonly 200: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MemoryPage"];
+                };
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 404: components["responses"]["NotFound"];
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
     readonly deleteSessionMemories: {
         readonly parameters: {
             readonly query?: never;
@@ -17740,6 +17815,7 @@ export interface operations {
             /** @description The memories are deleted */
             readonly 204: {
                 headers: {
+                    readonly "X-Deleted-Count"?: number;
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
                     readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
                     readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
@@ -19232,6 +19308,43 @@ export interface operations {
             readonly 503: components["responses"]["Unavailable"];
         };
     };
+    readonly listUserMemories: {
+        readonly parameters: {
+            readonly query?: {
+                /** @description The next_cursor of the previous page. Omitted is the first page. */
+                readonly cursor?: string;
+                /** @description Up to 200. Omitted is 50. */
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                /** @description The memory user id sessions were opened with, memory.user_id on a session. */
+                readonly user_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of memories */
+            readonly 200: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MemoryPage"];
+                };
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
     readonly truncateMemories: {
         readonly parameters: {
             readonly query?: never;
@@ -19247,6 +19360,7 @@ export interface operations {
             /** @description The memories are deleted */
             readonly 204: {
                 headers: {
+                    readonly "X-Deleted-Count"?: number;
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
                     readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
                     readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];

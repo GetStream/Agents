@@ -7065,14 +7065,6 @@ components:
         - name
         - created_at
       type: object
-    MemoriesDeleted:
-      properties:
-        deleted:
-          description: How many memories were deleted. 0 when nothing was remembered.
-          type: integer
-      required:
-        - deleted
-      type: object
     MemoryPage:
       properties:
         has_more:
@@ -20107,13 +20099,14 @@ paths:
             description: The session whose memories to delete.
             type: string
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MemoriesDeleted'
-          description: The memories are deleted, and how many
+        "204":
+          description: The memories are deleted
           headers:
+            X-Deleted-Count:
+              schema:
+                description: How many memories were deleted. 0 when nothing was remembered.
+                format: int64
+                type: integer
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
             X-Stream-Balance-Warning:
@@ -22158,13 +22151,14 @@ paths:
             minLength: 1
             type: string
       responses:
-        "200":
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/MemoriesDeleted'
-          description: The memories are deleted, and how many
+        "204":
+          description: The memories are deleted
           headers:
+            X-Deleted-Count:
+              schema:
+                description: How many memories were deleted. 0 when nothing was remembered.
+                format: int64
+                type: integer
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
             X-Stream-Balance-Warning:

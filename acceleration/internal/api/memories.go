@@ -70,23 +70,17 @@ type UserMemory struct {
 // MemoryPage is a page of memories, in the memory store's order.
 type MemoryPage struct {
 	Items      []UserMemory `json:"items" nullable:"false"`
-	HasMore    bool     `json:"has_more"`
-	NextCursor *string  `json:"next_cursor,omitempty"`
-}
-
-// MemoriesDeleted is how many memories a delete removed.
-type MemoriesDeleted struct {
-	Deleted int `json:"deleted" doc:"How many memories were deleted. 0 when nothing was remembered."`
-}
-
-func (*MemoriesDeleted) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Properties["deleted"].Format = ""
-	return schema
+	HasMore    bool         `json:"has_more"`
+	NextCursor *string      `json:"next_cursor,omitempty"`
 }
 
 type memoryPageResponse struct{ Body MemoryPage }
 
-type memoriesDeletedResponse struct{ Body MemoriesDeleted }
+// memoriesDeletedResponse is a delete's 204, with how many memories it removed in a header.
+// The count is not a body: SDKs already released accept only an empty 204 from both deletes.
+type memoriesDeletedResponse struct {
+	Deleted int `header:"X-Deleted-Count" doc:"How many memories were deleted. 0 when nothing was remembered."`
+}
 
 // memoryCursor is the page a cursor goes on from.
 type memoryCursor struct {
@@ -97,27 +91,27 @@ func (s *Server) registerMemories(route *apirouting.Router) {
 	route.Delete("/agents/users/{user_id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "truncateMemories",
 		Summary:       "Delete everything remembered about one user",
-		DefaultStatus: http.StatusOK,
+		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes every memory about the user, whichever session and agent learned " +
 			"it and whatever memory filter it was written under. Only the calling app's " +
 			"memories are deleted, and a user nothing is known about is not an error.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The memories are deleted, and how many"}},
+		Responses: map[string]*huma.Response{"204": {Description: "The memories are deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusServiceUnavailable},
 	}, s.truncateMemories))
 	route.Delete("/agents/sessions/{id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSessionMemories",
 		Summary:       "Delete what one session remembered",
-		DefaultStatus: http.StatusOK,
+		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes every memory learned in the session, running or ended, and " +
 			"leaves the rest of the user's memories alone. Ending a session keeps its " +
 			"memories, so the next conversation knows what this one established; this is " +
 			"how to take them back.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
-		Responses: map[string]*huma.Response{"200": {Description: "The memories are deleted, and how many"}},
+		Responses: map[string]*huma.Response{"204": {Description: "The memories are deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusServiceUnavailable},
 	}, s.deleteSessionMemories))
@@ -162,7 +156,7 @@ func (s *Server) truncateMemories(ctx context.Context, request *truncateMemories
 	if err != nil {
 		return nil, memoryFailure(ctx, err, errMemoryUnavailable)
 	}
-	return &memoriesDeletedResponse{Body: MemoriesDeleted{Deleted: deleted}}, nil
+	return &memoriesDeletedResponse{Deleted: deleted}, nil
 }
 
 // deleteSessionMemories deletes what one of the caller's sessions learned.
@@ -178,7 +172,7 @@ func (s *Server) deleteSessionMemories(ctx context.Context, request *deleteSessi
 	if err != nil {
 		return nil, memoryFailure(ctx, err, errMemoryUnavailable)
 	}
-	return &memoriesDeletedResponse{Body: MemoriesDeleted{Deleted: deleted}}, nil
+	return &memoriesDeletedResponse{Deleted: deleted}, nil
 }
 
 // listUserMemories lists what the calling app remembers about one user: any user's for a

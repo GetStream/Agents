@@ -740,7 +740,7 @@ func (s *GuestsSuite) TestTruncatingTheAccountWhileItsMoveIsPendingErasesTheGues
 	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
 	s.claim(guest, account.userID)
 
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
 	s.moveMemories(guest)
 
 	s.False(s.movePending(guest))
@@ -762,7 +762,7 @@ func (s *GuestsSuite) TestATruncateThatFailedTruncatesTheGuestWhenSentAgain() {
 	s.memories.truncateFails = false
 	s.memories.mu.Unlock()
 
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
 
 	s.Zero(s.memories.heldBy(s.customerID(), guest), "the guest's memories were the account's")
 	s.False(s.movePending(guest))
@@ -773,7 +773,7 @@ func (s *GuestsSuite) TestTruncatingTheAccountDuringAPassTakesBackItsCopies() {
 	s.keepMemory(memory.Scope{AppID: s.customerID(), UserID: guest, RunID: s.utils.uuid()})
 	s.claim(guest, account.userID)
 	s.duringMoves(func() {
-		s.Equal(http.StatusOK, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
+		s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+account.userID+"/memories", nil, nil))
 	})
 
 	s.moveMemories(guest)
