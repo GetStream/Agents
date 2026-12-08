@@ -11,6 +11,7 @@ on:
       - 'sdks/go/**'
       - 'sdks/js/**'
       - 'sdks/react/**'
+      - 'sdks/react-native/**'
       # The example built on the React views, checked against them.
       - 'examples/voice_agents/react_assistant/**'
       # The root Yarn workspace the JS SDK is installed from.
@@ -40,6 +41,7 @@ on:
       - 'sdks/go/**'
       - 'sdks/js/**'
       - 'sdks/react/**'
+      - 'sdks/react-native/**'
       # The example built on the React views, checked against them.
       - 'examples/voice_agents/react_assistant/**'
       # The root Yarn workspace the JS SDK is installed from.
@@ -137,11 +139,11 @@ jobs:
           cache: yarn
           cache-dependency-path: yarn.lock
 
-      # Only the SDK, its React views, the example built on them and what they need: the other
-      # example apps in the workspace are not installed.
+      # Only the SDK, its React and React Native views, the example built on the React views and
+      # what they need: the other example apps in the workspace are not installed.
       - name: 'JS: install'
         if: ${{ !cancelled() }}
-        run: yarn workspaces focus @stream-io/stream-agents @stream-io/stream-agents-react react-assistant
+        run: yarn workspaces focus @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant
 
       # The generated types are committed so that installing the package needs no code
       # generation, which only holds while they are the ones the spec describes.
@@ -183,6 +185,23 @@ jobs:
         run: |
           yarn typecheck
           yarn test
+
+      # The React Native views read the core's source, as Metro does, and build only their
+      # declarations. Nothing native is built here: no Xcode or Android toolchain runs.
+      - name: 'React Native: typecheck'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn typecheck
+
+      - name: 'React Native: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn test
+
+      - name: 'React Native: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn build
 
       # The same suite again with stream-chat 9 in place of the 10 the lockfile has: an app may
       # hand either to the SDK, and the SDK reads both by shape. Then with the newest 10, rather
