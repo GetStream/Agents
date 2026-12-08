@@ -1,6 +1,8 @@
 import type { AgentSessionState, AgentSessionStateValue } from "@stream-io/stream-agents/chat";
 import { useStateStore } from "@stream-io/stream-agents/react";
+import { useState } from "react";
 
+import { MessageComposerState } from "../composer/MessageComposerState.js";
 import type { AIUIHost } from "../generative-ui/AIUIHost.js";
 import { cx } from "../internal/utils.js";
 import { type AgentSessionComponentFactory, ComponentFactoryProvider, useComponentFactory } from "./AgentSessionComponentFactory.js";
@@ -14,7 +16,7 @@ export type AgentSessionViewProps = {
    * the formats it writes. Keep one host per conversation, for as long as it shows.
    */
   readonly ui?: AIUIHost | undefined;
-  /** Starters offered while the conversation is empty. Picking one asks it. */
+  /** Starters offered while the conversation is empty. Picking one asks it with the way to ask picked in the composer. */
   readonly suggestions?: readonly string[] | undefined;
   /** Whether passive tool call rows show. Approvals and sign-ins show either way. True by default. */
   readonly showToolCalls?: boolean | undefined;
@@ -34,6 +36,13 @@ const sessionShown = ({ connection, hasMessages, isOffline }: AgentSessionStateV
 const SessionBody = ({ actions, className, showToolCalls = true, state, suggestions = [], ui }: AgentSessionViewProps) => {
   const factory = useComponentFactory();
   const { connection, hasMessages, isOffline } = useStateStore(state.state, sessionShown);
+  // The composer's, so a suggestion is asked as the composer would ask it: with the reasoning
+  // effort of the way to ask picked there.
+  const [composerState] = useState(() => new MessageComposerState());
+  const askSuggestion = (suggestion: string) => {
+    const { selectedChatOption } = composerState.getSnapshot();
+    state.createResponse(suggestion, { reasoningEffort: selectedChatOption?.reasoningEffort });
+  };
   const retry = () => state.retry();
   const connecting = connection.kind === "connecting";
   const body = (() => {
@@ -55,9 +64,9 @@ const SessionBody = ({ actions, className, showToolCalls = true, state, suggesti
           )}
         </div>
         {suggestions.length > 0 && !hasMessages && (
-          <factory.SuggestionsView onSuggestionTap={(suggestion) => state.createResponse(suggestion)} suggestions={suggestions} />
+          <factory.SuggestionsView onSuggestionTap={askSuggestion} suggestions={suggestions} />
         )}
-        <factory.MessageComposer state={state} />
+        <factory.MessageComposer composerState={composerState} state={state} />
       </>
     );
   })();

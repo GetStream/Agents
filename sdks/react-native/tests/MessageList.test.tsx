@@ -171,6 +171,28 @@ describe("MessageList", () => {
     expect(thinking()).toBeNull();
   });
 
+  it("opens a link pressed in a reply with the list's markdown onLink", async () => {
+    const opened: string[] = [];
+    await show(preview([user("u1", "Where are the docs?"), reply("a1", "See [the docs](https://getstream.io/agents/).")]), {
+      markdown: { onLink: (url) => void opened.push(url) },
+    });
+    fireEvent.press(await screen.findByText("the docs"));
+    // A list with no say over its replies' Markdown opened the link the default way, past the app.
+    expect(opened).toEqual(["https://getstream.io/agents/"]);
+  });
+
+  it("opens a link pressed in a reply's reasoning with the list's markdown onLink", async () => {
+    const opened: string[] = [];
+    const thought = { durationMs: 3000, id: "r1", isStreaming: false, summary: undefined, text: "Per [the guide](https://getstream.io/guide/).", type: "reasoning" } as const;
+    await show(preview([user("u1", "How?"), reply("a1", "Like this.", { parts: [thought, { text: "Like this.", type: "text" }] })]), {
+      markdown: { onLink: (url) => void opened.push(url) },
+    });
+    fireEvent.press(screen.getByRole("button", { name: /Thought for 3s/ }));
+    fireEvent.press(await screen.findByText("the guide"));
+    // Reasoning shown with no onLink of its own opened nothing at all.
+    expect(opened).toEqual(["https://getstream.io/guide/"]);
+  });
+
   it("shows no reply actions by default, and those of the slot under finished replies only", async () => {
     const messages = [user("u1", "One"), reply("a1", "Done."), user("u2", "Two"), reply("a2", "Writing", { isGenerating: true })];
     const plain = await show(preview(messages, STREAMING));

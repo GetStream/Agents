@@ -1,9 +1,14 @@
 import { AgentSessionState, type AIMessage } from "@stream-io/stream-agents/chat";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react-native";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react-native";
+import { Modal } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
+
+import { thinkHarderChatOption } from "../src/composer/ChatOptions";
+import { MessageComposer, type MessageComposerProps } from "../src/composer/MessageComposer";
 
 import { AIReplyActionsView } from "../src/message/AIReplyActionsView";
 import { AgentSessionView, type AgentSessionViewProps } from "../src/session/AgentSessionView";
+import { defaultAgentStrings } from "../src/strings";
 import { renderList, reply, update, user } from "./list";
 
 // Under the root an app has, which a code block's scroller needs.
@@ -98,6 +103,32 @@ describe("AgentSessionView", () => {
     ]);
     await update(() => undefined);
     expect(screen.queryByTestId("ai-suggestions")).toBeNull();
+    state.interrupt();
+  });
+
+  it("offers its suggestions above the composer, where they ride the keyboard with it", async () => {
+    await show(AgentSessionState.preview({ messages: [], reply: null }), { suggestions: ["Where is my order?"] });
+    // Suggestions laid out apart from the composer's keyboard-sticky view stayed behind the keyboard.
+    expect(within(screen.getByTestId("ai-composer-sticky")).getByTestId("ai-suggestions")).toBeTruthy();
+  });
+
+  it("asks a suggestion with the reasoning effort of the way to ask picked in the composer", async () => {
+    const state = AgentSessionState.preview({ messages: [], reply: null });
+    const createResponse = jest.spyOn(state, "createResponse");
+    const option = thinkHarderChatOption(defaultAgentStrings);
+    const WithOptions = (props: MessageComposerProps) => <MessageComposer {...props} chatOptions={[option]} />;
+    await show(state, { componentFactory: { MessageComposer: WithOptions }, suggestions: ["Plan my trip"] });
+
+    await act(async () => {
+      fireEvent.press(screen.getByRole("button", { name: "Add attachments" }));
+    });
+    fireEvent.press(screen.getByRole("radio"));
+    await waitFor(() => expect(screen.UNSAFE_getByType(Modal).props.visible).toBe(false));
+    fireEvent.press(within(screen.getByTestId("ai-suggestions")).getByRole("button", { name: "Plan my trip" }));
+
+    // A suggestion asked past the composer, as before, went without the effort the person picked.
+    expect(option.reasoningEffort).toBeDefined();
+    expect(createResponse).toHaveBeenCalledWith("Plan my trip", { reasoningEffort: option.reasoningEffort });
     state.interrupt();
   });
 

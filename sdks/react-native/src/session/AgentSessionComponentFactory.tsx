@@ -150,6 +150,10 @@ export type AgentSessionComponentFactory = {
   readonly Footer: ComponentType<DefaultSessionFooterProps>;
   readonly SuggestionsView: ComponentType<SuggestionsViewProps>;
   readonly MessageList: ComponentType<MessageListProps>;
+  /**
+   * Where the person writes. `AgentSessionView` hands it the suggestions as its `header`, to ride
+   * the keyboard with it: one of your own shows them only where it renders `header`.
+   */
   readonly MessageComposer: ComponentType<MessageComposerProps>;
   readonly UserMessage: ComponentType<UserMessageParams>;
   readonly AssistantMessage: ComponentType<AssistantMessageParams>;

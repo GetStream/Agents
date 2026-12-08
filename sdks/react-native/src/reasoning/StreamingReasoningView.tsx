@@ -25,6 +25,7 @@ import { formatMinutesAndSeconds, useNow } from "../internal/format";
 import { Shimmer } from "../internal/Shimmer";
 import { primitives } from "../internal/tokens";
 import { AIMarkdown } from "../markdown/AIMarkdown";
+import { useReplyLinkHandler, useReplyMarkdown } from "../message/ReplyMarkdown";
 import { useAgentStrings } from "../strings";
 import { type AgentTheme, AgentThemeProvider, type DeepPartial, useAgentTheme } from "../theme";
 import { FINISHED_REASONING_SHOWN_MS, useAIThinkingTurn } from "./thinkingClock";
@@ -49,7 +50,16 @@ const headingsAsBold = (paragraph: string) =>
     })
     .join("\n");
 
-const ReasoningParagraph = memo(({ text }: { text: string }) => <AIMarkdown>{headingsAsBold(text)}</AIMarkdown>);
+// Links open, and rules apply, as in the reply's text.
+const ReasoningParagraph = memo(({ text }: { text: string }) => {
+  const rules = useReplyMarkdown()?.rules;
+  const onLink = useReplyLinkHandler();
+  return (
+    <AIMarkdown onLink={onLink} {...(rules ? { rules } : {})}>
+      {headingsAsBold(text)}
+    </AIMarkdown>
+  );
+});
 ReasoningParagraph.displayName = "ReasoningParagraph";
 
 // Reveals text that grows a little at a time, a sixth of the backlog every frame at 30 fps, as

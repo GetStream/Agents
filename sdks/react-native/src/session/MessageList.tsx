@@ -11,6 +11,7 @@ import type { AIUIHost } from "../generative-ui/AIUIHost";
 import { AIUIErrorBoundary } from "../generative-ui/AIUIErrorBoundary";
 import { AIUIGenerated, useAIUIHostRefresh } from "../generative-ui/AIUIView";
 import { primitives } from "../internal/tokens";
+import { ReplyMarkdownProvider, type ReplyMarkdownOptions } from "../message/ReplyMarkdown";
 import { AIThinkingView } from "../reasoning/StreamingReasoningView";
 import { type AIThinkingClock, AIThinkingTurnContext } from "../reasoning/thinkingClock";
 import { useAgentTheme } from "../theme";
@@ -76,6 +77,12 @@ export type MessageListProps = {
    * bottom safe area by default.
    */
   readonly keyboardOffset?: number | undefined;
+  /**
+   * How replies show their Markdown: what a link pressed opens, `simple-markdown` rules over the
+   * defaults, and the most lines a paragraph shows. A custom `AssistantMessage` that shows its
+   * text with `StreamingMessageView` gets them too.
+   */
+  readonly markdown?: ReplyMarkdownOptions | undefined;
 };
 
 const NO_ACTIONS: MessageListActions = Object.freeze([]);
@@ -378,6 +385,7 @@ const MessageListContent = ({
   bottomInset = 0,
   composerState,
   keyboardOffset,
+  markdown,
   showToolCalls = true,
   state,
   ui,
@@ -404,26 +412,28 @@ const MessageListContent = ({
 
   return (
     <EditingComposerContext.Provider value={composerState}>
-      <ListContext.Provider value={contextValue}>
-        <AIChatList
-          anchorKey={anchorKey}
-          bottomInset={bottomInset}
-          data={rows}
-          emptyContent={
-            // The footer can say why a first message isn't there, such as an error to retry.
-            <>
-              <EmptyView />
-              <Footer showToolCalls={showToolCalls} state={state} />
-            </>
-          }
-          getItemType={typeOf}
-          keyboardOffset={keyboardOffset}
-          keyExtractor={keyOf}
-          loadOlderMessages={hasOlderMessages ? loadOlder : undefined}
-          renderItem={renderRow}
-          testID="ai-message-list"
-        />
-      </ListContext.Provider>
+      <ReplyMarkdownProvider options={markdown}>
+        <ListContext.Provider value={contextValue}>
+          <AIChatList
+            anchorKey={anchorKey}
+            bottomInset={bottomInset}
+            data={rows}
+            emptyContent={
+              // The footer can say why a first message isn't there, such as an error to retry.
+              <>
+                <EmptyView />
+                <Footer showToolCalls={showToolCalls} state={state} />
+              </>
+            }
+            getItemType={typeOf}
+            keyboardOffset={keyboardOffset}
+            keyExtractor={keyOf}
+            loadOlderMessages={hasOlderMessages ? loadOlder : undefined}
+            renderItem={renderRow}
+            testID="ai-message-list"
+          />
+        </ListContext.Provider>
+      </ReplyMarkdownProvider>
     </EditingComposerContext.Provider>
   );
 };

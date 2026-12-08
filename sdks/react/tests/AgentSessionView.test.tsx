@@ -1,7 +1,14 @@
 import { AgentSessionState } from "@stream-io/stream-agents/chat";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { AgentSessionView, AIReplyActionsView } from "../src/index.js";
+import {
+  AgentSessionView,
+  AIReplyActionsView,
+  defaultAgentStrings,
+  MessageComposer,
+  type MessageComposerProps,
+  thinkHarderChatOption,
+} from "../src/index.js";
 import { question, reply } from "./fixtures.js";
 import { byLabel, click, queryByLabel, render, waitFor } from "./render.js";
 
@@ -49,6 +56,24 @@ describe("AgentSessionView", () => {
       { role: "user", text: "Where is my order?" },
     ]);
     expect(container.querySelector(".str-agents__suggestions")).toBeNull();
+  });
+
+  it("asks a suggestion with the reasoning effort of the way to ask picked in the composer", () => {
+    const state = AgentSessionState.preview({ messages: [], reply: null });
+    const createResponse = vi.spyOn(state, "createResponse");
+    const option = thinkHarderChatOption(defaultAgentStrings);
+    const WithOptions = (props: MessageComposerProps) => <MessageComposer {...props} chatOptions={[option]} />;
+    const { container } = render(
+      <AgentSessionView componentFactory={{ MessageComposer: WithOptions }} state={state} suggestions={["Plan my trip"]} />,
+    );
+
+    click(byLabel(container, "Add attachments"));
+    click([...container.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((item) => item.textContent?.includes("Think harder"))!);
+    click(container.querySelector<HTMLButtonElement>(".str-agents__suggestions__item")!);
+
+    // A suggestion asked past the composer, as before, went without the effort the person picked.
+    expect(option.reasoningEffort).toBeDefined();
+    expect(createResponse).toHaveBeenCalledWith("Plan my trip", { reasoningEffort: option.reasoningEffort });
   });
 
   it("shows no reply actions by default, and those of the ReplyActions slot when given", () => {
