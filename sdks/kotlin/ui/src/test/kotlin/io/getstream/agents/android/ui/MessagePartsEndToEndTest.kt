@@ -524,7 +524,10 @@ internal data class RecordedRequest(
  * end-to-end tests exercise real HTTP requests, real WebSocket frames, [StreamAgents],
  * and [AgentSessionState].
  */
-internal class LocalAgentServer : AutoCloseable {
+internal class LocalAgentServer(
+    /** The session the router answers a new session with. */
+    private val sessionJson: String = E2E_SESSION_JSON,
+) : AutoCloseable {
     private val port: Int = ServerSocket(0).use { it.localPort }
     val url: String = "http://127.0.0.1:$port"
     val socketReady: CompletableDeferred<Unit> = CompletableDeferred()
@@ -554,7 +557,7 @@ internal class LocalAgentServer : AutoCloseable {
                         call.respondText(E2E_RESPONSE_JSON, ContentType.Application.Json, HttpStatusCode.Accepted)
                     }
                 } else {
-                    call.respondText(E2E_SESSION_JSON, ContentType.Application.Json, HttpStatusCode.Created)
+                    call.respondText(sessionJson, ContentType.Application.Json, HttpStatusCode.Created)
                 }
             }
             delete("/{...}") {
