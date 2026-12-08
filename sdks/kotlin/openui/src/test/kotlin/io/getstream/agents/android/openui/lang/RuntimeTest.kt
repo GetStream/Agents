@@ -208,6 +208,29 @@ internal class RuntimeTest {
         }
 
         @Test
+        fun `paused refreshes stop until resumed`() = runTest {
+            val provider = RecordingToolProvider(minimumRefreshInterval = 10.milliseconds) { _, _, count ->
+                obj("n" to count)
+            }
+            val manager = QueryManager(provider, backgroundScope)
+            manager.pauseRefreshes()
+            manager.evaluateQueries(listOf(node("health", refresh = 0.05)))
+            advanceTimeBy(500)
+            runCurrent()
+            // It still fetches once.
+            assertEquals(1, provider.calls.size)
+            manager.resumeRefreshes()
+            advanceTimeBy(160)
+            runCurrent()
+            assertTrue(provider.calls.size >= 3)
+            manager.pauseRefreshes()
+            val count = provider.calls.size
+            advanceTimeBy(500)
+            runCurrent()
+            assertEquals(count, provider.calls.size)
+        }
+
+        @Test
         fun `a query sharing a key keeps the result when the fetching query moves away`() = runTest {
             val provider = RecordingToolProvider { _, args, _ ->
                 delay(80)
