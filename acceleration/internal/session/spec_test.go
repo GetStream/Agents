@@ -593,6 +593,11 @@ func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOp
 	s.Equal([]permission.Name{permission.SessionIncognito}, asked.Uses())
 	s.Equal([]permission.Name{permission.SessionVideo, permission.SessionMemory, permission.SessionConnectors},
 		configured.Uses())
+
+	bound := Spec{Text: true, SearchTarget: noSearch, ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}
+	bound.Forked(true)
+	_, configured = bound.features()
+	s.True(configured.Connectors, "the config's bindings of a fork with no chosen connection")
 }
 
 // A guest's fork that shadow let keep the backend's memory is the guest's own session after the
