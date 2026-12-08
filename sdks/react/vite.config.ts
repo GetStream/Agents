@@ -48,8 +48,15 @@ export default defineConfig({
     lib: { entry: entries, formats: ["es"], fileName: (_format, name) => `${name}.js` },
     rolldownOptions: {
       external: (id) => external.some((name) => id === name || id.startsWith(`${name}/`)),
-      // A module per source file, so the entries share one copy of each.
-      output: { preserveModules: true, preserveModulesRoot: "src" },
+      output: {
+        // A module per source file, so the entries share one copy of each.
+        preserveModules: true,
+        preserveModulesRoot: "src",
+        // The views run in the browser: a React Server Component that imports an entry renders
+        // them as client components. The modules behind the entries are reached only through
+        // them, so they need no directive of their own.
+        banner: (chunk) => (chunk.isEntry ? '"use client";' : ""),
+      },
     },
   },
 });

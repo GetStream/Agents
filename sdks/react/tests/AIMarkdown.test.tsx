@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { AIMarkdown, type AIMarkdownCodeBlockProps } from "../src/index.js";
+import {
+  AIMarkdown,
+  type AIMarkdownCodeBlockProps,
+  AIMarkdownImageUrlProvider,
+  aiUIPublicMediaURL,
+  StreamingMessageView,
+} from "../src/index.js";
 import { render, waitFor } from "./render.js";
 
 const fence = (language: string, body: string) => `\`\`\`${language}\n${body}\n\`\`\``;
@@ -112,6 +118,82 @@ describe("AIMarkdown", () => {
     expect(docs?.rel).toBe("noopener noreferrer");
     expect(prize?.textContent).toBe("prize");
     expect(container.innerHTML).not.toContain("javascript:");
+  });
+
+  it.each(["valueOf", "constructor", "toString", "hasOwnProperty", "__proto__"])(
+    "shows a block in a language named %s, as every object's keys are, as code",
+    (language) => {
+      const { container } = render(
+        <>
+          <AIMarkdown>{fence(language, "1 + 1")}</AIMarkdown>
+          <AIMarkdown codeBlocks={{ weather: () => null }}>{fence(language, "1 + 1")}</AIMarkdown>
+        </>,
+      );
+
+      const blocks = [...container.querySelectorAll("pre")];
+      expect(blocks).toHaveLength(2);
+      blocks.forEach((block) => expect(block.textContent).toContain("1 + 1"));
+    },
+  );
+
+  it("shows the agent's images as links to them by default, loading none", () => {
+    const { container } = render(
+      <AIMarkdown>{"![a cat](https://evil.example/cat.png?q=secret) and ![](https://img.example/x.png)"}</AIMarkdown>,
+    );
+
+    expect(container.querySelector("img")).toBeNull();
+    const [cat, unnamed] = [...container.querySelectorAll("a")];
+    expect(cat?.textContent).toBe("Image: a cat");
+    expect(cat?.getAttribute("href")).toBe("https://evil.example/cat.png?q=secret");
+    expect(cat?.target).toBe("_blank");
+    expect(cat?.rel).toBe("noopener noreferrer");
+    expect(unnamed?.textContent).toBe("Image: img.example");
+  });
+
+  it("loads the images the app allows, over https only, and shows the others as links", () => {
+    const allowed = (url: URL) => (url.hostname === "img.example" ? url : null);
+    const markdown = "![ok](https://img.example/a.png) ![plain](http://img.example/b.png) ![other](https://evil.example/c.png)";
+    const { container } = render(<AIMarkdown imageUrl={allowed}>{markdown}</AIMarkdown>);
+
+    const images = [...container.querySelectorAll("img")];
+    expect(images.map((image) => image.getAttribute("src"))).toEqual(["https://img.example/a.png"]);
+    expect(images[0]?.alt).toBe("ok");
+    expect(images[0]?.getAttribute("referrerpolicy")).toBe("no-referrer");
+    expect([...container.querySelectorAll("a")].map((link) => link.textContent)).toEqual(["Image: plain", "Image: other"]);
+  });
+
+  it("loads images as the nearest provider allows, in a reply and in a prop over it", () => {
+    const { container } = render(
+      <AIMarkdownImageUrlProvider imageUrl={aiUIPublicMediaURL}>
+        <StreamingMessageView text="![a](https://img.example/a.png)" />
+        <AIMarkdown imageUrl={() => null}>{"![b](https://img.example/b.png)"}</AIMarkdown>
+      </AIMarkdownImageUrlProvider>,
+    );
+
+    expect([...container.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["https://img.example/a.png"]);
+    expect(container.querySelector("a")?.textContent).toBe("Image: b");
+  });
+
+  it.each([
+    ["javascript:", "![x](javascript:alert(1))"],
+    ["data:", "![x](data:image/png;base64,AAAA)"],
+    ["a decision of the app's that isn't a web URL", "![x](https://img.example/a.png)"],
+  ])("never makes a %s image an image or a link", (_, markdown) => {
+    const { container } = render(<AIMarkdown imageUrl={() => "javascript:alert(1)"}>{markdown}</AIMarkdown>);
+
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.innerHTML).not.toContain("javascript:");
+    expect(container.innerHTML).not.toContain("data:");
+    expect(container.textContent).toContain("Image");
+  });
+
+  it("shows an image inside a link as words, leaving the link the only one", () => {
+    const { container } = render(<AIMarkdown>{"[![logo](https://img.example/logo.png)](https://stream.io)"}</AIMarkdown>);
+
+    const links = [...container.querySelectorAll("a")];
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://stream.io");
+    expect(links[0]?.textContent).toBe("Image: logo");
   });
 
   it("renders GitHub's flavor: tables, task lists and strikethrough", () => {

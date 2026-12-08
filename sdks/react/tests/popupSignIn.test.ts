@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { completeConnectorSignIn, ConnectorSignInError, popupSignIn, readConnectorSignInResult } from "../src/index.js";
+import {
+  completeConnectorSignIn,
+  CONNECTOR_SIGN_IN_CHANNEL,
+  ConnectorSignInError,
+  popupSignIn,
+  readConnectorSignInResult,
+} from "../src/index.js";
 
 const LAUNCH = "https://router.example/v1/connectors/attempts/a1/launch";
 const TOKEN = "a+b&c=d";
@@ -34,6 +40,29 @@ function opening(popup: Popup | null) {
   };
   return opened;
 }
+
+/** As `opening`, a popup for each sign-in in turn. */
+function openingEach(...popups: Popup[]) {
+  window.open = () => (popups.shift() ?? null) as unknown as Window;
+}
+
+/**
+ * Settles once the next outcome is reported on the channel: after every sign-in that was already
+ * listening has read it, since a channel's message reaches its listeners in the order they began.
+ */
+const nextOutcome = () =>
+  new Promise<void>((resolve) => {
+    const channel = new BroadcastChannel(CONNECTOR_SIGN_IN_CHANNEL);
+    channel.onmessage = () => {
+      channel.close();
+      resolve();
+    };
+  });
+
+const PENDING = Symbol("pending");
+
+/** What `promise` settled with by now, or `PENDING`. */
+const settledYet = <T>(promise: Promise<T>) => Promise.race([promise, Promise.resolve(PENDING)]);
 
 /** The launch page asking its opener for the token, from `origin`. */
 const ready = (source: unknown, origin: string) =>
@@ -80,12 +109,50 @@ describe("popupSignIn", () => {
     opening(popup);
     const signingIn = popupSignIn({ closedPollIntervalMs: 5 })(handedOver);
 
+    const reported = nextOutcome();
     completeConnectorSignIn({ close: false, search: "?connection_id=conn_1&status=connected" });
-    // Reported on a channel: it would land before the popup closing is noticed.
-    await new Promise<void>((resolve) => queueMicrotask(resolve));
-    popup.closed = true;
+    await reported;
+    expect(await settledYet(signingIn)).toBe(PENDING);
 
+    popup.closed = true;
     await expect(signingIn).resolves.toBe(false);
+  });
+
+  it("gives an outcome only to the sign-in whose popup reported it, while another waits", async () => {
+    const [first, second] = [new Popup(), new Popup()];
+    openingEach(first, second);
+    const signingInFirst = popupSignIn({ closedPollIntervalMs: 5, popupName: "first" })(handedOver);
+    const signingInSecond = popupSignIn({ closedPollIntervalMs: 5, popupName: "second" })(handedOver);
+    ready(first, "https://router.example");
+    ready(second, "https://router.example");
+
+    // The second's return page reports, then closes its popup.
+    let reported = nextOutcome();
+    completeConnectorSignIn({ close: false, search: "?connection_id=conn_2&status=denied" });
+    await reported;
+    second.closed = true;
+
+    await expect(signingInSecond).resolves.toBe(false);
+    expect(await settledYet(signingInFirst)).toBe(PENDING);
+
+    reported = nextOutcome();
+    completeConnectorSignIn({ close: false, search: "?connection_id=conn_1&status=connected" });
+    await reported;
+    await expect(signingInFirst).resolves.toBe(true);
+  });
+
+  it("ends a sign-in whose popup another one opens in, and gives the outcome to the newer only", async () => {
+    const popup = new Popup();
+    opening(popup);
+    const earlier = popupSignIn({ closedPollIntervalMs: 5 })(handedOver);
+    ready(popup, "https://router.example");
+
+    const later = popupSignIn({ closedPollIntervalMs: 5 })(handedOver);
+    await expect(earlier).resolves.toBe(false);
+
+    ready(popup, "https://router.example");
+    completeConnectorSignIn({ close: false, search: "?connection_id=conn_1&status=connected" });
+    await expect(later).resolves.toBe(true);
   });
 
   it("says the person did not sign in when they close the popup before the page asks", async () => {

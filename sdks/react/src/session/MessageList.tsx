@@ -1,6 +1,6 @@
 import type { AgentSessionState, AgentSessionStateValue, AIMessage } from "@stream-io/stream-agents/chat";
 import { useStateStore } from "@stream-io/stream-agents/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { aiUIDocumentOf } from "../generative-ui/AIUIDocument.js";
 import type { AIUIHost } from "../generative-ui/AIUIHost.js";
@@ -127,10 +127,27 @@ type EntryViewProps = {
   readonly entry: MessageListEntry;
   readonly offers: Offers;
   readonly ui: AIUIHost | undefined;
+  /** The host's version: what its renderers show changed when it does. */
+  readonly uiVersion: unknown;
   readonly showToolCalls: boolean;
 };
 
-const EntryView = ({ entry, offers, showToolCalls, ui }: EntryViewProps) => {
+const sameAttachments = (a: readonly unknown[], b: readonly unknown[]) => a === b || (a.length === 0 && b.length === 0);
+
+// A row draws the same while its message does: the state keeps a message that didn't change the
+// same object, so a reply streaming in at the end leaves the rows above it alone.
+const sameEntry = ({ entry: a, ...was }: EntryViewProps, { entry: b, ...is }: EntryViewProps) =>
+  a.id === b.id &&
+  a.message === b.message &&
+  a.pending?.message === b.pending?.message &&
+  a.isLatestReply === b.isLatestReply &&
+  sameAttachments(a.sentAttachments, b.sentAttachments) &&
+  was.offers === is.offers &&
+  was.ui === is.ui &&
+  was.uiVersion === is.uiVersion &&
+  was.showToolCalls === is.showToolCalls;
+
+const EntryView = memo(({ entry, offers, showToolCalls, ui }: EntryViewProps) => {
   const { AssistantMessage, ReplyActions, UserMessage } = useComponentFactory();
   const { message, pending } = entry;
   if (!message) {
@@ -185,6 +202,46 @@ const EntryView = ({ entry, offers, showToolCalls, ui }: EntryViewProps) => {
       )}
     </div>
   );
+}, sameEntry);
+EntryView.displayName = "EntryView";
+
+type TurnViewProps = {
+  readonly turn: MessageListTurn;
+  readonly isLatest: boolean;
+  /** Whether the agent thinks under the turn, the latest. */
+  readonly thinking: boolean;
+  readonly minHeight: number | undefined;
+  readonly clock: AIThinkingClock;
+  readonly offers: Offers;
+  readonly ui: AIUIHost | undefined;
+  readonly uiVersion: unknown;
+  readonly showToolCalls: boolean;
+  readonly register: (id: string, element: HTMLDivElement | null) => void;
+};
+
+const TurnView = ({ clock, isLatest, minHeight, offers, register, showToolCalls, thinking, turn, ui, uiVersion }: TurnViewProps) => {
+  const { Footer } = useComponentFactory();
+  const { id } = turn;
+  const firstStepId = firstStepOf(turn);
+  // The same while the turn's thinking is, so its views don't draw again for a reply's words.
+  const thinkingTurn = useMemo(() => ({ clock, firstStepId, key: id }), [clock, firstStepId, id]);
+  const ref = useCallback((element: HTMLDivElement | null) => register(id, element), [id, register]);
+  return (
+    <div
+      className={cx("str-agents__message-list__turn", isLatest && "str-agents__message-list__turn--latest")}
+      data-turn-id={id}
+      ref={ref}
+      style={minHeight === undefined ? undefined : { minHeight }}
+    >
+      <AIThinkingTurnContext.Provider value={thinkingTurn}>
+        {turn.entries.map((entry) => (
+          <EntryView entry={entry} key={entry.id} offers={offers} showToolCalls={showToolCalls} ui={ui} uiVersion={uiVersion} />
+        ))}
+        {isLatest && thinking && <AIThinkingView />}
+        {isLatest && <Footer showToolCalls={showToolCalls} state={offers.state} />}
+      </AIThinkingTurnContext.Provider>
+    </div>
+  );
 };
 
 /**
@@ -225,7 +282,7 @@ const MessageListContent = ({
 
   // Every reply's UI reaches its renderer before any row asks for its view, oldest first, whether
   // or not the row is on screen. The rows show again when the host says what one shows changed.
-  useAIUIHostRefresh(ui);
+  const uiVersion = useAIUIHostRefresh(ui);
   ui?.receive(all);
   const canShowUI = useMemo(() => (ui ? ui.canShow.bind(ui) : undefined), [ui]);
   const { entries, pending } = useMemo(() => {
@@ -246,11 +303,18 @@ const MessageListContent = ({
     clock.update(latest?.id, thinking, latestHasReplies, latestHasFirstStep);
   }, [clock, latest?.id, latestHasFirstStep, latestHasReplies, thinking]);
 
-  const offers: Offers = { actions, busy, ratings, state };
+  const offers = useMemo<Offers>(() => ({ actions, busy, ratings, state }), [actions, busy, ratings, state]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const turnElements = useRef(new Map<string, HTMLDivElement>());
+  const registerTurn = useCallback((id: string, element: HTMLDivElement | null) => {
+    if (element) {
+      turnElements.current.set(id, element);
+    } else {
+      turnElements.current.delete(id);
+    }
+  }, []);
   const [height, setHeight] = useState(0);
   const [isEndInView, setIsEndInView] = useState(true);
   const lastTurnIdRef = useRef<string | undefined>(undefined);
@@ -415,27 +479,19 @@ const MessageListContent = ({
   const renderTurn = (turn: MessageListTurn) => {
     const isLatest = turn.id === lastTurnId;
     return (
-      <div
-        className={cx("str-agents__message-list__turn", isLatest && "str-agents__message-list__turn--latest")}
-        data-turn-id={turn.id}
+      <TurnView
+        clock={clock}
+        isLatest={isLatest}
         key={turn.id}
-        ref={(element) => {
-          if (element) {
-            turnElements.current.set(turn.id, element);
-          } else {
-            turnElements.current.delete(turn.id);
-          }
-        }}
-        style={isLatest && height ? { minHeight: Math.max(0, height - bottomInset) } : undefined}
-      >
-        <AIThinkingTurnContext.Provider value={{ clock, firstStepId: firstStepOf(turn), key: turn.id }}>
-          {turn.entries.map((entry) => (
-            <EntryView entry={entry} key={entry.id} offers={offers} showToolCalls={showToolCalls} ui={ui} />
-          ))}
-          {isLatest && thinking && <AIThinkingView />}
-          {isLatest && <Footer showToolCalls={showToolCalls} state={state} />}
-        </AIThinkingTurnContext.Provider>
-      </div>
+        minHeight={isLatest && height ? Math.max(0, height - bottomInset) : undefined}
+        offers={offers}
+        register={registerTurn}
+        showToolCalls={showToolCalls}
+        thinking={isLatest && thinking}
+        turn={turn}
+        ui={ui}
+        uiVersion={uiVersion}
+      />
     );
   };
 

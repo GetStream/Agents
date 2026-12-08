@@ -10,6 +10,9 @@ on Android.
 npm install @stream-io/stream-agents @stream-io/stream-agents-react stream-chat use-sync-external-store
 ```
 
+The package is not on npm yet: until it is, build it from this repository (see «Working on this
+package»).
+
 React 18 or newer.
 
 ## A conversation in three lines
@@ -43,6 +46,25 @@ hook they read state with has no server snapshot, so `renderToString` throws on 
 server-rendered app, mount them on the client (Next.js: a `"use client"` component loaded with
 `ssr: false`). The views that take their values as props, such as `AssistantMessageItem` or
 `AIUIView`, render on a server too.
+
+## Images in replies
+
+A model writes the replies, so an image in one can point at any address, and loading it sends a
+request there, with whatever the model put in its query. So no image in the agent's Markdown
+loads by default: each shows as a link to its address, which opens only when the person follows
+it. `AIMarkdownImageUrlProvider` sets which ones load, for the replies, the thinking and the
+text of the UI the agent writes inside it: `imageUrl` gets the address of each image served
+over `https` and returns the URL to load, or `null` to show it as a link:
+
+```tsx
+<AIMarkdownImageUrlProvider imageUrl={(url) => (url.hostname === "images.example.com" ? url : null)}>
+  <AgentSessionView state={state} />
+</AIMarkdownImageUrlProvider>
+```
+
+`aiUIPublicMediaURL`, the default of the generated UI's `mediaUrl`, loads every image on a
+public host. `AIMarkdown` and `StreamingMessageView` also take `imageUrl` as a prop, over the
+provider's. It is the counterpart of iOS's `aiMarkdownImageLoading`.
 
 ## Changing a view
 
@@ -80,23 +102,27 @@ are scaled to 1280 px on their longest side and sent as JPEG.
 
 ## Voice
 
-`@stream-io/stream-agents-react/voice` is a call with the agent over `VoiceSession` from
+`@stream-io/stream-agents-react/voice` is a call with the agent over `VoiceState` from
 `@stream-io/stream-agents/video`. It needs `@stream-io/video-client`:
 
 ```tsx
+import { VoiceState } from "@stream-io/stream-agents/video";
 import { VoiceView } from "@stream-io/stream-agents-react/voice";
 
-const voice = await VoiceSession.start(client.agent("support"));
-<VoiceView voice={voice} />;
+<VoiceView voice={VoiceState.forSession(state)} onHangUp={() => setVoiceShown(false)} />;
 ```
 
-It shows the agent as a glow (or `visual="wave"`) that moves with whoever talks, what the agent
-is doing, captions, a tool's question, and the buttons to start, mute and hang up, and it plays
-the agent. A browser opens the microphone only after a click, so the call starts from the Talk
-button unless `autoStart` is set. Hanging up closes a session made with `VoiceSession.start`,
-so pass `onHangUp` to close the screen, or give the view a new `VoiceSession` for the next call.
+`VoiceState.forSession(state)` carries the `AgentSessionState`'s own conversation on over its
+call, the same one each time for one state, and closing the state leaves the call too. It shows
+the agent as a glow (or `visual="wave"`) that moves with whoever talks, what the agent is doing,
+captions, a tool's question, what went wrong, and the buttons to start, mute and hang up, and it
+plays the agent. A browser opens the microphone only after a click, so the call starts from the
+Talk button unless `autoStart` is set. Hanging up takes the agent back to writing; pass
+`onHangUp` to close the screen. For a voice session of your own, `VoiceState.create(() =>
+VoiceSession.start(client.agent("support")))`, and for a story, `VoiceState.preview(...)`.
 Change its parts with `viewFactory` (`TopBar`, `Indicator`, `ToolApproval`, `Captions`,
-`Controls`). `VoiceGlow`, `VoiceWave` and `useAudioLevel` are exported for a screen of your own.
+`Controls`). `VoiceGlow`, `VoiceWave` and `useAudioLevel` are exported for a screen of your own,
+and `voice.audioLevel()` is the level they take.
 
 ## Generated UI
 
@@ -136,7 +162,10 @@ completeConnectorSignIn();
 ```
 
 The handoff token never sits in the popup's address: the launch page asks this window for it,
-and only the popup at the page's origin is answered. A blocked popup fails on the card.
+and only the popup at the page's origin is answered. A blocked popup fails on the card. The
+return page reports the connection, not which sign-in it ended, so a sign-in opened in the popup
+another is waiting in takes its place, and with sign-ins in popups of their own names, an
+outcome goes to the one whose popup the return page closes.
 
 ## Theming
 
@@ -154,7 +183,9 @@ specificity (`:where(:root)`). Override the ones to change, anywhere:
 
 The dark theme is the class `str-agents__theme-dark` on any ancestor of the views. Every class
 starts with `str-agents__`, so a rule of the app's own can reach any part. The voice glow takes
-its color from `--str-agents__accent-primary` unless `colors` says otherwise.
+its color from `--str-agents__accent-primary` while the agent talks or works, unless `VoiceView`'s
+`indicatorColors` (`colors` on `VoiceIndicator`, `VoiceGlow` and `VoiceWave`) says otherwise.
+While the person talks it shows `listeningColors`, `DEFAULT_LISTENING_COLORS` by default.
 
 ## Strings
 
@@ -198,10 +229,11 @@ view, for an app moving over; "none" means there is no public view of that name.
 | `SelectedAttachmentsRow`                        | none                                        | none                         | `AttachmentPreview`       |
 | `SpeechToTextButton`, `useSpeechToText`         | `SpeechToTextButton`                        | none                         | `useSpeechToText`         |
 | `AIMarkdown`, `AIChart`                         | none                                        | none                         | `AIMarkdown`              |
+| `AIMarkdownImageUrlProvider`                    | `aiMarkdownImageLoading`                    | none                         | none                      |
 | `AIUIHost`, `AIUIView` and the other `AIUI*`    | the same                                    | none                         | the same                  |
 | `VoiceView`, `VoiceViewFactory`                 | `VoiceView`, `VoiceViewFactory`             | `AgentVoiceScreen`           | none                      |
 | `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`, `VoiceToolApprovalCard` | the same | the same              | none                      |
-| `VoiceGlow`, `VoiceWave`                        | `AIVoiceGlowView`, `AIVoiceWaveView`        | `VoiceGlow`, `VoiceWave`     | `VoiceGlow`, `VoiceWave`  |
+| `VoiceGlow`, `VoiceWave`                        | `VoiceGlow`, `VoiceWave`                    | `VoiceGlow`, `VoiceWave`     | `VoiceGlow`, `VoiceWave`  |
 
 ## Dependencies
 
@@ -219,13 +251,14 @@ Sizes are of what the package imports, bundled with React left out.
 Both lazy ones are split out of the main bundle, so a conversation with no code and no chart
 never downloads them. A link or an image a reply names opens only when it is `http`, `https` or,
 for an attachment, `blob` or an image, audio or video `data:` URL: that check is the package's
-own, with no sanitiser dependency.
+own, with no sanitiser dependency. An image in a reply's Markdown loads only as «Images in
+replies» says.
 
 Peers: `react` and `react-dom` 18 or newer, `@stream-io/stream-agents`, `stream-chat` 9 or 10
 (the conversation is kept in a Stream Chat channel) and `use-sync-external-store` (which
 `@stream-io/stream-agents/react` reads stores with). Optional peers, each needed only by its
 entry: `@stream-io/video-client` for `/voice`; `@openuidev/react-lang`, `@openuidev/react-ui`
-and `zod` for `/openui`, with `zustand`, a peer of `@openuidev/react-ui`; `@a2ui/web_core` and
+and `zod` 4.2 or newer for `/openui`, with `zustand`, a peer of `@openuidev/react-ui`; `@a2ui/web_core` and
 `@a2ui/react` for `/a2ui`.
 
 ## Working on this package

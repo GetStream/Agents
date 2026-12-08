@@ -109,6 +109,20 @@ describe("SpeechToTextButton", () => {
       expect(heard).toEqual(["b:hi"]);
     });
 
+    it("stops showing it listens when its language changes while it listens, and listens again when pressed", () => {
+      const { container, rerender } = render(<SpeechToTextButton lang="de-DE" onTranscript={() => undefined} />);
+      click(byLabel(container, "Start dictation"));
+      const german = latestRecognition();
+
+      rerender(<SpeechToTextButton lang="fr-FR" onTranscript={() => undefined} />);
+      expect(german.aborts).toBe(1);
+      expect(byLabel(container, "Start dictation").getAttribute("aria-pressed")).toBe("false");
+
+      click(byLabel(container, "Start dictation"));
+      expect(latestRecognition().lang).toBe("fr-FR");
+      expect(latestRecognition().starts).toBe(1);
+    });
+
     it("lets go of the microphone when it leaves the page", () => {
       const { container, unmount } = render(<SpeechToTextButton onTranscript={() => undefined} />);
       click(byLabel(container, "Start dictation"));

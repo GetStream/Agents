@@ -1,4 +1,4 @@
-import { act, StrictMode } from "react";
+import { act, type ReactNode, StrictMode } from "react";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,6 +9,7 @@ import {
   createA2UIRenderer,
 } from "../src/a2ui.js";
 import { a2uiMessagesIn, normalizeA2UIMessage, supportsA2UIVersion } from "../src/a2ui/A2UIStream.js";
+import { A2UIEngineContext, A2UIIcon } from "../src/a2ui/basicComponents.js";
 import { a2uiAppCatalogDocument, a2uiTypeName } from "../src/a2ui/catalogDocument.js";
 import { type AIUIAction, AIUIHost, defineAIUIComponent, parseAIUIComponentDefinition } from "../src/index.js";
 import {
@@ -660,6 +661,33 @@ describe("the basic catalog in Stream's look", () => {
     expect(byRole("img", "payment").textContent).toBe("");
     expect(byRole("img", "shopping cart").textContent).toBe("");
   });
+
+  // The basic catalog's names are an enum, which keeps these out of a surface today; the Icon
+  // must not rely on it.
+  it.each(["constructor", "toString", "valueOf", "__proto__"])(
+    "draws an icon named %s, as every object's keys are, as one it doesn't know",
+    (name) => {
+      // Only the props the Icon reads: the rest A2UI hands it go unused.
+      const Icon = A2UIIcon as unknown as (props: { props: { name: string } }) => ReactNode;
+      const icon = (engine?: unknown) => (
+        <A2UIEngineContext.Provider value={engine as never}>
+          <Icon props={{ name }} />
+        </A2UIEngineContext.Provider>
+      );
+      const { container } = render(
+        <>
+          {icon()}
+          {icon({ iconFont: "Material Symbols Outlined", icons: {} })}
+        </>,
+      );
+
+      const [plain, inFont] = [...container.querySelectorAll(".str-agents__a2ui-icon")];
+      expect(plain?.getAttribute("role")).toBe("img");
+      expect(plain?.textContent).toBe("");
+      expect(plain?.querySelector("svg")).toBeNull();
+      expect(inFont?.textContent).toBe(name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`));
+    },
+  );
 
   it("tells assistive technology what the agent says about its parts, as A2UI's own parts do", async () => {
     const { ui } = setup();

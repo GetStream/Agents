@@ -427,6 +427,35 @@ describe("AgentSessionState", () => {
     await until(() => frames.some((frame) => frame["type"] === "interrupt"), "the stop never reached the router");
   });
 
+  it("sends no question the person stopped while the session opened, and asks the next one", async () => {
+    await channelOf([]);
+    let letOpen: () => void = () => undefined;
+    const opening = new Promise<void>((resolve) => {
+      letOpen = resolve;
+    });
+    const conversation = AgentSessionState.create(async () => {
+      await opening;
+      return api.agent("support").sessions.create();
+    });
+    const value = held(conversation);
+    conversation.createResponse("Write me a poem");
+    assert.equal(value().status.kind, "thinking");
+
+    conversation.interrupt();
+    letOpen();
+    await router.socket();
+    await until(() => value().connection.kind === "ready", "the session never opened");
+    conversation.createResponse("Never mind, hello");
+
+    await until(() => asked().length > 0, "the next question was never asked");
+    await until(() => value().messages.every((message) => message.text !== "Write me a poem"), "the stopped question still shows");
+    assert.deepEqual(
+      asked().map((body) => body["text"]),
+      ["Never mind, hello"],
+      "only the question the person did not stop was asked",
+    );
+  });
+
   it("lists the tool calls of the answer under way, and none once the agent is done", async () => {
     const { connection, value } = await opened();
     const call = { tool_call_id: "call_1", tool: "get_weather", turn_id: "t1", started_at: "2026-01-01T00:00:01Z", duration_ms: 0 };
@@ -734,6 +763,81 @@ describe("AgentSessionState", () => {
       } finally {
         restore();
       }
+    });
+
+    it("hands the function the conversation to carry on when it opens the session again", async () => {
+      await channelOf([question("q0", 1)]);
+      router.serve("GET", `${SESSIONS}/sess_1`, { body: KEPT });
+      const given: (string | undefined)[] = [];
+      const conversation = AgentSessionState.create((id) => {
+        given.push(id);
+        return id ? api.agent("support").sessions.attach(id) : api.agent("support").sessions.create();
+      });
+      const value = held(conversation);
+      const first = await router.socket();
+      await until(() => value().connection.kind === "ready" && value().messages.length === 1, "the session never opened");
+      const stopped = value().session;
+
+      first.send({ type: "left" });
+      first.socket.close();
+      await until(() => stopped?.state.getLatestValue().connection.kind === "disconnected", "the socket never stopped");
+      conversation.retry();
+
+      await router.socket();
+      await until(() => value().session !== stopped && value().connection.kind === "ready", "the session never opened again");
+      assert.deepEqual(given, [undefined, "sess_1"]);
+      assert.deepEqual(
+        value().messages.map((message) => message.id),
+        ["q0"],
+        "the conversation shown is the same one",
+      );
+    });
+
+    it("deletes a new conversation whose channel could not be read, so trying again leaves no empty one listed", async () => {
+      const streamChat = await chatClient(router.url);
+      api.use({ chat: streamChat as never });
+      router.serve("POST", QUERY_PATH, { status: 400, body: { code: 4, message: "The channel could not be read", StatusCode: 400 } });
+      const conversation = AgentSessionState.create(api.agent("support"));
+      const value = held(conversation);
+      await router.socket();
+
+      await until(() => value().connection.kind === "failed", "the failure never showed");
+      await until(() => router.requestsTo("DELETE", `${SESSIONS}/sess_1`).length === 1, "the empty conversation was never deleted");
+    });
+
+    it("never deletes a conversation its function opened when the channel could not be read: it may be a kept one", async () => {
+      const streamChat = await chatClient(router.url);
+      api.use({ chat: streamChat as never });
+      router.serve("POST", QUERY_PATH, { status: 400, body: { code: 4, message: "The channel could not be read", StatusCode: 400 } });
+      router.serve("GET", `${SESSIONS}/sess_1`, { body: KEPT });
+      const conversation = AgentSessionState.create((id) => api.agent("support").sessions.attach(id ?? "sess_1"));
+      const value = held(conversation);
+      await router.socket();
+
+      await until(() => value().connection.kind === "failed", "the failure never showed");
+      await conversation.close();
+      assert.equal(router.requestsTo("DELETE", `${SESSIONS}/sess_1`).length, 0, "a listed conversation was deleted");
+    });
+
+    it("ends a session that was on a call when it opened on close, even one it would only let go of", async () => {
+      router.serve("POST", SESSIONS, { status: 201, body: { ...KEPT, call_id: "default:call_1" } });
+      const { conversation, frames } = await opened([], { closeOnDispose: false });
+
+      await conversation.close();
+
+      await until(() => frames.some((frame) => frame["type"] === "close"), "the agent was left on the call");
+    });
+
+    it("lets go of a session it was handed on close, even when nothing opened it", async () => {
+      const session = await api.agent("support").sessions.create();
+      const socket = await router.socket();
+      const handed = AgentSessionState.fromSession(session, { startsImmediately: false });
+      const socketClosed = new Promise((resolve) => socket.socket.once("close", resolve));
+
+      await handed.close();
+
+      await socketClosed;
+      assert.notEqual(session.state.getLatestValue().connection.kind, "connected");
     });
 
     it("ends the session it opened on close without deleting it, and only detaches a session it was handed", async () => {

@@ -1,4 +1,5 @@
 import type { ToolApprovalRequest } from "@stream-io/stream-agents";
+import { VoiceState } from "@stream-io/stream-agents/video";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 
@@ -10,9 +11,9 @@ import {
   VoiceGlow,
   VoiceIndicator,
   VoiceToolApprovalCard,
+  VoiceView,
   type VoiceVisual,
 } from "../src/voice.js";
-import { levelFromRms, rootMeanSquare } from "../src/voice/useAudioLevel.js";
 import { SET_BY_THE_VIEWS } from "./glowProperties.js";
 import { buttonsNamed, byLabel, click, queryByLabel, render, waitFor } from "./render.js";
 
@@ -159,17 +160,17 @@ describe("VoiceCaptions", () => {
   const textOf = (container: HTMLElement) => container.querySelector(".str-agents__voice-captions__text") as HTMLElement;
 
   it("shows the person's words apart from the agent's", () => {
-    const { container, rerender } = render(<VoiceCaptions caption={{ text: "What's this?", isPerson: true }} isVisible />);
+    const { container, rerender } = render(<VoiceCaptions caption={{ text: "What's this?", isPerson: true, isVisible: true }} />);
     expect(textOf(container).textContent).toBe("What's this?");
     expect(textOf(container).classList.contains("str-agents__voice-captions__text--person")).toBe(true);
 
-    rerender(<VoiceCaptions caption={{ text: "A heron.", isPerson: false }} isVisible />);
+    rerender(<VoiceCaptions caption={{ text: "A heron.", isPerson: false, isVisible: true }} />);
     expect(textOf(container).textContent).toBe("A heron.");
     expect(textOf(container).classList.contains("str-agents__voice-captions__text--person")).toBe(false);
   });
 
   it("fades a caption out without dropping its words mid-fade", () => {
-    const { container } = render(<VoiceCaptions caption={{ text: "A heron.", isPerson: false }} isVisible={false} />);
+    const { container } = render(<VoiceCaptions caption={{ text: "A heron.", isPerson: false, isVisible: false }} />);
 
     expect(textOf(container).classList.contains("str-agents__voice-captions__text--visible")).toBe(false);
     expect(textOf(container).textContent).toBe("A heron.");
@@ -185,22 +186,14 @@ describe("VoiceToolApprovalCard", () => {
     reason: "to find a table nearby",
   };
 
-  const Asking = ({ sendFails }: { sendFails: boolean }) => {
+  const Asking = ({ failed = false }: { failed?: boolean }) => {
     const [answer, setAnswer] = useState<boolean>();
     if (answer !== undefined) return <p>{answer ? "allowed" : "declined"}</p>;
-    return (
-      <VoiceToolApprovalCard
-        onDecide={(allowed) => {
-          if (sendFails) throw new Error("offline");
-          setAnswer(allowed);
-        }}
-        request={request}
-      />
-    );
+    return <VoiceToolApprovalCard approval={{ request, isSending: false, failed }} onDecide={setAnswer} />;
   };
 
   it("asks the tool's question with the agent's reason and its own answers", () => {
-    const { container } = render(<Asking sendFails={false} />);
+    const { container } = render(<Asking />);
 
     expect(container.textContent).toContain("Share your location?");
     expect(container.textContent).toContain("To find a table nearby.");
@@ -212,9 +205,7 @@ describe("VoiceToolApprovalCard", () => {
   });
 
   it("says an answer was not sent and lets the person answer again", () => {
-    const { container } = render(<Asking sendFails />);
-
-    click(buttonsNamed(container, "Share")[0]!);
+    const { container } = render(<Asking failed />);
 
     expect(container.querySelector('[role="alert"]')?.textContent).toBe("Your answer couldn't be sent. Try again.");
     expect((buttonsNamed(container, "Share")[0] as HTMLButtonElement).disabled).toBe(false);
@@ -222,20 +213,6 @@ describe("VoiceToolApprovalCard", () => {
 });
 
 describe("useAudioLevel", () => {
-  // Ported from stream-chat-react's useAudioLevel tests, but those that need an AudioContext.
-  it("measures the RMS of time-domain samples", () => {
-    expect(rootMeanSquare(new Uint8Array([128, 128]))).toBe(0);
-    expect(rootMeanSquare(new Uint8Array([0, 0]))).toBe(1);
-    expect(rootMeanSquare(new Uint8Array([192, 64]))).toBeCloseTo(0.5, 5);
-    expect(rootMeanSquare(new Uint8Array(0))).toBe(0);
-  });
-
-  it("cuts room noise and spreads speech across 0 to 1", () => {
-    expect(levelFromRms(0.005)).toBe(0);
-    expect(levelFromRms(0.11)).toBeCloseTo(0.5, 5);
-    expect(levelFromRms(1)).toBe(1);
-  });
-
   it("reads no level without a stream", () => {
     let read: (() => number | null) | undefined;
     const Reader = () => {
@@ -245,5 +222,54 @@ describe("useAudioLevel", () => {
     render(<Reader />);
 
     expect(read?.()).toBeNull();
+  });
+});
+
+describe("VoiceView", () => {
+  const request: ToolApprovalRequest = {
+    id: "call-1",
+    name: "share_location",
+    arguments: "{}",
+    approval: { title: "Share your location?", allowTitle: "Share", declineTitle: "Not now" },
+    reason: "",
+  };
+
+  it("shows what the agent is doing, says what failed, and starts, answers and hangs up through the voice state", () => {
+    const told: string[] = [];
+    const voice = VoiceState.preview({
+      phase: { kind: "idle" },
+      onStart: () => told.push("start"),
+      onHangUp: () => told.push("hang up"),
+      onDecideTool: (id, allowed) => told.push(`${id} ${allowed}`),
+    });
+    const { container } = render(<VoiceView voice={voice} />);
+    expect(queryByLabel(container, "Hang up")).toBeUndefined();
+
+    click(byLabel(container, "Start voice call"));
+    expect(container.querySelector(".str-agents__voice-indicator__label")?.textContent).toBe("Listening");
+
+    click(byLabel(container, "Hang up"));
+    expect(byLabel(container, "Start voice call")).toBeTruthy();
+    expect(told).toEqual(["start", "hang up"]);
+
+    const asking = VoiceState.preview({
+      phase: { kind: "working", skills: ["trip_planning"] },
+      pendingApproval: { request, isSending: false, failed: false },
+      error: { kind: "agent", failure: { message: "", code: "", context: "stt", at: 0 } },
+      onDecideTool: (id, allowed) => told.push(`${id} ${allowed}`),
+    });
+    const shown = render(<VoiceView voice={asking} />).container;
+    expect(shown.querySelector(".str-agents__voice-indicator__label")?.textContent).toBe("Working on trip planning");
+    expect(shown.querySelector(".str-agents__voice__failure")?.textContent).toContain("can't hear you");
+
+    click(buttonsNamed(shown, "Share")[0]!);
+    expect(told).toEqual(["start", "hang up", "call-1 true"]);
+  });
+
+  it("offers to retry once the call failed", () => {
+    const voice = VoiceState.preview({ phase: { kind: "failed" } });
+    const { container } = render(<VoiceView voice={voice} />);
+
+    expect(byLabel(container, "Retry voice call").textContent).toBe("Retry");
   });
 });

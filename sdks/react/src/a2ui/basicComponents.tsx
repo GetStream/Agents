@@ -490,8 +490,12 @@ const FONT_NAMES: Record<string, string> = {
   starOff: "star_border",
 };
 
+// The agent names an icon, so a name such as `constructor` must not find what every object has.
+const ownOf = <T,>(record: Readonly<Record<string, T>> | undefined, name: string): T | undefined =>
+  record && Object.hasOwn(record, name) ? record[name] : undefined;
+
 const fontNameOf = (name: string) =>
-  FONT_NAMES[name] ?? name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  ownOf(FONT_NAMES, name) ?? name.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
 // What a screen reader says for an icon, from its name: `shoppingCart` is "shopping cart".
 const wordsOf = (name: string) => name.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
@@ -528,7 +532,7 @@ export const A2UIIcon = ({ props }: ReactA2uiComponentProps<IconProps>) => {
   }
   const iconName = textOf(name);
   const Drawn: ComponentType<ComponentPropsWithoutRef<"svg">> | undefined =
-    engine?.icons?.[iconName] ?? STREAM_ICONS[iconName];
+    ownOf(engine?.icons, iconName) ?? ownOf(STREAM_ICONS, iconName);
   // Called what the agent named it, else its name in words.
   const label = { "aria-label": part["aria-label"] ?? wordsOf(iconName), role: "img" };
   if (Drawn) {
@@ -668,7 +672,7 @@ export const A2UIImage = ({ props }: ReactA2uiComponentProps<ImageProps>) => {
   const engine = useContext(A2UIEngineContext);
   const src = aiUIMediaSource(props.url, engine?.mediaURL);
   const variant = typeof props.variant === "string" ? props.variant : "default";
-  const fit = typeof props.fit === "string" ? (FITS[props.fit] ?? props.fit) : "cover";
+  const fit = typeof props.fit === "string" ? (ownOf(FITS, props.fit) ?? props.fit) : "cover";
   if (!src) return null;
   return (
     <img

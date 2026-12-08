@@ -104,7 +104,7 @@ export const AssistantMessageItem = ({
       {attachments.length > 0 && (
         <div className="str-agents__assistant-message__attachments">
           {attachments.map((attachment, index) => (
-            <Attachment attachment={attachment} key={attachment.url ?? index} role="assistant" />
+            <Attachment attachment={attachment} key={`${index}-${attachment.url ?? ""}`} role="assistant" />
           ))}
         </div>
       )}

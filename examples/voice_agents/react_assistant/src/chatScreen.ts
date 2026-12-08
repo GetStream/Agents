@@ -1,6 +1,6 @@
-import type { Session, SessionState, Tools, Turn } from "@stream-io/stream-agents";
+import type { Session, Tools, Turn } from "@stream-io/stream-agents";
 import { AgentSessionState, type AgentSessionStateValue } from "@stream-io/stream-agents/chat";
-import type { VoiceSession, VoiceState } from "@stream-io/stream-agents/video";
+import { VoiceState, type VoiceStateValue } from "@stream-io/stream-agents/video";
 import { useEffect, useRef, useState } from "react";
 
 import { messageOf } from "./errors";
@@ -20,24 +20,20 @@ export interface ChatScreenDeps {
   open(sessionId: string | undefined): Promise<Session>;
   /** Opens a connector's sign-in, and says whether the person signed in. */
   signIn(url: string): Promise<boolean>;
-  /** The call of a session whose voice is on. */
-  voiceOf(session: Session): VoiceSession;
   /** Whether the chat's sessions keep nothing: no channel, no list, nothing remembered. */
   incognito?: boolean;
 }
 
 export interface ChatScreenSnapshot {
-  /** Why giving the session a card's tool, or taking it back, failed, or talking could not start, or undefined. */
+  /** Why giving the session a card's tool, or taking it back, failed, or undefined. */
   readonly failure: string | undefined;
   /** Whether voice mode is up, over the chat. */
   readonly isVoiceShown: boolean;
-  /** The call in voice mode, once voice has started on the session. */
-  readonly voice: VoiceSession | undefined;
-  /** Why voice mode could not start, or undefined. Why the call or the camera failed, `VoiceView` says. */
-  readonly voiceFailure: string | undefined;
+  /** The conversation carried on over its call, while voice mode is up. Why it failed, `VoiceView` says. */
+  readonly voice: VoiceState | undefined;
   /**
-   * The conversation's turns when voice started, whose UI the chat showed already, or undefined
-   * until voice has started. The call shows only the UI of what is said on it.
+   * The conversation's turns when this device joined the call, whose UI the chat showed already,
+   * or undefined until it has. The call shows only the UI of what is said on it.
    */
   readonly turnsBeforeCall: ReadonlySet<string> | undefined;
   /** The conversation's session, once it is open. */
@@ -117,14 +113,14 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
       failure: undefined,
       isVoiceShown: false,
       voice: undefined,
-      voiceFailure: undefined,
       turnsBeforeCall: undefined,
       session: undefined,
       reservations: [],
     });
     this.incognito = deps.incognito === true;
     this.carriesOn = sessionId !== undefined;
-    this.state = AgentSessionState.create(() => deps.open(sessionId), {
+    // Opened again by the conversation's own id once it has one, so a dropped socket carries it on.
+    this.state = AgentSessionState.create((id) => deps.open(id ?? sessionId), {
       // A new conversation opens nothing until it is written or talked to.
       startsImmediately: sessionId !== undefined,
       // A kept conversation goes on for the person's other devices; an incognito one is over.
@@ -224,94 +220,67 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
   }
 
   /**
-   * Switches to voice mode on this conversation, starting a session for a new one.
+   * Switches to voice mode on this conversation, starting a session for a new one, and resolves
+   * once this device is on the call or it failed. Call it from a click: it asks for the
+   * microphone at once.
    *
-   * Voice is started on the chat's own session, so the agent joins its call with everything said
+   * The conversation's own `VoiceState` puts the agent on the session's call with everything said
    * so far, and what is said on the call is written into the same channel. The session's one
-   * socket stays open the whole time and runs this page's tools, on the call too. Voice mode
-   * joins the call; the agent leaving it, or the conversation ending, ends voice mode.
+   * socket stays open the whole time and runs this page's tools, on the call too. The call
+   * hanging up by itself, as when voice stops on another device or the agent leaves it, or going
+   * once it was joined, closes voice mode; a call that could not be joined stays, saying why.
    */
   async talk(): Promise<void> {
-    if (this.get().isVoiceShown) return;
-    this.update({ isVoiceShown: true, voiceFailure: undefined });
-    try {
-      const session = await this.use();
-      await session.voice.start();
-      const voice = this.deps.voiceOf(session);
-      // By id, not by time: a turn's time is when this page first saw it, so a reopened
-      // conversation's earlier turns would pass for the call's. Taken once voice has started, as
-      // the Swift app does, which gives those turns time to arrive.
-      const turnsBeforeCall = new Set(session.state.getLatestValue().turns.map((turn) => turn.id));
-      this.update({ voice, turnsBeforeCall });
-      const stops: (() => void)[] = [];
-      this.stopVoice = () => {
-        for (const stop of stops.splice(0)) stop();
-      };
-      let over = false;
-      // `stopped`: voice is off already, so asking the router to stop it again would only race
-      // a start that came after, and could end that call instead.
-      const end = (stopped = false) => {
-        if (over) return;
-        over = true;
-        this.close(!stopped);
-      };
-      // What is followed is let go of with voice mode, or at once when it ended while subscribing.
-      const follow = (stop: () => void) => (over ? stop() : void stops.push(stop));
-      // The conversation over, or voice stopped, here or on another device, the call is too.
-      // Told at once of where it is, so a session that ended while voice started hangs up
-      // straight away.
-      follow(
-        session.state.subscribeWithSelector(connectionOf, ({ connection, isOnCall }) => {
-          if (!isOnCall) end(true);
-          else if (connection.kind === "disconnected") end();
-        }),
-      );
-      // The agent leaving the call by itself ends voice mode too: the session goes on in writing,
-      // and nothing on its socket says the call lost the agent. The agent is the participant the
-      // session names as `user_id`, who the router joins the call as (not `agent_id`, the agent's
-      // Chat user). Somebody else coming or going says nothing about it: only the agent having
-      // been on the call and no longer being on it does.
-      let participants: { unsubscribe(): void } | undefined;
-      follow(() => participants?.unsubscribe());
-      follow(
-        voice.state.subscribeWithSelector(callOf, ({ call }) => {
-          participants?.unsubscribe();
-          participants = undefined;
-          if (!call || over) return;
-          let joined = false;
-          participants = call.state.remoteParticipants$.subscribe((others) => {
-            const agent = session.state.getLatestValue().session.user_id;
-            const isOn = others.some((each) => each.userId === agent);
-            if (isOn) joined = true;
-            else if (joined) end();
-          });
-        }),
-      );
-    } catch (cause) {
-      this.update({ voiceFailure: messageOf(cause) });
-    }
+    if (this.get().isVoiceShown || this.left) return;
+    const voice = VoiceState.forSession(this.state);
+    voice.start();
+    this.update({ isVoiceShown: true, voice, turnsBeforeCall: undefined });
+    let joined = false;
+    let stop: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      stop = voice.state.subscribeWithSelector(voiceShown, ({ isActive, isCallJoined, phase }) => {
+        if (isCallJoined && !joined) {
+          joined = true;
+          // By id, not by time: a turn's time is when this page first saw it, so a reopened
+          // conversation's earlier turns would pass for the call's.
+          const { session } = this.state.state.getLatestValue();
+          this.update({ turnsBeforeCall: new Set(session?.state.getLatestValue().turns.map((turn) => turn.id)) });
+          resolve();
+        }
+        if (isActive) return;
+        if (phase.kind === "failed" && !joined) {
+          resolve();
+          return;
+        }
+        // Over by itself: let go of once this update is, unless voice mode was left meanwhile.
+        queueMicrotask(() => {
+          if (this.get().voice === voice) this.close();
+        });
+        resolve();
+      });
+    });
+    this.stopVoice = () => stop();
+    await settled;
+    // Talked to is used, as asked is.
+    const { session } = this.state.state.getLatestValue();
+    if (session) this.used(session.id);
   }
 
   /**
    * Leaves the call and takes the agent off it, which carries the conversation on in writing,
-   * and goes back to the chat. Leaving a call the chat's session is on keeps the session.
+   * and goes back to the chat.
    */
   hangUp(): void {
-    this.close(true);
+    const { voice } = this.get();
+    this.close();
+    voice?.hangUp();
   }
 
-  /** Goes back to the chat, stopping voice on the session too when `stopVoice`. */
-  private close(stopVoice: boolean): void {
-    const { voice, session, isVoiceShown } = this.get();
+  /** Goes back to the chat. */
+  private close(): void {
     this.stopVoice?.();
     this.stopVoice = undefined;
-    this.update({ isVoiceShown: false, voice: undefined, voiceFailure: undefined, turnsBeforeCall: undefined });
-    if (!isVoiceShown) return;
-    void (async () => {
-      await voice?.leave().catch(() => undefined);
-      // The agent had left already, if this fails, which is what stopping voice was for.
-      if (stopVoice) await session?.voice.stop().catch(() => undefined);
-    })();
+    if (this.get().isVoiceShown) this.update({ isVoiceShown: false, voice: undefined, turnsBeforeCall: undefined });
   }
 
   /**
@@ -379,8 +348,5 @@ const asked = ({ session, messages }: AgentSessionStateValue) => ({ session, mes
 /** Where the conversation is with its session, for a selector. */
 const connected = ({ connection, session }: AgentSessionStateValue) => ({ connection, session });
 
-/** Where a session's socket is, and whether the agent is on its call, for a selector. */
-const connectionOf = ({ connection, isOnCall }: SessionState) => ({ connection, isOnCall });
-
-/** The call voice mode joined, for a selector. */
-const callOf = ({ call }: VoiceState) => ({ call });
+/** Where voice mode's call is, for a selector. */
+const voiceShown = ({ isActive, isCallJoined, phase }: VoiceStateValue) => ({ isActive, isCallJoined, phase });

@@ -42,6 +42,7 @@ export const defaultAgentStrings = {
 
   // Messages.
   image: "Image",
+  imageLink: (description: string) => `Image: ${description}`,
   file: "File",
   copy: "Copy",
   copied: "Copied",

@@ -78,6 +78,8 @@ export {
   AIMarkdown,
   type AIMarkdownCodeBlockProps,
   type AIMarkdownCodeBlocks,
+  AIMarkdownImageUrlProvider,
+  type AIMarkdownImageUrlProviderProps,
   type AIMarkdownProps,
 } from "./markdown/AIMarkdown.js";
 

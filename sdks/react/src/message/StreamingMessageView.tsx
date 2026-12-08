@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
+import type { AIUIMediaURL } from "../generative-ui/AIUIMedia.js";
 import { cx } from "../internal/utils.js";
 import { AIMarkdown, type AIMarkdownCodeBlocks } from "../markdown/AIMarkdown.js";
 
@@ -44,15 +45,19 @@ export type StreamingMessageViewProps = {
   /** The text in Markdown. What it gains after it first shows is typed out. */
   readonly text: string;
   readonly codeBlocks?: AIMarkdownCodeBlocks | undefined;
+  /** Which images load, as `AIMarkdown`'s `imageUrl`. None by default: each shows as a link. */
+  readonly imageUrl?: AIUIMediaURL | undefined;
   readonly className?: string | undefined;
 };
 
 /** A reply's text as Markdown, typed out as it streams in. */
-export const StreamingMessageView = ({ className, codeBlocks, text }: StreamingMessageViewProps) => {
+export const StreamingMessageView = ({ className, codeBlocks, imageUrl, text }: StreamingMessageViewProps) => {
   const typed = useTypedText(text);
   return (
     <div className={cx("str-agents__streaming-message", className)}>
-      <AIMarkdown codeBlocks={codeBlocks}>{typed}</AIMarkdown>
+      <AIMarkdown codeBlocks={codeBlocks} imageUrl={imageUrl}>
+        {typed}
+      </AIMarkdown>
     </div>
   );
 };

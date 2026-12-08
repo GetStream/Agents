@@ -387,8 +387,7 @@ button {
 }
 
 .list-failure,
-.failure-pill,
-.voice-failure {
+.failure-pill {
   color: var(--danger);
   font-size: 0.85rem;
 }
@@ -602,12 +601,6 @@ button {
   width: 100%;
   min-height: 0;
   background: transparent;
-}
-
-.voice-failure {
-  margin: 0;
-  text-align: center;
-  max-width: 480px;
 }
 
 /* The camera's button beside Stream's call buttons, on the same line. */

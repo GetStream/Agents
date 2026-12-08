@@ -55,9 +55,11 @@ export interface AgentChatOptions {
    * @internal Lets go of a session in place of the chat's own choice between deleting, detaching
    * and ending it: `done` once the chat is done with it, on `close` or when it closed while the
    * session opened, and otherwise because its channel could not be read, to be opened again.
-   * With it, the chat never deletes a session: whoever opens it decides what becomes of it.
+   * `created` says the opening created it, as a new conversation. With it, the chat never
+   * deletes a session: whoever opens it decides what becomes of it. A session this client put on
+   * a call is still ended on `close`, whatever it says, so the agent isn't left on the line.
    */
-  release?: (session: Session, done: boolean) => Promise<void>;
+  release?: (session: Session, done: boolean, created: boolean) => Promise<void>;
 }
 
 /** What `send` takes besides the text. */
@@ -116,7 +118,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
   private readonly sessionId: string | undefined;
   private readonly openSession: OpenAgentSession;
   private readonly pageSize: number;
-  private readonly release: ((session: Session, done: boolean) => Promise<void>) | undefined;
+  private readonly release: ((session: Session, done: boolean, created: boolean) => Promise<void>) | undefined;
   private reader: ChannelReader | undefined;
   /** The channel `reader` reads, which the session drops rewound messages from. */
   private channel: unknown;
@@ -426,7 +428,15 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
     const letGo = opened.conversationId && !onOurCall;
     await letGoQuietly(
       opened,
-      this.release ? this.release(opened, true) : unused ? opened.delete() : letGo ? opened.detach() : opened.close(),
+      this.release
+        ? onOurCall
+          ? opened.close()
+          : this.release(opened, true, this.sessionId === undefined)
+        : unused
+          ? opened.delete()
+          : letGo
+            ? opened.detach()
+            : opened.close(),
     );
   }
 
@@ -550,7 +560,7 @@ export class AgentChat<M extends AgentChatMessage = AgentChatMessage> {
    */
   private letGo(session: Session, opened: string | undefined, done: boolean): Promise<void> {
     if (this.release) {
-      return this.release(session, done);
+      return this.release(session, done, opened === undefined);
     }
     return opened === undefined ? session.delete() : session.detach();
   }

@@ -15,7 +15,7 @@ import type {
   AIToolCallStatus,
   AgentSessionStateOptions,
   AgentSessionStateValue,
-  CreateResponseOptions,
+  AgentSessionResponseOptions,
   Driver,
   MessageAttachment,
   MessagePart,
@@ -39,6 +39,11 @@ export interface LiveSource {
   readonly sessionId: string | undefined;
   /** Whether `close()` ends the session, rather than detaching it. */
   readonly closeOnDispose: boolean;
+  /**
+   * Whether a session `open` makes without an id is one it created here, a new conversation that
+   * may be deleted when it can't be used, rather than one the app's function attached to.
+   */
+  readonly createsSession?: boolean;
   /**
    * Whether `open` hands back the same session each time, as `fromSession`'s does: it is let go
    * of only on `close()`, never because its channel could not be read, which opening it again
@@ -101,6 +106,8 @@ export class LiveDriver implements Driver {
   private opened: Session | undefined;
   private closed = false;
   private closing: Promise<void> | undefined;
+  /** Lets go of a session handed over (`fromSession`) that `close()` finds never opened. */
+  private releaseUnopened: (() => Promise<void>) | undefined;
 
   // What the transport last fed.
   private received: readonly AIMessage[] = [];
@@ -154,13 +161,19 @@ export class LiveDriver implements Driver {
   ) {
     this.signIn = options.signIn;
     this.replyTimeoutMs = options.replyTimeoutMs === undefined ? REPLY_TIMEOUT_MS : options.replyTimeoutMs;
-    const release = async (session: Session, done: boolean) => {
+    const release = async (session: Session, done: boolean, created: boolean) => {
       if (done) {
         await (source.closeOnDispose ? session.close() : session.detach());
       } else if (!source.keepsSession) {
-        await session.detach();
+        // A new conversation whose channel could not be read is deleted, so opening again
+        // doesn't leave an empty one listed for each try.
+        await (created && source.createsSession ? session.delete() : session.detach());
       }
     };
+    if (source.keepsSession) {
+      // The session handed over is let go of on `close()` even when nothing opened it here.
+      this.releaseUnopened = async () => release(await source.open(undefined), true, false);
+    }
     this.chat = new AgentChat({
       sessionId: source.sessionId,
       open: async (id) => {
@@ -240,7 +253,7 @@ export class LiveDriver implements Driver {
     }
   }
 
-  send(question: string, options: CreateResponseOptions): void {
+  send(question: string, options: AgentSessionResponseOptions): void {
     if (this.closed) {
       return;
     }
@@ -416,7 +429,7 @@ export class LiveDriver implements Driver {
     return source.responseId !== undefined || this.received.findLast((one) => one.role === "user") === source;
   }
 
-  regenerate(reply: AIMessage, options: Pick<CreateResponseOptions, "reasoningEffort">): void {
+  regenerate(reply: AIMessage, options: Pick<AgentSessionResponseOptions, "reasoningEffort">): void {
     const index = this.received.findIndex((message) => message.id === reply.id);
     if (this.closed || index < 0 || !this.canRegenerate(reply)) {
       return;
@@ -435,7 +448,7 @@ export class LiveDriver implements Driver {
     });
   }
 
-  edit(message: AIMessage, question: string, options: Pick<CreateResponseOptions, "reasoningEffort">): void {
+  edit(message: AIMessage, question: string, options: Pick<AgentSessionResponseOptions, "reasoningEffort">): void {
     const source = this.find(message);
     if (this.closed || !source || !this.canEdit(source)) {
       return;
@@ -514,9 +527,32 @@ export class LiveDriver implements Driver {
       }
       // Ends the session, or detaches it, as `closeOnDispose` says (`release`).
       await this.chat.close();
+      if (!this.opened) {
+        await this.releaseUnopened?.().catch(() => undefined);
+      }
       publishChanged(this.state, { ...this.state.getLatestValue(), session: undefined, isSwitchingBranch: false });
     })();
     return this.closing;
+  }
+
+  async sessionOnCall(): Promise<Session> {
+    if (this.closed) {
+      throw new ConfigurationError("this conversation was closed, so there is no session to put on a call");
+    }
+    const session = await this.connect();
+    if (!session.state.getLatestValue().isOnCall) {
+      await session.voice.start();
+    }
+    return session;
+  }
+
+  async callLeft(): Promise<void> {
+    const session = this.opened;
+    if (!session?.state.getLatestValue().isOnCall) {
+      return;
+    }
+    // A session that ended meanwhile has no call to stop.
+    await session.voice.stop().catch(() => undefined);
   }
 
   /**
@@ -574,7 +610,8 @@ export class LiveDriver implements Driver {
     this.ignoresActivity = false;
     this.stopped = new Set();
     this.clearReplyTimer();
-    this.exchange = new Exchange(id, request, this.received);
+    const exchange = new Exchange(id, request, this.received);
+    this.exchange = exchange;
     // Opened at once when it is not, as the question shows, while a stop still under way lands.
     this.connect().catch(() => undefined);
     this.refresh();
@@ -586,6 +623,15 @@ export class LiveDriver implements Driver {
       }
       try {
         await this.connect();
+        if (exchange.state === "stopped") {
+          // Stopped while the session opened: the question was never sent, so there is no reply
+          // to stop, and none is waited for.
+          if (this.exchange === exchange) {
+            this.exchange = undefined;
+            this.refresh();
+          }
+          return;
+        }
         await this.transport.send(request);
         this.requestSent(id);
       } catch (error) {

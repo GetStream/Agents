@@ -86,6 +86,8 @@ export const useSpeechToText = ({ lang, onError, onTranscript }: UseSpeechToText
       recognition.onstart = null;
       recognition.abort();
       recognitionRef.current = null;
+      // Its `onend` is gone, so the abort can't say it stopped listening.
+      setIsListening(false);
     };
   }, [emitError, emitTranscript, language]);
 

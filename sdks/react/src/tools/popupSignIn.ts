@@ -56,6 +56,80 @@ export type PopupSignInOptions = {
   readonly timeoutMs?: number | undefined;
 };
 
+// A sign-in waiting for its outcome, in this page.
+type PendingSignIn = {
+  readonly popup: Window;
+  readonly channelName: string;
+  handedOff: boolean;
+  readonly finish: (connected: boolean) => void;
+};
+
+// An outcome that came while several sign-ins of this page waited on its channel. The return
+// page closes its own popup once it reports, so it is the one of `candidates`, open when it came,
+// whose popup closes next.
+type HeldOutcome = { readonly connected: boolean; readonly candidates: Set<PendingSignIn> };
+
+type Listening = { readonly channel: BroadcastChannel | undefined; held: HeldOutcome | undefined };
+
+const pending = new Set<PendingSignIn>();
+const listening = new Map<string, Listening>();
+
+// The outcome names the connection, not the sign-in: neither the launch page nor the token says
+// which connection a sign-in is for. So an outcome goes to the one sign-in waiting on its channel,
+// never to several, and while several wait, to the one whose popup the return page closes.
+const deliver = (channelName: string, connected: boolean) => {
+  const waiting = [...pending].filter((signIn) => signIn.channelName === channelName && signIn.handedOff);
+  const only = waiting.length === 1 ? waiting[0] : undefined;
+  if (only) {
+    only.finish(connected);
+    return;
+  }
+  const on = listening.get(channelName);
+  if (on && waiting.length > 1) {
+    on.held = { candidates: new Set(waiting.filter((signIn) => !signIn.popup.closed)), connected };
+  }
+};
+
+const listen = (signIn: PendingSignIn) => {
+  pending.add(signIn);
+  if (listening.has(signIn.channelName)) {
+    return;
+  }
+  let channel: BroadcastChannel | undefined;
+  if (typeof BroadcastChannel !== "undefined") {
+    channel = new BroadcastChannel(signIn.channelName);
+    channel.onmessage = (event: MessageEvent) => {
+      const data = event.data as { status?: unknown; type?: unknown } | null;
+      if (data?.type !== RESULT || typeof data.status !== "string" || !OUTCOMES.includes(data.status)) {
+        return;
+      }
+      deliver(signIn.channelName, data.status === "connected");
+    };
+  }
+  listening.set(signIn.channelName, { channel, held: undefined });
+};
+
+const stopListening = (signIn: PendingSignIn) => {
+  pending.delete(signIn);
+  const on = listening.get(signIn.channelName);
+  on?.held?.candidates.delete(signIn);
+  if (on && ![...pending].some((other) => other.channelName === signIn.channelName)) {
+    on.channel?.close();
+    listening.delete(signIn.channelName);
+  }
+};
+
+// The outcome held for `signIn`, now that its popup closed, taken so no other sign-in gets it.
+const takeHeld = (signIn: PendingSignIn) => {
+  const on = listening.get(signIn.channelName);
+  if (!on?.held?.candidates.has(signIn)) {
+    return undefined;
+  }
+  const { connected } = on.held;
+  on.held = undefined;
+  return connected;
+};
+
 /**
  * Opens a connector's sign-in in a popup and says whether the person signed in: give it to
  * `AgentSessionState.create` as `signIn`, with the sessions' `returnUrl` a page of this origin
@@ -68,7 +142,8 @@ export type PopupSignInOptions = {
  * The popup opens from the click itself, at the launch page without its token, which this
  * window posts to the page's origin once the page asks. It resolves `true` once the return page
  * reports the account connected, and `false` when the popup was closed or the sign-in ended
- * otherwise. It rejects with a `ConnectorSignInError` when it could not be opened.
+ * otherwise. It rejects with a `ConnectorSignInError` when it could not be opened. A sign-in
+ * opened in the popup another one is waiting in takes its place: the other resolves `false`.
  */
 export const popupSignIn = ({
   channelName = CONNECTOR_SIGN_IN_CHANNEL,
@@ -91,8 +166,13 @@ export const popupSignIn = ({
     if (!popup) {
       return Promise.reject(new ConnectorSignInError("blocked"));
     }
+    // A popup of the same name is the same window: the sign-in that was in it can't end any more.
+    for (const other of pending) {
+      if (other.popup === popup) {
+        other.finish(false);
+      }
+    }
     return new Promise<boolean>((resolve, reject) => {
-      let handedOff = false;
       let done = false;
       const stops: (() => void)[] = [];
       const finish = (outcome: boolean | ConnectorSignInError) => {
@@ -108,35 +188,28 @@ export const popupSignIn = ({
         }
       };
 
+      // Outcomes reported before the token was handed over are another sign-in's.
+      const signIn: PendingSignIn = { channelName, finish, handedOff: false, popup };
+      listen(signIn);
+      stops.push(() => stopListening(signIn));
+
       const onMessage = (event: MessageEvent) => {
-        if (handedOff || event.source !== popup || event.origin !== target.origin) {
+        if (signIn.handedOff || event.source !== popup || event.origin !== target.origin) {
           return;
         }
         const data = event.data as { type?: unknown } | null;
         if (data?.type !== READY) {
           return;
         }
-        handedOff = true;
+        signIn.handedOff = true;
         popup.postMessage({ handoff_token: handoffToken, type: HANDOFF }, target.origin);
       };
       window.addEventListener("message", onMessage);
       stops.push(() => window.removeEventListener("message", onMessage));
 
-      if (typeof BroadcastChannel !== "undefined") {
-        const channel = new BroadcastChannel(channelName);
-        channel.onmessage = (event: MessageEvent) => {
-          const data = event.data as { status?: unknown; type?: unknown } | null;
-          if (!handedOff || data?.type !== RESULT || typeof data.status !== "string" || !OUTCOMES.includes(data.status)) {
-            return;
-          }
-          finish(data.status === "connected");
-        };
-        stops.push(() => channel.close());
-      }
-
       // A launch page that never asks refused this origin as its opener.
       const readyTimer = setTimeout(() => {
-        if (!handedOff) {
+        if (!signIn.handedOff) {
           popup.close();
           finish(new ConnectorSignInError("unreachable"));
         }
@@ -149,7 +222,13 @@ export const popupSignIn = ({
       // then looks closed while the person still decides there. So once the token is handed
       // over, a closed popup ends the sign-in only when the person is back on this page.
       const closedTimer = setInterval(() => {
-        if (popup.closed && (!handedOff || document.hasFocus())) {
+        if (!popup.closed) {
+          return;
+        }
+        const held = takeHeld(signIn);
+        if (held !== undefined) {
+          finish(held);
+        } else if (!signIn.handedOff || document.hasFocus()) {
           finish(false);
         }
       }, closedPollIntervalMs);

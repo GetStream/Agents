@@ -224,7 +224,7 @@ export interface AttachOptions extends SessionOptions {
   start?: boolean;
 }
 
-/** @deprecated `AttachOptions`, which this was called before `sessions.resume` became `sessions.attach`. */
+/** @deprecated `AttachOptions`, which both `sessions.attach` and `sessions.resume` take. */
 export type ResumeOptions = AttachOptions;
 
 /** What to change about a conversation while continuing it. */
