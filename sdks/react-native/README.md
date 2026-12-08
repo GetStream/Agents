@@ -24,13 +24,32 @@ controller, its transport and its stores. Their native modules came with them, r
 ## A conversation in three lines
 
 ```tsx
-const [state] = useState(() => AgentSessionState.create(client.agent("support")));
-<AgentSessionView state={state} />;
+import { AgentSessionView, useAgentSessionState } from "@stream-io/stream-agents-react-native";
+
+// Without a sessionId it starts a new conversation; with one, it carries that one on.
+function Conversation({ sessionId }: { sessionId?: string }) {
+  const state = useAgentSessionState(client.agent("support"), { sessionId });
+  return state ? <AgentSessionView state={state} /> : null;
+}
 ```
 
-`AgentSessionState` comes from `@stream-io/stream-agents/chat`, `AgentSessionView` from this
-package. Keep one state per conversation (in a `useState` initialiser or a store) and call
-`state.close()` when the screen goes away. The app's root needs react-native-gesture-handler's
+Keep one `AgentSessionState` (from `@stream-io/stream-agents/chat`) per conversation and call
+`state.close()` when the screen goes away. `useAgentSessionState` does both: it makes the state in
+an effect and closes it when the component goes, so React's Strict Mode, which runs effects twice,
+leaves no session open.
+
+It is undefined until the state is made, and while the agent is: pass `undefined` until there
+is a client. A new conversation starts, the old one closed, when the agent's name or `sessionId`
+changes; `client.agent()` makes a new handle on every call, so a new handle for the same agent
+keeps the conversation. Its other options (`tools`, `session`, `closeOnDispose`, `signIn` and so
+on) are read when the state is made. To start over for something else, such as another signed-in
+user, give the component a new React `key`.
+
+Made by hand, the state belongs in an effect that closes the same state, or in a store, not in a
+`useState` initialiser: `create` opens the session at once, and Strict Mode can run an
+initialiser twice and drop one result, whose session nothing would close.
+
+The app's root needs react-native-gesture-handler's
 `GestureHandlerRootView` (code blocks and tables scroll sideways) and
 react-native-keyboard-controller's `KeyboardProvider` (the list makes room for the keyboard, and
 the composer rides it).
@@ -137,7 +156,7 @@ or Custom Tabs on Android) for `AgentSessionState`'s `signIn`; the router sends 
 sessions' `returnUrl`, an address of the app's own scheme:
 
 ```ts
-const state = AgentSessionState.create(agent, {
+const state = useAgentSessionState(agent, {
   session: { returnUrl: "myapp://connected" },
   signIn: authSessionSignIn({ callbackScheme: "myapp" }),
 });
