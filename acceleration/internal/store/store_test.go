@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -308,6 +309,13 @@ func (s *StoreSuite) BeforeTest(_, method string) {
 	}
 	metricsMu.RLock()
 	s.T().Cleanup(metricsMu.RUnlock)
+}
+
+func (s *StoreSuite) TestEveryCountsMetricsKeyNamesAStoreSuiteMethod() {
+	for method := range countsMetrics {
+		_, ok := reflect.TypeFor[*StoreSuite]().MethodByName(method)
+		s.True(ok, "countsMetrics names %s, which is not a method of StoreSuite, so no test takes the write lock for it", method)
+	}
 }
 
 // keptIdle is how many idle connections trimIdle leaves in each pool, so the statements a test
