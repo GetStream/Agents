@@ -25,7 +25,7 @@ public struct AIMessagePartView<Factory: AgentSessionComponentFactory>: View {
     ///   - state: The conversation that answers a tool call's question or sign-in, to ask them.
     ///   - font: The font of the step, `AIAppearance.fonts.messagePart` by default.
     public init(
-        factory: Factory = DefaultAgentSessionComponentFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared,
         part: MessagePart,
         state: AgentSessionState? = nil,
         font: Font? = nil

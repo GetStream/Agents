@@ -13,7 +13,7 @@ import SwiftUI
 /// Interactive approval, authorization, and sign-in retry prompts remain visible even when
 /// `showToolCalls` is `false`.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIMessageItem<Factory: AgentSessionComponentFactory>: View {
+public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View {
     public let params: AssistantMessageParams
     public let showToolCalls: Bool?
     private let factory: Factory
@@ -27,7 +27,7 @@ public struct AIMessageItem<Factory: AgentSessionComponentFactory>: View {
     public init(
         params: AssistantMessageParams,
         showToolCalls: Bool? = nil,
-        factory: Factory = DefaultAgentSessionComponentFactory.shared
+        factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared
     ) {
         self.params = params
         self.showToolCalls = showToolCalls

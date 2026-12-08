@@ -5,7 +5,8 @@ import StreamAgentsVoice
 import SwiftUI
 import Testing
 
-/// Unit tests for StreamAgentsUI formatting, view factory ergonomics, and StreamAgentsVoice presets.
+/// Unit tests for StreamAgentsUI formatting, view factory ergonomics, footer deduplication, and
+/// StreamAgentsVoice presets.
 @MainActor
 @Suite struct StreamAgentsUITests {
     @Test func toolCallDurationFormatsMillisecondsSecondsAndMinutes() {
@@ -24,22 +25,63 @@ import Testing
         #expect(VoiceVisual(rawValue: "custom") != .glow)
     }
 
+    @Test func footerSkipsToolCallsAlreadyRenderedOnLatestReply() {
+        let renderedCall = ToolCall(id: "tc-1", name: "web_search", status: .running)
+        let pendingCall = ToolCall(id: "tc-2", name: "calendar_lookup", status: .running)
+        let retryCall = ToolCall(
+            id: "tc-3",
+            name: "github_auth",
+            status: .failed,
+            authorization: ToolAuthorization(id: "tc-3", title: "Connect GitHub", canRetry: true)
+        )
+        let latestReply = AIMessage(
+            id: "m-2",
+            role: .assistant,
+            text: "",
+            isGenerating: true,
+            parts: [.tool(renderedCall)]
+        )
+
+        let shownAll = DefaultSessionFooter.unrenderedActiveToolCalls(
+            activeToolCalls: [renderedCall, pendingCall, retryCall],
+            messages: [latestReply],
+            showToolCalls: true
+        )
+        #expect(shownAll.map(\.id) == ["tc-2", "tc-3"])
+
+        let shownRetryOnly = DefaultSessionFooter.unrenderedActiveToolCalls(
+            activeToolCalls: [renderedCall, pendingCall, retryCall],
+            messages: [latestReply],
+            showToolCalls: false
+        )
+        #expect(shownRetryOnly.map(\.id) == ["tc-3"])
+    }
+
     @Test func defaultAndCustomFactoriesSatisfyViewSignaturesWithoutExplicitGenerics() {
         // Verifies compile-time generic type inference for all public views with both default and custom factories.
-        func checkViews(sessionState: AgentSessionState, voiceState: VoiceState) {
-            let _: AgentSessionView<DefaultAgentSessionComponentFactory, NoAIUIRenderers> =
+        func checkViews(
+            sessionState: AgentSessionState,
+            voiceState: VoiceState,
+            message: AIMessage
+        ) {
+            let _: AgentSessionView<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> =
                 AgentSessionView(state: sessionState)
-            let _: AgentSessionView<CustomSessionFactory, NoAIUIRenderers> =
+            let _: AgentSessionView<CustomSessionFactory> =
                 AgentSessionView(state: sessionState, componentFactory: CustomSessionFactory())
 
-            let _: MessageList<DefaultAgentSessionComponentFactory, NoAIUIRenderers> =
+            let _: MessageList<DefaultAgentSessionComponentFactory<NoAIUIRenderers>, NoAIUIRenderers> =
                 MessageList(state: sessionState)
             let _: MessageList<CustomSessionFactory, NoAIUIRenderers> =
                 MessageList(state: sessionState, componentFactory: CustomSessionFactory())
 
+            let _: UserMessageItem<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> =
+                UserMessageItem(text: "Hello")
+            let _: AssistantMessageItem<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> =
+                AssistantMessageItem(params: AssistantMessageParams(message: message))
+
             let _: MessageComposer<DefaultMessageComposerFactory> =
                 MessageComposer(state: sessionState)
-            let _: MessageComposer<ConfigurableMessageComposerFactory> =
+            let _: MessageComposer<DefaultMessageComposerFactory> =
                 MessageComposer(state: sessionState, placeholder: "Ask...", enableAttachments: false)
             let _: MessageComposer<CustomMessageComposerFactory> =
                 MessageComposer(state: sessionState, viewFactory: CustomMessageComposerFactory())
@@ -50,7 +92,6 @@ import Testing
             let _: VoiceView<CustomVoiceFactory> = VoiceView(state: voiceState, viewFactory: CustomVoiceFactory())
         }
 
-        // Verify the function reference compiles and the factory singletons exist.
         _ = checkViews
         #expect(DefaultAgentSessionComponentFactory.shared === DefaultAgentSessionComponentFactory.shared)
         #expect(DefaultMessageComposerFactory.shared === DefaultMessageComposerFactory.shared)

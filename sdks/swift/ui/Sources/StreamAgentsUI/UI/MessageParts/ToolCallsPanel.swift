@@ -13,7 +13,7 @@ private struct ShowToolCallsKey: EnvironmentKey {
 @available(iOS 15.0, macOS 12.0, *)
 public extension EnvironmentValues {
     /// Controls visibility of passive tool call status rows inside ``AgentSessionView``,
-    /// ``MessageList``, ``AIMessageItem``, and ``ToolCallsPanel``. Defaults to `true`.
+    /// ``MessageList``, ``AssistantMessageItem``, and ``ToolCallsPanel``. Defaults to `true`.
     /// Interactive approval, authorization, and sign-in retry prompts remain visible even when
     /// `false`.
     var showToolCalls: Bool {

@@ -5,11 +5,11 @@
 import StreamCore
 import SwiftUI
 
-// What a MessageComposer shows, which follows the view model it is given.
+// What a MessageComposer shows, following the composer state it is given.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIComposerContentView<Factory: MessageComposerFactory>: View {
+struct MessageComposerContentView<Factory: MessageComposerFactory>: View {
     let viewFactory: Factory
-    @ObservedObject var viewModel: AIComposerViewModel
+    @ObservedObject var composerState: MessageComposerState
     let speechHandler: SpeechHandler
     let onMessageSend: (MessageData) -> Void
     let onStopGenerating: (() -> Void)?
@@ -21,7 +21,7 @@ struct AIComposerContentView<Factory: MessageComposerFactory>: View {
         HStack(alignment: .bottom, spacing: layout.spacingXs) {
             viewFactory.makeLeadingComposerView(
                 options: .init(onTap: {
-                    viewModel.sheetShown = true
+                    composerState.sheetShown = true
                 })
             )
             // A smaller view sits level with the field's last line.
@@ -29,7 +29,7 @@ struct AIComposerContentView<Factory: MessageComposerFactory>: View {
 
             viewFactory.makeComposerInputView(
                 options: .init(
-                    viewModel: viewModel,
+                    composerState: composerState,
                     speechHandler: speechHandler,
                     onMessageSend: onMessageSend,
                     onStopGenerating: onStopGenerating
@@ -43,8 +43,8 @@ struct AIComposerContentView<Factory: MessageComposerFactory>: View {
         }
         .padding(.horizontal, layout.spacingMd)
         .padding(.vertical, layout.spacingXs)
-        .sheet(isPresented: $viewModel.sheetShown) {
-            let picker = viewFactory.makeComposerPickerView(options: .init(viewModel: viewModel))
+        .sheet(isPresented: $composerState.sheetShown) {
+            let picker = viewFactory.makeComposerPickerView(options: .init(composerState: composerState))
             if #available(iOS 16, *) {
                 picker.presentationDetents([.medium, .large])
             } else {
@@ -56,7 +56,7 @@ struct AIComposerContentView<Factory: MessageComposerFactory>: View {
             // it still waits for a permission or the audio session, so it doesn't start off screen.
             speechHandler.stop()
         }
-        .onChange(of: ObjectIdentifier(viewModel)) { _ in
+        .onChange(of: ObjectIdentifier(composerState)) { _ in
             // What the person says belongs in the draft they started it in, not another
             // conversation's.
             speechHandler.stop()

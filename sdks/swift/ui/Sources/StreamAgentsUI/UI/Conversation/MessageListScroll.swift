@@ -8,7 +8,7 @@ import Foundation
 // one was just sent, so it goes to the top. Otherwise the conversation loaded or was
 // replaced, and it opens at its end.
 @available(iOS 15.0, macOS 12.0, *)
-enum AIConversationScroll: Equatable {
+enum MessageListScroll: Equatable {
     case toTop(AnyHashable)
     case toEnd
     case none

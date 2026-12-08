@@ -9,13 +9,13 @@ import SwiftUI
 // person's message, or a reply and the actions under it. A reply with generated UI shows it, in
 // its type, after its steps in place of its text.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationRow<Factory: AgentSessionComponentFactory, Generated: View>: View {
-    let entry: AIConversationEntry
+struct MessageListRow<Factory: AgentSessionComponentFactory, Generated: View>: View {
+    let entry: MessageListEntry
     let factory: Factory
     // The conversation the list shows, which answers tool calls' questions and offers what the
     // person can do with the message.
     let state: AgentSessionState
-    let actions: AIConversationActions
+    let actions: MessageListActions
     let generated: Generated?
 
     // Whether the reply's answer is still being written out, which its actions wait for so they

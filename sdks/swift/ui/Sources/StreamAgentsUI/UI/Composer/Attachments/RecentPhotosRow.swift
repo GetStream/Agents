@@ -9,7 +9,7 @@ import UIKit
 /// The camera, then the most recent photos, each selectable as an attachment.
 @available(iOS 15.0, macOS 12.0, *)
 struct RecentPhotosRow: View {
-    @ObservedObject var viewModel: AIComposerViewModel
+    @ObservedObject var composerState: MessageComposerState
     @ObservedObject var photoLibrary: PhotoLibraryService
     let onCamera: () -> Void
 
@@ -36,15 +36,15 @@ struct RecentPhotosRow: View {
                     RecentPhotoThumbnail(
                         asset: asset,
                         service: photoLibrary,
-                        isSelected: viewModel.selectedAssetURLs[asset.localIdentifier] != nil
+                        isSelected: composerState.selectedAssetURLs[asset.localIdentifier] != nil
                     ) { change in
                         switch change {
                         case .select(let attachment):
-                            viewModel.selectAsset(assetID: asset.localIdentifier, attachment: attachment)
+                            composerState.selectAsset(assetID: asset.localIdentifier, attachment: attachment)
                         case .deselect:
-                            viewModel.deselectAsset(assetID: asset.localIdentifier)
+                            composerState.deselectAsset(assetID: asset.localIdentifier)
                         case .failed:
-                            viewModel.deselectAsset(assetID: asset.localIdentifier)
+                            composerState.deselectAsset(assetID: asset.localIdentifier)
                         }
                     }
                 }

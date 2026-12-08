@@ -28,7 +28,7 @@ public struct AIToolAuthorizationView<Factory: AgentSessionComponentFactory>: Vi
     ///   - call: The tool call that may wait for a sign-in.
     ///   - state: The conversation that signs the person in, or declines it.
     public init(
-        factory: Factory = DefaultAgentSessionComponentFactory.shared,
+        factory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared,
         call: ToolCall,
         state: AgentSessionState
     ) {

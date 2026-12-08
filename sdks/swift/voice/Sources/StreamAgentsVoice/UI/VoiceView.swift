@@ -13,7 +13,7 @@ import SwiftUI
 ///
 /// Handles iOS microphone permission requests cleanly before starting a call, displays the live
 /// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, tool approval cards
-/// (``ToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
+/// (``VoiceToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
 /// ``VoiceViewFactory``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct VoiceView<Factory: VoiceViewFactory>: View {
@@ -77,7 +77,7 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
             }
 
             if let approval = state.pendingApproval {
-                ToolApprovalCard(approval: approval) { allowed in
+                viewFactory.makeToolApproval(approval: approval) { allowed in
                     state.decideTool(approval.id, allowed: allowed)
                 }
                 .padding(.horizontal, 20)

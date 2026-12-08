@@ -26,10 +26,10 @@ public struct MessageComposerTrailingViewOptions {
 /// Configuration passed to ``MessageComposerFactory/makeComposerInputView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageComposerInputViewOptions {
-    /// The shared view model that holds text, attachments, and chat-option state.
-    public var viewModel: AIComposerViewModel
+    /// The shared state holding text, attachments, and chat-option state.
+    public var composerState: MessageComposerState
     /// The shared speech handler owned by ``MessageComposer``. Passing it through options
-    /// rather than letting ``AIComposerInputView`` own it keeps the handler alive at the
+    /// rather than letting ``MessageComposerInputView`` own it keeps the handler alive at the
     /// outermost view level, preventing identity resets when the input area is recreated.
     public var speechHandler: SpeechHandler
     /// Called with the composed ``MessageData`` when the user taps send.
@@ -39,12 +39,12 @@ public struct MessageComposerInputViewOptions {
     public var onStopGenerating: (() -> Void)?
 
     public init(
-        viewModel: AIComposerViewModel,
+        composerState: MessageComposerState,
         speechHandler: SpeechHandler,
         onMessageSend: @escaping (MessageData) -> Void,
         onStopGenerating: (() -> Void)? = nil
     ) {
-        self.viewModel = viewModel
+        self.composerState = composerState
         self.speechHandler = speechHandler
         self.onMessageSend = onMessageSend
         self.onStopGenerating = onStopGenerating
@@ -54,13 +54,13 @@ public struct MessageComposerInputViewOptions {
 /// Configuration passed to ``MessageComposerFactory/makeComposerInputTrailingView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageComposerInputTrailingViewOptions {
-    /// The shared view model; the default dictation button writes its transcript to `text`.
-    public var viewModel: AIComposerViewModel
+    /// The shared composer state; the default dictation button writes its transcript to `text`.
+    public var composerState: MessageComposerState
     /// The shared speech handler owned by ``MessageComposer``.
     public var speechHandler: SpeechHandler
 
-    public init(viewModel: AIComposerViewModel, speechHandler: SpeechHandler) {
-        self.viewModel = viewModel
+    public init(composerState: MessageComposerState, speechHandler: SpeechHandler) {
+        self.composerState = composerState
         self.speechHandler = speechHandler
     }
 }
@@ -68,10 +68,10 @@ public struct MessageComposerInputTrailingViewOptions {
 /// Configuration passed to ``MessageComposerFactory/makeComposerPickerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageComposerPickerViewOptions {
-    /// The shared view model used to read and write attachment and chat-option state.
-    public var viewModel: AIComposerViewModel
+    /// The shared composer state used to read and write attachment and chat-option state.
+    public var composerState: MessageComposerState
 
-    public init(viewModel: AIComposerViewModel) {
-        self.viewModel = viewModel
+    public init(composerState: MessageComposerState) {
+        self.composerState = composerState
     }
 }

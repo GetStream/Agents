@@ -21,7 +21,7 @@ struct ChatScreen: View {
     /// follows. Replies are rated on this phone only, since the router takes no ratings yet.
     @StateObject private var state: AgentSessionState
     /// The composer's draft and its options.
-    @StateObject private var composer: AIComposerViewModel
+    @StateObject private var composer: MessageComposerState
     /// Why the conversation could not be opened, or nil.
     @State private var failure: String?
     @State private var isVoiceShown = false
@@ -66,7 +66,7 @@ struct ChatScreen: View {
                 MessageList(
                     state: state,
                     ui: chat.ui,
-                    componentFactory: AgentSessionFactory(isIncognito: isIncognito))
+                    componentFactory: DefaultAgentSessionComponentFactory(isIncognito: isIncognito))
             }
         }
         .environment(\.brand, brand)
@@ -127,7 +127,7 @@ struct ChatScreen: View {
                 .modifier(Floating(shape: .capsule))
                 .padding(.horizontal)
             }
-            MessageComposer(state: state, viewModel: composer, viewFactory: ChatMessageComposerFactory(onTalk: talk))
+            MessageComposer(state: state, composerState: composer, viewFactory: DefaultMessageComposerFactory(onTalk: talk))
         }
     }
 
@@ -158,19 +158,19 @@ struct ChatScreen: View {
 
     /// The composer, whose options sheet has Think harder, which asks with a higher
     /// `reasoning_effort`. An option's own action is what selects it: the list only runs it.
-    private static func composer() -> AIComposerViewModel {
-        let model = AIComposerViewModel()
-        model.chatOptions = [
+    private static func composer() -> MessageComposerState {
+        let state = MessageComposerState()
+        state.chatOptions = [
             ChatOption(
                 id: thinkHarder, title: "Think harder",
                 description: "More time to reason before answering", icon: "brain",
                 shortTitle: "Think", reasoningEffort: "high"
-            ) { [weak model] in
-                model?.selectedChatOption = model?.chatOptions.first { $0.id == thinkHarder }
-                model?.sheetShown = false
+            ) { [weak state] in
+                state?.selectedChatOption = state?.chatOptions.first { $0.id == thinkHarder }
+                state?.sheetShown = false
             }
         ]
-        return model
+        return state
     }
 
     /// Switches to voice mode on this conversation, starting a session for a new one.
@@ -198,7 +198,7 @@ struct ChatScreen: View {
 }
 
 /// Custom empty state and thinking footer for `ChatScreen`'s `MessageList`.
-private final class AgentSessionFactory: AgentSessionComponentFactory {
+private final class DefaultAgentSessionComponentFactory: AgentSessionComponentFactory {
     let isIncognito: Bool
 
     init(isIncognito: Bool) {
@@ -219,7 +219,7 @@ private final class AgentSessionFactory: AgentSessionComponentFactory {
 
 /// The composer with the way into voice mode beside the message box. Its button and its
 /// field float over the conversation, so they are glass rather than filled.
-private final class ChatMessageComposerFactory: MessageComposerFactory {
+private final class DefaultMessageComposerFactory: MessageComposerFactory {
     let onTalk: () -> Void
 
     init(onTalk: @escaping () -> Void) {
@@ -232,8 +232,8 @@ private final class ChatMessageComposerFactory: MessageComposerFactory {
     }
 
     func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
-        AIComposerInputView(
-            viewModel: options.viewModel, speechHandler: options.speechHandler,
+        MessageComposerInputView(
+            composerState: options.composerState, speechHandler: options.speechHandler,
             onMessageSend: options.onMessageSend, onStopGenerating: options.onStopGenerating
         )
         .modifier(Floating(shape: .rect(cornerRadius: AIAppearance.shared.tokens.layout.radius3xl), isInteractive: true))

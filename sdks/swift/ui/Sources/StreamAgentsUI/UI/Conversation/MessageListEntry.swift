@@ -4,9 +4,9 @@
 
 import Foundation
 
-// A row of an AIConversationView: a message, or one the person sent that is on its way.
+// A row of a MessageList: a message, or one the person sent that is on its way.
 @available(iOS 15.0, macOS 12.0, *)
-final class AIConversationEntry: Identifiable {
+final class MessageListEntry: Identifiable {
     // The message's id, or, for the copy of a message that was on its way, that message's.
     let id: AnyHashable
     // The message, or nil for a message the person sent that is on its way.
@@ -77,7 +77,7 @@ final class AIPendingMessageTracker {
         for messages: [AIMessage],
         pending: AIPendingMessage?,
         canShow: ((MessagePart.UI) -> Bool)? = nil
-    ) -> [AIConversationEntry] {
+    ) -> [MessageListEntry] {
         var showsPending = pending != nil
         let sent = messages.filter { $0.role == .user }
         let ids = Set(sent.map { AnyHashable($0.id) })
@@ -110,14 +110,14 @@ final class AIPendingMessageTracker {
         lastSent = ids
         var entries = messages.filter { Self.showsSomething($0, canShow: canShow) }.map { message in
             let taken = copies[AnyHashable(message.id)]
-            return AIConversationEntry(
+            return MessageListEntry(
                 id: taken.map { AnyHashable($0.id) } ?? AnyHashable(message.id),
                 message: message,
                 sentAttachments: taken?.attachments ?? []
             )
         }
         if showsPending, let pending {
-            entries.append(AIConversationEntry(pending: pending))
+            entries.append(MessageListEntry(pending: pending))
         }
         if let last = entries.indices.last, !entries[last].isFromUser {
             entries[last].isLatestReply = true

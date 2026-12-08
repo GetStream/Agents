@@ -7,23 +7,23 @@ import SwiftUI
 
 // What sits above the turns in view. When it changes, they would be pushed down or up.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationAbove: Hashable {
+struct MessageListAbove: Hashable {
     var firstTurnID: AnyHashable?
     var loadsOlder: Bool
 }
 
-// The scrolling of an AIConversationView: it brings a message the person sent to the top, keeps
+// The scrolling of a MessageList: it brings a message the person sent to the top, keeps
 // what is in view in place as older messages arrive above it, opens a conversation at its end,
 // and offers a button back to the end.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationScrollView<Content: View>: View {
+struct MessageListScrollView<Content: View>: View {
     var turnIDs: [AnyHashable]
-    var above: AIConversationAbove
+    var above: MessageListAbove
     var positions: AITurnPositions
     // The turns, or what shows while there are none, in a list that tall.
     var content: (CGFloat) -> Content
 
-    @State private var shownAbove: AIConversationAbove?
+    @State private var shownAbove: MessageListAbove?
     @State private var lastTurnID: AnyHashable?
     @State private var isEndInView = true
 
@@ -45,19 +45,19 @@ struct AIConversationScrollView<Content: View>: View {
                             .background {
                                 GeometryReader { end in
                                     Color.clear.preference(
-                                        key: AIConversationEndOffset.self,
-                                        value: end.frame(in: .named(AIConversationEnd.space)).minY
+                                        key: MessageListEndOffset.self,
+                                        value: end.frame(in: .named(MessageListEnd.space)).minY
                                     )
                                 }
                             }
                     }
                 }
-                .coordinateSpace(name: AIConversationEnd.space)
+                .coordinateSpace(name: MessageListEnd.space)
                 .modifier(OpensAtEnd())
                 .onPreferenceChange(AITurnFrames.self) { frames in
                     positions.update(frames, height: height)
                 }
-                .onPreferenceChange(AIConversationEndOffset.self) { end in
+                .onPreferenceChange(MessageListEndOffset.self) { end in
                     let inView = end <= height + slack
                     guard inView != isEndInView else { return }
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
@@ -100,7 +100,7 @@ struct AIConversationScrollView<Content: View>: View {
                     }
                 })
                 .modifier(OnChange(value: turnIDs.last) {
-                    let scroll = AIConversationScroll(previousLastTurnID: lastTurnID, turnIDs: turnIDs)
+                    let scroll = MessageListScroll(previousLastTurnID: lastTurnID, turnIDs: turnIDs)
                     lastTurnID = turnIDs.last
                     // Scrolls once the new turn is laid out, at least as tall as the list.
                     DispatchQueue.main.async {
@@ -133,13 +133,13 @@ struct AIConversationScrollView<Content: View>: View {
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-enum AIConversationEnd {
-    static let space = "AIConversationView.scroll"
+enum MessageListEnd {
+    static let space = "MessageList.scroll"
 }
 
 // How far down the list's end is, from the top of what is visible.
 @available(iOS 15.0, macOS 12.0, *)
-private struct AIConversationEndOffset: PreferenceKey {
+private struct MessageListEndOffset: PreferenceKey {
     static let defaultValue: CGFloat = 0
 
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

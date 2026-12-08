@@ -23,7 +23,7 @@ public struct UserMessageParams {
 }
 
 /// Parameters passed to ``AgentSessionComponentFactory/makeAssistantMessage(params:)`` and
-/// ``AIMessageItem``.
+/// ``AssistantMessageItem``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AssistantMessageParams {
     public let message: AIMessage
@@ -119,6 +119,9 @@ public struct ToolAuthorizationParams {
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
 public protocol AgentSessionComponentFactory {
+    /// The generative-UI renderer list passed to ``makeMessageList(state:ui:showToolCalls:)``.
+    associatedtype Renderers: AIUIRendererList = NoAIUIRenderers
+
     // MARK: - Screen & List Chrome
 
     associatedtype TopBarView: View
@@ -148,11 +151,12 @@ public protocol AgentSessionComponentFactory {
         onSuggestionTap: @escaping @MainActor (String) -> Void
     ) -> SuggestionsContentView
 
-    func makeMessageList<Renderers: AIUIRendererList>(
+    associatedtype MessageListView: View
+    func makeMessageList(
         state: AgentSessionState,
         ui: AIUIHost<Renderers>?,
         showToolCalls: Bool?
-    ) -> AnyView
+    ) -> MessageListView
 
     associatedtype MessageComposerView: View
     func makeMessageComposer(state: AgentSessionState) -> MessageComposerView
@@ -211,18 +215,16 @@ public extension AgentSessionComponentFactory {
         SuggestionsView(suggestions: suggestions) { onSuggestionTap($0.text) }
     }
 
-    func makeMessageList<Renderers: AIUIRendererList>(
+    func makeMessageList(
         state: AgentSessionState,
         ui: AIUIHost<Renderers>?,
         showToolCalls: Bool?
-    ) -> AnyView {
-        AnyView(
-            MessageList(
-                state: state,
-                ui: ui,
-                showToolCalls: showToolCalls,
-                componentFactory: self
-            )
+    ) -> some View {
+        MessageList(
+            state: state,
+            ui: ui,
+            showToolCalls: showToolCalls,
+            componentFactory: self
         )
     }
 
@@ -231,7 +233,7 @@ public extension AgentSessionComponentFactory {
     }
 
     func makeUserMessage(params: UserMessageParams) -> some View {
-        AIUserMessageView(
+        UserMessageItem(
             factory: self,
             text: params.text,
             attachments: params.attachments
@@ -239,7 +241,7 @@ public extension AgentSessionComponentFactory {
     }
 
     func makeAssistantMessage(params: AssistantMessageParams) -> some View {
-        AIMessageItem(
+        AssistantMessageItem(
             params: params,
             factory: self
         )
@@ -264,6 +266,11 @@ public extension AgentSessionComponentFactory {
 
 /// Default ``AgentSessionComponentFactory`` used by ``AgentSessionView`` and ``MessageList``.
 @available(iOS 15.0, macOS 12.0, *)
-public final class DefaultAgentSessionComponentFactory: AgentSessionComponentFactory {
-    public static let shared = DefaultAgentSessionComponentFactory()
+public final class DefaultAgentSessionComponentFactory<Renderers: AIUIRendererList>: AgentSessionComponentFactory {
+    public init() {}
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+public extension DefaultAgentSessionComponentFactory where Renderers == NoAIUIRenderers {
+    static let shared = DefaultAgentSessionComponentFactory<NoAIUIRenderers>()
 }

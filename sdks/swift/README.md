@@ -134,12 +134,14 @@ the call from the agent's own reply, and a state made with `signIn`
 `retryToolAuthorization(_:)` retries expired or failed ones). `AgentSessionState.create` opens the
 session itself, or on the first message when `startsImmediately: false`.
 
-Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`, `AIMessageItem`,
-`MessageComposer`, `SuggestionsView`, `ToolCallsPanel`, `ToolAuthorizationCard`,
-`SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`ToolApprovalCard` and `AIAppearance` live
-in `StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
-`VoiceControls`, `VoiceGlow`, and `VoiceWave` live in `StreamAgentsVoice`). Customize chat rendering with
-`AgentSessionComponentFactory` and composer slots with `MessageComposerFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
+Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`,
+`UserMessageItem`, `AssistantMessageItem`, `MessageComposer`, `MessageComposerState`,
+`SuggestionsView`, `ToolCallsPanel`, `ToolApprovalCard`, `ToolAuthorizationCard`,
+`SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`AIAppearance` lives in
+`StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
+`VoiceControls`, `VoiceToolApprovalCard`, `VoiceGlow`, and `VoiceWave` live in
+`StreamAgentsVoice`). Customize chat rendering with `AgentSessionComponentFactory` and composer
+slots with `MessageComposerFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers

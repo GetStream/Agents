@@ -8,7 +8,7 @@ import StreamCore
 
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
-public class AIComposerViewModel: ObservableObject {
+public class MessageComposerState: ObservableObject {
     @Published public var text = ""
     @Published public var sheetShown = false
     @Published public var attachments: [URL] = [] {

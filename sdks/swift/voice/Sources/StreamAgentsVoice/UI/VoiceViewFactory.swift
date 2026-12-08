@@ -23,6 +23,12 @@ public protocol VoiceViewFactory {
         listeningColors: [Color]
     ) -> IndicatorView
 
+    associatedtype ToolApprovalView: View
+    func makeToolApproval(
+        approval: ToolApproval,
+        onDecide: @escaping @MainActor @Sendable (_ allowed: Bool) -> Void
+    ) -> ToolApprovalView
+
     associatedtype CaptionsView: View
     func makeCaptions(caption: VoiceCaption?) -> CaptionsView
 
@@ -53,6 +59,13 @@ public extension VoiceViewFactory {
             colors: colors,
             listeningColors: listeningColors
         )
+    }
+
+    func makeToolApproval(
+        approval: ToolApproval,
+        onDecide: @escaping @MainActor @Sendable (_ allowed: Bool) -> Void
+    ) -> some View {
+        VoiceToolApprovalCard(approval: approval, onDecide: onDecide)
     }
 
     func makeCaptions(caption: VoiceCaption?) -> some View {

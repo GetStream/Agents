@@ -18,7 +18,7 @@ import SwiftUI
 /// ## Custom factory
 ///
 /// ```swift
-/// MessageComposer(state: state, viewModel: composer, viewFactory: MyComposerFactory())
+/// MessageComposer(state: state, composerState: composer, viewFactory: MyComposerFactory())
 /// ```
 ///
 /// - Note: Before iOS 16 the text field is a single line, the attachment sheet opens at full
@@ -26,39 +26,32 @@ import SwiftUI
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageComposer<Factory: MessageComposerFactory>: View {
     private let viewFactory: Factory
-
-    // The view model the composer keeps when it is given none.
-    @StateObject var viewModel = AIComposerViewModel()
-    // The view model it shows instead, such as its conversation's, which another conversation
-    // replaces.
-    let followedViewModel: AIComposerViewModel?
-    @StateObject var speechHandler: SpeechHandler = .init()
-    // The conversation the person writes in, whose answering it shows and stops.
-    let state: AgentSessionState
+    @StateObject private var composerState: MessageComposerState
+    @StateObject private var speechHandler = SpeechHandler()
+    private let state: AgentSessionState
 
     /// A composer for an `AgentSessionState`. It asks what the person writes, with the reasoning
     /// effort of the chat option they picked, and offers to stop the agent while it answers.
     ///
     /// - Parameters:
     ///   - state: The conversation the person writes in.
-    ///   - viewModel: The composer's draft and chat options. Given another one, such as for
-    ///     another conversation, it shows that one's draft. Nil keeps one of its own.
-    ///   - viewFactory: The composer's views.
+    ///   - composerState: Optional external draft/options state. When omitted, the composer owns
+    ///     its own ``MessageComposerState``.
+    ///   - viewFactory: Factory building the composer's visual slots.
     public init(
         state: AgentSessionState,
-        viewModel: AIComposerViewModel? = nil,
-        viewFactory: Factory = DefaultMessageComposerFactory.shared
+        composerState: MessageComposerState? = nil,
+        viewFactory: Factory
     ) {
-        self.viewFactory = viewFactory
-        followedViewModel = viewModel
         self.state = state
+        _composerState = StateObject(wrappedValue: composerState ?? MessageComposerState())
+        self.viewFactory = viewFactory
     }
 
     public var body: some View {
-        let shown = followedViewModel ?? viewModel
-        AIComposerContentView(
+        MessageComposerContentView(
             viewFactory: viewFactory,
-            viewModel: shown,
+            composerState: composerState,
             speechHandler: speechHandler,
             onMessageSend: { message in
                 state.createResponse(
@@ -70,83 +63,38 @@ public struct MessageComposer<Factory: MessageComposerFactory>: View {
             onStopGenerating: { state.interrupt() }
         )
         .onReceive(state.$status.map(\.isBusy).removeDuplicates()) { isBusy in
-            // Set only when it changes: setting it at all would make the composer again.
-            if shown.isGenerating != isBusy {
-                shown.isGenerating = isBusy
-            }
-        }
-    }
-}
-
-/// Configurable ``MessageComposerFactory`` used by ``MessageComposer``'s convenience initializer.
-@available(iOS 15.0, macOS 12.0, *)
-@MainActor
-public struct ConfigurableMessageComposerFactory: MessageComposerFactory {
-    public let placeholder: String?
-    public let enableAttachments: Bool
-    public let enableVoiceDictation: Bool
-
-    public init(
-        placeholder: String? = nil,
-        enableAttachments: Bool = true,
-        enableVoiceDictation: Bool = true
-    ) {
-        self.placeholder = placeholder
-        self.enableAttachments = enableAttachments
-        self.enableVoiceDictation = enableVoiceDictation
-    }
-
-    @ViewBuilder
-    public func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
-        if enableAttachments {
-            AddAttachmentsButton(onTap: options.onTap)
-        }
-    }
-
-    public func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
-        AIComposerInputView(
-            viewModel: options.viewModel,
-            speechHandler: options.speechHandler,
-            trailingView: makeComposerInputTrailingView(
-                options: .init(
-                    viewModel: options.viewModel,
-                    speechHandler: options.speechHandler
-                )
-            ),
-            placeholder: placeholder,
-            onMessageSend: options.onMessageSend,
-            onStopGenerating: options.onStopGenerating
-        )
-    }
-
-    @ViewBuilder
-    public func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> some View {
-        if enableVoiceDictation {
-            SpeechToTextButton(speechHandler: options.speechHandler) { newText in
-                options.viewModel.text = newText
+            if composerState.isGenerating != isBusy {
+                composerState.isGenerating = isBusy
             }
         }
     }
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension MessageComposer where Factory == ConfigurableMessageComposerFactory {
-    /// Creates a composer with optional placeholder and attachment/dictation toggles.
+public extension MessageComposer where Factory == DefaultMessageComposerFactory {
+    /// Creates a composer using ``DefaultMessageComposerFactory`` with optional placeholder and
+    /// attachment/dictation toggles.
     init(
         state: AgentSessionState,
         placeholder: String? = nil,
         enableAttachments: Bool = true,
         enableVoiceDictation: Bool = true,
-        viewModel: AIComposerViewModel? = nil
+        composerState: MessageComposerState? = nil
     ) {
+        let factory: DefaultMessageComposerFactory =
+            if placeholder == nil && enableAttachments && enableVoiceDictation {
+                .shared
+            } else {
+                DefaultMessageComposerFactory(
+                    placeholder: placeholder,
+                    enableAttachments: enableAttachments,
+                    enableVoiceDictation: enableVoiceDictation
+                )
+            }
         self.init(
             state: state,
-            viewModel: viewModel,
-            viewFactory: ConfigurableMessageComposerFactory(
-                placeholder: placeholder,
-                enableAttachments: enableAttachments,
-                enableVoiceDictation: enableVoiceDictation
-            )
+            composerState: composerState,
+            viewFactory: factory
         )
     }
 }

@@ -4,40 +4,40 @@
 
 import SwiftUI
 
-// A row of an AIConversationView, made by its view factory, whose reply shows the UI the agent
+// A row of a MessageList, made by its component factory, whose reply shows the UI the agent
 // generated for it in place of its text, from the renderers of its host.
 //
 // Rows are equal when what they show is, so a finished message is not laid out again each
 // time a reply streams a little more.
 @available(iOS 15.0, macOS 12.0, *)
-struct AIConversationEntryView<Factory: AgentSessionComponentFactory, Renderers: AIUIRendererList>: View, Equatable {
-    let entry: AIConversationEntry
+struct MessageListEntryView<Factory: AgentSessionComponentFactory, Renderers: AIUIRendererList>: View, Equatable {
+    let entry: MessageListEntry
     let factory: Factory
     let host: AIUIHost<Renderers>?
     // The conversation the list shows, which answers tool calls' questions and offers what the
     // person can do with the message.
     let state: AgentSessionState
-    let actions: AIConversationActions
+    let actions: MessageListActions
     // Compared rather than the row, whose message, factory and host belong to the main actor.
-    nonisolated let shown: AIConversationEntrySnapshot
+    nonisolated let shown: MessageListEntrySnapshot
 
     init(
-        entry: AIConversationEntry,
+        entry: MessageListEntry,
         factory: Factory,
         host: AIUIHost<Renderers>?,
         state: AgentSessionState,
-        actions: AIConversationActions
+        actions: MessageListActions
     ) {
         self.entry = entry
         self.factory = factory
         self.host = host
         self.state = state
         self.actions = actions
-        shown = AIConversationEntrySnapshot(entry: entry, state: state, actions: actions, host: host)
+        shown = MessageListEntrySnapshot(entry: entry, state: state, actions: actions, host: host)
     }
 
     var body: some View {
-        AIConversationRow(entry: entry, factory: factory, state: state, actions: actions, generated: generated)
+        MessageListRow(entry: entry, factory: factory, state: state, actions: actions, generated: generated)
     }
 
     // The UI the agent generated for the reply, when one of the host's renderers shows it.
@@ -60,7 +60,7 @@ struct AIConversationEntryView<Factory: AgentSessionComponentFactory, Renderers:
 
 /// What a row shows, compared off the main actor.
 @available(iOS 15.0, macOS 12.0, *)
-final class AIConversationEntrySnapshot: Equatable, Sendable {
+final class MessageListEntrySnapshot: Equatable, Sendable {
     let isPending: Bool
     let message: AIMessage?
     let text: String
@@ -71,10 +71,10 @@ final class AIConversationEntrySnapshot: Equatable, Sendable {
     let isBusy: Bool
     let host: ObjectIdentifier?
     let state: ObjectIdentifier
-    let actions: AIConversationActions
+    let actions: MessageListActions
 
     @MainActor
-    init(entry: AIConversationEntry, state: AgentSessionState, actions: AIConversationActions, host: AnyObject?) {
+    init(entry: MessageListEntry, state: AgentSessionState, actions: MessageListActions, host: AnyObject?) {
         isLatestReply = entry.isLatestReply
         isBusy = entry.isLatestReply && state.status.isBusy
         self.host = host.map(ObjectIdentifier.init)
@@ -92,7 +92,7 @@ final class AIConversationEntrySnapshot: Equatable, Sendable {
         }
     }
 
-    static func == (lhs: AIConversationEntrySnapshot, rhs: AIConversationEntrySnapshot) -> Bool {
+    static func == (lhs: MessageListEntrySnapshot, rhs: MessageListEntrySnapshot) -> Bool {
         lhs.isPending == rhs.isPending
             && lhs.message == rhs.message
             && lhs.text == rhs.text

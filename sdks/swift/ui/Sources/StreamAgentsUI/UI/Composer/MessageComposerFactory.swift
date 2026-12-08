@@ -12,14 +12,14 @@ import SwiftUI
 /// | Slot | Default |
 /// |------|---------|
 /// | Leading (left of the input field) | ``AddAttachmentsButton`` |
-/// | Input (the text field area) | ``AIComposerInputView`` |
+/// | Input (the text field area) | ``MessageComposerInputView`` |
 /// | Input trailing (inside the field, while it is empty) | ``SpeechToTextButton`` |
 /// | Trailing (right of the input field) | `EmptyView` |
-/// | Picker (attachment sheet) | `ComposerPickerView` |
+/// | Picker (attachment sheet) | `MessageComposerPickerView` |
 ///
 /// ## Creating a custom factory
 ///
-/// Subclass or conform to `MessageComposerFactory`, override only the methods you need,
+/// Conform to `MessageComposerFactory`, override only the methods you need,
 /// and pass your factory to ``MessageComposer``:
 ///
 /// ```swift
@@ -67,10 +67,10 @@ public protocol MessageComposerFactory {
     /// Returns the central input view that contains the text field, send button, and
     /// optional speech-to-text control.
     ///
-    /// The default implementation renders ``AIComposerInputView``.
+    /// The default implementation renders ``MessageComposerInputView``.
     /// Replace this to take full control of the text-entry surface, while keeping
     /// the rest of the composer chrome intact.
-    /// - Parameter options: View model, generating state, send and stop callbacks.
+    /// - Parameter options: Composer state, generating state, send and stop callbacks.
     func makeComposerInputView(options: MessageComposerInputViewOptions) -> ComposerInputViewType
 
     /// The view type returned by ``makeComposerInputTrailingView(options:)``.
@@ -81,16 +81,16 @@ public protocol MessageComposerFactory {
     ///
     /// The default implementation renders ``SpeechToTextButton``, which dictates into the
     /// field. Return `EmptyView` to leave dictation out.
-    /// - Parameter options: View model and speech handler.
+    /// - Parameter options: Composer state and speech handler.
     func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> ComposerInputTrailingViewType
 
     /// The view type returned by ``makeComposerPickerView(options:)``.
     associatedtype ComposerPickerViewType: View
     /// Returns the view presented in the attachment picker sheet.
     ///
-    /// The default implementation renders the built-in `ComposerPickerView` which
+    /// The default implementation renders the built-in `MessageComposerPickerView` which
     /// shows recent photos, a camera option, and the chat-option chips.
-    /// - Parameter options: The shared ``AIComposerViewModel``.
+    /// - Parameter options: The shared ``MessageComposerState``.
     func makeComposerPickerView(options: MessageComposerPickerViewOptions) -> ComposerPickerViewType
 }
 
@@ -107,12 +107,12 @@ public extension MessageComposerFactory {
     }
 
     func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
-        AIComposerInputView(
-            viewModel: options.viewModel,
+        MessageComposerInputView(
+            composerState: options.composerState,
             speechHandler: options.speechHandler,
             trailingView: makeComposerInputTrailingView(
                 options: .init(
-                    viewModel: options.viewModel,
+                    composerState: options.composerState,
                     speechHandler: options.speechHandler
                 )
             ),
@@ -125,22 +125,67 @@ public extension MessageComposerFactory {
         SpeechToTextButton(
             speechHandler: options.speechHandler
         ) { newText in
-            options.viewModel.text = newText
+            options.composerState.text = newText
         }
     }
 
     func makeComposerPickerView(options: MessageComposerPickerViewOptions) -> some View {
-        ComposerPickerView(viewModel: options.viewModel)
+        MessageComposerPickerView(composerState: options.composerState)
     }
 }
 
 /// The default ``MessageComposerFactory`` used when no custom factory is provided.
 ///
-/// All five factory methods fall through to the protocol-extension defaults,
-/// producing the standard Stream AI composer appearance. Pass `DefaultMessageComposerFactory.shared`
-/// explicitly or omit the `viewFactory` argument on ``MessageComposer`` — both are
-/// equivalent.
+/// Supports optional placeholder text and toggles for attachments and voice dictation.
+/// Pass `DefaultMessageComposerFactory.shared` explicitly or omit the `viewFactory` argument on
+/// ``MessageComposer`` — both are equivalent.
 @available(iOS 15.0, macOS 12.0, *)
 public final class DefaultMessageComposerFactory: MessageComposerFactory {
     public static let shared = DefaultMessageComposerFactory()
+
+    public let placeholder: String?
+    public let enableAttachments: Bool
+    public let enableVoiceDictation: Bool
+
+    public init(
+        placeholder: String? = nil,
+        enableAttachments: Bool = true,
+        enableVoiceDictation: Bool = true
+    ) {
+        self.placeholder = placeholder
+        self.enableAttachments = enableAttachments
+        self.enableVoiceDictation = enableVoiceDictation
+    }
+
+    @ViewBuilder
+    public func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
+        if enableAttachments {
+            AddAttachmentsButton(onTap: options.onTap)
+        }
+    }
+
+    public func makeComposerInputView(options: MessageComposerInputViewOptions) -> some View {
+        MessageComposerInputView(
+            composerState: options.composerState,
+            speechHandler: options.speechHandler,
+            trailingView: makeComposerInputTrailingView(
+                options: .init(
+                    composerState: options.composerState,
+                    speechHandler: options.speechHandler
+                )
+            ),
+            placeholder: placeholder,
+            onMessageSend: options.onMessageSend,
+            onStopGenerating: options.onStopGenerating
+        )
+    }
+
+    @ViewBuilder
+    public func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> some View {
+        if enableVoiceDictation {
+            SpeechToTextButton(speechHandler: options.speechHandler) { newText in
+                options.composerState.text = newText
+            }
+        }
+    }
 }

@@ -9,17 +9,18 @@ import SwiftUI
 ///
 /// Contains a multi-line `TextField` (a single line before iOS 16), an inline
 /// ``SpeechToTextButton``, a send button, and a stop-generating button. It also shows
-/// attachment thumbnails and the active chat-option chip when those are present on the view model.
+/// attachment thumbnails and the active chat-option chip when those are present on the composer
+/// state.
 ///
-/// `AIComposerInputView` observes ``AIComposerViewModel/isTextFieldFocused`` and keeps
+/// `MessageComposerInputView` observes ``MessageComposerState/isTextFieldFocused`` and keeps
 /// the keyboard in sync: set `isTextFieldFocused = true` to programmatically focus
 /// the field and `false` to dismiss the keyboard.
 ///
 /// Override ``MessageComposerFactory/makeComposerInputView(options:)`` to replace this
 /// view with your own implementation while keeping the rest of the composer intact.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AIComposerInputView<TrailingView: View>: View {
-    @ObservedObject var viewModel: AIComposerViewModel
+public struct MessageComposerInputView<TrailingView: View>: View {
+    @ObservedObject var composerState: MessageComposerState
     @ObservedObject var speechHandler: SpeechHandler
 
     @Injected(\.aiAppearance.colors) private var colors
@@ -37,32 +38,32 @@ public struct AIComposerInputView<TrailingView: View>: View {
     @FocusState var isFocused: Bool
 
     public init(
-        viewModel: AIComposerViewModel,
+        composerState: MessageComposerState,
         speechHandler: SpeechHandler,
         trailingView: TrailingView,
         placeholder: String? = nil,
         onMessageSend: @escaping (MessageData) -> Void,
         onStopGenerating: (() -> Void)? = nil
     ) {
-        self.viewModel = viewModel
+        self.composerState = composerState
         self.speechHandler = speechHandler
         self.trailingView = trailingView
         self.placeholderText = placeholder
         self.onMessageSend = onMessageSend
         self.onStopGenerating = onStopGenerating
     }
-    
+
     public var body: some View {
         VStack(alignment: .leading, spacing: layout.spacingXs) {
             Group {
-                if !viewModel.attachments.isEmpty {
-                    SelectedAttachmentsRow(viewModel: viewModel)
+                if !composerState.attachments.isEmpty {
+                    SelectedAttachmentsRow(composerState: composerState)
                 }
 
-                if let selectedChatOption = viewModel.selectedChatOption {
+                if let selectedChatOption = composerState.selectedChatOption {
                     SelectedChatOptionChip(option: selectedChatOption) {
                         withAnimation {
-                            viewModel.selectedChatOption = nil
+                            composerState.selectedChatOption = nil
                         }
                     }
                 }
@@ -87,20 +88,20 @@ public struct AIComposerInputView<TrailingView: View>: View {
         )
         .overlay(RoundedRectangle(cornerRadius: layout.radius3xl).strokeBorder(Color(colors.composerBorder)))
         .onAppear {
-            if viewModel.isTextFieldFocused {
+            if composerState.isTextFieldFocused {
                 isFocused = true
             }
         }
-        .onChange(of: viewModel.isTextFieldFocused) { newValue in
+        .onChange(of: composerState.isTextFieldFocused) { newValue in
             isFocused = newValue
         }
         .onChange(of: isFocused) { newValue in
             // So setting it again focuses the field after the person dismissed the keyboard.
-            if viewModel.isTextFieldFocused != newValue {
-                viewModel.isTextFieldFocused = newValue
+            if composerState.isTextFieldFocused != newValue {
+                composerState.isTextFieldFocused = newValue
             }
         }
-        .onChange(of: viewModel.text) { newText in
+        .onChange(of: composerState.text) { newText in
             if newText.isEmpty {
                 speechHandler.stop()
             }
@@ -113,12 +114,12 @@ public struct AIComposerInputView<TrailingView: View>: View {
         let label = placeholderText ?? L10n.Composer.placeholderAskAnything
         Group {
             if #available(iOS 16, *) {
-                TextField(text: $viewModel.text, prompt: placeholder, axis: .vertical) {
+                TextField(text: $composerState.text, prompt: placeholder, axis: .vertical) {
                     Text(label)
                 }
                 .lineLimit(1...5)
             } else {
-                TextField(text: $viewModel.text, prompt: placeholder) {
+                TextField(text: $composerState.text, prompt: placeholder) {
                     Text(label)
                 }
             }
@@ -138,8 +139,8 @@ public struct AIComposerInputView<TrailingView: View>: View {
     private var actions: some View {
         ZStack {
             trailingView
-                .opacity(viewModel.isGenerating ? 0 : (canSend ? 0 : 1))
-                .accessibilityHidden(viewModel.isGenerating || canSend)
+                .opacity(composerState.isGenerating ? 0 : (canSend ? 0 : 1))
+                .accessibilityHidden(composerState.isGenerating || canSend)
 
             Button {
                 send()
@@ -154,9 +155,9 @@ public struct AIComposerInputView<TrailingView: View>: View {
                     .background(Circle().fill(Color(colors.composerSendButtonBackground)))
                     .contentShape(Circle())
             }
-            .opacity(viewModel.isGenerating ? 0 : (canSend ? 1 : 0))
+            .opacity(composerState.isGenerating ? 0 : (canSend ? 1 : 0))
             .accessibilityLabel(L10n.Composer.send)
-            .accessibilityHidden(viewModel.isGenerating || !canSend)
+            .accessibilityHidden(composerState.isGenerating || !canSend)
 
             Button {
                 onStopGenerating?()
@@ -168,9 +169,9 @@ public struct AIComposerInputView<TrailingView: View>: View {
                     .padding(layout.buttonPaddingYSm)
                     .contentShape(Circle())
             }
-            .opacity(viewModel.isGenerating ? 1 : 0)
+            .opacity(composerState.isGenerating ? 1 : 0)
             .accessibilityLabel(L10n.Composer.stopGenerating)
-            .accessibilityHidden(!viewModel.isGenerating)
+            .accessibilityHidden(!composerState.isGenerating)
         }
     }
 
@@ -179,34 +180,34 @@ public struct AIComposerInputView<TrailingView: View>: View {
         // Stopped first, also while it is starting, so what it hears doesn't come back into the
         // empty composer.
         speechHandler.stop()
-        onMessageSend(.init(text: text, attachments: viewModel.attachments, chatOption: viewModel.selectedChatOption))
-        viewModel.clearAfterSending()
+        onMessageSend(.init(text: text, attachments: composerState.attachments, chatOption: composerState.selectedChatOption))
+        composerState.clearAfterSending()
     }
 
     var text: String {
-        viewModel.text
+        composerState.text
     }
 
     // Something to send: text, or files without text.
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !viewModel.attachments.isEmpty
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerState.attachments.isEmpty
     }
 }
 
 @available(iOS 15.0, macOS 12.0, *)
-public extension AIComposerInputView where TrailingView == SpeechToTextButton {
+public extension MessageComposerInputView where TrailingView == SpeechToTextButton {
     /// Creates the input with the default ``SpeechToTextButton`` inside the field.
     init(
-        viewModel: AIComposerViewModel,
+        composerState: MessageComposerState,
         speechHandler: SpeechHandler,
         onMessageSend: @escaping (MessageData) -> Void,
         onStopGenerating: (() -> Void)? = nil
     ) {
         self.init(
-            viewModel: viewModel,
+            composerState: composerState,
             speechHandler: speechHandler,
             trailingView: SpeechToTextButton(speechHandler: speechHandler) { newText in
-                viewModel.text = newText
+                composerState.text = newText
             },
             onMessageSend: onMessageSend,
             onStopGenerating: onStopGenerating

@@ -6,8 +6,8 @@ import StreamCore
 import SwiftUI
 
 @available(iOS 15.0, macOS 12.0, *)
-struct ComposerPickerView: View {
-    @ObservedObject var viewModel: AIComposerViewModel
+struct MessageComposerPickerView: View {
+    @ObservedObject var composerState: MessageComposerState
 
     @StateObject private var photoLibrary = PhotoLibraryService()
     @State private var cameraPresented = false
@@ -22,7 +22,7 @@ struct ComposerPickerView: View {
                     Spacer()
                     AllPhotosButton { items in
                         Task {
-                            if await !viewModel.addPhotos(items, from: photoLibrary) {
+                            if await !composerState.addPhotos(items, from: photoLibrary) {
                                 photosFailed = true
                             }
                         }
@@ -30,14 +30,14 @@ struct ComposerPickerView: View {
                 }
                 .padding(layout.spacingMd)
             }
-            RecentPhotosRow(viewModel: viewModel, photoLibrary: photoLibrary) {
+            RecentPhotosRow(composerState: composerState, photoLibrary: photoLibrary) {
                 cameraPresented = true
             }
             Spacer()
-            if !viewModel.chatOptions.isEmpty {
+            if !composerState.chatOptions.isEmpty {
                 Divider()
 
-                ChatOptionsList(options: viewModel.chatOptions)
+                ChatOptionsList(options: composerState.chatOptions)
             }
         }
         .task {
@@ -45,7 +45,7 @@ struct ComposerPickerView: View {
         }
         .fullScreenCover(isPresented: $cameraPresented) {
             CameraPicker(isPresented: $cameraPresented) { result in
-                viewModel.appendAttachment(result)
+                composerState.appendAttachment(result)
             }
         }
         .alert(L10n.Composer.photosFailedTitle, isPresented: $photosFailed) {} message: {

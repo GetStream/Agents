@@ -11,12 +11,9 @@ import SwiftUI
 /// message list, quick-start suggestions, and the prompt composer. Customize any slot by
 /// conforming to ``AgentSessionComponentFactory``.
 @available(iOS 15.0, macOS 12.0, *)
-public struct AgentSessionView<
-    Factory: AgentSessionComponentFactory,
-    Renderers: AIUIRendererList
->: View {
+public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
     @ObservedObject public var state: AgentSessionState
-    public let ui: AIUIHost<Renderers>?
+    public let ui: AIUIHost<Factory.Renderers>?
     public let containerColor: Color?
     public let suggestions: [String]
     public let showToolCalls: Bool
@@ -26,11 +23,11 @@ public struct AgentSessionView<
 
     public init(
         state: AgentSessionState,
-        ui: AIUIHost<Renderers>?,
+        ui: AIUIHost<Factory.Renderers>? = nil,
         containerColor: Color? = nil,
         suggestions: [String] = [],
         showToolCalls: Bool = true,
-        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
+        componentFactory: Factory
     ) {
         self.state = state
         self.ui = ui
@@ -40,23 +37,6 @@ public struct AgentSessionView<
         self.componentFactory = componentFactory
     }
 
-    public init(
-        state: AgentSessionState,
-        containerColor: Color? = nil,
-        suggestions: [String] = [],
-        showToolCalls: Bool = true,
-        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
-    ) where Renderers == NoAIUIRenderers {
-        self.init(
-            state: state,
-            ui: nil,
-            containerColor: containerColor,
-            suggestions: suggestions,
-            showToolCalls: showToolCalls,
-            componentFactory: componentFactory
-        )
-    }
-
     public var body: some View {
         let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
 
@@ -64,7 +44,7 @@ public struct AgentSessionView<
             componentFactory.makeTopBar(hasMessages: state.hasMessages)
 
             switch state.connection {
-            case .connecting:
+            case .connecting where !state.hasMessages:
                 componentFactory.makeConnectingView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case let .failed(message, cause, isOffline):
@@ -73,17 +53,23 @@ public struct AgentSessionView<
                     onRetry: { state.retry() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            case .idle, .ready:
+            case .idle, .ready, .connecting:
                 if state.isOffline {
                     componentFactory.makeOfflineBanner(onRetry: { state.retry() })
                 }
 
-                componentFactory.makeMessageList(
-                    state: state,
-                    ui: ui,
-                    showToolCalls: showToolCalls
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    componentFactory.makeMessageList(
+                        state: state,
+                        ui: ui,
+                        showToolCalls: showToolCalls
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if state.connection == .connecting {
+                        componentFactory.makeConnectingView()
+                    }
+                }
 
                 if !suggestions.isEmpty, !state.hasMessages {
                     componentFactory.makeSuggestionsView(suggestions: suggestions) { suggestion in
@@ -96,5 +82,44 @@ public struct AgentSessionView<
         }
         .background(bg.ignoresSafeArea())
         .environment(\.showToolCalls, showToolCalls)
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+public extension AgentSessionView where Factory == DefaultAgentSessionComponentFactory<NoAIUIRenderers> {
+    init(
+        state: AgentSessionState,
+        containerColor: Color? = nil,
+        suggestions: [String] = [],
+        showToolCalls: Bool = true
+    ) {
+        self.init(
+            state: state,
+            ui: nil,
+            containerColor: containerColor,
+            suggestions: suggestions,
+            showToolCalls: showToolCalls,
+            componentFactory: .shared
+        )
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+public extension AgentSessionView {
+    init<Renderers: AIUIRendererList>(
+        state: AgentSessionState,
+        ui: AIUIHost<Renderers>?,
+        containerColor: Color? = nil,
+        suggestions: [String] = [],
+        showToolCalls: Bool = true
+    ) where Factory == DefaultAgentSessionComponentFactory<Renderers> {
+        self.init(
+            state: state,
+            ui: ui,
+            containerColor: containerColor,
+            suggestions: suggestions,
+            showToolCalls: showToolCalls,
+            componentFactory: DefaultAgentSessionComponentFactory<Renderers>()
+        )
     }
 }

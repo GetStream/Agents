@@ -21,7 +21,7 @@ public struct MessageList<
 >: View {
     @ObservedObject public var state: AgentSessionState
     public let ui: AIUIHost<Renderers>?
-    public let actions: AIConversationActions
+    public let actions: MessageListActions
     public let showToolCalls: Bool?
     public let componentFactory: Factory
 
@@ -38,9 +38,9 @@ public struct MessageList<
     public init(
         state: AgentSessionState,
         ui: AIUIHost<Renderers>?,
-        actions: AIConversationActions = [],
+        actions: MessageListActions = [],
         showToolCalls: Bool? = nil,
-        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
+        componentFactory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared
     ) {
         self.state = state
         self.ui = ui
@@ -51,9 +51,9 @@ public struct MessageList<
 
     public init(
         state: AgentSessionState,
-        actions: AIConversationActions = [],
+        actions: MessageListActions = [],
         showToolCalls: Bool? = nil,
-        componentFactory: Factory = DefaultAgentSessionComponentFactory.shared
+        componentFactory: Factory = DefaultAgentSessionComponentFactory<NoAIUIRenderers>.shared
     ) where Renderers == NoAIUIRenderers {
         self.init(
             state: state,
@@ -76,7 +76,7 @@ public struct MessageList<
             ? { @MainActor in state.loadOlderMessages() }
             : nil
         let turns = AIMessageTurn.turns(of: entries)
-        let above = AIConversationAbove(firstTurnID: turns.first?.id, loadsOlder: loadOlder != nil)
+        let above = MessageListAbove(firstTurnID: turns.first?.id, loadsOlder: loadOlder != nil)
         // Both repeat harmlessly on every update: a turn's thinking starts and ends once, and
         // what is above the turns is noted only when it changes.
         clock.update(
@@ -85,7 +85,7 @@ public struct MessageList<
             hasReplies: (turns.last?.entries.count ?? 0) > 1
         )
         positions.expect(above: above)
-        return AIConversationScrollView(
+        return MessageListScrollView(
             turnIDs: turns.map(\.id),
             above: above,
             positions: positions,
@@ -147,7 +147,7 @@ public struct MessageList<
                 let isLatest = turn.id == turns.last?.id
                 VStack(alignment: .leading, spacing: layout.spacingMd) {
                     ForEach(turn.entries) { entry in
-                        AIConversationEntryView(
+                        MessageListEntryView(
                             entry: entry,
                             factory: componentFactory,
                             host: ui,
@@ -171,7 +171,7 @@ public struct MessageList<
                     GeometryReader { frame in
                         Color.clear.preference(
                             key: AITurnFrames.self,
-                            value: [turn.id: frame.frame(in: .named(AIConversationEnd.space))]
+                            value: [turn.id: frame.frame(in: .named(MessageListEnd.space))]
                         )
                     }
                 }
@@ -224,8 +224,9 @@ public struct DefaultSessionConnectingState: View {
 }
 
 /// Default footer rendered below the latest turn in ``MessageList`` and ``AgentSessionView``:
-/// displays live ``AgentSessionState/activeToolCalls`` (and any retryable sign-in failures even
-/// when passive tool calls are hidden) plus turn-level errors with Retry / Dismiss actions.
+/// displays live ``AgentSessionState/activeToolCalls`` not yet rendered on the latest reply (and
+/// any retryable sign-in failures even when passive tool calls are hidden) plus turn-level errors
+/// with Retry / Dismiss actions.
 @available(iOS 15.0, macOS 12.0, *)
 public struct DefaultSessionFooter: View {
     @ObservedObject public var state: AgentSessionState
@@ -242,9 +243,11 @@ public struct DefaultSessionFooter: View {
 
     public var body: some View {
         let shouldShowToolCalls = showToolCalls ?? envShowToolCalls
-        let displayedToolCalls = shouldShowToolCalls
-            ? state.activeToolCalls
-            : state.activeToolCalls.filter { $0.authorization?.canRetry == true }
+        let displayedToolCalls = Self.unrenderedActiveToolCalls(
+            activeToolCalls: state.activeToolCalls,
+            messages: state.messages,
+            showToolCalls: shouldShowToolCalls
+        )
 
         VStack(alignment: .leading, spacing: layout.spacingXs) {
             if case let .thinking(label) = state.status, let label, !label.isEmpty {
@@ -298,5 +301,22 @@ public struct DefaultSessionFooter: View {
                 )
             }
         }
+    }
+
+    /// Returns live tool calls that are not already rendered as `.tool` parts on the latest reply.
+    public static func unrenderedActiveToolCalls(
+        activeToolCalls: [ToolCall],
+        messages: [AIMessage],
+        showToolCalls: Bool
+    ) -> [ToolCall] {
+        let renderedIDs: Set<String> = {
+            guard let latestReply = messages.last, latestReply.role == .assistant else { return [] }
+            return Set(latestReply.parts.compactMap { part -> String? in
+                guard case .tool(let call) = part else { return nil }
+                return call.id
+            })
+        }()
+        let pending = activeToolCalls.filter { !renderedIDs.contains($0.id) }
+        return showToolCalls ? pending : pending.filter { $0.authorization?.canRetry == true }
     }
 }
