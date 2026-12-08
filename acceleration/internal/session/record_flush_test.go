@@ -479,6 +479,51 @@ func (s *RecordFlushSuite) TestASessionWriteCutOffByADroppedConnectionIsStoredWi
 	s.Len(items, 1, "the turn's item is not stored")
 }
 
+func (s *RecordFlushSuite) TestATitleCutOffByLockTimeoutIsStoredOnceTheLockIsReleased() {
+	// The serving lock_timeout, shortened so the test waits fractions of a second rather than 3s.
+	address, err := url.Parse(s.dsn)
+	s.Require().NoError(err)
+	query := address.Query()
+	query.Set("lock_timeout", "150ms")
+	address.RawQuery = query.Encode()
+	short, err := store.Open(address.String())
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(short.Close()) })
+	var lockTimeout string
+	s.Require().NoError(short.GlobalDB().QueryRowContext(s.ctx, "SHOW lock_timeout").Scan(&lockTimeout))
+	s.Require().Equal("150ms", lockTimeout)
+	logged := &syncBuffer{}
+	records := s.recorderLogging(short, logged)
+	rows := s.cutRows()
+
+	// A long transaction, or a migration, holds the session's row while the customer renames it.
+	release := s.holdRows(rows, []string{"agent_sessions"})
+	records.Described(s.customer, rows.session.ID, "Where an order went", "A question about an order.", nil)
+
+	// The rename waits on the row until lock_timeout cancels it, then waits again: a second
+	// statement starting to wait is the cancelled write being tried again.
+	waiting := func() (started time.Time, ok bool) {
+		err := s.store.GlobalDB().QueryRowContext(s.ctx, `SELECT query_start FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()`).Scan(&started)
+		return started, err == nil
+	}
+	var first time.Time
+	s.Require().Eventually(func() bool {
+		var ok bool
+		first, ok = waiting()
+		return ok
+	}, settleFor, 5*time.Millisecond, "the rename never waited on the held row")
+	s.Require().Eventually(func() bool {
+		again, ok := waiting()
+		return ok && again.After(first)
+	}, settleFor, 5*time.Millisecond, "the rename lock_timeout cancelled was not tried again")
+	release()
+	s.Require().NoError(records.Flush(s.bounded()))
+
+	s.Equal("Where an order went", s.sessionOf(rows.session.ID).Title, "the rename was lost")
+	s.NotContains(logged.String(), "level=ERROR")
+}
+
 func (s *RecordFlushSuite) TestAnItemWhoseResponseIsMissingDoesNotStopAnotherSessionsItems() {
 	kept, orphaned := s.row(), s.row()
 	s.records.Opened(kept, nil, nil)
