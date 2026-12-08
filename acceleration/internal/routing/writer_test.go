@@ -204,8 +204,8 @@ func (s *WriterSuite) lock() (release func()) {
 	return release
 }
 
-// waitsOnTheLock waits until a write to requests is blocked on the lock, which shows the lock
-// holds the writer back and not only that nothing was queued yet.
+// waitsOnTheLock waits until a write to requests is blocked on the lock.
+// Without this, an empty queue would look the same as a writer held back by the lock.
 func (s *WriterSuite) waitsOnTheLock() {
 	s.Require().Eventually(func() bool {
 		var waiting int
