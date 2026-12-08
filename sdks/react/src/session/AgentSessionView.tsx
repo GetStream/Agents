@@ -1,0 +1,85 @@
+import type { AgentSessionState, AgentSessionStateValue } from "@stream-io/stream-agents/chat";
+import { useStateStore } from "@stream-io/stream-agents/react";
+
+import type { AIUIHost } from "../generative-ui/AIUIHost.js";
+import { cx } from "../internal/utils.js";
+import { type AgentSessionComponentFactory, ComponentFactoryProvider, useComponentFactory } from "./AgentSessionComponentFactory.js";
+import type { MessageListActions } from "./MessageList.js";
+
+export type AgentSessionViewProps = {
+  /** The conversation it shows and writes in. */
+  readonly state: AgentSessionState;
+  /**
+   * Shows the UI the agent writes for its replies in place of their text, with the renderers of
+   * the formats it writes. Keep one host per conversation, for as long as it shows.
+   */
+  readonly ui?: AIUIHost | undefined;
+  /** Starters offered while the conversation is empty. Picking one asks it. */
+  readonly suggestions?: readonly string[] | undefined;
+  /** Whether passive tool call rows show. Approvals and sign-ins show either way. True by default. */
+  readonly showToolCalls?: boolean | undefined;
+  /** What the person can do with the messages, such as `["regenerate", "rate", "edit"]`: none by default. */
+  readonly actions?: MessageListActions | undefined;
+  /** The views to change. The rest are `DefaultAgentSessionComponentFactory`'s. */
+  readonly componentFactory?: Partial<AgentSessionComponentFactory> | undefined;
+  readonly className?: string | undefined;
+};
+
+const sessionShown = ({ connection, hasMessages, isOffline }: AgentSessionStateValue) => ({
+  connection,
+  hasMessages,
+  isOffline,
+});
+
+const SessionBody = ({ actions, className, showToolCalls = true, state, suggestions = [], ui }: AgentSessionViewProps) => {
+  const factory = useComponentFactory();
+  const { connection, hasMessages, isOffline } = useStateStore(state.state, sessionShown);
+  const retry = () => state.retry();
+  const connecting = connection.kind === "connecting";
+  const body = (() => {
+    if (connecting && !hasMessages) {
+      return <factory.ConnectingView />;
+    }
+    if (connection.kind === "failed") {
+      return <factory.ConnectionFailedView failed={connection} onRetry={retry} />;
+    }
+    return (
+      <>
+        {isOffline && <factory.OfflineBanner onRetry={retry} />}
+        <div className="str-agents__session__content">
+          <factory.MessageList actions={actions} showToolCalls={showToolCalls} state={state} ui={ui} />
+          {connecting && (
+            <div className="str-agents__session__overlay">
+              <factory.ConnectingView />
+            </div>
+          )}
+        </div>
+        {suggestions.length > 0 && !hasMessages && (
+          <factory.SuggestionsView onSuggestionTap={(suggestion) => state.createResponse(suggestion)} suggestions={suggestions} />
+        )}
+        <factory.MessageComposer state={state} />
+      </>
+    );
+  })();
+  return (
+    <div className={cx("str-agents", "str-agents__session", className)}>
+      <factory.TopBar hasMessages={hasMessages} />
+      {body}
+    </div>
+  );
+};
+
+/**
+ * A conversation with an agent, whole: its messages, the composer, and what shows while the
+ * session opens, fails or is offline. The counterpart of iOS's `AgentSessionView`.
+ *
+ * ```tsx
+ * const state = AgentSessionState.create(agent);
+ * <AgentSessionView state={state} />
+ * ```
+ */
+export const AgentSessionView = ({ componentFactory, ...props }: AgentSessionViewProps) => (
+  <ComponentFactoryProvider componentFactory={componentFactory}>
+    <SessionBody {...props} />
+  </ComponentFactoryProvider>
+);

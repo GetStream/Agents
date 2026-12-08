@@ -4908,6 +4908,60 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@stream-io/stream-agents-react@workspace:sdks/react":
+  version: 0.0.0-use.local
+  resolution: "@stream-io/stream-agents-react@workspace:sdks/react"
+  dependencies:
+    "@a2ui/react": "npm:0.15.0"
+    "@a2ui/web_core": "npm:~0.15.0"
+    "@openuidev/react-lang": "npm:1.0.2"
+    "@openuidev/react-ui": "npm:0.18.1"
+    "@stream-io/stream-agents": "workspace:*"
+    "@stream-io/video-client": "npm:^1.68.0"
+    "@types/react": "npm:^19.3.3"
+    "@types/react-dom": "npm:^19.3.0"
+    chart.js: "npm:^4.5.1"
+    happy-dom: "npm:^21.0.4"
+    react: "npm:^19.3.1"
+    react-dom: "npm:^19.3.1"
+    react-markdown: "npm:^10.1.0"
+    react-syntax-highlighter: "npm:^16.1.0"
+    remark-gfm: "npm:^4.0.1"
+    stream-chat: "npm:^10.5.0"
+    typescript: "npm:^5.9.3"
+    use-sync-external-store: "npm:^1.7.0"
+    vite: "npm:^8.4.1"
+    vitest: "npm:5.1.0"
+    zod: "npm:^4.2.0"
+    zustand: "npm:^4.5.7"
+  peerDependencies:
+    "@a2ui/react": ~0.15.0
+    "@a2ui/web_core": ~0.15.0
+    "@openuidev/react-lang": ~1.0.2
+    "@openuidev/react-ui": ~0.18.1
+    "@stream-io/stream-agents": "*"
+    "@stream-io/video-client": ^1.0.0
+    react: ">=18"
+    react-dom: ">=18"
+    stream-chat: ^9.0.0 || ^10.0.2
+    use-sync-external-store: ^1.5.0
+    zod: ^3.25.0 || ^4.0.0
+  peerDependenciesMeta:
+    "@a2ui/react":
+      optional: true
+    "@a2ui/web_core":
+      optional: true
+    "@openuidev/react-lang":
+      optional: true
+    "@openuidev/react-ui":
+      optional: true
+    "@stream-io/video-client":
+      optional: true
+    zod:
+      optional: true
+  languageName: unknown
+  linkType: soft
+
 "@stream-io/stream-agents-root@workspace:.":
   version: 0.0.0-use.local
   resolution: "@stream-io/stream-agents-root@workspace:."
@@ -16306,9 +16360,9 @@ __metadata:
   linkType: hard
 
 "tabbable@npm:^6.0.0":
-  version: 6.5.2
-  resolution: "tabbable@npm:6.5.2"
-  checksum: 10c0/d0b210c93a0a61ff9a0fd448d537f7a69c5fabbddb90b7c8dfbf10c279147c8f7ae64e741fb8d7a0ba73fdf99496f34735c213092a2828a552cc359876b0ada4
+  version: 6.5.3
+  resolution: "tabbable@npm:6.5.3"
+  checksum: 10c0/bd77aa5236bb3f9cfc44c6714ab091755e176569a71f93e265fdcae6a49f8394d0564b8e07ecc40cd3a04cf17d0545de234879169e34997d23b59dc35a0e01a4
   languageName: node
   linkType: hard
 
