@@ -90,9 +90,27 @@ describe("generateMarkdownText", () => {
     );
   });
 
+  // Regression: a narrower strip left these links in place, so their URL was wrapped again
+  // inside them.
+  it("leaves a markdown link with a title, brackets in its label or parentheses in its URL as it is", () => {
+    for (const text of [
+      '[docs](https://a.com/x "Docs")',
+      "[docs](https://a.com/x 'Docs')",
+      "[a [b] c](https://a.com/y)",
+      "[x](<https://a.com/q r>)",
+      "[Foo](https://en.wikipedia.org/wiki/Foo_(bar))",
+      "![logo](https://a.com/logo.png)",
+    ]) {
+      expect(generateMarkdownText(text)).toBe(text);
+    }
+  });
+
   it("strips markdown links in linear time", () => {
     const started = Date.now();
     expect(parseLinksFromText("[](".repeat(3000))).toEqual([]);
+    expect(parseLinksFromText("[".repeat(5000))).toEqual([]);
+    expect(parseLinksFromText(`[${"[a]".repeat(3000)}`)).toEqual([]);
+    expect(parseLinksFromText(`[a](${"(b)".repeat(3000)}`)).toEqual([]);
     expect(Date.now() - started).toBeLessThan(1000);
   });
 

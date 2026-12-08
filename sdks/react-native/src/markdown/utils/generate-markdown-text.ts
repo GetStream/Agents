@@ -13,12 +13,17 @@ export function escapeRegExp(text: string) {
 }
 
 /**
- * Removes markdown links such as `[Google](https://www.google.com)` from `input`. Neither part
- * crosses a line, the label's `]` or the URL's `)` or space, which keeps the match linear in a
- * line: a greedy `.*` on both took seconds on a few kilobytes of `[](`.
+ * A markdown link or image, such as `[Google](https://www.google.com "Search")`: a label that may
+ * hold one level of brackets, then a URL in angle brackets or one that may hold one level of
+ * parentheses, then an optional title. No part crosses a line, and every repeated part starts
+ * with a character the others can't, so the match is linear in a line: a greedy `.*` on both
+ * label and URL took seconds on a few kilobytes of `[](`.
  */
-const removeMarkdownLinksFromText = (input: string) =>
-  input.replace(/\[[^\]\n]*\]\([^)\s]*\)/g, "");
+const MARKDOWN_LINK_RE =
+  /\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?\s*\)/g;
+
+/** Removes markdown links such as `[Google](https://www.google.com)` from `input`. */
+const removeMarkdownLinksFromText = (input: string) => input.replace(MARKDOWN_LINK_RE, "");
 
 /** Removes `@name@domain.tld` mentions so a username with an email is not parsed as a link. */
 const removeUserNamesWithEmailFromText = (input: string) =>
