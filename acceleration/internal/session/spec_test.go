@@ -757,6 +757,10 @@ func (s *SpecSuite) TestEveryPermissionIsNeededByAnOperationOrAFeature() {
 // testPermissions is the Checker of a Manager a test builds, in enforce as the tests run.
 var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
 
+// shadowPermissions is the Checker of a suite about something other than permissions that opens
+// sessions for guests and anonymous devices. In shadow, the router's default mode, they keep every feature.
+var shadowPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.DiscardHandler))
+
 // Without a Checker the first session a device opens would panic, so the router refuses to start.
 func TestAManagerNeedsAPermissionChecker(t *testing.T) {
 	_, err := NewManager(ManagerOptions{})

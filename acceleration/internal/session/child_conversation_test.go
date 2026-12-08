@@ -309,7 +309,9 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 	asked := s.handsOff(func(spec *Spec) {
 		asGuest(spec)
 		s.reopens(spec)
-		spec.inheritedPermissions = []permission.Name{permission.SessionConnectors, permission.SearchRun, permission.TaskManage}
+		spec.inheritedPermissions = []permission.Name{
+			permission.SessionConnectors, permission.SearchRun, permission.TaskManage,
+		}
 	})
 
 	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")

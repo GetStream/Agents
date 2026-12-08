@@ -3093,7 +3093,9 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	set := permission.For(spec.CallerKind, spec.Caller)
 	// The agent config can turn search on only when this deployment routes search.
 	if !m.searching(*spec) {
-		configured = slices.DeleteFunc(configured, func(name permission.Name) bool { return name == permission.SearchRun })
+		configured = slices.DeleteFunc(configured, func(name permission.Name) bool {
+			return name == permission.SearchRun
+		})
 	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	if err := spec.drop(result.Drop()); err != nil {
