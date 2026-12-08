@@ -87,6 +87,16 @@ private val readContents = object : LinkedHashMap<String, Any>(16, 0.75f, true) 
 // How many documents' JSON stays read: more than a conversation's replies with UI usually show.
 private const val ReadContentsKept = 64
 
-/** The UI a message shows, from its last [MessagePart.UI], or `null` when it carries none. */
+/**
+ * The UI a message shows, from its last [MessagePart.UI], or `null` when it carries none or one
+ * this SDK can't read, such as an `ai_ui` field of a newer `v`.
+ */
 internal val AIMessage.uiDocument: AIUIDocument?
-    get() = parts.lastOrNull { it is MessagePart.UI }?.let { AIUIDocument.from(it as MessagePart.UI) }
+    get() = (parts.lastOrNull { it is MessagePart.UI } as MessagePart.UI?)?.document
+
+/** The part's document, or `null` when the `ai_ui` field it came in is one this SDK can't read. */
+internal val MessagePart.UI.document: AIUIDocument?
+    get() {
+        if (raw.isNotEmpty() && AIUIDocument.from(mapOf(AIUIDocument.CUSTOM_DATA_KEY to raw)) == null) return null
+        return AIUIDocument.from(this)
+    }

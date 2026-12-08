@@ -27,6 +27,8 @@ android {
         singleVariant("release") { withSourcesJar() }
     }
     testOptions {
+        // Compose runtime traces and logs through android.os stubs in JVM tests.
+        unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
             test.useJUnitPlatform()
             test.testLogging {

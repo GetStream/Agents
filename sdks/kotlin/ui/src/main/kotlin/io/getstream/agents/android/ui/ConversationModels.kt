@@ -194,6 +194,12 @@ public sealed interface MessagePart {
         public val content: String,
         public val isStreaming: Boolean = false,
         public val version: String? = null,
+        /**
+         * The reply's `ai_ui` custom field as it came, in plain Kotlin values, with the fields
+         * read above and those they leave out, such as `v`, which [AIUIDocument.from] reads under
+         * [AIUIDocument.CUSTOM_DATA_KEY]. Empty for a part made in code.
+         */
+        public val raw: Map<String, Any?> = emptyMap(),
     ) : MessagePart
 
     /** Verified search or knowledge source cited by a reply. */

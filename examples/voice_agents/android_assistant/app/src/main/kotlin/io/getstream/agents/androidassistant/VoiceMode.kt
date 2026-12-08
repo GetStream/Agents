@@ -59,19 +59,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.getstream.chat.android.ai.compose.conversation.AIMessage
-import io.getstream.chat.android.ai.compose.conversation.AIMessageRole
-import io.getstream.chat.android.ai.compose.generativeui.AIUIDocument
-import io.getstream.chat.android.ai.compose.generativeui.AIUIFormat
-import io.getstream.chat.android.ai.compose.generativeui.AIUIHost
-import io.getstream.chat.android.ai.compose.generativeui.AIUIView
-import io.getstream.chat.android.ai.compose.parts.AIToolApproval
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalCard
-import io.getstream.chat.android.ai.compose.ui.component.AIToolApprovalState
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceAgentState
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceGlow
-import io.getstream.chat.android.ai.compose.ui.component.AIVoiceVisualizationDefaults
-import io.getstream.chat.android.ai.openui.rendering.ProvideOpenUITheme
+import io.getstream.agents.android.ui.AIMessage
+import io.getstream.agents.android.ui.AIUIContent
+import io.getstream.agents.android.ui.AIUIDocument
+import io.getstream.agents.android.ui.AIUIFormat
+import io.getstream.agents.android.ui.AIUIHost
+import io.getstream.agents.android.ui.MessagePart
+import io.getstream.agents.android.ui.MessageRole
+import io.getstream.agents.android.ui.ToolApproval
+import io.getstream.agents.android.ui.ToolApprovalCard
+import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.VoiceGlow
+import io.getstream.agents.android.voice.VoiceVisualizationDefaults
+import io.getstream.agents.android.openui.rendering.ProvideOpenUITheme
 import io.getstream.video.android.core.Call
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.AgentSession
@@ -89,9 +89,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import org.webrtc.RendererCommon
 import stream.video.sfu.models.TrackType
 
@@ -124,7 +126,6 @@ fun VoiceMode(viewModel: ChatViewModel, session: AgentSession, modifier: Modifie
     // chat's, not the call's. Saved, so turning the phone does not count the call's as the chat's.
     val opened = rememberSaveable(session) { ArrayList(session.conversation.value.turns.map { it.id }) }
     val before = remember(opened) { opened.toSet() }
-    val messages = remember(viewModel) { viewModel.conversation.flatMapLatest { it.messages } }
 
     LaunchedEffect(session) { viewModel.startVoice() }
     BackHandler(onBack = viewModel::hangUp)
@@ -155,11 +156,10 @@ fun VoiceMode(viewModel: ChatViewModel, session: AgentSession, modifier: Modifie
                     if (current == null) {
                         flowOf(null)
                     } else {
-                        combine(session.conversation, messages) { conversation, messages ->
-                            callCard(conversation, before) { turnId ->
-                                messages.lastOrNull { it.turnId == turnId }?.uiDocument
-                            }
-                        }.distinctUntilChanged()
+                        // The copy Stream Chat keeps of a turn's card is not looked up: a patch the
+                        // socket had no card to merge onto, as after a reload, shows nothing.
+                        session.conversation.map { conversation -> callCard(conversation, before) { null } }
+                            .distinctUntilChanged()
                     }
                 }.collectAsStateWithLifecycle(null)
                 card?.let {
@@ -286,20 +286,28 @@ private fun CallUI(host: AIUIHost, card: CallCard, modifier: Modifier = Modifier
     val turn = card.turn
     val document = remember(turn.ui, card.stored) { card.document } ?: return
     // The engines take the turn's UI before its view is asked for, as a conversation's do.
-    host.receive(listOf(CallTurn(turn, document)))
+    host.receive(listOf(callTurn(turn, document)))
     if (!host.canShow(document)) return
     Box(modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-        AIUIView(host, document, turn.id, Modifier.padding(horizontal = 16.dp))
+        AIUIContent(host, document, turn.id, Modifier.padding(horizontal = 16.dp))
     }
 }
 
 /** One of Juno's turns on the call, as the renderers read a reply. */
-private class CallTurn(turn: Turn, override val uiDocument: AIUIDocument) : AIMessage {
-    override val id: String = turn.id
-    override val role: AIMessageRole = AIMessageRole.Assistant
-    override val text: String = turn.text
-    override val isGenerating: Boolean = turn.ui?.isStreaming == true
-}
+private fun callTurn(turn: Turn, document: AIUIDocument): AIMessage = AIMessage(
+    id = turn.id,
+    role = MessageRole.Assistant,
+    text = turn.text,
+    isGenerating = document.isStreaming,
+    parts = listOf(
+        MessagePart.UI(
+            format = document.format.rawValue,
+            content = document.text ?: JSONObject.wrap(document.content)?.toString().orEmpty(),
+            isStreaming = document.isStreaming,
+            version = document.version,
+        ),
+    ),
+)
 
 /**
  * The camera, mute, and hang up, which goes back to the chat. Nothing here plays the agent:
@@ -457,9 +465,9 @@ private fun AgentPresence(voice: VoiceSession?, isStarting: Boolean, modifier: M
 
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.weight(1f))
-        val colors = if (phase == Phase.Listening) PersonColors else AIVoiceVisualizationDefaults.colors()
+        val colors = if (phase == Phase.Listening) PersonColors else VoiceVisualizationDefaults.colors()
         val size = Modifier.widthIn(max = 320.dp).fillMaxWidth().aspectRatio(1f)
-        AIVoiceGlow(state = state, colors = colors, audioLevel = { level.value }, modifier = size)
+        VoiceGlow(phase = state, colors = colors, audioLevel = { level.value }, modifier = size)
         AnimatedContent(status, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) }, label = "status") {
             // Nothing before a call, but the line keeps its height so the glow does not move.
             Text(it.ifEmpty { " " }, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -500,14 +508,15 @@ private suspend fun meter(call: Call, agentMeter: VoiceMeter, personMeter: Voice
     }
 }
 
-private fun glowState(voice: VoiceSession?, isStarting: Boolean, call: Call?, phase: Phase): AIVoiceAgentState = when {
-    voice == null -> if (isStarting) AIVoiceAgentState.Connecting else AIVoiceAgentState.Idle
-    call == null -> AIVoiceAgentState.Connecting
+private fun glowState(voice: VoiceSession?, isStarting: Boolean, call: Call?, phase: Phase): CallConnectionState = when {
+    voice == null -> if (isStarting) CallConnectionState.Connecting else CallConnectionState.Idle
+    call == null -> CallConnectionState.Connecting
     else -> when (phase) {
-        Phase.Ready -> AIVoiceAgentState.Idle
-        Phase.Listening -> AIVoiceAgentState.Listening
-        Phase.Thinking, is Phase.Working -> AIVoiceAgentState.Thinking
-        Phase.Speaking -> AIVoiceAgentState.Speaking
+        Phase.Ready -> CallConnectionState.Ready
+        Phase.Listening -> CallConnectionState.Listening
+        Phase.Thinking -> CallConnectionState.Thinking
+        is Phase.Working -> CallConnectionState.Working(phase.skills)
+        Phase.Speaking -> CallConnectionState.Speaking
     }
 }
 
@@ -546,23 +555,28 @@ private val PersonColors = listOf(Color.hsv(0f, 0.85f, 1f))
 @Composable
 private fun ApprovalCard(request: ToolApprovalRequest, session: AgentSession, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
-    var state by remember { mutableStateOf(AIToolApprovalState()) }
-    AIToolApprovalCard(
-        approval = AIToolApproval(
+    var isSending by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    ToolApprovalCard(
+        approval = ToolApproval(
+            id = request.id,
             title = request.approval.title,
-            message = request.approval.message,
+            message = request.approval.message.orEmpty(),
             reason = request.reason.ifEmpty { null },
-            allowTitle = request.approval.allowTitle,
-            declineTitle = request.approval.declineTitle,
+            allowTitle = request.approval.allowTitle.orEmpty(),
+            declineTitle = request.approval.declineTitle.orEmpty(),
+            isSending = isSending,
+            failed = failed,
         ),
-        state = state,
-        decide = { allowed ->
-            state = AIToolApprovalState(isSending = true)
+        onDecide = { allowed ->
+            isSending = true
+            failed = false
             scope.launch {
                 try {
                     session.decide(request.id, allowed)
                 } catch (_: AgentsException) {
-                    state = AIToolApprovalState(failed = true)
+                    isSending = false
+                    failed = true
                 }
             }
         },
