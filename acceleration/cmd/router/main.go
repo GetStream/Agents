@@ -148,12 +148,17 @@ var idleTimeout = 10 * time.Minute
 // two writes, not the whole answer. An idle SSE stream and an idle WebSocket are never cut, and neither is a client
 // that reads fast enough to free buffer space within the timeout, however long its answer lasts.
 //
-// A client is cut when it frees no space for the whole timeout. That includes a client that stops reading for that
-// long, such as a paused audio player, and a very slow one: on Linux a receive buffer that has grown to 6 MB opens its
-// window again only once 1/16 of it is free, so the server sees progress in steps of about 384-576 KB, and at 60 s a
-// client slower than about 6-10 KB/s is cut. With the default 128 KB buffer a step is about 8 KB. Measured with the
-// timeout at 3 s, a server behind slowclient.Listener and a client in another container on a bridge network: a client
-// reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s.
+// A client is cut when the server's send queue frees no space for the whole timeout. That includes a client that stops
+// reading for that long, such as a paused audio player, and a very slow one: Linux wakes a writer blocked on a full
+// send buffer only once about a third of the queue has drained, so the server sees progress in steps of about a third
+// of its send buffer, and a client that reads less than that per timeout is cut. The threshold is an estimate that
+// depends on how large the send buffer has grown. On loopback it grows to about 4 MB, and a client reading 3.2 MB/s
+// left writes waiting 450-500 ms (AI-4865), which puts the cut near 25 KB/s at 60 s. Measured with the timeout at 3 s,
+// a server behind slowclient.Listener and a client in another container on the same host's bridge network: a client
+// reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s. A step there was 384-576 KiB, a third of a
+// send buffer of about 1.2-1.7 MB, which puts the cut near 6-10 KB/s at 60 s for that buffer. On a real network
+// the send buffer usually stays at tens to hundreds of KB, which puts the cut around 1-5 KB/s (not measured), except
+// for a client that read fast first and slowed down later, which keeps the larger buffer.
 //
 // A test shortens it, and nothing else assigns it.
 var sendTimeout = 60 * time.Second

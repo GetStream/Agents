@@ -108,8 +108,9 @@ func (s *ListenerTimeoutsSuite) TestAClientThatReadsSlowlyButSteadilyGetsEveryAn
 	s.Require().Equal("metrics", metrics.name)
 	conn := s.dialWhenListening(*metrics.setting)
 	defer conn.Close() //nolint:errcheck // the test is ending
-	// Cap the client receive buffer so Linux TCP auto-tuning does not grow it to several MB, which lengthens the
-	// server's waits for buffer space (see slowclient.Listener).
+	// Cap the client receive buffer. A write waits on the server's send queue, not on this buffer (see
+	// slowclient.Listener), but without the cap the server's waits measured longer: 132 ms against under 100 ms at
+	// 256 KiB every 20 ms (AI-4865).
 	if tcp, ok := conn.(*net.TCPConn); ok {
 		s.Require().NoError(tcp.SetReadBuffer(256 << 10))
 	}
