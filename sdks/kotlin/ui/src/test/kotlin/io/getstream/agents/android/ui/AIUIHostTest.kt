@@ -285,6 +285,24 @@ internal class AIUIHostTest {
     }
 
     @Test
+    fun `the app's open takes the links the host lets open, in place of the handler`() {
+        val handled = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) {
+                handled += uri
+            }
+        }
+        val routed = mutableListOf<String>()
+        val host = AIUIHost(emptyList(), open = { routed += it }) {}
+
+        assertTrue(host.open("https://example.com/menu", handler))
+        assertFalse(host.open("javascript:alert(1)", handler))
+
+        assertEquals(listOf("https://example.com/menu"), routed)
+        assertTrue(handled.isEmpty())
+    }
+
+    @Test
     fun `capabilities name each format with what its renderer adds, and the app's components`() {
         val host = AIUIHost(
             renderers = listOf(Renderer(AIUIFormat.OpenUI), ToolessRenderer()),

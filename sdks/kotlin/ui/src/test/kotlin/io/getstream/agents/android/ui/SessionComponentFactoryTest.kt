@@ -3,12 +3,20 @@ package io.getstream.agents.android.ui
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composition
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.platform.ViewConfiguration
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class SessionComponentFactoryTest {
 
@@ -28,12 +36,20 @@ class SessionComponentFactoryTest {
         }
     }
 
-    private object NoOpApplier : AbstractApplier<Unit>(Unit) {
-        override fun insertTopDown(index: Int, instance: Unit) = Unit
-        override fun insertBottomUp(index: Int, instance: Unit) = Unit
+    // Takes the nodes the screen's layouts emit and keeps none of them.
+    private object NoOpApplier : AbstractApplier<Any>(Unit) {
+        override fun insertTopDown(index: Int, instance: Any) = Unit
+        override fun insertBottomUp(index: Int, instance: Any) = Unit
         override fun remove(index: Int, count: Int) = Unit
         override fun move(from: Int, to: Int, count: Int) = Unit
         override fun onClear() = Unit
+    }
+
+    private object ViewConfig : ViewConfiguration {
+        override val longPressTimeoutMillis: Long = 400
+        override val doubleTapTimeoutMillis: Long = 300
+        override val doubleTapMinTimeMillis: Long = 40
+        override val touchSlop: Float = 8f
     }
 
     private fun compose(content: @Composable () -> Unit) {
@@ -41,7 +57,15 @@ class SessionComponentFactoryTest {
         val composition = Composition(NoOpApplier, recomposer)
         // Not disposed: disposing traces through android.os.Trace, which is a stub on the JVM.
         try {
-            composition.setContent(content)
+            composition.setContent {
+                // What a layout reads where the screen's content sits.
+                CompositionLocalProvider(
+                    LocalDensity provides Density(1f),
+                    LocalLayoutDirection provides LayoutDirection.Ltr,
+                    LocalViewConfiguration provides ViewConfig,
+                    content = content,
+                )
+            }
         } finally {
             recomposer.cancel()
         }
@@ -87,4 +111,49 @@ class SessionComponentFactoryTest {
         assertTrue(factory.calls.isEmpty())
         assertTrue(readyDrawn)
     }
+
+    @Test
+    fun `the screen's host reaches a custom MessageList`() {
+        val host = AIUIHost(emptyList()) {}
+        val received = mutableListOf<AIUIHost?>()
+        val factory = object : SessionComponentFactory {
+            @Composable
+            override fun MessageList(params: MessageListParams) {
+                received += params.ui
+            }
+        }
+
+        compose {
+            SessionMessages(
+                state = sessionState(),
+                showToolCalls = true,
+                isOffline = false,
+                onRetry = {},
+                ui = host,
+                factory = factory,
+            )
+        }
+
+        assertEquals(listOf<AIUIHost?>(host), received)
+    }
+
+    private fun sessionState() = AgentSessionState(
+        connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
+        messages = MutableStateFlow(emptyList()),
+        status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
+        hasMessages = MutableStateFlow(false),
+        hasOlderMessages = MutableStateFlow(false),
+        isOffline = MutableStateFlow(false),
+        activeToolCalls = MutableStateFlow(emptyList()),
+        session = MutableStateFlow(null),
+        sendAction = { _, _, _ -> },
+        interruptAction = {},
+        retryAction = {},
+        clearErrorAction = {},
+        loadOlderAction = {},
+        decideToolAction = { _, _ -> },
+        connectToolAction = { _, _ -> },
+        declineToolAuthAction = {},
+        closeAction = {},
+    )
 }

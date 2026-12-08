@@ -69,7 +69,7 @@ public class AgentSessionState internal constructor(
     public val activeToolCalls: StateFlow<List<ToolCall>>,
     /** Underlying core [AgentSession] once connected, or `null` while connecting. */
     public val session: StateFlow<AgentSession?>,
-    private val sendAction: (String, List<Uri>) -> Unit,
+    private val sendAction: (String, List<Uri>, Map<String, Any?>?) -> Unit,
     private val interruptAction: () -> Unit,
     private val retryAction: () -> Unit,
     private val clearErrorAction: () -> Unit,
@@ -79,11 +79,21 @@ public class AgentSessionState internal constructor(
     private val declineToolAuthAction: (String) -> Unit,
     private val closeAction: () -> Unit,
 ) {
-    /** Creates an agent response for [text] and optional local [attachments] (photos and/or audio). */
-    public fun createResponse(text: String, attachments: List<Uri> = emptyList()) {
+    /**
+     * Creates an agent response for [text] and optional local [attachments] (photos and/or audio).
+     *
+     * [uiAction] is what the person did in the UI an earlier reply showed, such as an
+     * [AIUIAction]'s `json`, which [text] says in their words, such as its `label`. It is sent as
+     * `ui_action`.
+     */
+    public fun createResponse(
+        text: String,
+        attachments: List<Uri> = emptyList(),
+        uiAction: Map<String, Any?>? = null,
+    ) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
-        sendAction(trimmed, attachments)
+        sendAction(trimmed, attachments, uiAction)
     }
 
     /** Interrupts the response currently streaming (`session.interrupt()`). */
@@ -290,7 +300,9 @@ private class LiveSessionController(
     }
 
     fun start() {
+        if (closed) return
         connectJob?.cancel()
+        stopFollowing()
         connection.value = SessionConnectionState.Connecting
         connectJob = scope.launch {
             try {
@@ -303,6 +315,12 @@ private class LiveSessionController(
                     return@launch
                 }
                 val session = createSession()
+                if (closed) {
+                    release(session)
+                    return@launch
+                }
+                // The session an earlier attempt opened, unless this one is it again.
+                sessionFlow.value?.takeIf { it !== session }?.let(::release)
                 sessionFlow.value = session
                 val context = if (session.session.conversationId.isNotEmpty()) {
                     resolveContext(session)
@@ -405,8 +423,8 @@ private class LiveSessionController(
                     "when creating StreamAgents, or pass context to AgentSessionState.create().",
             )
 
-    fun send(text: String, attachments: List<Uri>) {
-        engineFlow.value?.send?.invoke(text, attachments)
+    fun send(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
+        engineFlow.value?.send?.invoke(text, attachments, uiAction)
     }
 
     fun stop() {
@@ -449,12 +467,23 @@ private class LiveSessionController(
         if (closed) return
         closed = true
         connectJob?.cancel()
-        engineScope?.cancel()
-        engineScope = null
-        toolCallsJob?.cancel()
-        connectivityJob?.cancel()
+        stopFollowing()
         val session = sessionFlow.value ?: return
         sessionFlow.value = null
+        release(session)
+    }
+
+    /** Stops following the current session, leaving it open. */
+    private fun stopFollowing() {
+        engineScope?.cancel()
+        engineScope = null
+        engineFlow.value = null
+        toolCallsJob?.cancel()
+        connectivityJob?.cancel()
+    }
+
+    /** Closes (or detaches) [session] in the background. */
+    private fun release(session: AgentSession) {
         CoroutineScope(Dispatchers.IO).launch {
             withContext(NonCancellable) {
                 if (closeOnDispose) session.close() else session.detach()

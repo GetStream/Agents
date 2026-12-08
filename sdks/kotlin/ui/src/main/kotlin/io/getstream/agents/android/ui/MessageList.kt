@@ -114,6 +114,11 @@ private val AttachmentBitmapCache: LruCache<String, ImageBitmap> = run {
  * markdown + LaTeX, syntax-highlighted code blocks, collapsible reasoning, tool calls with live
  * running timers & inline approvals, audio notes, image/file attachments, pagination, and
  * auto-scroll with a floating scroll-to-latest button.
+ *
+ * With [ui], a reply shows the UI the agent wrote for it in place of its text when one of the
+ * host's renderers shows it, and grows it as the agent writes it. Keep one host for as long as
+ * the conversation shows, so each reply's UI keeps its state. Inside [AgentSessionScreen], it is
+ * the screen's.
  */
 @Composable
 public fun MessageList(
@@ -121,11 +126,13 @@ public fun MessageList(
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
     componentFactory: SessionComponentFactory? = null,
+    ui: AIUIHost? = LocalAIUIHost.current,
 ) {
-    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
+    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls, LocalAIUIHost provides ui) {
         WithSessionComponentFactory(componentFactory) {
             MessageListContent(
                 state = state,
+                ui = ui,
                 modifier = modifier,
                 showToolCalls = showToolCalls,
             )
@@ -136,6 +143,7 @@ public fun MessageList(
 @Composable
 private fun MessageListContent(
     state: AgentSessionState,
+    ui: AIUIHost?,
     modifier: Modifier,
     showToolCalls: Boolean,
 ) {
@@ -144,6 +152,10 @@ private fun MessageListContent(
     val messages by state.messages.collectAsStateWithLifecycle()
     val status by state.status.collectAsStateWithLifecycle()
     val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
+
+    // The rows show only the replies on screen, so the host takes every reply's UI first, and a
+    // streamed card grows from its first piece to the whole document.
+    ui?.receive(messages)
 
     val thinking = status as? ThinkingStatus.Thinking
 
