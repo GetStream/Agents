@@ -215,9 +215,14 @@ func (s *Server) getSessionTokens(ctx context.Context, request *getSessionTokens
 
 // getSession returns one session, running or ended. A backend is also told what was made of
 // it, from the review on its latest call, and what all of it spent.
+//
+// A user's conversation that is running is the user's to read (canReadSession). Once it has
+// ended, a backend reads it from its row whoever it names (storedOrLiveSession), so one that
+// ended and is still held here is answered the same way rather than as no session at all.
 func (s *Server) getSession(ctx context.Context, request *getSessionRequest) (*getSessionResponse, error) {
 	found, failure := s.storedOrLiveSession(ctx, request.Id)
-	if failure == nil && found.Live != nil && !canReadSession(ctx, found.Live.Spec()) {
+	if failure == nil && found.Live != nil && !canReadSession(ctx, found.Live.Spec()) &&
+		!(KindFrom(ctx).IsServer() && found.Live.State() == session.Ended) {
 		failure = errUnknownSession
 	}
 	if failure != nil {
