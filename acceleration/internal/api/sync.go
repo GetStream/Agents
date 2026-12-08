@@ -34,6 +34,7 @@ type SyncAgentRequest struct {
 	Simulations       *[]SimulationDeclaration   `json:"simulations,omitempty" doc:"The simulations the directory's simulations/*.yaml declare. Sent, they are the whole of the agent's simulations: each is found by name, and one no longer declared is deleted. Left out, the stored ones are left alone."`
 	Role              *AgentRole                 `json:"role,omitempty"`
 	Mode              *AgentMode                 `json:"mode,omitempty"`
+	RoutingPolicy     *RoutingPolicy             `json:"routing_policy,omitempty" doc:"agent.yaml's routing_policy: which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy."`
 	Region            *string                    `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"agent.yaml's region: where the agent's work is done, us or eu for now. Every model its sessions run is served there and nowhere else, its knowledge base is kept there, and its sandbox is made there. A sync is refused (400), before anything is written, when a model the agent names has no instance there, naming each and the region, when its knowledge base is already kept in another region, since a knowledge base is never moved, or when it names a sandbox and none runs there. Left out, a new agent is in us and a stored one keeps its region."`
 	Stt               *string                    `json:"stt,omitempty"`
 	Tts               *string                    `json:"tts,omitempty"`
@@ -287,6 +288,9 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	} else if !ok {
 		return nil, invalidRequest(message)
 	}
+	if message, ok := s.residencyComplaint(body.RoutingPolicy); !ok {
+		return nil, invalidRequest(message)
+	}
 	config := existing
 	var stored *savedSandbox
 	if found {
@@ -370,6 +374,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	regional.KnowledgeNamespace = ""
 	if knows {
 		regional.KnowledgeNamespace = name
+	}
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 	if message, ok, err := s.regionComplaint(ctx, regional, prior); err != nil {
 		return nil, err
@@ -734,6 +743,9 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 	}
 	if body.Region != nil {
 		config.Region = *body.Region
+	}
+	if body.RoutingPolicy != nil {
+		config.RoutingPolicy = string(*body.RoutingPolicy)
 	}
 	if body.Stt != nil {
 		config.Models.STT = *body.Stt

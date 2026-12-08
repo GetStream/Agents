@@ -208,6 +208,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
 		return nil, failure
 	}
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok, err := s.regionComplaint(ctx, config, nil); err != nil {
 		return nil, err
 	} else if !ok {
@@ -391,6 +396,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 		return nil, invalidRequest(message)
 	}
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, sandboxOfConfig(existing)); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
 		return nil, failure
 	}
 	if message, ok, err := s.regionComplaint(ctx, config, &existing); err != nil {

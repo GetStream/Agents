@@ -94,6 +94,14 @@ func validationRefusal(problems []error) APIError {
 	return failure
 }
 
+// bodyFieldRefusal is the 400 validation_failed a handler answers for one field of the request
+// body, when the rule needs stored state and so cannot be a Resolve. A nil value is left out.
+func bodyFieldRefusal(field, message string, value any) APIError {
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	return validationRefusal([]error{invalid(&prefix, field, message, value)})
+}
+
 // sentServerSideFields is the fields marked serverside that value holds, located by the
 // names a request spells them with.
 func sentServerSideFields(value reflect.Value, at string, sent []*huma.ErrorDetail) []*huma.ErrorDetail {

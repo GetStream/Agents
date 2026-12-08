@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -138,6 +139,53 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		return "", true, nil
 	}
 	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
+}
+
+// routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept: an
+// agent policy that loosens the app's strict one, canada_only, a strict policy whose geography
+// leaves out the shard serving this request, or a strict policy with the agent's region outside
+// it. Every save asks, an unchanged one too, since an agent kept as it is would still run its
+// work outside the geography.
+func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
+	app, err := s.store.Apps.RoutingPolicy(ctx, config.CustomerID, "")
+	if err != nil {
+		return APIError{}, false, err
+	}
+	effective := shardmap.Effective(string(app), config.RoutingPolicy)
+	if app.Strict() && config.RoutingPolicy != "" && effective != app {
+		return bodyFieldRefusal("routing_policy", fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
+			"leave routing_policy out or set it to %s", app, app), config.RoutingPolicy), true, nil
+	}
+
+	named, fix := "routing_policy "+string(effective), "choose another routing_policy"
+	var sent any
+	if config.RoutingPolicy != "" {
+		sent = config.RoutingPolicy
+	} else {
+		named = "this app's " + named
+	}
+	if app.Strict() {
+		fix = "change the app's routing_policy first"
+	}
+	if effective == shardmap.PolicyCanadaOnly {
+		return bodyFieldRefusal("routing_policy", fmt.Sprintf("%s keeps work in Canada, and no model runs there yet: %s",
+			named, fix), sent), true, nil
+	}
+	if !effective.Strict() {
+		return APIError{}, false, nil
+	}
+	geography := effective.Residency()
+	if allowed := s.shards.Allowed(effective); allowed != nil && s.directory != nil && s.directory.Shard() != "" &&
+		!slices.Contains(allowed, s.directory.Shard()) {
+		return bodyFieldRefusal("routing_policy", fmt.Sprintf("%s keeps this agent's work in %s, and this app is served "+
+			"from a region outside it: %s", named, geography, fix), sent), true, nil
+	}
+	// An agent's region is named as the geography it lies in, us or eu.
+	if region := cmp.Or(config.Region, pricing.DefaultRegion); region != geography {
+		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: "+
+			"set region to %s", named, geography, geography), region), true, nil
+	}
+	return APIError{}, false, nil
 }
 
 // settingItem is a piece of work an agent's setting asks for.

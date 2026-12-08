@@ -333,6 +333,11 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, was); refused {
 		return nil, failure
 	}
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok, err := s.regionComplaint(ctx, config, &original); err != nil {
 		return nil, err
 	} else if !ok {
