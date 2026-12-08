@@ -52,44 +52,45 @@ func of(names ...Name) permissions {
 	return set
 }
 
-var guest = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
+var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
 
-// kinds is the only place that gives permissions. A kind that is not here gets nothing.
-var kinds = map[auth.Kind]permissions{
+// permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
+// gets nothing.
+var permissionsByCallerKind = map[auth.Kind]permissions{
 	auth.KindServer:        of(All...),
 	auth.KindAuthenticated: of(All...),
-	auth.KindGuest:         guest,
+	auth.KindGuest:         guestPermissions,
 	// The app chose to let anonymous devices in, so they get the guest permissions.
-	auth.KindAnonymous: guest,
+	auth.KindAnonymous: guestPermissions,
 }
 
 // Set holds what one caller can do. The empty Set can do nothing.
 type Set struct {
-	line        auth.Kind
+	callerKind  auth.Kind
 	permissions permissions
 }
 
 // For returns the Set of a caller. The router mints a guest with a token of kind authenticated, so
 // For reads caller.Guest to give it the guest permissions.
 func For(kind auth.Kind, caller routing.Caller) Set {
-	line := kind
+	callerKind := kind
 	switch {
 	case caller.ServerSide:
-		line = auth.KindServer
+		callerKind = auth.KindServer
 	case caller.Guest && kind == auth.KindAuthenticated:
-		line = auth.KindGuest
+		callerKind = auth.KindGuest
 	}
-	granted, known := kinds[line]
+	granted, known := permissionsByCallerKind[callerKind]
 	if !known {
-		line = ""
+		callerKind = ""
 	}
-	return Set{line: line, permissions: granted}
+	return Set{callerKind: callerKind, permissions: granted}
 }
 
-// Line is the kind whose permissions the Set holds, or empty for an unknown kind. Metrics label a
-// caller with it, so a minted guest counts as a guest.
-func (s Set) Line() auth.Kind {
-	return s.line
+// CallerKind is the caller kind whose permissions the Set holds, or empty for an unknown kind.
+// Metrics label a caller with it, so a minted guest counts as a guest.
+func (s Set) CallerKind() auth.Kind {
+	return s.callerKind
 }
 
 // Can reports whether the caller has the permission.
@@ -110,7 +111,7 @@ func (s Set) Missing(need []Name) []Name {
 
 // DeniedError is a refusal for permissions the caller does not have.
 type DeniedError struct {
-	// Kind is the token kind of the caller (Set.Line), so the message can say who may not.
+	// Kind is the caller kind (Set.CallerKind), so the message can say who may not.
 	Kind    auth.Kind
 	Missing []Name
 }
