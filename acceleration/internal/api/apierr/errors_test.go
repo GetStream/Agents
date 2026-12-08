@@ -7,6 +7,7 @@ func (s *APIErrSuite) TestEverySharedFailureKeepsItsTypeCodeAndMessage() {
 		{ErrNoConfigs, APIError{Type: "invalid_request", Code: "not_configured", Message: "agent configs are not available: no database configured"}},
 		{ErrUnknownConfig, APIError{Type: "not_found", Code: "not_found", Message: "no such agent config"}},
 		{ErrNoSessions, APIError{Type: "invalid_request", Code: "not_configured", Message: "this deployment does not run sessions"}},
+		{ErrNoManagement, APIError{Type: "invalid_request", Code: "not_configured", Message: "this deployment does not run the management API"}},
 		{ErrUnknownSession, APIError{Type: "not_found", Code: "not_found", Message: "no such session"}},
 		{ErrTeamsUnreadable, APIError{Type: "unavailable", Code: "unavailable", Message: "could not read the user's teams from Stream; try again shortly"}},
 		{ErrNoChorusASR, APIError{Type: "invalid_request", Code: "not_configured", Message: "floor_control: this router does not take " +

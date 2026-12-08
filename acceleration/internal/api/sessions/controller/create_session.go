@@ -70,8 +70,7 @@ func (c CreateSession) Handle(ctx context.Context, in *payload.CreateSessionInpu
 		return nil, err
 	}
 
-	spec := BuildSessionSpec(in.Body, identity, config)
-	ctx = ThreadConversation(ctx, c.Deps.Store(), c.Deps.Logger(), identity, &spec)
+	spec := NewSessionSpec(in.Body, identity, config)
 	created, err := c.Deps.Sessions().Create(ctx, spec)
 	if err != nil {
 		return nil, c.createFailure(ctx, identity, err)

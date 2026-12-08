@@ -17,7 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// SessionSpecOption customizes BuildSessionSpec for non-HTTP transports (such as the
+// SessionSpecOption customizes NewSessionSpec for non-HTTP transports (such as the
 // direct audio WebSocket) before device-identity security rules are applied.
 type SessionSpecOption func(*session.Spec)
 
@@ -30,7 +30,7 @@ func WithAudioEdge(edge agent.Edge) SessionSpecOption {
 	}
 }
 
-// BuildSessionSpec turns a create-session request, verified caller identity, and optional
+// NewSessionSpec turns a create-session request, verified caller identity, and optional
 // agent config into a complete, security-enforced session.Spec.
 //
 // The customer and caller ownership come from identity rather than the body. The request
@@ -38,7 +38,7 @@ func WithAudioEdge(edge agent.Edge) SessionSpecOption {
 // defaults. Device security invariants — scoping memory to a verified device's token user
 // and assigning a fresh agent id to a device's voice session — are always applied here so
 // no caller can omit or reorder them.
-func BuildSessionSpec(
+func NewSessionSpec(
 	request payload.CreateSessionRequest,
 	identity reqctx.Identity,
 	config *store.AgentConfig,

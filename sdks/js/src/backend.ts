@@ -263,23 +263,22 @@ export interface BackendOptions {
   /**
    * The end user this SDK is acting for.
    *
-   * With `apiSecret` it is the `user_id` of the token minted here, which is how a backend says
-   * which of its users it is acting for; the sessions it opens then belong to that user, so the
-   * user's own device can reach them afterwards. With `token` it is already in the token and
-   * this is ignored. With `customerId` it is the `user_id` of the unsigned token, which a router
-   * in `noauth` mode reads the same way.
+   * With `apiSecret` it is sent as a header, which is how a backend says which of its
+   * users it is acting for; the sessions it opens then belong to that user, so the user's
+   * own device can reach them afterwards. With `token` it is already in the token and
+   * this is ignored. With `customerId` it is sent as `user_id` in the query, which a router
+   * with nothing in front of it reads the same way: the app's backend acting for that user.
    * A page names its user with `setUser` instead, and is then that user.
    */
   userId?: string;
   /**
-   * Whether the router is reached with the app's key and a signed token, as every hosted
-   * deployment is, rather than by customer id.
+   * Whether the router is reached with the app's key and a signed token, as the hosted
+   * router and a self-hosted one in `api_key` mode are, rather than by customer id.
    *
-   * On, every request carries the end user's token, or one minted with the secret, as
-   * `Authorization: Bearer`, and the key as `api_key` in the query. The unsigned token a
-   * router in `noauth` mode reads is never sent, whatever `customerId` says.
+   * Off, a router reached by customer id is told the app in an unsigned token. On, every
+   * request carries `?api_key=` and a token signed with the secret, or the user's own token.
    *
-   * On for the hosted router. Anywhere else it is opt-in
+   * On for the hosted router, which is always behind the proxy. Anywhere else it is opt-in
    * rather than inferred from holding a credential, because a Stream key and secret are in
    * the environment for plenty of reasons that have nothing to do with this router.
    * Falls back to `STREAM_ACCELERATION_AUTHENTICATE`.
@@ -289,8 +288,7 @@ export interface BackendOptions {
    * The customer's team the work is counted under, such as `finance`: its spend and its spend
    * limits. 1 to 59 characters of A-Z, a-z, 0-9, _ . and -.
    *
-   * Signed into every token minted here, and sent in `X-Stream-Usage-Categories` to a router
-   * with no proxy in front of it. A token handed in carries whatever it was signed with, so
+   * Signed into every token minted here. A token handed in carries whatever it was signed with, so
    * neither this nor `usageCategories` can be passed beside one: mint it with
    * `createUserToken` instead.
    */
@@ -434,13 +432,15 @@ export class Backend {
     }
     this.fetchImpl = chosen;
 
-    // Falling back to the unsigned customer token would send a request a verifying router
-    // refuses, and report it as whatever the router says rather than as what it is. This one is checked
+    // Falling back to the unsigned token of a router in noauth mode would send a request the
+    // router refuses, and report it as whatever the router says rather than as what it is. This one is checked
     // here rather than at first use because it is a contradiction in what was passed, not a
     // credential that has yet to arrive.
     if (this.authenticate && !this.apiKey) {
       throw new ConfigurationError(
-        `a router behind the proxy is reached with a credential; pass apiKey, or ${API_KEY_ENV}`,
+        options.apiKey === undefined && explicitLocal && env(API_KEY_ENV)
+          ? `${API_KEY_ENV} is not read when appId or customerId is passed: pass apiKey`
+          : `${API_KEY_ENV} is not set: pass apiKey or set the ${API_KEY_ENV} environment variable`,
       );
     }
   }
@@ -626,8 +626,8 @@ export class Backend {
    *
    * Unlike `userId` it never mints a token for that user, so the request is still the
    * server's: what it writes is answered by the model rather than handed back to a dispatch
-   * worker, and no daily limit is counted. The user goes in the token's `user_id`, beside
-   * `kind: server`.
+   * worker, and no daily limit is counted. The user goes in the `user_id` claim of the token
+   * this backend signs.
    *
    * @deprecated Name the user on the call instead, with its optional `userId`, such as
    * `api.connections.create("linear", { userId })`. A dispatch worker's `answer`
@@ -652,8 +652,12 @@ export class Backend {
       );
     }
     if (!this.byCustomer && !this.apiSecret && !this.token) {
+      // A page has no environment, and a secret there is a secret published (see apiSecret).
       throw new ConfigurationError(
-        "apiKey needs the secret it belongs to, a token minted with it, or a setUser call",
+        hasEnvironment()
+          ? `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
+              "variable, or pass a token minted with apiKey, or call setUser"
+          : "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
       );
     }
   }
@@ -673,9 +677,10 @@ export class Backend {
 
   /**
    * Whether this is a page reaching a router by customer id: `setUser` named its user and
-   * handed over their token. The unsigned token it sends names that user rather than the app's
-   * server, which reaches every user's sessions, so the page is read as the end user it is. The
-   * token it was handed is for Stream's clients; this router is not shown it.
+   * handed over their token. Such a router takes a caller that says nothing for the app's
+   * backend, which reaches every user's sessions, so a page is
+   * read as the end user it is. The token itself is for Stream's clients; this router is not
+   * shown it.
    */
   private get isPage(): boolean {
     return this.byCustomer && Boolean(this.token);
@@ -683,7 +688,7 @@ export class Backend {
 
   /**
    * Whether this holds the app's key and nothing to prove who is calling yet, which is how a
-   * guest is asked for before there is one: the key in the query and no token. Also
+   * guest is asked for before there is one: the key alone, with no token. Also
    * while acting for a guest from a store, whose renewal the refresh secret proves.
    */
   get anonymous(): boolean {
@@ -714,13 +719,22 @@ export class Backend {
   }
 
   /**
+   * The kind a token this backend signs has: a server naming the user it acts for, the user a
+   * backend was built for, or the app itself. The router hands an end user's message to the
+   * app's dispatch worker and answers a server's with the model.
+   */
+  private get userKind(): "server" | "authenticated" {
+    return !this.actingForValue && this.userId ? "authenticated" : "server";
+  }
+
+  /**
    * The JWT carried in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol:
    * stream-agents.v1, stream-auth.<jwt> (WS).
    */
   private async requestToken(): Promise<string> {
     if (this.byCustomer) {
-      const kind = this.actingForValue ? "server" : this.isPage ? "authenticated" : "server";
       const userId = this.actingForValue || this.userId;
+      const kind = this.userKind;
       return unsignedToken({
         kind,
         app_id: this.appId,
@@ -735,7 +749,7 @@ export class Backend {
     if (this.apiSecret) {
       const userId = this.actingForValue || this.userId;
       return this.mint({
-        kind: "server",
+        kind: this.userKind,
         ...(userId ? { user_id: userId } : {}),
         ...this.categoryClaims(),
       });
@@ -1009,6 +1023,10 @@ const CATEGORIES_BESIDE_TOKEN =
   "a token handed in carries the team and usage categories it was signed with; " +
   "mint it with createUserToken(userId, { team, usageCategories })";
 
+const TOKEN_BESIDE_ACTING_FOR =
+  "a token handed in is sent as it is, so it cannot act for another user; " +
+  "mint the token for that user with createUserToken, or hold the secret and leave the token off";
+
 /** How long before the expiry a token carries it is fetched again rather than sent. */
 const EXPIRY_MARGIN_MS = 60_000;
 
@@ -1043,6 +1061,9 @@ function expiresSoon(token: string, now = Date.now()): boolean {
  * module, and the private fields are reached by name for the same reason.
  */
 export function speakingFor(backend: Backend, userId: string): Backend {
+  if (userId && backend["token"] && !backend["byCustomer"]) {
+    throw new ConfigurationError(TOKEN_BESIDE_ACTING_FOR);
+  }
   const acting = Object.assign(Object.create(Backend.prototype) as Backend, backend);
   acting["userIdValue"] = "";
   acting["user"] = undefined;
@@ -1185,6 +1206,11 @@ function clientHeaders(): Record<string, string> {
 /** The value of `X-Stream-Client`: see `clientHeaders`. */
 function clientName(): string {
   return `stream-agents-js-v${VERSION}-${runsOnNode() ? "node" : "browser"}`;
+}
+
+/** Whether this runs where there are environment variables to read, which a page does not. */
+function hasEnvironment(): boolean {
+  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
 }
 
 /**

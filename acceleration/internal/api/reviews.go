@@ -200,7 +200,7 @@ func reviewsRead(calls []store.Call) string {
 
 // registerReviews declares the operations served in reviews.go.
 func (s *Server) registerReviews(route *apirouting.Router) {
-	route.Post("/v1/agents/calls/reviews/analysis", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/calls/reviews/analysis", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "analyzeReviews",
 		Summary:     "What caused the calls the agents handled badly",
 		Description: "Reads the latest " + strconv.Itoa(analysedCalls) + " calls in the window whose review " +

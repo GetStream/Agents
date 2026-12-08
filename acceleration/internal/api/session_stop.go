@@ -13,7 +13,7 @@ type stopSessionRequest struct {
 }
 
 func (s *Server) registerSessionStop(route *apirouting.Router) {
-	route.Post("/v1/agents/sessions/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "stopSession",
 		Summary:       "Stop a running session",
 		DefaultStatus: http.StatusNoContent,

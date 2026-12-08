@@ -97,7 +97,7 @@ func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 	return schema
 }
 
-// leftOutOf turns the left-out connectors a sync sent into what a config stores.
+// toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
 func toStoreLeftOutConnectors(sent *[]LeftOutConnector) []store.LeftOutConnector {
 	if sent == nil || len(*sent) == 0 {
 		return nil
@@ -209,7 +209,7 @@ type syncAgentResponse struct {
 }
 
 func (s *Server) registerSync(route *apirouting.Router) {
-	route.Post("/v1/agents/sync", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sync", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "syncAgent",
 		Summary:     "Store an agent directory's instructions, skills, knowledge, simulations and settings",
 		Description: "Reads as \"this is what the agent is\", from a directory of agent.yaml, " +
@@ -281,7 +281,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		}
 	}
 	// Before anything is written, for the same reason as the simulations in syncComplaint.
-	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors); err != nil {
+	// A sync that leaves tools out keeps the stored groups, so the refusal reads those.
+	groups := body.Tools
+	if groups == nil && found {
+		groups = renderedToolGroups(existing.ToolGroups)
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors, groups); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -503,7 +508,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if found {
 		// Only over existing, which may have come from the cache: every setting the directory
 		// does not declare is what another save since then wrote.
-		if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+		if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 			return nil, storeFailure(err, errAgentNameTaken)
 		}
 	} else {
@@ -569,7 +574,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	// directory says, and is written again by the next sync of it.
 	marked := config
 	marked.SyncHash = hash
-	if err := s.store.AgentConfigs.Save(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &marked, config.UpdatedAt, time.Time{}); err == nil {
 		config = marked
 	} else if !errors.Is(err, store.ErrStaleAgentConfig) {
 		return nil, err

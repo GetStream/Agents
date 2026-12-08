@@ -32,7 +32,7 @@ class Connections:
     which an agent's tools reach that account. Server side only.
 
     Every method takes the user as ``user_id``, named once per call. The user goes to the
-    router as the owner and as ``X-Stream-User-Id`` alike, so the two never differ, whoever
+    router as the owner and in the token alike, so the two never differ, whoever
     the client acts for otherwise. A user's connection is reached only naming that user; an
     app's is reached by every call, one naming a user included. No user is the app's own
     connection, and the call is sent as the client is otherwise, so a client built for a

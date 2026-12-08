@@ -66,25 +66,16 @@ type Deps struct {
 
 // RequireApp returns the Router API authentication middleware wired in Deps.
 func (d *Deps) RequireApp() routing.Middleware {
-	if d == nil {
-		return apiauth.RequireApp{}
-	}
 	return apiauth.RequireApp{Auth: d.AppAuth}
 }
 
 // AllowAnonymous returns the anonymous-allowed Router API auth middleware wired in Deps.
 func (d *Deps) AllowAnonymous() routing.Middleware {
-	if d == nil {
-		return apiauth.AllowAnonymous{}
-	}
 	return apiauth.AllowAnonymous{Auth: d.AppAuth}
 }
 
 // ServerOnly returns the server-side-only authorization middleware wired in Deps.
 func (d *Deps) ServerOnly() routing.Middleware {
-	if d == nil {
-		return apiauth.ServerOnly{}
-	}
 	return apiauth.ServerOnly{Auth: d.AppAuth}
 }
 
@@ -97,12 +88,15 @@ func (d *Deps) RequireManage(scopes ...string) routing.Middleware {
 }
 
 // All registers every route surface (Public, API, Manage, Webhooks, Consent,
-// Peers) onto route.
+// Peers) onto route. API, Manage and Webhooks register paths without a version, and
+// All puts them under /v1. A v2 is a second group here, with only the routes that changed.
 func All(route *routing.Router, d *Deps) {
 	Public(route, d)
-	API(route, d)
-	Manage(route, d)
-	Webhooks(route, d)
 	Consent(route, d)
 	Peers(route, d)
+
+	v1 := route.Prefix("/v1")
+	API(v1, d)
+	Manage(v1, d)
+	Webhooks(v1, d)
 }

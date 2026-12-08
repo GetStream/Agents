@@ -241,6 +241,10 @@ func New(options Options) (*STT, error) {
 // Start dials the socket and waits for the server to open the session.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("assemblyai: already started"))
@@ -258,15 +262,23 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("assemblyai: dial: %w", err))
 	}
-	s.conn = conn
 
-	if err := s.handshake(ctx); err != nil {
-		conn.Close()
+	if err := s.handshake(ctx, conn); err != nil {
+		_ = conn.Close()
 		return err
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("assemblyai: session closed"))
+	}
+	s.conn = conn
+	s.mu.Unlock()
+
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	goroutine.Go(ctx, s.readLoop)
+	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	return nil
 }
 
@@ -278,19 +290,21 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("assemblyai: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("assemblyai: not started")
 	}
 
-	if err := s.sendAudio(pcm.Bytes()); err != nil {
+	if err := s.sendAudio(conn, pcm.Bytes()); err != nil {
 		return fmt.Errorf("assemblyai: write audio: %w", err)
 	}
 	return nil
@@ -304,9 +318,9 @@ func (s *STT) Events() <-chan stt.Event { return s.emitter.Events() }
 // terminate sends it: the turn's final comes as any does.
 func (s *STT) Finalize() error {
 	s.mu.Lock()
-	closed, started := s.closed, s.started
+	closed, started, conn := s.closed, s.started, s.conn
 	s.mu.Unlock()
-	if closed || !started || s.conn == nil {
+	if closed || !started || conn == nil {
 		return errors.New("assemblyai: session not open")
 	}
 	s.writeMu.Lock()
@@ -315,11 +329,11 @@ func (s *STT) Finalize() error {
 		tail := make([]byte, max(len(s.pending), chunkBytes(minChunkMs)))
 		copy(tail, s.pending)
 		s.pending = s.pending[:0]
-		if err := s.conn.WriteMessage(websocket.BinaryMessage, tail); err != nil {
+		if err := conn.WriteMessage(websocket.BinaryMessage, tail); err != nil {
 			return fmt.Errorf("assemblyai: write audio: %w", err)
 		}
 	}
-	if err := s.conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"`+clientTypeForceEndpoint+`"}`)); err != nil {
+	if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"`+clientTypeForceEndpoint+`"}`)); err != nil {
 		return fmt.Errorf("assemblyai: force endpoint: %w", err)
 	}
 	return nil
@@ -338,8 +352,8 @@ func (s *STT) Close() error {
 	s.mu.Unlock()
 
 	if conn != nil {
-		s.terminate()
-		conn.Close()
+		s.terminate(conn)
+		_ = conn.Close()
 	}
 	s.emitter.Close()
 	return nil
@@ -357,7 +371,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the session directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket with the session's configuration attached, which is the only
 // place this API takes it at connect time.
@@ -392,15 +410,19 @@ func (s *STT) endpoint() string {
 // handshake waits for the server to open the session and checks it opened the one that
 // was asked for. A rejected key or an invalid parameter arrives here as an Error frame
 // rather than as a refused upgrade.
-func (s *STT) handshake(ctx context.Context) error {
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
+func (s *STT) handshake(ctx context.Context, conn *websocket.Conn) error {
+	// Close unblocks ReadMessage immediately if ctx is cancelled mid-handshake.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
-	_, raw, err := s.conn.ReadMessage()
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
-	if err := s.conn.SetReadDeadline(time.Time{}); err != nil {
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		return stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
 	}
 
@@ -431,12 +453,19 @@ func (s *STT) handshake(ctx context.Context) error {
 		return stack.Wrap(fmt.Errorf("assemblyai: asked for mode %s and the server applied %s",
 			s.options.Mode, applied.Mode))
 	}
+	if !stop() || ctx.Err() != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
+		return stack.Wrap(fmt.Errorf("assemblyai: read handshake: %w", err))
+	}
 	return nil
 }
 
 // sendAudio adds samples to what is waiting and sends it once there is enough for a
 // frame, in frames no longer than the server takes.
-func (s *STT) sendAudio(samples []byte) error {
+func (s *STT) sendAudio(conn *websocket.Conn, samples []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -445,7 +474,7 @@ func (s *STT) sendAudio(samples []byte) error {
 	sent := 0
 	for len(s.pending)-sent >= minBytes {
 		size := min(len(s.pending)-sent, maxBytes)
-		if err := s.conn.WriteMessage(websocket.BinaryMessage, s.pending[sent:sent+size]); err != nil {
+		if err := conn.WriteMessage(websocket.BinaryMessage, s.pending[sent:sent+size]); err != nil {
 			return err
 		}
 		sent += size
@@ -457,17 +486,17 @@ func (s *STT) sendAudio(samples []byte) error {
 // terminate sends the audio still waiting, padded with silence to the shortest frame the
 // server takes, asks for the session to end, and waits for the server's last word. A dead
 // connection must not stop teardown.
-func (s *STT) terminate() {
+func (s *STT) terminate(conn *websocket.Conn) {
 	s.writeMu.Lock()
 	var err error
 	if len(s.pending) > 0 {
 		tail := make([]byte, max(len(s.pending), chunkBytes(minChunkMs)))
 		copy(tail, s.pending)
 		s.pending = nil
-		err = s.conn.WriteMessage(websocket.BinaryMessage, tail)
+		err = conn.WriteMessage(websocket.BinaryMessage, tail)
 	}
 	if err == nil {
-		err = s.conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"`+clientTypeTerminate+`"}`))
+		err = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"`+clientTypeTerminate+`"}`))
 	}
 	s.writeMu.Unlock()
 	if err != nil {
@@ -475,18 +504,20 @@ func (s *STT) terminate() {
 		return
 	}
 
+	timer := time.NewTimer(s.options.FlushTimeout)
+	defer timer.Stop()
 	select {
 	case <-s.terminated:
-	case <-time.After(s.options.FlushTimeout):
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the last words")
 	}
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn) {
 	defer s.ended()
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -497,7 +528,9 @@ func (s *STT) readLoop() {
 			s.logger.Debug("undecodable frame", "error", err, "payload", string(raw))
 			continue
 		}
-		s.handleMessage(message)
+		if s.handleMessage(message) {
+			return
+		}
 	}
 }
 
@@ -527,7 +560,7 @@ func (s *STT) handleReadError(err error) {
 	})
 }
 
-func (s *STT) handleMessage(message serverMessage) {
+func (s *STT) handleMessage(message serverMessage) (fatal bool) {
 	switch message.Type {
 	case eventTurn:
 		mode := stt.ModeReplacement
@@ -546,12 +579,14 @@ func (s *STT) handleMessage(message serverMessage) {
 			Context:  eventError,
 			Fatal:    true,
 		})
+		return true
 	case eventBegin, eventSpeechStarted, eventSpeakerRevision:
 		// Begin was the handshake, SpeechStarted only says a Turn is coming, and speaker
 		// revisions only arrive on a session that asked for speaker labels.
 	default:
 		s.logger.Debug("unhandled frame", "type", message.Type)
 	}
+	return false
 }
 
 func (s *STT) sendTranscript(message serverMessage, mode stt.Mode) {

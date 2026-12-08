@@ -2320,7 +2320,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id inputs name redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
+          properties: %w[category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
           required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
@@ -2364,7 +2364,7 @@ module GetStream
           required: %w[destination secret].freeze, open: false
         }.freeze,
         "ConnectorInput" => {
-          properties: %w[default enum name optional pattern].freeze,
+          properties: %w[default description enum label name optional pattern].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "ConnectorOAuthClient" => {
@@ -2382,6 +2382,10 @@ module GetStream
         "ConnectorProviderApp" => {
           properties: %w[client_id connector_id created_at provider_app_id registration updated_at].freeze,
           required: %w[connector_id registration provider_app_id client_id created_at updated_at].freeze, open: false
+        }.freeze,
+        "ConnectorProviderAppFields" => {
+          properties: %w[events_url_prefix id_description id_label secret_description secret_label verify_token].freeze,
+          required: %w[verify_token].freeze, open: false
         }.freeze,
         "ConnectorProviderAppRequest" => {
           properties: %w[allowed_ip_address_ranges config_refresh_token name].freeze,
@@ -2584,7 +2588,7 @@ module GetStream
           required: %w[text].freeze, open: false
         }.freeze,
         "GuardrailCheck" => {
-          properties: %w[allowed failed held_ms kind latency_ms mode model probability threshold].freeze,
+          properties: %w[allowed failed held_ms kind label latency_ms mode model probability threshold].freeze,
           required: %w[allowed kind latency_ms mode].freeze, open: false
         }.freeze,
         "GuestUser" => {
@@ -2776,7 +2780,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "ModelTokens" => {
-          properties: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze,
+          properties: %w[cached_input_tokens cost_micros input_parts input_tokens label modality model output_tokens provider requests].freeze,
           required: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze, open: false
         }.freeze,
         "ModelVoice" => {
@@ -2804,7 +2808,7 @@ module GetStream
           required: %w[name description tokens].freeze, open: false
         }.freeze,
         "OfferedTools" => {
-          properties: %w[tokens tools].freeze,
+          properties: %w[tokens tools ungrouped_worker_tools].freeze,
           required: %w[tools tokens].freeze, open: false
         }.freeze,
         "OptOut" => {
@@ -3244,7 +3248,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "StatsBucket" => {
-          properties: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total latency_p50_ms latency_p95_ms model output_tokens_total provider request_count uptime].freeze,
+          properties: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total label latency_p50_ms latency_p95_ms model output_tokens_total provider request_count uptime].freeze,
           required: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total model output_tokens_total provider request_count].freeze, open: false
         }.freeze,
         "StoredConnectorOAuthClient" => {
@@ -3412,7 +3416,7 @@ module GetStream
           required: %w[name].freeze, open: false
         }.freeze,
         "UsageEvent" => {
-          properties: %w[agent_id app_id attributes billable call_id cost_micros error_code meter model occurred_at origin provider purpose quantities session_id sku success tags team usage_categories usage_id user_id].freeze,
+          properties: %w[agent_id app_id attributes billable call_id cost_micros error_code label meter model occurred_at origin provider purpose quantities session_id sku success tags team usage_categories usage_id user_id].freeze,
           required: %w[usage_id occurred_at app_id origin usage_categories meter quantities cost_micros billable success].freeze, open: false
         }.freeze,
         "UsageEventPage" => {

@@ -66,7 +66,7 @@ type approvedConnectionToolsResponse struct {
 // registerToolApprovals declares the approve, server-side only like every connection
 // operation.
 func (s *Server) registerToolApprovals(route *apirouting.Router) {
-	route.Post("/v1/agents/connections/{id}/tools/approve", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/tools/approve", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "approveConnectionTools",
 		Summary:     "Approve a connection's tools again",
 		Description: "Pins tools of the connection at the schema the provider lists now, for the " +

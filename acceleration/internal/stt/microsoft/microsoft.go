@@ -206,7 +206,9 @@ type STT struct {
 	// one is over so the next transcript starts a new one.
 	utterance int64
 	ended     bool
+	readDone  chan struct{}
 	started   bool
+	closing   bool
 	closed    bool
 }
 
@@ -258,9 +260,15 @@ func New(options Options) (*STT, error) {
 	}, nil
 }
 
+const closeSendWait = 250 * time.Millisecond
+
 // Start dials the socket, configures the session and waits for the server to accept it.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed || s.closing {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("microsoft: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("microsoft: already started"))
@@ -282,15 +290,25 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("microsoft: dial: %w", err))
 	}
-	s.conn = conn
 
-	if err := s.handshake(); err != nil {
-		conn.Close()
+	if err := s.handshake(ctx, conn); err != nil {
+		_ = conn.Close()
 		return err
 	}
 
+	s.mu.Lock()
+	if s.closed || s.closing {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("microsoft: session closed"))
+	}
+	readDone := make(chan struct{})
+	s.conn = conn
+	s.readDone = readDone
+	s.mu.Unlock()
+
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	goroutine.Go(ctx, s.readLoop)
+	goroutine.Go(ctx, func() { s.readLoop(conn, readDone) })
 	return nil
 }
 
@@ -302,15 +320,17 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed || s.closing, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("microsoft: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("microsoft: not started")
 	}
 
@@ -318,7 +338,7 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 		Type:  clientTypeAppend,
 		Audio: base64.StdEncoding.EncodeToString(pcm.Bytes()),
 	}
-	if err := s.send(frame); err != nil {
+	if err := s.sendOn(conn, frame); err != nil {
 		return fmt.Errorf("microsoft: write audio: %w", err)
 	}
 	s.mu.Lock()
@@ -334,11 +354,13 @@ func (s *STT) Events() <-chan stt.Event { return s.emitter.Events() }
 // the connection down.
 func (s *STT) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.closed || s.closing {
 		s.mu.Unlock()
 		return nil
 	}
+	s.closing = true
 	conn := s.conn
+	readDone := s.readDone
 	owed := s.uncommitted || s.committing
 	// Words heard and not yet completed are a tail worth waiting the full timeout for; a
 	// call whose last turn is already out is not.
@@ -352,20 +374,20 @@ func (s *STT) Close() error {
 	s.mu.Unlock()
 
 	if conn != nil && owed {
-		s.flush(patience)
+		s.flush(conn, readDone, patience)
 	}
-
-	// Hanging up ends the turn whether or not the server answered in time, so the last
-	// thing the caller said is not lost to the teardown.
-	s.publishWhatIsLeft()
 
 	s.mu.Lock()
 	s.closed = true
 	s.mu.Unlock()
 
 	if conn != nil {
-		conn.Close()
+		_ = conn.Close()
 	}
+
+	// Hanging up ends the turn whether or not the server answered in time, so the last
+	// thing the caller said is not lost to the teardown.
+	s.publishWhatIsLeft()
 	s.emitter.Close()
 	return nil
 }
@@ -381,7 +403,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the session directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // socketURL is the realtime socket under a resource root given as https, wss, http or ws.
 func socketURL(endpoint string) (string, error) {
@@ -428,12 +454,16 @@ func (s *STT) sessionUpdate() clientMessage {
 // handshake waits for the session to open, configures it and waits for the server to
 // accept the configuration. Audio sent before that is audio the server is not yet
 // listening to.
-func (s *STT) handshake() error {
-	if err := s.conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
+func (s *STT) handshake(ctx context.Context, conn *websocket.Conn) error {
+	// Close unblocks ReadMessage immediately if ctx is cancelled mid-handshake.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	if err := conn.SetReadDeadline(time.Now().Add(s.options.HandshakeTimeout)); err != nil {
 		return stack.Wrap(fmt.Errorf("microsoft: read handshake: %w", err))
 	}
 
-	opening, err := s.readHandshakeFrame()
+	opening, err := s.readHandshakeFrame(conn)
 	if err != nil {
 		return err
 	}
@@ -441,11 +471,11 @@ func (s *STT) handshake() error {
 		return stack.Wrap(fmt.Errorf("microsoft: expected %q, got %q", eventSessionCreated, opening.Type))
 	}
 
-	if err := s.send(s.sessionUpdate()); err != nil {
+	if err := s.sendOn(conn, s.sessionUpdate()); err != nil {
 		return stack.Wrap(fmt.Errorf("microsoft: configure session: %w", err))
 	}
 	for {
-		message, err := s.readHandshakeFrame()
+		message, err := s.readHandshakeFrame(conn)
 		if err != nil {
 			return err
 		}
@@ -455,15 +485,22 @@ func (s *STT) handshake() error {
 		s.logger.Debug("frame before the session was configured", "type", message.Type)
 	}
 
-	if err := s.conn.SetReadDeadline(time.Time{}); err != nil {
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
+		return stack.Wrap(fmt.Errorf("microsoft: read handshake: %w", err))
+	}
+	if !stop() || ctx.Err() != nil {
+		err := ctx.Err()
+		if err == nil {
+			err = context.Canceled
+		}
 		return stack.Wrap(fmt.Errorf("microsoft: read handshake: %w", err))
 	}
 	return nil
 }
 
 // readHandshakeFrame reads one frame of the handshake, failing on an error the server sent.
-func (s *STT) readHandshakeFrame() (serverMessage, error) {
-	_, raw, err := s.conn.ReadMessage()
+func (s *STT) readHandshakeFrame(conn *websocket.Conn) (serverMessage, error) {
+	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		return serverMessage{}, stack.Wrap(fmt.Errorf("microsoft: read handshake: %w", err))
 	}
@@ -479,27 +516,38 @@ func (s *STT) readHandshakeFrame() (serverMessage, error) {
 
 // flush commits the audio the server is holding and waits for its transcript, so the tail
 // of a call is not lost. A dead connection must not stop teardown.
-func (s *STT) flush(patience time.Duration) {
-	// Forget the commits already answered, so the wait below is for one that comes after
-	// the audio stopped.
-	select {
-	case <-s.settled:
-	default:
-	}
-
+func (s *STT) flush(conn *websocket.Conn, readDone <-chan struct{}, patience time.Duration) {
 	s.mu.Lock()
-	uncommitted := s.uncommitted
+	var sendNow bool
+	switch {
+	case s.uncommitted:
+		// Claim the commit atomically and drain any stale boundary from an earlier turn.
+		s.committing = true
+		s.uncommitted = false
+		sendNow = true
+		select {
+		case <-s.settled:
+		default:
+		}
+	case !s.committing:
+		s.mu.Unlock()
+		return
+	}
 	s.mu.Unlock()
-	if uncommitted {
-		if err := s.sendCommit(); err != nil {
+
+	if sendNow {
+		if err := s.writeCommit(conn); err != nil {
 			s.logger.Debug("commit not delivered", "error", err)
 			return
 		}
 	}
 
+	timer := time.NewTimer(patience)
+	defer timer.Stop()
 	select {
 	case <-s.settled:
-	case <-time.After(patience):
+	case <-readDone:
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the last words", "patience", patience)
 	}
 }
@@ -507,33 +555,39 @@ func (s *STT) flush(patience time.Duration) {
 // commitTurn asks the server to settle the turn, once the words have stopped changing.
 func (s *STT) commitTurn() {
 	s.mu.Lock()
-	pending := s.conn != nil && !s.closed && !s.committing && strings.TrimSpace(s.finalized+s.intermediate) != ""
-	s.mu.Unlock()
-	if !pending {
+	conn := s.conn
+	if conn == nil || s.closed || s.closing || s.committing || strings.TrimSpace(s.finalized+s.intermediate) == "" {
+		s.mu.Unlock()
 		return
 	}
+	// Claim the commit atomically so Close/flush cannot double-commit, and drain any stale
+	// boundary from an earlier turn before the new commit goes out.
+	s.committing = true
+	s.uncommitted = false
+	select {
+	case <-s.settled:
+	default:
+	}
+	s.mu.Unlock()
 
-	if err := s.sendCommit(); err != nil {
+	if err := s.writeCommit(conn); err != nil {
 		s.logger.Debug("commit not delivered", "error", err)
 	}
 }
 
-func (s *STT) sendCommit() error {
-	s.mu.Lock()
-	s.committing = true
-	s.uncommitted = false
-	s.mu.Unlock()
-
-	if err := s.send(clientMessage{Type: clientTypeCommit}); err != nil {
+func (s *STT) writeCommit(conn *websocket.Conn) error {
+	if err := s.sendOn(conn, clientMessage{Type: clientTypeCommit}); err != nil {
 		s.mu.Lock()
 		s.committing = false
 		s.mu.Unlock()
+		// Wake any Close waiting on this commit so it does not wait out FlushTimeout.
+		s.reachedABoundary()
 		return err
 	}
 	return nil
 }
 
-func (s *STT) send(frame clientMessage) error {
+func (s *STT) sendOn(conn *websocket.Conn, frame clientMessage) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
@@ -541,13 +595,14 @@ func (s *STT) send(frame clientMessage) error {
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return stack.Wrap(s.conn.WriteMessage(websocket.TextMessage, payload))
+	return stack.Wrap(conn.WriteMessage(websocket.TextMessage, payload))
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn, readDone chan struct{}) {
+	defer close(readDone)
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.handleReadError(err)
 			return
@@ -558,13 +613,15 @@ func (s *STT) readLoop() {
 			s.logger.Debug("undecodable frame", "error", err, "payload", string(raw))
 			continue
 		}
-		s.handleMessage(message)
+		if s.handleMessage(message) {
+			return
+		}
 	}
 }
 
 func (s *STT) handleReadError(err error) {
 	s.mu.Lock()
-	closed := s.closed
+	closed := s.closed || s.closing
 	s.mu.Unlock()
 	if closed {
 		return
@@ -588,7 +645,7 @@ func (s *STT) handleReadError(err error) {
 	})
 }
 
-func (s *STT) handleMessage(message serverMessage) {
+func (s *STT) handleMessage(message serverMessage) (fatal bool) {
 	switch message.Type {
 	case eventDelta:
 		s.mu.Lock()
@@ -623,12 +680,15 @@ func (s *STT) handleMessage(message serverMessage) {
 			Context:  "server",
 			Fatal:    true,
 		})
+		s.reachedABoundary()
+		return true
 	case eventSessionCreated, eventSessionUpdated, eventCommitted:
 		// The handshake already waited for the first two, and a commit is answered by the
 		// completed transcript that follows it.
 	default:
 		s.logger.Debug("unhandled frame", "type", message.Type)
 	}
+	return false
 }
 
 // heard reports the best reading of the turn so far, which is worth showing at once: it
@@ -665,13 +725,29 @@ func (s *STT) settle(transcript string) {
 func (s *STT) publishWhatIsLeft() {
 	s.mu.Lock()
 	whole := strings.TrimSpace(s.finalized + s.intermediate)
+	s.finalized = ""
+	s.intermediate = ""
+	s.shown = ""
+	s.committing = false
+	if s.turn != nil {
+		s.turn.Stop()
+	}
 	s.mu.Unlock()
-	s.forgetTurn()
 
 	if whole == "" {
 		return
 	}
-	s.sendTranscript(stt.ModeFinal, whole)
+	participant, latencyMs := s.snapshot()
+	// Bound the teardown send so Close cannot deadlock if the consumer stopped draining Events.
+	_ = s.emitter.SendWithin(stt.Transcript{
+		Participant:      participant,
+		Mode:             stt.ModeFinal,
+		Utterance:        s.utteranceID(),
+		Text:             whole,
+		Provider:         ProviderName,
+		Model:            s.options.Model,
+		ProcessingTimeMs: latencyMs,
+	}, min(s.options.FlushTimeout, closeSendWait))
 	s.endUtterance()
 }
 
@@ -695,7 +771,7 @@ func (s *STT) expectMore() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.closed {
+	if s.closed || s.closing {
 		return
 	}
 	if s.turn == nil {

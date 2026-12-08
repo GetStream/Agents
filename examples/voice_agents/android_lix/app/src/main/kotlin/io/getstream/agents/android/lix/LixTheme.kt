@@ -31,8 +31,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.getstream.agents.android.compose.StreamAITheme
-import io.getstream.agents.android.compose.StreamAIThemeDefaults
+import io.getstream.agents.android.ui.StreamAITheme
+import io.getstream.agents.android.ui.StreamAIThemeDefaults
 
 internal object LixColors {
     val Purple = Color(0xFF7B42F6)

@@ -69,7 +69,7 @@ import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
-import io.getstream.agents.android.core.VoiceSession
+import io.getstream.agents.android.voice.VoiceSession
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow

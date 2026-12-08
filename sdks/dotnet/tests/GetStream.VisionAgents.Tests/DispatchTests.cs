@@ -53,6 +53,30 @@ public sealed class DispatchTests
     }
 
     [Fact]
+    public async Task TheWorkersSocketCarriesItsTokenInTheSubprotocolAndItsKeyInTheQuery()
+    {
+        await using var router = await TestRouter.StartAsync();
+        router.OnSocket("/v1/dispatch", async peer =>
+        {
+            await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
+            await peer.CloseAsync();
+        });
+        using var client = new VisionAgentsClient(new VisionAgentsOptions { Url = router.Url, ApiKey = "key", ApiSecret = Fixtures.Secret });
+        var dispatch = new Dispatch(new DispatchOptions { Client = client });
+        dispatch.WaitForCall(_ => Task.CompletedTask);
+
+        await dispatch.RunAsync(TestContext.Current.CancellationToken);
+
+        var seen = router.Only("GET", "/v1/dispatch");
+        Assert.Equal("key", seen.Query["api_key"]);
+        var offered = seen.Headers["Sec-WebSocket-Protocol"].Split(',', StringSplitOptions.TrimEntries);
+        Assert.Equal("stream-agents.v1", offered[0]);
+        Assert.StartsWith("stream-auth.", offered[1]);
+        var claims = Fixtures.Claims("Bearer " + offered[1]["stream-auth.".Length..]);
+        Assert.Equal("server", claims.Text("kind"));
+    }
+
+    [Fact]
     public async Task AMessageNoHandlerAnswersIsDoneWithAnError()
     {
         await using var router = await TestRouter.StartAsync();

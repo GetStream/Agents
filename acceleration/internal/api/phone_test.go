@@ -381,7 +381,8 @@ type CallStatusSuite struct {
 }
 
 func TestCallStatusSuite(t *testing.T) {
-	runSuite(t, new(CallStatusSuite))
+	// A database of its own: one of its tests puts a trigger on call_legs.
+	runSuite(t, &CallStatusSuite{RouterSuite: RouterSuite{database: "call_status"}})
 }
 
 // unreachableVendor is where the suite's vendors are pointed: port 1 on this host refuses
@@ -1613,6 +1614,7 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, "CREATE OR REPLACE FUNCTION slow_call() RETURNS trigger AS $$ BEGIN IF NEW.customer_id = '"+s.customerID()+
 		"' THEN PERFORM pg_sleep(1); END IF; RETURN NEW; END $$ LANGUAGE plpgsql")
 	s.Require().NoError(err)
@@ -1628,9 +1630,10 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 		status, _ := s.callInto(id)
 		called <- status
 	}()
+	// Other suites sleep in triggers of their own, so the wait is for a statement that names this customer.
 	s.Require().Eventually(func() bool {
 		var asleep bool
-		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())").Scan(ctx, &asleep))
+		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE ?)", "%'"+s.customerID()+"'%").Scan(ctx, &asleep))
 		return asleep
 	}, settleFor, 5*time.Millisecond)
 

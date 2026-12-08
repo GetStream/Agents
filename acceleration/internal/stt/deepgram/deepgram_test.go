@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v2/websocket/interfaces"
 	"github.com/stretchr/testify/suite"
@@ -539,4 +540,42 @@ func (s *DeepgramSuite) TestARefusalOfTheBatchEndpointIsAFailureOfTheVendor() {
 
 	_, vendor := errors.AsType[*providerfailure.Error](err)
 	s.True(vendor, "the error is %v", err)
+}
+
+func (s *DeepgramSuite) TestTeardownCloseCallbackDoesNotDeadlockOnFullEventsBuffer() {
+	provider := s.newSTT(Options{})
+	cb := &callbacks{stt: provider}
+
+	for range 64 {
+		provider.emitter.Send(stt.Transcript{Text: "fill", Mode: stt.ModeReplacement})
+	}
+	provider.mu.Lock()
+	provider.closed = true
+	provider.mu.Unlock()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cb.Close(&msginterfaces.CloseResponse{})
+	}()
+	select {
+	case err := <-done:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("teardown Close callback deadlocked on full Events buffer")
+	}
+}
+
+func (s *DeepgramSuite) TestTransportErrorFallsBackToDescriptionWhenErrMsgEmpty() {
+	provider := s.newSTT(Options{})
+	cb := &callbacks{stt: provider}
+
+	s.Require().NoError(cb.Error(&msginterfaces.ErrorResponse{
+		ErrCode:     "NET-0002",
+		Description: "upstream reset",
+	}))
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	failure, ok := events[0].(stt.Error)
+	s.Require().True(ok)
+	s.EqualError(failure.Err, "NET-0002: upstream reset")
 }

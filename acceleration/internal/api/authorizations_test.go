@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"net/http/cookiejar"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/credentialstores/pgsealed"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -763,21 +765,92 @@ func (s *AuthorizationsSuite) TestAConsentIsRefusedWhenTheAppSaidNoEmailForTheOw
 	s.Contains(s.logged.String(), "the app has not said which email its user signs in with (email)")
 }
 
-// TestAChatConsentIsCheckedAgainstTheSameEmail: a consent a session's tool call begins for its
-// caller (ConnectorConsents) finishes at the same callback, against the email stored on the user.
-func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheSameEmail() {
+// TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed: a consent a session's tool call
+// begins for its caller (ConnectorConsents) finishes at the same callback, against the email the
+// app's backend said in the token of any request it made for that user. The test makes no
+// authorization request, and writes nothing to the store.
+func (s *AuthorizationsSuite) TestAChatConsentIsCheckedAgainstTheEmailTheBackendsTokenNamed() {
 	alice := s.data.createUser()
 	connector := s.ownerChecked("owner_email: true\n")
-	s.Require().NoError(s.store.Users.SetEmail(context.Background(), s.customerID(), alice.userID, "alice@fake.example"))
+	s.backendActsFor(alice, s.provider.Email())
 
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentConnected, finished.status)
+}
+
+// TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail: the token's email is what the consent
+// is checked against, so an account with another one does not connect.
+func (s *AuthorizationsSuite) TestAChatConsentIsRefusedWhenTheBackendNamedAnotherEmail() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	s.backendActsFor(alice, "alice@fake.example")
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// TestAnEmailInAnEndUsersOwnTokenIsNotKept: a device can write what it likes into its token's
+// claims, so only a server token's email is believed.
+func (s *AuthorizationsSuite) TestAnEmailInAnEndUsersOwnTokenIsNotKept() {
+	alice := s.data.createUser()
+	connector := s.ownerChecked("owner_email: true\n")
+	device := s.signedInClaims(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: alice.userID, Email: s.provider.Email()}, user)
+	device.querySessions(SessionQuery{})
+
+	finished := s.finishChatConsent(alice, connector)
+
+	s.Equal(consentAccountMismatch, finished.status)
+	s.assertNothingStored(finished.connection)
+}
+
+// backendActsFor is the app's backend making a request for user, its token saying the email
+// the user signs in with.
+func (s *AuthorizationsSuite) backendActsFor(user *testClient, email string) {
+	backend := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, UserID: user.userID, Email: email}, server)
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections", nil, nil))
+}
+
+type chatConsent struct {
+	connection string
+	status     string
+}
+
+// finishChatConsent is a session's tool call beginning a consent for owner, and whoever is signed
+// in at the provider finishing it: the connection and the status the callback landed on.
+func (s *AuthorizationsSuite) finishChatConsent(owner *testClient, connector string) chatConsent {
 	consent, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(),
-		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: alice.userID})
+		session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: owner.userID})
 	s.Require().NoError(err)
 	b := s.browser()
 	finished := b.finish(s.consent(b.handOff(Authorization{ID: consent.AuthorizationID, LaunchURL: consent.LaunchURL, HandoffToken: consent.HandoffToken})))
+	location := finished.Header.Get("Location")
+	for _, status := range []string{consentConnected, consentAccountMismatch} {
+		if location == s.landing(consent.ConnectionID, status) {
+			return chatConsent{connection: consent.ConnectionID, status: status}
+		}
+	}
+	s.FailNow("the callback landed somewhere else", location)
+	return chatConsent{}
+}
 
-	s.Equal(s.landing(consent.ConnectionID, consentAccountMismatch), finished.Header.Get("Location"))
-	s.assertNothingStored(consent.ConnectionID)
+// TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst: the consent keeps the
+// email its request named, so an address recorded for the user while the consent is open does not
+// replace it.
+func (s *AuthorizationsSuite) TestTheEmailAnAuthorizationRequestNamedIsTheOneTheConsentIsCheckedAgainst() {
+	alice := s.data.createUser()
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(alice).do(http.MethodPost,
+		"/v1/agents/connections/"+id+"/authorizations", AuthorizationRequest{Email: s.provider.Email()}, &started))
+	s.backendActsFor(alice, "changed-meanwhile@fake.example")
+
+	b := s.browser()
+	finished := b.finish(s.consent(b.handOff(started)))
+
+	s.Equal(s.landing(id, consentConnected), finished.Header.Get("Location"))
 }
 
 // TestAReconnectIsCheckedByItsAccountNotTheEmail: the email is checked on the first consent
@@ -1478,6 +1551,65 @@ func (s *AuthorizationsSuite) TestAChatConsentIsLoggedByItsReasonNotWhatTheProvi
 	s.Equal("the provider did not register an OAuth client", core.LoggedError(err))
 }
 
+// TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause (AI-4852): a consent begun
+// from the chat has no access line, so the session's Warn line (core.LoggedError) logs the
+// endpoint that did not answer and why, while the session is given only the answer an API caller
+// gets.
+func (s *AuthorizationsSuite) TestAChatConsentAtAServerThatIsNoMCPServerLogsTheHostAndTheCause() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	host := strings.TrimPrefix(server.URL, "https://")
+	s.Equal(fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", host), err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err),
+		"the endpoint is logged as its host (AI-4862)")
+}
+
+// TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost (AI-4862): a custom MCP
+// connector's URL can carry a token in its path. A discovery failure there is logged with the
+// endpoint's host, on the access line and on the Warn line of a consent begun from the chat,
+// and the answers are as they were.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWithATokenInItsPathLogsOnlyItsHost() {
+	server := s.notAnMCPServer()
+	token := "tok" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp/s/"+token+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	answer := fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", strings.TrimPrefix(server.URL, "https://"))
+	id := s.utils.uuid()
+
+	status, payload := s.refusedConsent(connector, id)
+
+	s.Equal(http.StatusBadRequest, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal([]byte(payload), &answered), payload)
+	s.Equal(answer, answered.Error.Message)
+	line := s.logged.accessLine(s.T(), id)
+	s.Contains(line, ` error="oauth2code: no usable protected resource metadata for `+server.URL+`" `)
+	s.NotContains(line, token)
+
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: connector, UserID: "chat-user"}
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	s.Require().Error(err)
+	s.Equal(answer, err.Error())
+	s.Equal("the server the app named answered with no usable OAuth metadata: "+
+		"oauth2code: no usable protected resource metadata for "+server.URL, core.LoggedError(err))
+}
+
 // TestAConsentWithoutAClientForAPublicClientAsksForNoSecret (AI-1357): PUT oauth-client
 // refuses a client_secret for auth_method none, so the answer asks for the client_id alone.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForNoSecret() {
@@ -1538,6 +1670,149 @@ func (s *AuthorizationsSuite) TestAConsentItsOwnManifestCannotStartIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", failure.Code)
 	s.Equal("the provider's consent could not be started: the authorization server does not support PKCE S256", failure.Message)
+}
+
+// notAnMCPServer is a web server that is no MCP server: a page at its root, and 404 at every
+// well-known URL. httptest servers share one certificate, so the scheme's client trusts it.
+func (s *AuthorizationsSuite) notAnMCPServer() *httptest.Server {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			_, _ = w.Write([]byte("<html>Welcome</html>"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	return server
+}
+
+// discoveringManifest is a connector in Metabase's shape (providers/metabase.yaml): no pinned
+// OAuth endpoint, a client registered per consent, and the MCP endpoint mcp, from which the
+// rest is discovered.
+func discoveringManifest(id, inputs, mcp string) string {
+	return "id: " + id + "\nrevision: 1\nname: Fake\n" + inputs + "endpoints:\n  mcp: " + mcp +
+		"\nschemes: [oauth2_code]\nclient:\n  registration: [dcr]\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"
+}
+
+// tenantInput is an input the MCP endpoint of a fake built-in names, as Metabase's names host.
+// An input takes no ':', so the fake's host and port stay fixed and the input is a path segment.
+const tenantInput = "inputs:\n  - name: tenant\n    pattern: \"[a-z]+\"\n"
+
+// TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt: Metabase's host is the
+// app's input, so a host that answers with no MCP metadata is the app's to correct (a wrong
+// host, or an MCP server that is off): a 400 naming the host and none of what failed, where it
+// was a 500 internal_error.
+func (s *AuthorizationsSuite) TestAConsentAtAServerTheAppNamedThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, tenantInput, server.URL+"/{tenant}/mcp"))}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "tenant", "acme"), &created))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(fmt.Sprintf("the provider's consent could not be started: %q did not answer with the sign-in metadata "+
+		"of an MCP server: check the host, and that its MCP server is on", strings.TrimPrefix(server.URL, "https://")), answered.Error.Message)
+	s.NotContains(string(payload), "well-known")
+}
+
+// TestAConsentWhoseTypedHostNamesAnIssuerThatDoesNotAnswerStaysAnInternalError: the host the
+// app typed answers, and names an authorization server that does not. The app typed no issuer,
+// so the failure is not its to fix, and stays a 500 that says nothing of it.
+func (s *AuthorizationsSuite) TestAConsentWhoseTypedHostNamesAnIssuerThatDoesNotAnswerStaysAnInternalError() {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/acme/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": server.URL + "/acme/mcp",
+				"authorization_servers": []string{server.URL + "/issuer"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, tenantInput, server.URL+"/{tenant}/mcp"))}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		appOwned(connector, "tenant", "acme"), &created))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	s.Contains(string(payload), `"code":"internal_error"`)
+	s.NotContains(string(payload), "issuer")
+}
+
+// TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt: a custom connector's
+// endpoint is the app's own, so it is refused as an input's is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorThatIsNoMCPServerIsRefusedNamingIt() {
+	server := s.notAnMCPServer()
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer "+
+		"with the sign-in metadata of an MCP server: check the host, and that its MCP server is on")
+}
+
+// TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer: a custom connector's
+// MCP server answers its metadata and names an authorization server that does not. The
+// connector is the app's, so it is refused, and the answer calls the failing host what it is.
+func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWhoseIssuerDoesNotAnswerNamesItAsAnIssuer() {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/oauth-protected-resource/mcp" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": server.URL + "/mcp",
+				"authorization_servers": []string{server.URL + "/issuer"}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	s.T().Cleanup(server.Close)
+	connector := "custom_fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(discoveringManifest(connector, "", server.URL+"/mcp")))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", failure.Code)
+	s.Contains(failure.Message, strconv.Quote(strings.TrimPrefix(server.URL, "https://"))+" did not answer "+
+		"with the sign-in metadata of an OAuth authorization server: check the host")
+	s.NotContains(failure.Message, "MCP server")
+}
+
+// TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError, the control: a
+// built-in whose MCP endpoint names no input is Stream's to fix, not the app's, so the same
+// failure is still a 500 that says nothing of it.
+func (s *AuthorizationsSuite) TestAConsentAtABuiltInsOwnServerThatDoesNotAnswerStaysAnInternalError() {
+	server := s.notAnMCPServer()
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{connector + ".yaml": {
+		Data: []byte(discoveringManifest(connector, "", server.URL+"/mcp"))}}))
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
+	s.Equal(somethingWentWrong, failure.Message)
 }
 
 // TestAConsentWhoseOAuthClientReadFailsSaysNothingOfTheDatabase (AI-3575): the app's client

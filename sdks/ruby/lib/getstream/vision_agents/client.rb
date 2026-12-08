@@ -25,7 +25,7 @@ module GetStream
     # after this gem shipped still reaches the caller. A 204 answers nil.
     #
     # The HTTP methods and #socket take an optional user_id: the end user that one request is
-    # for, sent in X-Stream-User-Id with this client's own credential, so one client serves
+    # for, named in the token, signed with this client's own credential, so one client serves
     # every user:
     #
     #   api.get("/v1/agents/sessions/{id}", path: { id: "sess_1" }, user_id: "ada")

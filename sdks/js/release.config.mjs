@@ -5,6 +5,11 @@
  * only commits scoped `sdk-js`: a `feat(router)!:` that happens to touch this directory
  * must not move this package. Tags are `sdk-js-v<version>`, clear of the Python `v*` and
  * the router's `accelerate-v*`.
+ *
+ * semantic-release and the preset are devDependencies of the workspace root (../../package.json),
+ * run with `yarn release:sdk-js`. The preset stays on 9: semantic-release 25's notes generator
+ * ships conventional-changelog-writer 8, which cannot render preset 10. semantic-release 26
+ * brings writer 9, but it needs Node 26.13+ and, so far, beta plugins.
  */
 
 const scope = "sdk-js";

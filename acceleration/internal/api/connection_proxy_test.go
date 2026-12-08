@@ -643,7 +643,7 @@ func (s *ConnectionProxySuite) TestALinearConnectionMadeByDCRStillTakesNoDirectC
 		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(ctx, s.connectors, &connection))
 	connection.Status, connection.Revision = store.ConnectionConnected, 2
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(ctx, &connection, 1))
 	before := s.hits.Load()
 
 	status, message := s.serverClient.failure(http.MethodPost, proxy(connection.ID, "graphql"),

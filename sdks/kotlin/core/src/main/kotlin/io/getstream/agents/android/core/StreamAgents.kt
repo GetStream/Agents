@@ -8,8 +8,13 @@ import okhttp3.OkHttpClient
  *
  * Two lines get a conversation going:
  *
- *     val agents = StreamAgents(url = "https://your-router", customerId = "acme")
+ *     val agents = StreamAgents(apiKey = "your_api_key").apply { setUser(user, tokenProvider) }
  *     val chat = agents.agent("docs").sessions.create()
+ *
+ * Against a local router running with `ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true`, pass
+ * `url` and `appId` (or its alias `customerId`), with optional `organizationId`:
+ *
+ *     val agents = StreamAgents(url = "http://localhost:8080", appId = "acme")
  *
  * Opening a conversation, reading back its turns, going back to one of them, branching off and
  * ending it is the whole of what is here, because it is the whole of what the router lets a
@@ -39,7 +44,9 @@ public class StreamAgents(
         apiKey: String = "",
         okHttpClient: OkHttpClient? = null,
         context: Context? = null,
-    ) : this(Backend(url, customerId, apiKey, okHttpClient), context)
+        appId: String = "",
+        organizationId: String = "",
+    ) : this(Backend(url, customerId, apiKey, okHttpClient, appId, organizationId), context)
 
     init {
         if (context != null) backend.appContext = context.applicationContext ?: context
@@ -120,7 +127,8 @@ public class StreamAgents(
      * always on, since the call and its transcript are what this is for.
      *
      * The agent joins as soon as this returns. Joining the same call from this device is what
-     * [VoiceSession] is for; this only starts the agent and gives you the state.
+     * `VoiceSession` in `stream-agents-android-voice` is for; this only starts the agent and gives
+     * you the state.
      */
     public suspend fun voice(options: SessionOptions = SessionOptions()): AgentSession =
         sessions.create(options.copy(startVoice = true, watch = true))
@@ -135,11 +143,11 @@ public class StreamAgents(
      * is asked for anonymously, which a router must admit; one that does not is answered with a
      * guest your backend mints instead.
      *
-     * Stream's hosted router does not: its gateway refuses a caller with no token with a 401, so
+     * Stream's hosted router does not: its gateway refuses a caller with no token (401 or 501), so
      * a device cannot mint its own guest there. Your backend calls `POST /v1/agents/guests` with
      * the app's secret and hands the device the guest's token, which it passes to [setUser]. A
-     * router reached without that gateway admits an anonymous caller unless the app has turned
-     * them off.
+     * direct router in `api_key` mode admits an anonymous caller unless the app has turned them
+     * off.
      *
      * Moving a guest's conversations onto the account they turn out to be is server-side only: it
      * is the backend that just authenticated them that knows which guest they were.

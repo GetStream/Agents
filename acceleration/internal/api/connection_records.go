@@ -177,7 +177,7 @@ type deleteUserConnectionsRequest struct {
 // and their log with it. All three are server-side only: a connection's use is the app's
 // business, and a device never reaches a connection (registerConnections).
 func (s *Server) registerConnectionRecords(route *apirouting.Router) {
-	route.Get("/v1/agents/connections/{id}/invocations", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connections/{id}/invocations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionInvocations",
 		Summary:     "List a connection's tool calls",
 		Description: "Every tool call sessions ran through the connection, newest first: the " +
@@ -190,7 +190,7 @@ func (s *Server) registerConnectionRecords(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of tool calls"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 	}, s.listConnectionInvocations))
-	route.Get("/v1/agents/connector-audit", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/connector-audit", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectorAudit",
 		Summary:     "List the connector audit",
 		Description: "Every grant the app's connections got, renewed or lost, newest first, " +
@@ -201,7 +201,7 @@ func (s *Server) registerConnectionRecords(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of audit rows"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listConnectorAudit))
-	route.Delete("/v1/agents/users/{user_id}/connections", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/users/{user_id}/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUserConnections",
 		Summary:       "Delete every connection of one user",
 		DefaultStatus: http.StatusNoContent,

@@ -23,12 +23,14 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/returnurl"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -41,14 +43,14 @@ import (
 const (
 	// ConnectorCallbackPath is where a provider sends the browser back to: the redirect URI
 	// is ROUTER_PUBLIC_URL followed by it.
-	ConnectorCallbackPath = "/v1/agents/connectors/oauth/callback"
+	ConnectorCallbackPath = routes.ConnectorCallbackPath
 	// ConnectorClientMetadataPath is where the router's OAuth Client ID Metadata Document is
 	// served. CIMD (draft-ietf-oauth-client-id-metadata-document-02 section 3) lets the
 	// client choose any https URL with a path; this one is the prototype's ClientMetadataPath
 	// (internal/mcp/oauth.go:122 at cf62af0d). It is not a registered well-known URI
 	// (RFC 8615 section 3.1), which is unverified as a problem for any server.
-	ConnectorClientMetadataPath = "/.well-known/oauth-client-metadata"
-	connectorLaunchPath         = "/v1/agents/connectors/oauth/launch/"
+	ConnectorClientMetadataPath = routes.ConnectorClientMetadataPath
+	connectorLaunchPath         = routes.ConnectorLaunchPath
 )
 
 // connectorCallbackURL is the redirect URI every consent of a router at publicURL sends, and
@@ -201,7 +203,7 @@ type attempt struct {
 // started by the backend for the user it acts for (architecture doc, one-way door 7), and
 // the end user's browser only ever sees the launch page that backend hands it.
 func (s *Server) registerAuthorizations(route *apirouting.Router) {
-	route.Post("/v1/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/connections/{id}/authorizations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createAuthorization",
 		Summary:       "Start a consent",
 		DefaultStatus: http.StatusCreated,
@@ -307,7 +309,13 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 		}
 		// The session's return_url, which refuseSessionRequest checked as createAuthorization
 		// checks its own; a session created without one finishes its consents on the dashboard.
-		begun, err := c.begin(ctx, connection, request.StepUp, request.ReturnURL, "")
+		// begin leaves the cause of a refusal it words itself to the request's access line
+		// (recordFailure), and a consent from the chat has none: the session's line logs it.
+		failure := &requestFailure{}
+		begun, err := c.begin(context.WithValue(ctx, requestFailureContextKey{}, failure), connection, request.StepUp, request.ReturnURL, "")
+		if refusal, refused := errors.AsType[APIError](err); refused && failure.err != nil {
+			return session.Consent{}, refusedBecause{APIError: refusal, cause: failure.err}
+		}
 		if err != nil {
 			return session.Consent{}, err
 		}
@@ -316,6 +324,18 @@ func ConnectorConsents(records *store.Store, registry core.Registry, secrets *au
 			HandoffToken: begun.HandoffToken, ExpiresAt: begun.ExpiresAt, Name: definition.Manifest.Name,
 		}, nil
 	}
+}
+
+// refusedBecause is a refusal of a consent from the chat with the cause begin recorded for the
+// log. The session is given the refusal's message, and logs (core.LoggedError) its reason and
+// the cause: the host that did not answer and what each of its URLs said.
+type refusedBecause struct {
+	APIError
+	cause error
+}
+
+func (r refusedBecause) LoggedText() string {
+	return string(r.Reason()) + ": " + core.LoggedError(r.cause)
 }
 
 // connectionFor is the caller's own connection a consent from the chat is for. One chosen
@@ -451,6 +471,24 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		return Authorization{}, invalidRequest("the provider's consent could not be started: " + refused.Reason).
 			Because("the connector's endpoints or its authorization server cannot start a consent")
 	}
+	// A server the app named, by a custom connector or by an input such as Metabase's host, is
+	// the app's to fix: a wrong host, or an MCP server that is off. A built-in's fixed server
+	// that does not answer is no such mistake, so it stays a 500, and so does an issuer the
+	// app's host names that does not answer, which the app never typed. A named server that is
+	// down or out of reach is refused the same way: a host that does not resolve or answers 5xx
+	// is most often a wrong one, and the answer names it. The cause names hosts and addresses,
+	// and goes only to the log.
+	if discovery, ok := errors.AsType[*oauth2code.DiscoveryError](err); ok && (latest.CustomerID != store.BuiltinCustomer ||
+		typedEndpoint(latest.Manifest, manifest, "mcp", discovery.URL) || typedEndpoint(latest.Manifest, manifest, "issuer", discovery.URL)) {
+		recordFailure(ctx, err, "")
+		what, check := "an OAuth authorization server", "check the host"
+		if discovery.URL == manifest.Endpoints["mcp"] {
+			what, check = "an MCP server", "check the host, and that its MCP server is on"
+		}
+		return Authorization{}, invalidRequest(fmt.Sprintf("the provider's consent could not be started: %q did not answer "+
+			"with the sign-in metadata of %s: %s", quote.Value(hostOf(discovery.URL)), what, check)).
+			Because("the server the app named answered with no usable OAuth metadata")
+	}
 	if err != nil {
 		return Authorization{}, err
 	}
@@ -513,6 +551,21 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 		HandoffToken: handoff,
 		ExpiresAt:    expires,
 	}, nil
+}
+
+// typedEndpoint says whether url is the endpoint of role, built from an input of the connection.
+func typedEndpoint(m core.Manifest, resolved core.ResolvedManifest, role, url string) bool {
+	return m.EndpointTakesInput(role) && resolved.Endpoints[role] == url
+}
+
+// hostOf is the host of a URL the router built from a manifest, or the URL itself when it does
+// not parse.
+func hostOf(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	return u.Host
 }
 
 // steppedUp is manifest asking for what a step-up needs (AI-854):
@@ -1035,7 +1088,7 @@ func (s *Server) recordRefusal(ctx context.Context, connection store.ConnectorCo
 	if code == "unauthorized_client" {
 		reason += " " + fmt.Sprintf(unauthorizedClientHint, connectorCallbackURL(s.publicURL))
 	}
-	err := s.store.ConnectorConnections.PutValidation(ctx, connection.CustomerID, connection.ID, store.ConnectorConnectionValidation{
+	err := s.store.ConnectorConnections.SetValidation(ctx, connection.CustomerID, connection.ID, store.ConnectorConnectionValidation{
 		Revision: connection.Revision, Status: validationFailed,
 		Code: codeConsentRefused, Error: reason, CheckedAt: time.Now().UTC(),
 	})
@@ -1229,7 +1282,7 @@ func (s *Server) openedAttempt(ctx context.Context, row store.ConnectorAuthoriza
 	return row, opened, nil
 }
 
-// attemptOf returns the appkeys.Record of an attempt, as the counters and the log lines name it.
+// newAuthAttemptRecord returns the appkeys.Record of an attempt, as the counters and the log lines name it.
 func newAuthAttemptRecord(customerID, connectionID, id string) appkeys.Record {
 	return appkeys.Record{Kind: attemptRecord, CustomerID: customerID,
 		Attrs: []slog.Attr{slog.String("connection", connectionID), slog.String("attempt", id)}}
@@ -1269,7 +1322,7 @@ func authorizeState(authorizeURL string) (string, error) {
 	return state[0], nil
 }
 
-// originOf is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
+// parseOrigin is scheme://host[:port] of an http(s) URL in the form a browser's Origin header
 // has: scheme and host lowercased and the scheme's default port dropped, as the URL
 // Standard's parser leaves them.
 func parseOrigin(raw string) (string, error) {

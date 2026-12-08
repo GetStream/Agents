@@ -18,6 +18,10 @@ var ErrUnknownConfig = NotFound("no such agent config")
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
 var ErrNoSessions = NotConfigured("this deployment does not run sessions")
 
+// ErrNoManagement is what every management path says on a deployment with no manage keys. It names
+// no setting, since any caller reads it, an unauthenticated one included.
+var ErrNoManagement = NotConfigured("this deployment does not run the management API")
+
 // ErrUnknownSession is what a caller is told about a session that is not theirs, which is the
 // same thing they are told about one that never existed.
 var ErrUnknownSession = NotFound("no such session")

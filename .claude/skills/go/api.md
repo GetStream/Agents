@@ -46,7 +46,7 @@ type CreateWidgetRequest struct {
 
 	// --- Server-side only fields ---
 	// Must be a pointer, slice, map, or interface so nil unambiguously means "not sent".
-	// register() refuses client-side requests that send any of these with 403 server_side_only:
+	// The router refuses client-side requests that send any of these with 403 server_side_only:
 	//   "field model can only be sent using server-side authentication"
 	Model     *string            `json:"model,omitempty" serverside:"true"`
 	CostTags  *map[string]string `json:"cost_tags,omitempty" maxProperties:"16" serverside:"true"`

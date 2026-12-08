@@ -1,17 +1,18 @@
 import Combine
-import StreamChatAI
+import StreamAgentsUI
 import StreamVideo
 import StreamVideoSwiftUI
 import StreamWebRTC
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
+import StreamAgentsVoice
 
 /// Talking to Juno, full screen, in the conversation that was open.
 ///
 /// Voice is started on the chat's own session, so the agent joins its call with everything
 /// said so far, and what is said on the call is written into the same channel: the chat shows
-/// it once voice mode is closed. The chat's socket stays open the whole time and is what runs
-/// this phone's tools, so the call is followed with a second, tool-less session of its own.
+/// it once voice mode is closed. The call is followed on the chat's session too, whose socket
+/// runs this phone's tools and carries the person's answers to the ones that ask first.
 ///
 /// The camera button shows Juno what the phone is pointing at: the call's session answers its
 /// vision skill's requests to look with what the camera showed, and the preview is that view.
@@ -167,9 +168,15 @@ private struct VoiceUI: View {
     let turn: Turn
 
     var body: some View {
-        if let ui = turn.ui, let document = AIUIDocument(customData: [AIUIDocument.customDataKey: ui.customData]) {
+        if let ui = turn.ui {
+            let document = MessagePart.UI(
+                format: ui.format, content: ui.content, isStreaming: ui.isStreaming, version: ui.version)
             // The engines take the turn's UI before its view is asked for, as a conversation's do.
-            let _ = host.receive([CallTurn(turn: turn, uiDocument: document)])
+            let _ = host.receive([
+                AIMessage(
+                    id: turn.id, role: .assistant, text: turn.text, isGenerating: ui.isStreaming,
+                    parts: [.ui(document)])
+            ])
             let view = AIUIView(host: host, document: document, messageID: turn.id)
             if view.canShow {
                 ScrollView {
@@ -180,17 +187,6 @@ private struct VoiceUI: View {
             }
         }
     }
-}
-
-/// One of Juno's turns on the call, as the renderers read a reply.
-private struct CallTurn: AIMessage {
-    let turn: Turn
-    let uiDocument: AIUIDocument?
-
-    var id: String { turn.id }
-    var role: AIMessageRole { .assistant }
-    var text: String { turn.text }
-    var isGenerating: Bool { turn.ui?.isStreaming == true }
 }
 
 /// What the camera shows, which is what Juno sees when it looks.
@@ -294,7 +290,7 @@ private struct AgentPresence: View {
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
-            AIVoiceGlowView(
+            VoiceGlow(
                 state: state,
                 colors: heard?.speaker == .person ? Self.personColors : nil,
                 audioLevel: heard?.level)
@@ -366,7 +362,7 @@ private struct AgentPresence: View {
         }
     }
 
-    private var state: AIVoiceAgentState {
+    private var state: CallConnectionState {
         guard let voice else { return isStarting ? .connecting : .idle }
         guard voice.call != nil else { return .connecting }
         switch heard?.speaker {
@@ -414,24 +410,29 @@ private struct ApprovalCard: View {
     let request: ToolApprovalRequest
     let session: AgentSession
 
-    @State private var state = AIToolApprovalState()
+    @State private var isSending = false
+    @State private var failed = false
 
     var body: some View {
-        AIToolApprovalCard(
-            approval: AIToolApproval(
+        ToolApprovalCard(
+            approval: ToolApproval(
+                id: request.id,
                 title: request.approval.title,
-                message: request.approval.message,
+                message: request.approval.message ?? "",
                 reason: request.reason.isEmpty ? nil : request.reason,
-                allowTitle: request.approval.allowTitle,
-                declineTitle: request.approval.declineTitle),
-            state: state
+                allowTitle: request.approval.allowTitle ?? "Allow",
+                declineTitle: request.approval.declineTitle ?? "Decline",
+                isSending: isSending,
+                failed: failed)
         ) { allowed in
-            state = AIToolApprovalState(isSending: true)
+            isSending = true
+            failed = false
             Task {
                 do {
                     try await session.decide(request.id, allowed: allowed)
                 } catch {
-                    state = AIToolApprovalState(failed: true)
+                    isSending = false
+                    failed = true
                 }
             }
         }

@@ -391,7 +391,7 @@ describe("a team on the client", () => {
 
     assert.equal(headers["X-Stream-Usage-Categories"], undefined);
     const claims = claimsOf(headers["Authorization"]?.replace(/^Bearer /, "") ?? "");
-    assert.equal(claims["kind"], "server");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "user-42");
     assert.equal(claims["team"], "finance");
     assert.equal(claims["usage_categories"], undefined);

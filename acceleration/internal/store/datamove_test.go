@@ -3648,7 +3648,7 @@ func (s *DataMoveSuite) TestCopyingAgainDuringARefreshKeepsCredentialsSealedUnde
 	connection.CredentialsSealed = []byte("sealed under the data key of moved")
 	connection.CredentialsKEKVersion = 0
 	connection.CredentialsDataKeyVersion = new(1)
-	s.Require().NoError(s.destination.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(s.destination.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 
 	s.move("acme", "moved")
 
@@ -3670,7 +3670,7 @@ func (s *DataMoveSuite) authorizeAgain(store *Store, customerID, id string) Conn
 	connection.CredentialsSealed = []byte("sealed on " + customerID)
 	connection.CredentialsKEKVersion = 1
 	connection.ExpiresAt = &expires
-	s.Require().NoError(store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 	return connection
 }
 
@@ -5016,7 +5016,7 @@ func (s *DataMoveSuite) TestAMovedNumberLeavesItsTrunkBehind() {
 	s.ownNumber("+15550000110")
 	s.Require().NoError(s.source.StreamTrunks.InGroup(s.ctx, TrunkGroup{CustomerID: "acme", Vendor: sipTrunkVendor},
 		func(_ context.Context, tx *TrunkGroupTx) error {
-			if err := tx.SaveTrunk(StreamTrunk{
+			if err := tx.UpsertTrunk(StreamTrunk{
 				ID: trunkID, BridgeURI: "sip:trunk.example.com", BridgeUsername: "agent",
 				BridgePasswordSealed: []byte("sealed bridge"), BridgePasswordKEKVersion: 1, Own: true,
 			}); err != nil {

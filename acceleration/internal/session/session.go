@@ -245,7 +245,7 @@ type Session struct {
 	cardsFor string
 	// transcribedInto is the channel a call's transcript is written into: the conversation's,
 	// else the agent id's. Empty when it is written nowhere the call may write, a device's
-	// call under a thread channel's agent id (persistent.Barred). Set once, before the
+	// call under a thread channel's agent id (Manager.resolveThreadChannel). Set once, before the
 	// session can be reached.
 	transcribedInto string
 
@@ -322,6 +322,10 @@ type Session struct {
 	// toolSources is where each tool the session opened with came from, by name. Set before
 	// the session is served and only read after.
 	toolSources map[string]ToolSource
+	// ungroupedWorkerTools are the tools a connected worker hosted when the session opened
+	// that no tool group of its config names, sorted. Set before the session is served and
+	// only read after.
+	ungroupedWorkerTools []string
 	// otherTools are what the session offers besides its caller's own tools, which go first:
 	// the workers', the router's, the connectors' and other agents'. Set before the session
 	// is served and only read after; the caller's change (AddTools, RemoveTool). Each is
@@ -2005,6 +2009,8 @@ func turnIDOf(event Event) string {
 		return typed.TurnID
 	case agent.Interrupted:
 		return typed.TurnID
+	case agent.Blocked:
+		return typed.TurnID
 	case agent.Speaking:
 		return typed.TurnID
 	case agent.Spoke:
@@ -2351,7 +2357,7 @@ func (s *Session) write(event Event) {
 	case agent.Blocked:
 		s.blockTurn(typed.TurnID)
 		s.item(typed.TurnID, store.ItemBlocked, "", "", map[string]any{
-			"reason": typed.Reason, "probability": typed.Probability,
+			"reason": typed.Reason, "probability": typed.Probability, "kind": typed.Kind,
 		})
 	case agent.Responded:
 		// A reply followed by tools or delegated work is not the end of the turn, so the

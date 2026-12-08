@@ -60,6 +60,8 @@ type Options struct {
 	Logger    *slog.Logger
 }
 
+const closeSendWait = 250 * time.Millisecond
+
 // STT is a Deepgram Flux speech-to-text session.
 type STT struct {
 	options Options
@@ -89,6 +91,7 @@ type STT struct {
 	hasTurn   bool
 	started   bool
 	closed    bool
+	cancel    context.CancelFunc
 }
 
 // New validates the options and returns an unstarted provider.
@@ -122,11 +125,17 @@ func New(options Options) (*STT, error) {
 // Start opens the Flux WebSocket. It returns once the connection is established.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("deepgram: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("deepgram: already started"))
 	}
 	s.started = true
+	clientCtx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
 	s.mu.Unlock()
 
 	transcription := &interfacesv2.FluxTranscriptionOptions{
@@ -142,23 +151,31 @@ func (s *STT) Start(ctx context.Context) error {
 	}
 
 	client, err := listenv2.NewWSUsingCallback(
-		ctx,
+		clientCtx,
 		s.options.APIKey,
 		&clientinterfaces.ClientOptionsV2{},
 		transcription,
 		&callbacks{stt: s},
 	)
 	if err != nil {
+		cancel()
 		return stack.Wrap(fmt.Errorf("deepgram: create client: %w", err))
 	}
 	if !client.Connect() {
+		cancel()
 		return stack.Wrap(errors.New("deepgram: connect failed"))
 	}
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		client.Stop()
+		return stack.Wrap(errors.New("deepgram: session closed"))
+	}
 	s.client = client
-	s.mu.Unlock()
+	// Add to pinging under s.mu before Close can observe s.closed so Add cannot race Wait.
 	s.pinging.Add(1)
+	s.mu.Unlock()
 	goroutine.Go(ctx, func() { s.keepAlive(client) })
 	return nil
 }
@@ -219,8 +236,13 @@ func (s *STT) Close() error {
 	}
 	s.closed = true
 	client := s.client
+	cancel := s.cancel
 	s.mu.Unlock()
 
+	// Cancel clientCtx before waiting on keepAlive so any SDK redial inside WritePing aborts.
+	if cancel != nil {
+		cancel()
+	}
 	close(s.done)
 	s.pinging.Wait()
 
@@ -261,7 +283,11 @@ func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying Deepgram client so callers can use Flux features this
 // abstraction deliberately does not cover, such as mid-session Configure.
-func (s *STT) Client() *listenv2.WSCallback { return s.client }
+func (s *STT) Client() *listenv2.WSCallback {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
 
 // isClosing reports whether Close has started, so teardown noise can be ignored.
 func (s *STT) isClosing() bool {
@@ -425,12 +451,19 @@ func (c *callbacks) Close(*msginterfaces.CloseResponse) error {
 	c.stt.ended = true
 	c.stt.hasTurn = false
 	c.stt.mu.Unlock()
-	c.stt.emitter.Send(stt.Disconnected{
+	event := stt.Disconnected{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
 		Clean:    clean,
 		At:       time.Now(),
-	})
+	}
+	if clean {
+		// client.Stop invokes this callback before Close reaches emitter.Close, so bound the
+		// send to avoid deadlocking Close on a full Events buffer.
+		_ = c.stt.emitter.SendWithin(event, closeSendWait)
+		return nil
+	}
+	c.stt.emitter.Send(event)
 	return nil
 }
 
@@ -442,10 +475,14 @@ func (c *callbacks) Error(response *msginterfaces.ErrorResponse) error {
 		return nil
 	}
 
+	detail := response.ErrMsg
+	if detail == "" {
+		detail = response.Description
+	}
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg)),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.ErrCode, detail)),
 		Context:  "transport",
 	})
 	return nil

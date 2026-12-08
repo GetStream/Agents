@@ -699,6 +699,7 @@ func (s *RouterSuite) SetupSuite() {
 		freshDSN, err := storetest.FreshDatabase(ctx, baseDSN, s.database)
 		s.Require().NoError(err)
 		options.DSN = freshDSN
+		forgetFixtures(s.database)
 	}
 	if shardDSN := os.Getenv("ROUTER_POSTGRES_SHARD_DSN"); shardDSN != "" {
 		options.ShardDSN = testDatabase(s.T(), shardDSN)
@@ -1138,10 +1139,18 @@ func (s *RouterSuite) failedOnce() {
 	}, settleFor, 5*time.Millisecond, "no attempt failed")
 }
 
+// requireOwnDatabase refuses DDL in the database suites share. DDL on a table waits for every
+// lock on it, a row lock another suite holds included, and every query of every suite on that
+// table then queues behind it until lock_timeout (3s) cancels it.
+func (s *RouterSuite) requireOwnDatabase() {
+	s.Require().NotEmpty(s.database, "DDL runs only in a suite with a database of its own: set database")
+}
+
 // trigger runs body before each op on table for a row where when holds, until the test ends or
 // drop. The table is in the suite's own database (database), and when names the test's
 // customer, so no other test's rows meet it.
 func (s *RouterSuite) trigger(name, table, op, when, body string) (drop func()) {
+	s.requireOwnDatabase()
 	db := s.store.GlobalDB()
 	_, err := db.ExecContext(context.Background(), "CREATE OR REPLACE FUNCTION "+name+"() RETURNS trigger AS $$ BEGIN IF "+when+" THEN "+body+
 		" END IF; RETURN COALESCE(NEW, OLD); END $$ LANGUAGE plpgsql")
@@ -2693,6 +2702,8 @@ type testClient struct {
 	actorID string
 	// address is the node the client sends to, empty for the suite's own.
 	address string
+	// claimedUser is a user the client names in ?user_id=, which the router does not read.
+	claimedUser string
 }
 
 // actingFor is the backend naming user as who it acts for, so what it opens is theirs.
@@ -2773,6 +2784,9 @@ func (c *testClient) requestURL(base, path string) string {
 		} else {
 			u.RawQuery += "&" + param
 		}
+	}
+	if c.claimedUser != "" {
+		u.RawQuery += "&user_id=" + url.QueryEscape(c.claimedUser)
 	}
 	return u.String()
 }
@@ -3115,14 +3129,22 @@ func (d testData) createGuest() *testClient {
 	return d.suite.signedIn(auth.KindGuest, id, guest)
 }
 
-// createAnonymous is an anonymous client holding an anonymous JWT (no user_id).
+// createAnonymous is an anonymous client going by a name of its own, as one device does.
 func (d testData) createAnonymous() *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+	return d.suite.signedIn(auth.KindAnonymous, d.suite.utils.uuid(), anonymous)
 }
 
-// claiming is an anonymous client (anonymous JWTs carry no user_id).
-func (d testData) claiming(_ string) *testClient {
-	return d.suite.signedIn(auth.KindAnonymous, "", anonymous)
+// claiming is an anonymous client going by the name given, which nothing checked. It also names
+// the user the ways the router no longer reads: X-Stream-User-Id on a request and ?user_id= on a
+// socket. A test that says this caller reaches nothing of the user's proves that neither the name in
+// an anonymous token nor those old ways make it that user. An empty name is a device that names nobody.
+func (d testData) claiming(name string) *testClient {
+	client := d.suite.signedIn(auth.KindAnonymous, name, anonymous)
+	if name != "" {
+		client.header.Set("X-Stream-User-Id", name)
+		client.claimedUser = name
+	}
+	return client
 }
 
 // backendOfAnotherApp is the server of an app this test has nothing to do with, for

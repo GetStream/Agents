@@ -166,7 +166,7 @@ type agentChangesResponse struct {
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
 func (s *Server) registerAudit(route *apirouting.Router) {
-	route.Post("/v1/audit/query", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/audit/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "queryAudit",
 		Summary:     "List the changes made to the app's configuration",
 		Description: "Every change somebody made to the app's configuration, newest first: the " +
@@ -182,7 +182,7 @@ func (s *Server) registerAudit(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.queryAudit))
-	route.Get("/v1/agents/configs/{id}/changes", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/configs/{id}/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentChanges",
 		Summary:     "What was changed about an agent since its directory was last synced",
 		Description: "The edits a sync of the agent's directory would write over: everything " +
@@ -481,7 +481,7 @@ func auditValue(raw json.RawMessage) any {
 	return held
 }
 
-// auditFieldsOf is which fields a diff touched, for a caller deciding whether two changes
+// toAuditFields is which fields a diff touched, for a caller deciding whether two changes
 // are about the same thing.
 func toAuditFields(changes []store.AuditChange) []string {
 	fields := make([]string, 0, len(changes))

@@ -152,7 +152,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok := s.residencyComplaint(request.Body.RoutingPolicy); !ok {
 		return nil, invalidRequest(message)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -265,7 +265,11 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if err != nil {
 		return nil, unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors); err != nil {
+	groups := request.Body.Tools
+	if groups == nil {
+		groups = renderedToolGroups(existing.ToolGroups)
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -402,7 +406,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	}
 	// Only over existing, which may have come from the cache: the fields kept from it above are
 	// what another save since then wrote.
-	if err := s.store.AgentConfigs.Save(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
+	if err := s.store.AgentConfigs.UpdateIfUnchanged(ctx, &config, existing.UpdatedAt, time.Time{}); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
 	}
 	stored := toAgentConfig(config)
@@ -748,7 +752,7 @@ func (s *Server) llmFallbacksComplaint(config store.AgentConfig, was []string) (
 	return "", true
 }
 
-// fallbacksOf is llm_fallbacks as stored: nil when there are none.
+// derefFallbacks is llm_fallbacks as stored: nil when there are none.
 func derefFallbacks(sent *[]string) []string {
 	if sent == nil || len(*sent) == 0 {
 		return nil
@@ -827,7 +831,7 @@ func importedConfigComplaint(ctx context.Context, definitions store.Definitions,
 	return sensitive.ConfigComplaint(ctx, definitions, customerID, config)
 }
 
-// identityOf is an agent identity as stored.
+// toStoreIdentity is an agent identity as stored.
 func toStoreIdentity(identity *AgentIdentity) store.AgentIdentity {
 	if identity == nil {
 		return store.AgentIdentity{}
@@ -993,20 +997,36 @@ func approvalMatches(binding AgentConnectorBinding, entry string) bool {
 	})
 }
 
+// notAConnector is what to do about a binding that names no connector. A function an SDK or a
+// worker hosts is often put under connectors by mistake: when a tool group names it, the
+// answer says it is a tool, and otherwise where such a function goes.
+func notAConnector(name string, groups *[]ToolGroup) string {
+	if groups != nil {
+		for _, group := range *groups {
+			if slices.Contains(group.Tools, name) {
+				return fmt.Sprintf("%q is a tool of tool group %q, so grant it under tools, not connectors", name, group.Name)
+			}
+		}
+	}
+	return "a function an SDK or a worker hosts is granted in a tool group under tools, not under connectors"
+}
+
 // unboundConnectors reports the first binding the app cannot use, with the reason. A binding
 // fails when its connector is not one the app can see (built-in, or the app's own), or when it
 // is fixed to anything but a live connection the app owns. A user's connection is theirs to use
 // in their own sessions, and a fixed binding would hand it to every session the config runs.
-// The error is a store failure, or noWABA, which callers return as it is.
-func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding) (string, bool, error) {
+// The error is a store failure, or noWABA, which callers return as it is. groups are the
+// config's tool groups, which say when a binding names one of their functions instead.
+func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
+	groups *[]ToolGroup) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
 	for _, binding := range *bindings {
 		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorId)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
-			return fmt.Sprintf("connector binding %q names connector %q, and there is no such connector",
-				binding.Name, binding.ConnectorId), false, nil
+			return fmt.Sprintf("connector binding %q names connector %q, and there is no such connector: %s",
+				binding.Name, binding.ConnectorId, notAConnector(binding.ConnectorId, groups)), false, nil
 		}
 		if err != nil {
 			return "", false, err
@@ -1193,7 +1213,7 @@ func storedTemplates(templates []WhatsAppTemplate) []store.WhatsAppTemplate {
 	return stored
 }
 
-// bindingPolicyOf reads the policy a caller wrote on a binding, or nil for none, so a binding
+// toStoreBindingPolicy reads the policy a caller wrote on a binding, or nil for none, so a binding
 // without one is stored as it was before policies existed.
 func toStoreBindingPolicy(policy *ConnectorBindingPolicy) *store.BindingPolicy {
 	if policy == nil {
@@ -1216,7 +1236,7 @@ func copyPatterns(patterns *[]string) *[]string {
 	return &copied
 }
 
-// bindingEventsOf reads the events a caller declared on a binding, or nothing for none, so a
+// toStoreBindingEvents reads the events a caller declared on a binding, or nothing for none, so a
 // binding without events is stored as it was before they existed.
 func toStoreBindingEvents(events *[]ConnectorBindingEvent) []store.BindingEvent {
 	var read []store.BindingEvent
@@ -1230,7 +1250,7 @@ func toStoreBindingEvents(events *[]ConnectorBindingEvent) []store.BindingEvent 
 	return read
 }
 
-// bindingsOf renders a config's bindings for the wire.
+// toAgentConnectorBindings renders a config's bindings for the wire.
 func toAgentConnectorBindings(bindings []store.ConnectorBinding) []AgentConnectorBinding {
 	rendered := make([]AgentConnectorBinding, 0, len(bindings))
 	for _, binding := range bindings {
@@ -1333,7 +1353,7 @@ func applyDispatch(config *store.AgentConfig, asked *AgentDispatch) {
 	}
 }
 
-// dispatchOf renders what a config leaves to dispatch workers, spelling out both settings.
+// toAgentDispatch renders what a config leaves to dispatch workers, spelling out both settings.
 func toAgentDispatch(config store.AgentConfig) *AgentDispatch {
 	setting := func(enabled bool) *DispatchSetting {
 		rendered := Disabled
@@ -1397,7 +1417,7 @@ func guardrailComplaint(ctx context.Context, policy *string) (string, bool) {
 	return "", true
 }
 
-// modeOf reads the mode a caller sent, which is optional and defaults to voice. An
+// resolveAgentMode reads the mode a caller sent, which is optional and defaults to voice. An
 // unknown one is refused rather than defaulted, since a text agent asked for as "txt"
 // would otherwise quietly join a call.
 func resolveAgentMode(mode *AgentMode) (string, bool) {
@@ -1411,7 +1431,7 @@ func resolveAgentMode(mode *AgentMode) (string, bool) {
 	return "", false
 }
 
-// sandboxConfigOf reads how a caller asked for the sandbox to be built.
+// toSandboxConfig reads how a caller asked for the sandbox to be built.
 func toSandboxConfig(options *SandboxOptions) sandbox.Config {
 	if options == nil {
 		return sandbox.Config{}
@@ -1429,7 +1449,7 @@ func toSandboxConfig(options *SandboxOptions) sandbox.Config {
 	}
 }
 
-// sandboxOptionsOf renders how a config's sandbox is built, or nothing when it is the
+// toSandboxOptions renders how a config's sandbox is built, or nothing when it is the
 // provider's own.
 func toSandboxOptions(config sandbox.Config) *SandboxOptions {
 	if config.Image == "" && len(config.Setup) == 0 && config.TimeoutMs == 0 &&
@@ -1452,7 +1472,7 @@ func toSandboxOptions(config sandbox.Config) *SandboxOptions {
 	}
 }
 
-// sandboxOf reads the sandbox a caller sent, which is optional. An unknown one is kept for
+// resolveSandbox reads the sandbox a caller sent, which is optional. An unknown one is kept for
 // AgentConfig.Validate to refuse rather than dropped, since a config that quietly runs no code
 // is hard to tell from one whose subagent simply chose not to.
 func resolveSandbox(box *Sandbox) string {
@@ -1462,7 +1482,7 @@ func resolveSandbox(box *Sandbox) string {
 	return string(*box)
 }
 
-// harnessOf reads the harness a caller sent, which is optional and defaults to the default
+// resolveHarness reads the harness a caller sent, which is optional and defaults to the default
 // one. An unknown one is refused rather than defaulted, since an agent asked to run one that
 // does not exist would otherwise quietly run another.
 func resolveHarness(named *Harness) (string, bool) {
@@ -1475,7 +1495,7 @@ func resolveHarness(named *Harness) (string, bool) {
 	return string(*named), true
 }
 
-// keytermsOf reads the terms a caller sent, which are optional and may be blank.
+// derefKeyterms reads the terms a caller sent, which are optional and may be blank.
 func derefKeyterms(list *[]string) []string {
 	if list == nil {
 		return nil
@@ -1685,7 +1705,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 	return config
 }
 
-// greetingOf is the text and mode a greeting is stored as. Left out, there is none.
+// parseGreeting is the text and mode a greeting is stored as. Left out, there is none.
 func parseGreeting(greeting *Greeting) (string, string) {
 	return agentconfig.ParseGreeting(greeting)
 }
@@ -1713,7 +1733,7 @@ func storedSkill(request SkillRequest, customerID string) store.Skill {
 	}
 }
 
-// agentConfigOf renders a config for the wire. Empty strings are left out rather than
+// toAgentConfig renders a config for the wire. Empty strings are left out rather than
 // sent as blanks, so a config that says nothing about a model reads as saying nothing.
 func toAgentConfig(config store.AgentConfig) AgentConfig {
 	rendered := AgentConfig{
@@ -1828,7 +1848,7 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 	return rendered
 }
 
-// skillOf renders a skill for the wire.
+// toSkill renders a skill for the wire.
 func toSkill(skill store.Skill) Skill {
 	rendered := Skill{
 		Id:           skill.ID,
@@ -1859,7 +1879,7 @@ func optional(text string) *string {
 
 // registerConfigs declares the operations served in configs.go.
 func (s *Server) registerConfigs(route *apirouting.Router) {
-	route.Get("/v1/agents/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listAgentConfigs",
 		Summary:     "The agent configs the calling customer holds",
 		Description: "With a name this is how a name becomes a config, which is what lets a backend say " +
@@ -1873,7 +1893,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listAgentConfigs))
-	route.Post("/v1/agents/configs", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/configs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createAgentConfig",
 		Summary:     "Store a named configuration a session can be created from",
 		Description: "A config holds what a caller would otherwise repeat on every call: the models, the " +
@@ -1889,7 +1909,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
 	}, s.createAgentConfig))
-	route.Get("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentConfig",
 		Summary:     "One agent config",
 		Responses: map[string]*huma.Response{
@@ -1897,7 +1917,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getAgentConfig))
-	route.Put("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAgentConfig",
 		Summary:     "Replace an agent config",
 		Description: "Every field is written, so the body is what the config now is rather than what changed " +
@@ -1910,7 +1930,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateAgentConfig))
-	route.Delete("/v1/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/configs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteAgentConfig",
 		Summary:     "Delete an agent config",
 		Description: "Calls that already ran under it keep naming it, so the config stops being usable rather " +
@@ -1925,7 +1945,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict},
 	}, s.deleteAgentConfig))
-	route.Get("/v1/agents/skills", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSkills",
 		Summary:     "The skills the calling customer has defined",
 		Responses: map[string]*huma.Response{
@@ -1933,7 +1953,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listSkills))
-	route.Post("/v1/agents/skills", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/skills", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createSkill",
 		Summary:     "Define a kind of work worth handing to the slower model",
 		Description: "A skill belongs to one agent config. Two agents that both need the same kind of work " +
@@ -1949,7 +1969,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.createSkill))
-	route.Get("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSkill",
 		Summary:     "One skill",
 		Responses: map[string]*huma.Response{
@@ -1957,7 +1977,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getSkill))
-	route.Put("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Put("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSkill",
 		Summary:     "Replace a skill",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -1968,7 +1988,7 @@ func (s *Server) registerConfigs(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 	}, s.updateSkill))
-	route.Delete("/v1/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/skills/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteSkill",
 		Summary:     "Delete a skill",
 		Description: "Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -2181,7 +2201,7 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 	return schema
 }
 
-// toolGroupsOf turns the groups a caller sent into what a config stores.
+// toStoreToolGroups turns the groups a caller sent into what a config stores.
 func toStoreToolGroups(groups []ToolGroup) []store.ToolGroup {
 	stored := make([]store.ToolGroup, 0, len(groups))
 	for _, group := range groups {
@@ -2257,7 +2277,7 @@ func (*AgentReview) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 	return schema
 }
 
-// reviewOf is the review instructions a request leaves stored: the request's, or stored
+// resolveReview is the review instructions a request leaves stored: the request's, or stored
 // when it says nothing about them.
 func resolveReview(stored string, review *AgentReview) string {
 	if review == nil {
@@ -2268,7 +2288,7 @@ func resolveReview(stored string, review *AgentReview) string {
 
 type ResumeHistory = schema.ResumeHistory
 
-// episodeCardsOf is the mode a config's two columns store: episode_cards_on is on, whatever
+// resolveEpisodeCards is the mode a config's two columns store: episode_cards_on is on, whatever
 // episode_cards_record says, as the previous release reads it.
 func resolveEpisodeCards(config store.AgentConfig) EpisodeCardsMode {
 	switch {
@@ -2280,7 +2300,7 @@ func resolveEpisodeCards(config store.AgentConfig) EpisodeCardsMode {
 	return EpisodeCardsOff
 }
 
-// setEpisodeCards stores mode as the config's two columns (episodeCardsOf).
+// setEpisodeCards stores mode as the config's two columns (resolveEpisodeCards).
 func setEpisodeCards(config *store.AgentConfig, mode EpisodeCardsMode) {
 	config.EpisodeCards = store.AgentEpisodeCards{On: mode == EpisodeCardsOn, Record: mode == EpisodeCardsRecord}
 }
@@ -2319,7 +2339,7 @@ func (*AgentScheduling) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 	return schema
 }
 
-// schedulingOf turns wire scheduling settings into the stored ones.
+// toStoreScheduling turns wire scheduling settings into the stored ones.
 func toStoreScheduling(scheduling *AgentScheduling) store.AgentScheduling {
 	if scheduling == nil {
 		return store.AgentScheduling{}
@@ -2417,7 +2437,7 @@ type TransferDestination struct {
 	Warm   bool   `json:"warm,omitempty" doc:"Announce the caller to the person answering before connecting them."`
 }
 
-// callsOf turns wire call tools into the stored ones.
+// toStoreCalls turns wire call tools into the stored ones.
 func toStoreCalls(calls *AgentCalls) store.AgentCalls {
 	return callsOr(store.AgentCalls{}, calls)
 }
@@ -2741,7 +2761,7 @@ func chatChannelsComplaint(channels *[]AgentChatChannel) (string, bool) {
 	return "", true
 }
 
-// chatChannelsOf is the chat_channels a request names, as they are stored. None is nil.
+// toStoreChatChannels is the chat_channels a request names, as they are stored. None is nil.
 func toStoreChatChannels(channels *[]AgentChatChannel) []store.ChatChannel {
 	if channels == nil {
 		return nil

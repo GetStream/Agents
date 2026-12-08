@@ -71,7 +71,7 @@ type sideSite struct {
 	SFU, Location, DistanceKm string
 }
 
-// sitesOf reads each side's SFU out of a session's participant stats. The phone caller is
+// extractCallSites reads each side's SFU out of a session's participant stats. The phone caller is
 // told apart by its participant id; anyone else is the agent. A side keeps the first SFU
 // listed for it, as the tool keeps the agent's first joined row.
 func extractCallSites(stats *getstream.QueryCallSessionParticipantStatsResponse) callSites {
@@ -321,7 +321,7 @@ func (s *Server) fetchSites(ctx context.Context, call endedCall, read readCallSt
 	}, waits)
 }
 
-// attributesOf is details as log attributes, in key order so the line reads the same each time.
+// toLogAttributes is details as log attributes, in key order so the line reads the same each time.
 func toLogAttributes(details map[string]any) []any {
 	var attributes []any
 	for _, key := range slices.Sorted(maps.Keys(details)) {

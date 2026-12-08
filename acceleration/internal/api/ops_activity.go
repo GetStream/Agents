@@ -127,7 +127,7 @@ func (s *Server) listActivity(ctx context.Context, request *listActivityRequest)
 	}
 
 	limit := cmp.Or(request.Limit, defaultActivityPage)
-	rows, err := s.store.Activities.List(ctx, store.ActivityFilter{
+	rows, err := s.store.Activities.Select(ctx, store.ActivityFilter{
 		From: request.From, To: request.To, OrganizationID: filters.OrganizationID, AppID: filters.AppID,
 	}, after, limit+1)
 	if err != nil {

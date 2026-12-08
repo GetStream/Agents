@@ -32,7 +32,7 @@ type sessionVoiceResponse struct {
 }
 
 func (s *Server) registerSessionVoice(route *apirouting.Router) {
-	route.Post("/v1/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "startSessionVoice",
 		Summary:     "Start voice on a session",
 		Description: "The agent joins the call named in call, else the one voice was last on, else " +
@@ -53,7 +53,7 @@ func (s *Server) registerSessionVoice(route *apirouting.Router) {
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.startSessionVoice))
-	route.Delete("/v1/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/sessions/{id}/voice", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopSessionVoice",
 		Summary:     "Stop voice on a session",
 		Description: "The agent finishes what it is saying, leaves the call and carries the " +

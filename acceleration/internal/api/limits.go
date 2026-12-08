@@ -399,7 +399,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 
 	list := op("listLimits", "List the organization's spend limits",
 		"Every limit of the caller's organization, by id, with what each can spend once its parents are counted.")
-	app.Get("/v1/spend/limits", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
+	app.Get("/spend/limits", apirouting.LegacyHumaController(list, func(ctx context.Context, request *ListLimitsParams) (*limitPageResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -423,7 +423,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 		http.StatusConflict)
 	create.DefaultStatus = http.StatusCreated
 	create.Responses = map[string]*huma.Response{"201": {Description: "The limit was created"}}
-	app.Post("/v1/spend/limits", apirouting.LegacyHumaController(create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
+	app.Post("/spend/limits", apirouting.LegacyHumaController(create, func(ctx context.Context, request *createLimitRequest) (*createdLimitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -444,7 +444,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 	}))
 
 	get := op("getLimit", "Read a spend limit", "One limit of the caller's organization.")
-	app.Get("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
+	app.Get("/spend/limits/{limit_id}", apirouting.LegacyHumaController(get, func(ctx context.Context, request *limitIDRequest) (*limitResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -461,7 +461,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 	update := op("updateLimit", "Change a spend limit's amount or note",
 		"Only the amount and the note change. A higher amount is held to the parents' as a new limit is "+
 			"(400 limit_above_parent). The router that wrote it holds to it at once, every other within 5 s.")
-	app.Patch("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
+	app.Patch("/spend/limits/{limit_id}", apirouting.LegacyHumaController(update, func(ctx context.Context, request *updateLimitRequest) (*limitResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -479,7 +479,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 		"The subject is no longer held to it; a default at a level above takes over where there is one.")
 	remove.DefaultStatus = http.StatusNoContent
 	remove.Responses = map[string]*huma.Response{"204": {Description: "The limit was deleted"}}
-	app.Delete("/v1/spend/limits/{limit_id}", apirouting.LegacyHumaController(remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
+	app.Delete("/spend/limits/{limit_id}", apirouting.LegacyHumaController(remove, func(ctx context.Context, request *limitIDRequest) (*struct{}, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -504,7 +504,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 			"one app or once per subject, so every list has one value or one per subject. One subject "+
 			"answers a list of one. Spend is read from the usage records, so it is what admission counts "+
 			"within a few seconds.")
-	app.Get("/v1/spend/limits/usage", apirouting.LegacyHumaController(read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
+	app.Get("/spend/limits/usage", apirouting.LegacyHumaController(read, func(ctx context.Context, request *LimitUsageParams) (*subjectUsagesResponse, error) {
 		organization, _, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -525,7 +525,7 @@ func (s *Server) registerLimits(app, manage *apirouting.Router) {
 			"to the usage records after it. That work counts after the reset, so the router can refuse some "+
 			"seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.",
 		http.StatusConflict)
-	app.Post("/v1/spend/limits/usage/reset", apirouting.LegacyHumaController(reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
+	app.Post("/spend/limits/usage/reset", apirouting.LegacyHumaController(reset, func(ctx context.Context, request *resetLimitUsageRequest) (*subjectUsageResponse, error) {
 		organization, audit, err := s.limitsCaller(ctx)
 		if err != nil {
 			return nil, err
@@ -570,7 +570,8 @@ func (s *Server) limitsCaller(ctx context.Context) (string, store.LimitAudit, er
 }
 
 // sharedID reports whether an app a request names no organization for has the id of an
-// organization it is not in: one with Members, the app not among them.
+// organization it is not in: one with Members, the app not among them. It reads Postgres, so an
+// organization counts as soon as an app of it is recorded.
 func (s *Server) sharedID(ctx context.Context, app string) (bool, error) {
 	members, err := s.store.Apps.Members(ctx, app)
 	return len(members) > 0 && !slices.Contains(members, app), err
@@ -582,7 +583,9 @@ func (s *Server) billedOrganization(ctx context.Context) bool { return Organizat
 
 // checkLimitApps answers errNoSuchApp for a subject in an app the organization does not hold,
 // so no caller reads another organization's spend or writes a limit, a reset or a grant on its
-// apps.
+// apps. The caller's own app is its organization's whatever is recorded. An app in no organization
+// (billed false) holds only itself: an organization whose id is the same as the app's is another
+// customer's. The apps a read names, up to maxUsageSubjects, are looked up together.
 func (s *Server) checkLimitApps(ctx context.Context, organization string, billed bool, refs ...usage.SubjectRef) error {
 	own, _ := CustomerFrom(ctx)
 	var named []string
@@ -775,7 +778,7 @@ func effective(limits []store.Limit, row store.Limit) int64 {
 	return lowest
 }
 
-// limitOf is a stored row as the API reads it: a team's category back as its team.
+// toLimit is a stored row as the API reads it: a team's category back as its team.
 func toLimit(row store.Limit, limits []store.Limit) Limit {
 	subject, team, category := apiSubject(row.Subject, row.Category)
 	return Limit{

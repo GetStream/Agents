@@ -32,7 +32,7 @@ const (
 	OrganizationEnv = "STREAM_ACCELERATION_ORGANIZATION_ID"
 	// CustomerEnv is an alias for AppEnv kept for local development scripts.
 	CustomerEnv = "STREAM_ACCELERATION_CUSTOMER_ID"
-	// APIKeyEnv and APISecretEnv are the API key id and private key (ES256 PEM) or shared
+	// APIKeyEnv and APISecretEnv are the API key id and shared
 	// secret (HS256) used to sign caller JWTs.
 	APIKeyEnv    = "STREAM_API_KEY"
 	APISecretEnv = "STREAM_API_SECRET"
@@ -107,8 +107,16 @@ func hosted(raw string) bool {
 	return ok && region.MatchString(name)
 }
 
-var ErrNoCredential = errors.New("stream: set " + APIKeyEnv + " and " + APISecretEnv +
-	", or " + AppEnv + " for a local noauth router")
+// ErrNoCredential is what Resolve refuses a backend with when the router wants a credential
+// and half of it is missing. The error returned names that half; match it with errors.Is.
+var ErrNoCredential = errors.New("stream: " + APIKeyEnv + " or " + APISecretEnv + " is not set")
+
+// noCredential is ErrNoCredential with the message that names what is missing.
+type noCredential struct{ message string }
+
+func (e *noCredential) Error() string { return e.message }
+
+func (e *noCredential) Is(target error) bool { return target == ErrNoCredential }
 
 // Backend is where the acceleration router is, and who is calling it.
 type Backend struct {
@@ -130,8 +138,8 @@ type Backend struct {
 	// unless you set a local app ID, and always turns it on for the hosted router or when you
 	// pass a credential.
 	Authenticate bool
-	// APIKey and APISecret are the public key id (?api_key=) and private key (ES256 PEM) or
-	// shared secret (HS256) used to sign JWTs. Empty falls back to STREAM_API_KEY and
+	// APIKey and APISecret are the public key id (?api_key=) and shared secret (HS256)
+	// used to sign JWTs. Empty falls back to STREAM_API_KEY and
 	// STREAM_API_SECRET.
 	APIKey    string
 	APISecret string
@@ -209,6 +217,7 @@ func (b Backend) Resolve() (Backend, error) {
 		b.OrganizationID = os.Getenv(OrganizationEnv)
 	}
 
+	asked := b.Authenticate
 	passed := b.APIKey != "" && (b.APISecret != "" || b.Token != "")
 	if b.AppID == "" || hosted(b.URL) || passed {
 		b.Authenticate = true
@@ -220,8 +229,23 @@ func (b Backend) Resolve() (Backend, error) {
 		if b.APISecret == "" {
 			b.APISecret = os.Getenv(APISecretEnv)
 		}
-		if b.APIKey == "" || (b.APISecret == "" && b.Token == "") {
-			return b, ErrNoCredential
+		if b.APIKey == "" {
+			message := "stream: " + APIKeyEnv + " is not set: set Backend.APIKey or the " + APIKeyEnv +
+				" environment variable"
+			// Only a local router nothing asked to authenticate takes an app id in its place.
+			if !asked && b.AppID == "" && !hosted(b.URL) {
+				message += ", or " + AppEnv + " for a local noauth router"
+			}
+			return b, &noCredential{message}
+		}
+		if b.APISecret == "" && b.Token == "" {
+			return b, &noCredential{"stream: " + APISecretEnv + " is not set: set Backend.APISecret or the " +
+				APISecretEnv + " environment variable, or Backend.Token"}
+		}
+		// Only a signed request sends the token; a noauth one mints its own and may name the user.
+		if b.Token != "" && b.ActingFor != "" {
+			return b, errors.New("stream: a token handed in is sent as it is, so it cannot act for another user; " +
+				"mint the token for that user, or hold the secret and leave Token off")
 		}
 	}
 	return b, nil
@@ -235,7 +259,7 @@ func (b Backend) appID() string {
 	return b.CustomerID
 }
 
-// token returns the JWT for this backend: a caller-supplied Token, a signed ES256/HS256 JWT
+// token returns the JWT for this backend: a caller-supplied Token, a signed HS256 JWT
 // when Authenticate is true, or an unsigned noauth JWT (alg unset) otherwise.
 func (b Backend) token() (string, error) {
 	if b.Authenticate && b.Token != "" {

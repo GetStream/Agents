@@ -62,7 +62,7 @@ const newGuestsPrefix = "guests:new:"
 // gives a guest coming back a fresh token.
 //
 // Called by the app's backend. Stream's hosted gateway answers a caller with no token
-// (Stream-Auth-Type: anonymous) with a 401 on every route, this one included, so a page cannot
+// with a 401 on every route, this one included, so a page cannot
 // mint its own guest there: it asks its backend, which mints the guest with the app's secret
 // and hands the page the token (CHA-7265). A router reached without that gateway still takes
 // the call from a page holding only the app's key, unless the app turned anonymous callers
@@ -325,10 +325,16 @@ func (s *Server) updateGuestProfile(ctx context.Context, bound streamapp.Bound, 
 }
 
 // mintGuestToken mints a guest's Stream token, saying role when it is not empty, and says when
-// it stops working.
+// it stops working. The token says the kind the router reads it as: a guest by role is a guest,
+// and one the router minted with no role is kept as an account's and known for a guest by its row
+// (guestUser), so its sessions stay where they were kept before the token said a kind.
 func (s *Server) mintGuestToken(ctx context.Context, bound streamapp.Bound, userID, role string) (string, time.Time, error) {
 	expiresAt := time.Now().UTC().Add(guestTokenValidity)
-	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, guestTokenValidity)
+	kind := auth.KindAuthenticated
+	if role != "" {
+		kind = auth.KindGuest
+	}
+	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, string(kind), guestTokenValidity)
 	if err != nil {
 		return "", time.Time{}, stack.Wrap(err)
 	}
@@ -544,7 +550,7 @@ func (s *Server) createGuestController() apirouting.Handler {
 
 // registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
 func (s *Server) registerClaimGuest(route *apirouting.Router) {
-	route.Post("/v1/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "claimGuestUser",
 		Summary:     "Move a guest's conversations onto the account they turned out to be",
 		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +

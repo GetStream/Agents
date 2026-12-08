@@ -159,7 +159,7 @@ func (s *Server) uploadFailure(err error) APIError {
 	return unavailable("the file could not be kept: upload it again")
 }
 
-// contentTypeOf is the type the file was sent as, or the one its name says when the sender
+// detectContentType is the type the file was sent as, or the one its name says when the sender
 // named none. It is recorded rather than trusted: the file is read by its bytes.
 func detectContentType(sent, source string) string {
 	if media, _, err := mime.ParseMediaType(sent); err == nil && media != "application/octet-stream" {

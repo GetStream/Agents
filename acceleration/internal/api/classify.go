@@ -44,6 +44,7 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		CustomerID: customerID,
 		Tags:       tags,
 		Options:    held,
+		Purpose:    decisionrouter.PurposeClassify,
 	})
 	if err != nil {
 		return nil, classifyFailed(ctx, err)
@@ -101,7 +102,7 @@ func (r *ClassifyRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []err
 	return problems(state, errorDetailFrom(prefix, "questions", err), tagsProblem(prefix, r.Tags))
 }
 
-// decisionRequestOf builds the questions through decisionmodel's constructors, which are what keep each
+// buildDecisionRequest builds the questions through decisionmodel's constructors, which are what keep each
 // type paired with the criteria it means. A choice with nothing to choose from or a score
 // with nowhere to land is refused here, since a classifier would answer it with nonsense.
 func buildDecisionRequest(body ClassifyRequest) (decisionmodel.Request, error) {
@@ -129,7 +130,7 @@ func buildDecisionRequest(body ClassifyRequest) (decisionmodel.Request, error) {
 	return decisionmodel.Request{State: body.State, Questions: questions}, nil
 }
 
-// classifyAnswerOf fills only the fields the question's type carries, so a noul does not
+// toClassifyAnswer fills only the fields the question's type carries, so a noul does not
 // come back with a confidence of zero that means nothing.
 func toClassifyAnswer(asked decisionmodel.QuestionType, answer decisionmodel.Answer) ClassifyAnswer {
 	switch asked {
@@ -155,7 +156,7 @@ func toClassifyAnswer(asked decisionmodel.QuestionType, answer decisionmodel.Ans
 
 // registerClassify declares the operations served in classify.go.
 func (s *Server) registerClassify(route *apirouting.Router) {
-	route.Post("/v1/classify", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/classify", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "classify",
 		Summary:     "Ask a classifier typed questions about a piece of text",
 		Description: "The decision_model modality, reachable on its own rather than only inside a guardrail. Every " +

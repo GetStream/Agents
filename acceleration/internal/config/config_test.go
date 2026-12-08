@@ -802,6 +802,50 @@ func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
 	s.ErrorContains(err, "auth.manage_keys")
 }
 
+// A setting the router stopped reading is refused, not ignored, so a deployment that still sets it
+// fails at start and is told what to set instead. A variable set empty, as a compose file passes
+// one through from an .env that lacks it, holds nothing to refuse.
+func (s *ConfigSuite) TestARetiredAuthSettingRefusesTheStart() {
+	for _, row := range []struct{ env, key, instead string }{
+		{"ROUTER_AUTH_MANAGE_KEY", "auth.manage_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_OPS_KEY", "auth.ops_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY", "auth.activity_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", "auth.activity_key_previous", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_PROXY_DECLARES_KIND", "auth.proxy_declares_kind", "ROUTER_AUTH_SIGNING_KEYS"},
+	} {
+		s.Run(row.env, func() {
+			s.T().Setenv(row.env, "")
+			_, _, err := Load("")
+			s.Require().NoError(err, "set empty")
+
+			s.T().Setenv(row.env, "an-old-value-that-must-not-be-echoed")
+			_, _, err = Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, row.key+" ("+row.env+") is no longer read")
+			s.ErrorContains(err, row.instead)
+			s.NotContains(err.Error(), "an-old-value-that-must-not-be-echoed")
+		})
+	}
+}
+
+// Load's refusal of a key set is what the router logs when it stops, so a secret pasted without
+// its key id must not be in it.
+func (s *ConfigSuite) TestAKeySetRefusalNamesNoSecret() {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, name := range []string{"ROUTER_AUTH_SIGNING_KEYS", "ROUTER_AUTH_MANAGE_KEYS"} {
+		s.Run(name, func() {
+			s.T().Setenv(name, secret)
+
+			_, _, err := Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, name)
+			s.NotContains(err.Error(), secret)
+		})
+	}
+}
+
 func (s *ConfigSuite) TestTheInboundKeysAreACommaSeparatedListAndExported() {
 	s.T().Setenv("ROUTER_CHAT_INBOUND_KEYS", "current-key=, previous-key=,")
 

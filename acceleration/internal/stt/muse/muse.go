@@ -269,6 +269,10 @@ func New(options Options) (*STT, error) {
 // frame, so a rejected key arrives later as an error event rather than from here.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("muse: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("muse: already started"))
@@ -284,20 +288,29 @@ func (s *STT) Start(ctx context.Context) error {
 		}
 		return stack.Wrap(fmt.Errorf("muse: dial: %w", err))
 	}
-	s.conn = conn
 
-	if err := s.setup(); err != nil {
-		conn.Close()
+	if err := s.setup(conn); err != nil {
+		_ = conn.Close()
 		return err
 	}
 
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = conn.Close()
+		return stack.Wrap(errors.New("muse: session closed"))
+	}
+	s.conn = conn
+	// Add to filling under s.mu before Close can observe s.closed so Add cannot race Wait.
+	s.filling.Add(1)
+	s.mu.Unlock()
+
 	s.emitter.Send(stt.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	goroutine.Go(ctx, s.readLoop)
+	goroutine.Go(ctx, func() { s.readLoop(conn) })
 	s.writeMu.Lock()
 	s.clockStart = time.Now()
 	s.writeMu.Unlock()
-	s.filling.Add(1)
-	goroutine.Go(ctx, s.fillSilence)
+	goroutine.Go(ctx, func() { s.fillSilence(conn) })
 	return nil
 }
 
@@ -309,21 +322,23 @@ func (s *STT) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
 	}
 
 	s.mu.Lock()
-	closed, started := s.closed, s.started
-	s.participant = participant
-	s.lastAudioAt = time.Now()
+	closed, started, conn := s.closed, s.started, s.conn
+	if !closed {
+		s.participant = participant
+		s.lastAudioAt = time.Now()
+	}
 	s.mu.Unlock()
 
 	if closed {
 		return errors.New("muse: session closed")
 	}
-	if !started || s.conn == nil {
+	if !started || conn == nil {
 		return errors.New("muse: not started")
 	}
 
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.writeAudio(pcm.Bytes()); err != nil {
+	if err := s.writeAudio(conn, pcm.Bytes()); err != nil {
 		return fmt.Errorf("muse: write audio: %w", err)
 	}
 	return nil
@@ -347,8 +362,8 @@ func (s *STT) Close() error {
 	close(s.stopFill)
 	s.filling.Wait()
 	if conn != nil {
-		s.flush()
-		conn.Close()
+		s.flush(conn)
+		_ = conn.Close()
 	}
 	s.emitter.Close()
 	return nil
@@ -365,7 +380,11 @@ func (s *STT) Model() string { return s.options.Model }
 func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying WebSocket so callers can use the API directly.
-func (s *STT) Client() *websocket.Conn { return s.conn }
+func (s *STT) Client() *websocket.Conn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn
+}
 
 // endpoint is the socket URL with the session identifier the API asks for.
 func (s *STT) endpoint() string {
@@ -377,7 +396,7 @@ func (s *STT) endpoint() string {
 }
 
 // setup sends the frame that configures the session and authenticates it.
-func (s *STT) setup() error {
+func (s *STT) setup(conn *websocket.Conn) error {
 	payload, err := json.Marshal(setupFrame{
 		Authorization: authorization{AccessToken: "Bearer " + s.options.APIKey},
 		AudioEncoding: encoding16k,
@@ -390,7 +409,7 @@ func (s *STT) setup() error {
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("muse: encode setup: %w", err))
 	}
-	if err := s.write(websocket.TextMessage, payload); err != nil {
+	if err := s.write(conn, websocket.TextMessage, payload); err != nil {
 		return stack.Wrap(fmt.Errorf("muse: send setup: %w", err))
 	}
 	return nil
@@ -399,29 +418,31 @@ func (s *STT) setup() error {
 // flush tells the server the audio has stopped and waits for it to hang up, which it does
 // once it has reported the transcript of everything it was still holding. A dead
 // connection must not stop teardown.
-func (s *STT) flush() {
-	if err := s.write(websocket.TextMessage, []byte(`{"type":"`+controlTypeEndStream+`"}`)); err != nil {
+func (s *STT) flush(conn *websocket.Conn) {
+	if err := s.write(conn, websocket.TextMessage, []byte(`{"type":"`+controlTypeEndStream+`"}`)); err != nil {
 		s.logger.Debug("endStream not delivered", "error", err)
 		return
 	}
 
+	timer := time.NewTimer(s.options.FlushTimeout)
+	defer timer.Stop()
 	select {
 	case <-s.finished:
-	case <-time.After(s.options.FlushTimeout):
+	case <-timer.C:
 		s.logger.Debug("timed out waiting for the final transcript")
 	}
 }
 
-func (s *STT) write(messageType int, payload []byte) error {
+func (s *STT) write(conn *websocket.Conn, messageType int, payload []byte) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return stack.Wrap(s.conn.WriteMessage(messageType, payload))
+	return stack.Wrap(conn.WriteMessage(messageType, payload))
 }
 
 // writeAudio sends PCM and moves the audio clock on by its length. The caller holds
 // writeMu.
-func (s *STT) writeAudio(payload []byte) error {
-	if err := s.conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
+func (s *STT) writeAudio(conn *websocket.Conn, payload []byte) error {
+	if err := conn.WriteMessage(websocket.BinaryMessage, payload); err != nil {
 		return stack.Wrap(err)
 	}
 	s.audioSent += time.Duration(len(payload)/2) * samplePeriod
@@ -430,7 +451,7 @@ func (s *STT) writeAudio(payload []byte) error {
 
 // fillSilence sends zero PCM whenever the audio has fallen behind the clock by fillAfter,
 // until Close stops it or the connection is gone.
-func (s *STT) fillSilence() {
+func (s *STT) fillSilence(conn *websocket.Conn) {
 	defer s.filling.Done()
 
 	ticker := time.NewTicker(fillTick)
@@ -440,7 +461,7 @@ func (s *STT) fillSilence() {
 		case <-s.stopFill:
 			return
 		case <-ticker.C:
-			if err := s.fillGap(); err != nil {
+			if err := s.fillGap(conn); err != nil {
 				// The server hung up, which the read loop reports.
 				return
 			}
@@ -450,7 +471,7 @@ func (s *STT) fillSilence() {
 
 // fillGap writes the silence the audio is behind the clock by, if that is fillAfter or
 // more.
-func (s *STT) fillGap() error {
+func (s *STT) fillGap(conn *websocket.Conn) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -462,15 +483,16 @@ func (s *STT) fillGap() error {
 	// stays silent: bound the write by how long Close waits for the server anyway.
 	// gorilla's SetWriteDeadline only stores the time and always returns nil (conn.go in
 	// github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674).
-	_ = s.conn.SetWriteDeadline(time.Now().Add(s.options.FlushTimeout))
-	defer func() { _ = s.conn.SetWriteDeadline(time.Time{}) }()
-	return s.writeAudio(make([]byte, 2*int(behind/samplePeriod)))
+	_ = conn.SetWriteDeadline(time.Now().Add(s.options.FlushTimeout))
+	defer func() { _ = conn.SetWriteDeadline(time.Time{}) }()
+	return s.writeAudio(conn, make([]byte, 2*int(behind/samplePeriod)))
 }
 
 // readLoop translates server frames into events until the connection ends.
-func (s *STT) readLoop() {
+func (s *STT) readLoop(conn *websocket.Conn) {
+	defer s.finishedOnce.Do(func() { close(s.finished) })
 	for {
-		_, raw, err := s.conn.ReadMessage()
+		_, raw, err := conn.ReadMessage()
 		if err != nil {
 			s.finishedOnce.Do(func() { close(s.finished) })
 			s.handleReadError(err)
@@ -482,7 +504,9 @@ func (s *STT) readLoop() {
 			s.logger.Debug("undecodable frame", "error", err, "payload", string(raw))
 			continue
 		}
-		s.handleMessage(message)
+		if s.handleMessage(message) {
+			return
+		}
 	}
 }
 
@@ -512,7 +536,7 @@ func (s *STT) handleReadError(err error) {
 	})
 }
 
-func (s *STT) handleMessage(message serverMessage) {
+func (s *STT) handleMessage(message serverMessage) (fatal bool) {
 	switch message.Type {
 	case messageSpeechStart:
 		s.startTurn(message.TurnID, message.AudioProcessedMs)
@@ -543,9 +567,11 @@ func (s *STT) handleMessage(message serverMessage) {
 			Context:  "server",
 			Fatal:    true,
 		})
+		return true
 	default:
 		s.logger.Debug("unhandled frame", "type", message.Type)
 	}
+	return false
 }
 
 func (s *STT) sendTranscript(message serverMessage, mode stt.Mode) {
@@ -655,6 +681,10 @@ func (s *STT) turnFor(message serverMessage) (*turn, int64) {
 	if id == 0 {
 		if s.current == 0 {
 			s.current = 1
+		} else if prev, ok := s.turns[s.current]; ok && prev.settled {
+			// Unannounced turns (e.g. push-to-talk or a turn whose speechStart never
+			// arrived) advance once the previous turn settled instead of reusing it.
+			s.current++
 		}
 		id = s.current
 	}

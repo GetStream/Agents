@@ -2272,3 +2272,24 @@ func (s *AgentSuite) TestAToolCancelledByAgentCloseEmitsNoToolRan() {
 
 	s.Zero(countOf[ToolRan](s.reported()), "a tool cancelled by Agent.Close() must not emit ToolRan")
 }
+
+func (s *AgentSuite) TestAColdTransferWaitsForTheHandoverAnnouncementBeforeLeaving() {
+	s.onFakeClock(func() {
+		s.onACall()
+		s.join(false)
+		s.agent.prompt = "Hand callers who want a person to +15550001111."
+		s.edge.holdSpeech(true)
+		s.model.reply = []string{"Putting you through now."}
+		s.asksFor("transfer", `{"to":"+15550001111"}`)
+		participant := stt.Participant{ID: "alice"}
+		s.speak(participant)
+
+		s.says(participant, "I want to speak to a person")
+		s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
+		s.eventually(func() bool { return s.spokenText("Putting you through now.") }, "the handover announcement was never said")
+		s.never(s.left, "the agent left while its handover announcement was still queued")
+
+		s.edge.holdSpeech(false)
+		s.eventually(s.left, "the agent stayed after the handover announcement finished")
+	})
+}

@@ -32,7 +32,7 @@ type deleteSessionMemoriesRequest struct {
 }
 
 func (s *Server) registerMemories(route *apirouting.Router) {
-	route.Delete("/v1/agents/users/{user_id}/memories", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/users/{user_id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "truncateMemories",
 		Summary:       "Delete everything remembered about one user",
 		DefaultStatus: http.StatusNoContent,
@@ -45,7 +45,7 @@ func (s *Server) registerMemories(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusServiceUnavailable},
 	}, s.truncateMemories))
-	route.Delete("/v1/agents/sessions/{id}/memories", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/sessions/{id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSessionMemories",
 		Summary:       "Delete what one session remembered",
 		DefaultStatus: http.StatusNoContent,

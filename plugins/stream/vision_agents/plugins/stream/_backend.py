@@ -164,6 +164,7 @@ class Backend:
             ORGANIZATION_ENV, ""
         )
 
+        key_unread = self.api_key is None and bool(self.app_id)
         if self.api_key is None:
             self.api_key = "" if self.app_id else os.environ.get(API_KEY_ENV, "")
         if self.api_secret is None:
@@ -181,9 +182,13 @@ class Backend:
             self.user_id = str(self.user.get("id", ""))
 
         if self.authenticate and not self.api_key:
+            if key_unread and os.environ.get(API_KEY_ENV):
+                raise ValueError(
+                    f"{API_KEY_ENV} is not read when an app id is set: pass api_key"
+                )
             raise ValueError(
-                "a router behind the proxy is reached with a credential; pass api_key or "
-                f"set {API_KEY_ENV}"
+                f"{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} "
+                "environment variable"
             )
         if not self.api_key and not self.app_id:
             raise ValueError(
@@ -192,7 +197,15 @@ class Backend:
             )
         if self.api_key and not self.api_secret and not self.token:
             raise ValueError(
-                "api_key needs the secret it belongs to, or a token minted with it"
+                f"{API_SECRET_ENV} is not set: pass api_secret or set the "
+                f"{API_SECRET_ENV} environment variable, or pass a token minted with "
+                "api_key"
+            )
+        if self.api_key and self.token and self.acting_for:
+            raise ValueError(
+                "a token handed in is sent as it is, so it cannot act for another user; "
+                "mint the token for that user with create_user_token, or hold the secret "
+                "and leave token off"
             )
 
     @property
@@ -270,25 +283,28 @@ class Backend:
         """The JWT placed in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS)."""
         if not self.api_key:
             claims: dict[str, object] = {
-                "kind": "server",
                 "app_id": str(self.app_id),
                 **self._category_claims(),
             }
             if self.organization_id:
                 claims["organization_id"] = str(self.organization_id)
-            acting = self.acting_for or self.user_id
-            if acting:
-                claims["user_id"] = acting
+            claims.update(self._user_claims())
             return _unsigned(claims)
 
         if self.token:
             return self.token
 
-        claims = {"kind": "server", **self._category_claims()}
-        acting = self.acting_for or self.user_id
-        if acting:
-            claims["user_id"] = acting
+        claims = {**self._user_claims(), **self._category_claims()}
         return _sign(claims, str(self.api_secret))
+
+    def _user_claims(self) -> dict[str, object]:
+        """The kind and user a request is made as: the app acting for a user is a server
+        naming the user, a backend built for a user is that user, and neither is the app."""
+        if self.acting_for:
+            return {"kind": "server", "user_id": self.acting_for}
+        if self.user_id:
+            return {"kind": "authenticated", "user_id": self.user_id}
+        return {"kind": "server"}
 
     def client(self) -> AuthenticatedClient:
         """An HTTP client for the generated API, carrying Authorization: Bearer <jwt> and ?api_key=."""

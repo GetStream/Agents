@@ -88,7 +88,7 @@ func (s *ReplicateIDsSuite) replicateWith(reservation *store.IDReservation, expo
 		}
 	}))
 	defer server.Close()
-	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, authType: "server", client: server.Client()}
+	source := &deployment{url: server.URL, key: sourceKey, secret: sourceSecret, client: server.Client()}
 	logger := slog.New(slog.DiscardHandler)
 
 	customerID, cursor, err := copyEverything(s.ctx, source, s.target, reservation, "", false, time.Hour, logger)

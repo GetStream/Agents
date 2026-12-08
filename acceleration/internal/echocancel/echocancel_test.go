@@ -432,3 +432,20 @@ func (s *LineSuite) TestACallBuildsNoCancellerUntilALineOpens() {
 
 	s.Less(allocations, 10.0)
 }
+
+func (s *LineSuite) TestUnmatchedExpectDeparturesNeverPreventNextCallerFromGettingPreLineVoice() {
+	call, err := NewCall(Config{})
+	s.Require().NoError(err)
+
+	call.Expect(-1)
+	call.Expect(-1)
+	call.Expect(1)
+	s.True(call.Wanted())
+	call.Played(speech(chunk, 42))
+
+	line, err := call.Listen()
+	s.Require().NoError(err)
+	defer line.Close()
+
+	s.Equal(2, s.taken(line), "unmatched Expect(-1) calls must not push expected negative")
+}

@@ -273,7 +273,7 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 	return "", true
 }
 
-// channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
+// toChannelAccount renders a line for the wire, with the URL its provider delivers to. That
 // URL is the point of connecting: it is what is pasted into Meta's or Linq's setup.
 func (s *Server) toChannelAccount(account store.ChannelAccount) ChannelAccount {
 	rendered := ChannelAccount{
@@ -340,7 +340,7 @@ func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig)
 	return unconnected, "", true, nil
 }
 
-// channelsOf reads the lines a caller named, defaulting how a sender is identified.
+// toStoreChannels reads the lines a caller named, defaulting how a sender is identified.
 func toStoreChannels(declared *AgentChannels) store.AgentChannels {
 	if declared == nil {
 		return store.AgentChannels{}
@@ -491,7 +491,7 @@ type disconnectChannelRequest struct {
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
 func (s *Server) registerChannels(route *apirouting.Router) {
-	route.Post("/v1/agents/channels", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "connectChannel",
 		Summary:     "Connect a channel line",
 		Description: "Stores an app's credentials for a WhatsApp, text or iMessage line and " +
@@ -503,7 +503,7 @@ func (s *Server) registerChannels(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.connectChannel))
-	route.Get("/v1/agents/channels", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listChannelAccounts",
 		Summary:     "List channel lines",
 		Description: "The lines this app has connected, oldest first. Credentials are never " +
@@ -511,7 +511,7 @@ func (s *Server) registerChannels(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listChannelAccounts))
-	route.Delete("/v1/agents/channels/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Delete("/agents/channels/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "disconnectChannel",
 		Summary:       "Disconnect a channel line",
 		Description:   "Drops the line's credentials, so nothing is delivered or sent on it again.\n\nServer-side only.",
@@ -519,7 +519,7 @@ func (s *Server) registerChannels(route *apirouting.Router) {
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.disconnectChannel))
-	route.Post("/v1/agents/channels/links", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/channels/links", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "linkChannelNumber",
 		Summary:     "Mint a code to claim a number",
 		Description: "Answers with a code to show somebody already signed in. The number that texts " +

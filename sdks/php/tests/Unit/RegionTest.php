@@ -118,6 +118,35 @@ final class RegionTest extends TestCase
         new Client(new Backend(url: Backend::DEFAULT_URL, region: 'us-east4.evil.com/x'), $this->http);
     }
 
+    public function testTheHostedRouterWithoutAKeyNamesTheVariable(): void
+    {
+        $this->setEnv(Backend::API_KEY_ENV, null);
+
+        self::assertSame(
+            'STREAM_API_KEY is not set: pass apiKey or set the STREAM_API_KEY environment variable',
+            self::refusal(static fn () => new Backend()),
+        );
+    }
+
+    public function testAKeyInTheEnvironmentBesideACustomerIdIsSaidToBeUnread(): void
+    {
+        self::assertSame(
+            'STREAM_API_KEY is not read when customerId is passed: pass apiKey',
+            self::refusal(static fn () => new Backend(customerId: 'acme')),
+        );
+    }
+
+    public function testAKeyWithoutASecretNamesTheSecret(): void
+    {
+        $this->setEnv(Backend::API_SECRET_ENV, null);
+
+        self::assertSame(
+            'STREAM_API_SECRET is not set: pass apiSecret or set the STREAM_API_SECRET environment variable, '
+            . 'or pass a token minted with apiKey',
+            self::refusal(static fn () => (new Backend(apiKey: 'test-key'))->requestToken()),
+        );
+    }
+
     public function testARegionalClientCanActForAUser(): void
     {
         $client = new Client(new Backend(region: 'us-east4'), $this->http);
@@ -146,6 +175,19 @@ final class RegionTest extends TestCase
         self::assertSame('test-key', $query['api_key'] ?? '');
         self::assertSame('', $request->getHeaderLine('stream-auth-type'));
         self::assertNotSame('', $request->getHeaderLine('Authorization'));
+    }
+
+    /**
+     * The message of the ConfigurationException `$build` throws, or a failure if it throws none.
+     */
+    private static function refusal(\Closure $build): string
+    {
+        try {
+            $build();
+        } catch (ConfigurationException $refused) {
+            return $refused->getMessage();
+        }
+        self::fail('nothing was refused');
     }
 
     /**

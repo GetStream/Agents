@@ -20,7 +20,7 @@ import kotlinx.serialization.json.JsonObject
  *
  * Opening one is holding it. The rest come back as the router's rows rather than live handles,
  * because reading a conversation back is not the same as holding one and most of them are
- * over; [attach] holds one by id.
+ * over; [resume] holds one by id.
  *
  * From [Agent.sessions] opening names that agent, and listing is narrowed to it. A call by id
  * acts on that session whichever agent holds it.
@@ -192,7 +192,7 @@ public class Sessions internal constructor(
     /**
      * Continues a conversation as a new session held in writing, leaving the parent as it was.
      *
-     * Follow the fork the way any session is followed, with [attach].
+     * Follow the fork the way any session is followed, with [resume].
      */
     public suspend fun fork(id: String, options: ForkOptions = ForkOptions()): Session {
         val request = ForkSessionRequest(
@@ -233,7 +233,7 @@ public class Sessions internal constructor(
      * the calls of its side's tools, and offers the model nothing new. A tool the session never
      * had is given to it with [AgentSession.addTools].
      */
-    public suspend fun attach(
+    public suspend fun resume(
         id: String,
         tools: List<AgentTool> = emptyList(),
         start: Boolean = true,

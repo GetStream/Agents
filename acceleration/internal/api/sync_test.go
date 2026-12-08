@@ -168,6 +168,19 @@ func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
 	s.Empty(s.configsNamed("concierge"))
 }
 
+// TestASyncLeavingToolsOutNamesTheStoredToolGroup: a sync that leaves tools out keeps the stored
+// groups, so a binding naming one of their tools is refused saying so, as an update's is.
+func (s *SyncSuite) TestASyncLeavingToolsOutNamesTheStoredToolGroup() {
+	name := "weather-" + s.utils.uuid()
+	s.sync(map[string]any{"name": name, "hash": "v1", "tools": weatherGroup})
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v2", "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answered.Message, `"weather_lookup" is a tool of tool group "weather"`)
+}
+
 func (s *SyncSuite) TestSyncingAnAgentStoresItsScheduling() {
 	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "scheduling": map[string]any{
 		"enabled": true, "max_tasks_per_user": 5, "default_timezone": "Europe/Amsterdam",

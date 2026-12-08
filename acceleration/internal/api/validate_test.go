@@ -159,7 +159,7 @@ func TestARefusalThatNeedsItsOwnCodeIsAnsweredAsItIs(t *testing.T) {
 func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
 	_, api := humatest.New(t, huma.DefaultConfig("query", "1"))
 	route := apirouting.New(apirouting.WithAPI(humabind.New(api, validators...)))
-	(&Server{}).registerSessionQuery(route)
+	(&Server{}).registerSessionQuery(route.Prefix("/v1"))
 	route.Mount()
 
 	for body, says := range map[string]string{

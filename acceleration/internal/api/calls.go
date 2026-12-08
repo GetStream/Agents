@@ -158,7 +158,7 @@ func sessionSpan(row store.AgentSession) store.Call {
 		StartedAt: row.CreatedAt, EndedAt: row.ClosedAt}
 }
 
-// tokensOf says what the models of a call, or of a session as its sessionSpan, read and wrote,
+// loadCallTokens says what the models of a call, or of a session as its sessionSpan, read and wrote,
 // and what their prompts were made of.
 func (s *Server) loadCallTokens(ctx context.Context, customerID string, call store.Call) (*CallTokens, error) {
 	used, err := s.store.Calls.Tokens(ctx, customerID, call.AgentID, call.SessionID, call.StartedAt, call.EndedAt)
@@ -170,7 +170,7 @@ func (s *Server) loadCallTokens(ctx context.Context, customerID string, call sto
 	for _, model := range used {
 		parts := toInputParts(model.InputParts)
 		spent.Models = append(spent.Models, ModelTokens{
-			Modality: model.Modality, Provider: model.Provider, Model: model.Model,
+			Modality: model.Modality, Provider: model.Provider, Model: model.Model, Label: checksLabelFor(model.Modality),
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
 			OutputTokens: model.OutputTokens, CostMicros: model.CostMicros, Requests: model.Requests,
 			InputParts: parts,
@@ -579,7 +579,7 @@ func (s *Server) CallTranscript(ctx context.Context, customerID, sessionID strin
 	return s.loadCallTranscript(ctx, customerID, call)
 }
 
-// transcriptOf is what was said on a call, read in the app the call was made in. A call
+// loadCallTranscript is what was said on a call, read in the app the call was made in. A call
 // made in an app the customer no longer acts in has nothing readable from here.
 func (s *Server) loadCallTranscript(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
 	bound, err := s.streamForApp(ctx, customerID, call.StreamAppPK, true)
@@ -741,7 +741,7 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 	return &getCallTimelineResponse{Body: buildCallTimeline(turns, said, models, checks)}, nil
 }
 
-// timelineOf pairs each exchange with what the caller said and what the agent answered.
+// buildCallTimeline pairs each exchange with what the caller said and what the agent answered.
 //
 // The lines are told apart by who wrote them, because their times alone put them in the
 // wrong turn. A caller's line is stored when they start talking, so it is older than the
@@ -870,8 +870,9 @@ func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string]
 	return byTurn
 }
 
-// guardrailCheckOf renders a guardrail's check of a turn for the wire, as a timeline entry
-// and a turn frame say it.
+// toGuardrailCheck renders a guardrail's check of a turn for the wire, as a timeline entry
+// and a turn frame say it. A decision model's check is named by its label rather than its
+// model: the turn frame reaches end users, and the stored row keeps the model for support.
 func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	rendered := &GuardrailCheck{
 		Kind:        check.Kind,
@@ -882,6 +883,9 @@ func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 		LatencyMs:   check.LatencyMs,
 		Mode:        check.Mode,
 	}
+	if label := checksLabelFor(check.Kind); label != "" {
+		rendered.Model, rendered.Label = nil, &label
+	}
 	if check.HeldMs > 0 {
 		rendered.HeldMs = &check.HeldMs
 	}
@@ -891,7 +895,7 @@ func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
 	return rendered
 }
 
-// floorChecksOf renders floor-control checks for the wire.
+// toFloorChecks renders floor-control checks for the wire.
 func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
 	out := make([]FloorCheck, 0, len(checks))
 	for _, check := range checks {
@@ -900,7 +904,7 @@ func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
 	return out
 }
 
-// floorCheckOf renders one floor-control check for the wire, as a timeline entry and a turn
+// toFloorCheck renders one floor-control check for the wire, as a timeline entry and a turn
 // frame say it.
 func toFloorCheck(check store.FloorCheck) FloorCheck {
 	rendered := FloorCheck{
@@ -964,7 +968,7 @@ func within(said []chatlog.Spoken, from, until time.Time) []chatlog.Spoken {
 	return inside
 }
 
-// callOf renders a call for the wire.
+// toCall renders a call for the wire.
 func toCall(call store.Call) Call {
 	rendered := Call{
 		Id:        call.ID,
@@ -1133,12 +1137,14 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 
 // registerCalls declares the operations served in calls.go.
 func (s *Server) registerCalls(route *apirouting.Router) {
-	route.Get("/v1/agents/calls", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCalls",
 		Summary:     "The calls the calling customer has run",
 		Description: "A session lives in memory and is gone when the process is, so a call is recorded as it " +
 			"starts and again as it ends. This is what answers what happened yesterday, and what is " +
 			"happening now after a restart.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "running", In: "query", Description: "Only calls that have not ended.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "limit", In: "query", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 50}},
@@ -1148,7 +1154,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 	}, s.listCalls))
-	route.Get("/v1/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCall",
 		Summary:     "One call, with whatever was made of it afterwards",
 		Responses: map[string]*huma.Response{
@@ -1156,7 +1162,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCall))
-	route.Get("/v1/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
 		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
@@ -1168,7 +1174,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTokens))
-	route.Get("/v1/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTranscript",
 		Summary:     "What was said on a call",
 		Description: "Read back from the chat channel the conversation was written to as it happened, rather " +
@@ -1178,7 +1184,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTranscript))
-	route.Get("/v1/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTimeline",
 		Summary:     "The call as it unfolded, said and measured together",
 		Description: "Each exchange with what was said in it and what it cost the caller in waiting: how long " +
@@ -1189,7 +1195,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallTimeline))
-	route.Get("/v1/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallEvents",
 		Summary:     "What the conversation decided, and why",
 		Description: "A timeline says what a call cost the caller in waiting. This says why the call went the " +
@@ -1198,6 +1204,8 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 			"the conversation, which is the only thing that explains a call that surprised somebody. " +
 			"They are kept for an hour. A call still running reports the same decisions live on the " +
 			"session socket.",
+		// Declared rather than read off the input, so the default is documented without
+		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
 			{Name: "limit", In: "query", Description: "How many to return, oldest first. Up to the 10000 a call keeps.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(10_000), Default: 1000}},
 		},
@@ -1206,7 +1214,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getCallEvents))
-	route.Post("/v1/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCallToken",
 		Summary:     "What a browser needs to join this call",
 		Description: "Mints a Stream token so a person can join the call from a browser and talk to the " +
@@ -1217,7 +1225,7 @@ func (s *Server) registerCalls(route *apirouting.Router) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.createCallToken))
-	route.Post("/v1/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
+	route.Post("/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createChatToken",
 		Summary:     "What a browser needs to read an agent's conversation",
 		Description: "An agent writes what was said into the Stream Chat channel agent:{agent_id}, so a " +
@@ -1395,11 +1403,26 @@ type ModelTokens struct {
 	CostMicros        int64      `json:"cost_micros"`
 	InputParts        InputParts `json:"input_parts"`
 	InputTokens       int64      `json:"input_tokens"`
+	Label             string     `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	Modality          string     `json:"modality" doc:"What the model does: llm for a language model, sts for speech-to-speech, and so on."`
 	Model             string     `json:"model"`
 	OutputTokens      int64      `json:"output_tokens"`
 	Provider          string     `json:"provider"`
 	Requests          int64      `json:"requests"`
+}
+
+// checksLabel names the decision model's work in a session's costs. It runs the guardrails,
+// the prompt injection screen and the flow controller's rulings, which the customer did not
+// pick a model for, and its rows do not say which of them each one was.
+const checksLabel = "Guardrail and turn-taking checks"
+
+// checksLabelFor is checksLabel for the decision model's work, and empty for any other
+// modality, whose model the customer chose.
+func checksLabelFor(modality string) string {
+	if modality == string(routing.DecisionModel) {
+		return checksLabel
+	}
+	return ""
 }
 
 func (*ModelTokens) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -1514,9 +1537,10 @@ type GuardrailCheck struct {
 	Failed      *bool    `json:"failed,omitempty" doc:"True when the check could not be made (the model or the webhook failed or took too long) and the turn was answered anyway. Such a check has no probability. Absent for a check that answered."`
 	HeldMs      *float64 `json:"held_ms,omitempty" doc:"How long a reply the model had begun waited on the verdict, which is what a parallel check costs the caller. Absent when it did not wait, and in blocking mode, where the model is asked only after the verdict."`
 	Kind        string   `json:"kind" enum:"decision_model,llm,webhook" doc:"How the turn was checked: the guardrail.md's type."`
+	Label       *string  `json:"label,omitempty" doc:"The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check."`
 	LatencyMs   float64  `json:"latency_ms" doc:"How long the check took, from asking to the verdict or the failure."`
 	Mode        string   `json:"mode" enum:"parallel,blocking" doc:"When the check ran: parallel, beside the model, or blocking, before the model was asked."`
-	Model       *string  `json:"model,omitempty" doc:"The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed."`
+	Model       *string  `json:"model,omitempty" doc:"The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed."`
 	Probability *float64 `json:"probability,omitempty" minimum:"0" maximum:"1" doc:"The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed."`
 	Threshold   *float64 `json:"threshold,omitempty" minimum:"0" maximum:"1" doc:"The guardrail.md's threshold: a probability at or above it refuses the turn. Absent for a webhook."`
 }

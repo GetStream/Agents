@@ -28,7 +28,7 @@ Which one a deployment uses is a property of the deployment rather than a choice
 
 | Credential | Who it is | Reaches |
 | --- | --- | --- |
-| `customerId` | A local router in `noauth` mode, which is a laptop | everything |
+| `customerId` | A router with nothing in front of it, which is a laptop | everything |
 | `customerId` + `setUser` | A page on that laptop | the conversations that user owns |
 | `apiKey` + `apiSecret` | A process you run | everything |
 | `apiKey` + `token` | A browser | the conversations that user owns |
@@ -60,17 +60,15 @@ with only an `apiKey` where `STREAM_API_SECRET` is set, as in server-side render
 app's secret until `setUser` names a user: pass `apiSecret: ""` to a client meant to act for a
 user rather than for the app.
 
-The hosted router is reached with the app's key and a signed token, sent as
-`Authorization: Bearer` with the key as `api_key` in the query; that is on by default for it.
-A self-hosted deployment reached the same way passes `authenticate: true`, or sets
-`STREAM_ACCELERATION_AUTHENTICATE`:
+The hosted router is reached with the app's key and a signed token; that is on by default for
+it. A self-hosted deployment in `api_key` mode, or behind Stream's proxy, passes
+`authenticate: true`, or sets `STREAM_ACCELERATION_AUTHENTICATE`:
 
 ```ts
 const api = new Client({ url: "https://agents.example.com", authenticate: true });
 ```
 
-A router running locally in `noauth` mode (`DEVELOPMENT=true`) is reached by customer id. The
-SDK sends an unsigned token naming the app and the user, which no other mode accepts:
+A router running locally with nothing in front of it is reached by customer id:
 
 ```ts
 const api = new Client({ url: "http://localhost:8080", customerId: "examples" });
@@ -80,9 +78,11 @@ A page there names its user with `setUser`, and is then that user rather than th
 backend: it lists only their conversations, and `serverSide` is false. A server that passes
 `userId` instead stays the backend, acting for that user.
 
-`authenticate` is opt-in rather than decided by the presence of a credential, because a Stream
-key and secret are in the environment for plenty of reasons that have nothing to do with this
-router.
+`authenticate` is a switch rather than something the presence of a credential decides,
+because a Stream key and secret are in the environment for plenty of reasons that have nothing
+to do with this router. Off, a router reached by customer id is told the app in an unsigned
+token. On, every request carries `?api_key=` and a token signed with the secret, or the user's
+own token.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
 acted as with `api.setUser(guest)`, which takes the token it was minted with. The router stops
@@ -220,7 +220,7 @@ An agent whose `agent.yaml` has `tags: team: finance` counts its sessions under 
 neither the caller's token nor the session names one.
 
 A client built with `team` (and `usageCategories`) signs them into every token it mints, and
-sends them in `X-Stream-Usage-Categories` to a router with no proxy in front of it. A device's
+the router reads them from the token. A device's
 token carries its own, from `api.createUserToken("user-42", { team: "finance" })`, so neither can
 be passed beside a token; a session naming a team other than its token's is refused with a 400,
 and a device naming one at all with a 403. What the router answers is in micros too:
@@ -247,8 +247,8 @@ await api.connections.list({ userId: "alice" }); // or one connector's: { connec
 await api.connections.delete(connection.id, { userId: "alice" });
 ```
 
-`userId` is named on each call, and the SDK sends it as the owner and as the token's `user_id`, so
-the two never differ. Without it a call is about the app's own connections, which any of its
+`userId` is named on each call, and the SDK sends it as the owner and signs it into the token
+as the user the call acts for, so the two never differ. Without it a call is about the app's own connections, which any of its
 agents may be bound to. Another user's connection is not found, the same as one that does not
 exist; the app's are reached whatever `userId` a call names, but `list({ userId })` lists only
 that user's. Only a server holding the API secret may name a user: a device or page gets a
@@ -1368,8 +1368,7 @@ A socket carries its token in `Sec-WebSocket-Protocol`, as `stream-auth.<jwt>` b
 `stream-agents.v1`, because a browser WebSocket carries no other header. Only the public key is in
 the query, as `api_key`, so no token is written into an access log with the URL. A backend
 holding the secret also sends it as an `Authorization` upgrade header where its WebSocket takes
-headers, as Node's own does. A socket is the kind its token says, so one opened from a page
-cannot claim to be a backend.
+headers, as Node's own does. `Socket.open` adds them.
 
 ## Logging
 
@@ -1426,28 +1425,39 @@ quiet does not hide the app's own bug, and with the default sink the console can
 
 ## Working on this package
 
+The package is a workspace of the repository's Yarn workspace, with the example apps that use
+it (`package.json` and `yarn.lock` at the repository root). Install from anywhere in the
+repository with `yarn install`; the `yarn` you already have runs the release committed under
+`.yarn/releases`, so Corepack is not needed. Then, here:
+
 ```bash
-npm install
-npm run types                          # regenerate src/generated/api.ts from the spec
-npm test                               # typecheck, then the suite
-npm run test:local                     # against a router running on this machine
-npm run test:qa                        # against the hosted deployments
-npm run test:integration               # device posture and one Stream connection, see below
-npm run build                          # dist/, what gets published
-npm run example build/examples/voice.js
+yarn types                          # regenerate src/generated/api.ts from the spec
+yarn test                           # typecheck, then the suite
+yarn test:local                     # against a router running on this machine
+yarn test:qa                        # against the hosted deployments
+yarn test:integration               # device posture and one Stream connection, see below
+yarn build                          # dist/, what gets published
+yarn dev                            # build, then rebuild dist/ and its types on every change
+yarn example build/examples/voice.js
 ```
 
+The example apps depend on this package as `workspace:*`, so they run its `dist/`, not a
+release: `yarn dev` here (or `yarn sdk:dev` from the root) next to an app's own dev server is
+the loop for a change that spans both. Yarn does not install a package version published less
+than two days ago (`npmMinimalAgeGate` in `.yarnrc.yml`).
+
 The generated types are committed, so installing the package needs no code generation, and
-`npm run types -- --check` is what CI uses to catch a spec that has moved without them.
+`yarn types --check` is what CI uses to catch a spec that has moved without them.
 `acceleration/api/openapi.yaml` is the source of truth: after editing it, regenerate every
 client — see [acceleration/README.md](../../acceleration/README.md).
 
 The tests run against a real HTTP server and a real WebSocket upgrade rather than a stubbed
 `fetch`, so what they exercise is the request this SDK actually puts on the wire.
 
-`npm test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
+`yarn test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
 once with the newest 9 and once with the newest 10. To run it against 9 here:
-`npm install --no-save stream-chat@^9`, then `npm test`, then `npm ci` to go back. The two
+`yarn add -D 'stream-chat@^9'`, then `yarn test`, then `git checkout package.json ../../yarn.lock`
+and `yarn install` to go back. The two
 live suites are not part of it and are not in CI: they talk to a deployment, and they skip
 rather than fail when there is none to
 talk to — a laptop with no router up, or a checkout with no credentials, is not a broken
@@ -1466,7 +1476,7 @@ none at all beside a `StreamChat` the app handed over with `client.use`, nobody 
 after `client.disconnect()`, and no push device but the app's own. Sockets are counted off
 Node's diagnostics channels, so they are the connections that actually left the process.
 
-The posture half needs a router that verifies credentials, which a local one in `noauth` mode
+The posture half needs a router that verifies credentials, which the Docker one in proxy mode
 does not. Mint a key against its Postgres and run a second router in `api_key` mode beside it:
 
 ```bash
@@ -1476,11 +1486,11 @@ go run ./cmd/router keys create --app-name sdk-suite      # prints the key and s
 ROUTER_ADDR=:8099 ROUTER_AUTH_MODE=api_key ROUTER_PUBLIC_URL=http://localhost:8099 go run ./cmd/router
 ```
 
-Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… npm run
+Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… yarn
 test:integration` (`INTEGRATION_ROUTER_URL` defaults to `http://localhost:8099`). The Stream
 half wants the Docker router on `STREAM_ACCELERATION_URL` with `STREAM_ACCELERATION_CUSTOMER_ID`,
 `STREAM_API_KEY` and `STREAM_API_SECRET`, all read from `.env`. Each half skips without its own.
-Run it from a shell without `.env` sourced, or `npm test` reads the same variables and fails.
+Run it from a shell without `.env` sourced, or `yarn test` reads the same variables and fails.
 
 They hold real conversations, so they spend the app's daily token allowance, and run often
 enough they will spend all of it. A test that finds it gone skips saying so rather than
@@ -1495,6 +1505,8 @@ counts only those scoped `sdk-js`: `feat(sdk-js):` moves the minor, `fix(sdk-js)
 `perf(sdk-js):` the patch, and while the package is 0.x a breaking change moves the minor too.
 A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
 as a dry run unless that box is unticked, printing the version and notes it would publish.
+semantic-release and its preset are devDependencies of the workspace root, locked in
+`yarn.lock`, and the workflow runs them as `yarn release:sdk-js`.
 
 It publishes with npm trusted publishing, so there is no token: npmjs.com trusts GitHub Actions
 for `GetStream/Agents`, workflow `release-sdk-js.yml`, which was set up once the first version

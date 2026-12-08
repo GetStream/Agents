@@ -58,6 +58,34 @@ func TestParseKeySet(t *testing.T) {
 	}
 }
 
+// A key set that is refused is logged when the router stops, so what it says must hold no secret:
+// an entry is named by its place, and by its key id when it has one.
+func TestAKeySetRefusalNamesTheEntryAndNeverQuotesIt(t *testing.T) {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, row := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"a bare secret with no kid", secret, "entry 1 of the key set has no key id"},
+		{"an empty kid", ":" + secret, "entry 1 of the key set has no key id"},
+		{"a secret holding a comma", "k1:" + testKeyOne + "," + secret, "entry 2 of the key set has no key id"},
+		{"a secret that is too short", "k1:" + testKeyOne + ",k2:" + secret[:20], `entry 2 (key id "k2") of the key set must have a secret of at least 32 bytes`},
+		{"a kid with no secret", "k1:", `entry 1 (key id "k1") of the key set has no secret`},
+		{"a repeated kid", "k1:" + testKeyOne + ",k1:" + testKeyTwo, `entry 2 (key id "k1") of the key set repeats a key id`},
+		{"an empty entry", "k1:" + testKeyOne + ",,k2:" + testKeyTwo, "entry 2 of the key set is empty"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := ParseKeySet(row.raw)
+
+			require.ErrorContains(t, err, row.want)
+			require.NotContains(t, err.Error(), secret)
+			require.NotContains(t, err.Error(), testKeyOne)
+			require.NotContains(t, err.Error(), testKeyTwo)
+		})
+	}
+}
+
 func TestNoAuthRequiresDevelopment(t *testing.T) {
 	_, err := New(Options{Mode: NoAuth, Development: false})
 	require.Error(t, err)
@@ -247,7 +275,7 @@ func TestAPIKeyModeHS256(t *testing.T) {
 	require.Equal(t, KindAnonymous, p.Kind)
 	require.False(t, p.ServerSide)
 
-	// Kind validation: authenticated requires user_id; anonymous forbids user_id.
+	// Kind validation: authenticated requires user_id; anonymous may go by a name.
 	badAuthTok, err := SignTokenHS256("", secret, TokenClaims{Kind: KindAuthenticated, ExpiresAt: time.Now().Add(time.Hour)})
 	require.NoError(t, err)
 	badAuthReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
@@ -257,14 +285,16 @@ func TestAPIKeyModeHS256(t *testing.T) {
 
 	anonWithUser, err := SignTokenHS256("", secret, TokenClaims{
 		Kind:      KindAnonymous,
-		UserID:    "should-not-be-here",
+		UserID:    "device-1",
 		ExpiresAt: time.Now().Add(time.Hour),
 	})
 	require.NoError(t, err)
 	anonWithUserReq := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
 	anonWithUserReq.Header.Set("Authorization", "Bearer "+anonWithUser)
-	_, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
-	require.ErrorIs(t, err, ErrUnauthenticated)
+	p, err = openAuth.Authenticate(context.Background(), anonWithUserReq)
+	require.NoError(t, err)
+	require.Equal(t, KindAnonymous, p.Kind)
+	require.Equal(t, "device-1", p.UserID)
 
 	// HS384 algorithm is rejected in api_key mode (strict HS256).
 	hs384Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS384, jwt.MapClaims{
@@ -598,9 +628,6 @@ func TestKindHelpers(t *testing.T) {
 
 	require.True(t, KindGuest.IsGuest())
 	require.False(t, KindAuthenticated.IsGuest())
-
-	require.True(t, KindAnonymous.IsAnonymous())
-	require.False(t, KindGuest.IsAnonymous())
 
 	require.True(t, KindAuthenticated.IsEndUser())
 	require.True(t, KindGuest.IsEndUser())

@@ -59,7 +59,7 @@ type getPricesRequest struct {
 type pricesResponse struct{ Body Prices }
 
 func (s *Server) registerPrices(route *apirouting.Router) {
-	route.Get("/v1/prices", apirouting.LegacyHumaController(huma.Operation{
+	route.Get("/prices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPrices",
 		Summary:     "Read the price list",
 		Description: "Every item this router prices, at the rates a customer is charged, which are what every " +
@@ -108,7 +108,7 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 	return &pricesResponse{Body: answer}, nil
 }
 
-// priceOf is an entry at the price a customer is charged: never the vendor's cost.
+// toPrice is an entry at the price a customer is charged: never the vendor's cost.
 func toPrice(entry pricing.Entry, effectiveAt time.Time) Price {
 	price := Price{
 		PriceItem: priceItemOfEntry(entry), SKU: entry.SKU, Free: entry.Free, Local: entry.Local,

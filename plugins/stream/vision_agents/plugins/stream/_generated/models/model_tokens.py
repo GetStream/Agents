@@ -7,6 +7,8 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..types import UNSET, Unset
+
 if TYPE_CHECKING:
     from ..models.input_parts import InputParts
 
@@ -30,6 +32,8 @@ class ModelTokens:
         output_tokens (int):
         provider (str):
         requests (int):
+        label (str | Unset): The name to show in place of provider and model, for a model that the router selects for
+            its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
     """
 
     cached_input_tokens: int
@@ -41,6 +45,7 @@ class ModelTokens:
     output_tokens: int
     provider: str
     requests: int
+    label: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -62,6 +67,8 @@ class ModelTokens:
 
         requests = self.requests
 
+        label = self.label
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -77,6 +84,8 @@ class ModelTokens:
                 "requests": requests,
             }
         )
+        if label is not UNSET:
+            field_dict["label"] = label
 
         return field_dict
 
@@ -103,6 +112,8 @@ class ModelTokens:
 
         requests = d.pop("requests")
 
+        label = d.pop("label", UNSET)
+
         model_tokens = cls(
             cached_input_tokens=cached_input_tokens,
             cost_micros=cost_micros,
@@ -113,6 +124,7 @@ class ModelTokens:
             output_tokens=output_tokens,
             provider=provider,
             requests=requests,
+            label=label,
         )
 
         model_tokens.additional_properties = d

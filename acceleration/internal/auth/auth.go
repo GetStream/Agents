@@ -135,9 +135,6 @@ func (k Kind) IsServer() bool { return k == KindServer }
 // IsGuest reports whether the caller is a temporary guest account.
 func (k Kind) IsGuest() bool { return k == KindGuest }
 
-// IsAnonymous reports whether the caller is anonymous.
-func (k Kind) IsAnonymous() bool { return k == KindAnonymous }
-
 // IsEndUser reports whether the caller is a verified end-user device (authenticated or guest).
 func (k Kind) IsEndUser() bool { return k == KindAuthenticated || k == KindGuest }
 
@@ -166,9 +163,14 @@ func (k Kind) Reaches(owner Kind, userID string) bool {
 type Principal struct {
 	OrganizationID string
 	AppID          string
-	// UserID is the end user the caller is acting for. Empty when Kind == KindAnonymous,
-	// optional when Kind == KindServer, required when Kind == KindAuthenticated or KindGuest.
+	// UserID is the end user the caller is acting for. A name nobody checked, and optional, when
+	// Kind == KindAnonymous; optional when Kind == KindServer; required when Kind ==
+	// KindAuthenticated or KindGuest.
 	UserID string
+	// Email is the address the end user signs in with, as the app's backend knows it, from the
+	// email claim of a server token. Empty for any other kind: a token a device holds could
+	// otherwise claim another person's address.
+	Email string
 	// Kind is what sort of caller this is.
 	Kind Kind
 	// ServerSide is true when Kind == KindServer.
@@ -396,24 +398,27 @@ func (k keyed) AuthenticateAnonymous(ctx context.Context, r *http.Request) (Prin
 // When fromClaims is true (proxy/noauth), organization_id and app_id are read from claims;
 // otherwise fixedOrg and fixedApp (from ?api_key= DB lookup) are authoritative.
 func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string, levels Levels, fromClaims bool) (Principal, error) {
-	kindStr, _ := claims["kind"].(string)
-	kind := Kind(strings.TrimSpace(kindStr))
-	if !kind.Valid() {
+	// A proxy signs its own tokens and writes the kind of each. A token the app signs with its
+	// secret may come from a Stream SDK, which writes none.
+	kind, ok := claimedKind(claims, !fromClaims)
+	if !ok {
 		return Principal{}, ErrUnauthenticated
 	}
 
 	userID := stringClaim(claims, "user_id")
+	email := ""
 	switch kind {
 	case KindAnonymous:
-		if userID != "" {
-			return Principal{}, ErrUnauthenticated
-		}
+		// The name is one nobody checked, as the header an anonymous caller went by on the
+		// router before. The kind keeps it apart from a verified user of the same name, and
+		// it is what keeps one anonymous device's sessions from another's.
 	case KindAuthenticated, KindGuest:
 		if userID == "" {
 			return Principal{}, ErrUnauthenticated
 		}
 	case KindServer:
 		// user_id is optional: empty when acting for itself, set when acting on behalf of a user.
+		email = stringClaim(claims, "email")
 	}
 
 	orgID, appID := fixedOrg, fixedApp
@@ -434,12 +439,43 @@ func principalFromClaims(claims jwt.MapClaims, fixedOrg, fixedApp, apiKey string
 		OrganizationID:  orgID,
 		AppID:           appID,
 		UserID:          userID,
+		Email:           email,
 		Kind:            kind,
 		ServerSide:      kind == KindServer,
 		APIKey:          apiKey,
 		Levels:          levels,
 		UsageCategories: categories,
 	}, nil
+}
+
+// claimedKind is the kind of caller a token says. A token that says none is read, when
+// readsKindless is true, as the router read one before it had kinds. Nothing but a token saying
+// kind: server is a server, so a token that names no kind never gives a caller the reach of a
+// backend.
+//
+//	user_id  role      read as
+//	none     any       anonymous
+//	set      guest     guest
+//	set      other     authenticated
+//
+// A kind that is present and is not one of the four is refused, an empty one included.
+func claimedKind(claims jwt.MapClaims, readsKindless bool) (Kind, bool) {
+	if raw, said := claims["kind"]; said && raw != nil {
+		text, isText := raw.(string)
+		kind := Kind(strings.TrimSpace(text))
+		return kind, isText && kind.Valid()
+	}
+	if !readsKindless {
+		return "", false
+	}
+	switch {
+	case stringClaim(claims, "user_id") == "":
+		return KindAnonymous, true
+	case strings.EqualFold(stringClaim(claims, "role"), string(KindGuest)):
+		return KindGuest, true
+	default:
+		return KindAuthenticated, true
+	}
 }
 
 // parseUnsignedJWT parses a JWT whose header leaves "alg" unset (absent or empty).

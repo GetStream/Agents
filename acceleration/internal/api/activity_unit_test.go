@@ -24,7 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// AreaSuite covers which area of the API a route is counted under (areaOf).
+// AreaSuite covers which area of the API a route is counted under (classifyArea).
 type AreaSuite struct {
 	suite.Suite
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
@@ -51,7 +52,8 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		In:   "query",
 		Name: "api_key",
 		Description: "The public API key identifying the app and its HS256 signing secret " +
-			"(required in api_key mode, optional for usage tracking in proxy mode).",
+			"(required in api_key mode). In noauth mode it only labels the request. Proxy mode ignores it " +
+			"and reads the api_key claim of the token instead.",
 	},
 	"BearerAuth": {
 		Type:         "http",
@@ -60,8 +62,9 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Description: "A JWT carrying `kind` (`server`, `authenticated`, `guest`, or `anonymous`), " +
 			"optional `user_id`, and (in proxy/noauth modes) `organization_id` and `app_id`. " +
 			"Signed HS256 in `api_key` and `proxy` modes, or unsigned (alg unset) in " +
-			"`noauth` mode. On WebSocket upgrades in `api_key` mode, pass `stream-auth.<jwt>` " +
-			"alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`.",
+			"`noauth` mode. On WebSocket upgrades in `api_key` and `noauth` modes, pass `stream-auth.<jwt>` " +
+			"alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`. In `proxy` mode, send the token in " +
+			"`Authorization: Bearer` on the upgrade too.",
 	},
 	"ManageAuth": {
 		Type:         "http",
@@ -70,7 +73,7 @@ var securitySchemes = map[string]*huma.SecurityScheme{
 		Description: "An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, " +
 			"carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` " +
 			"(lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys " +
-			"configured answers 404 `not_configured` on every management operation.",
+			"configured answers 400 `not_configured` on every management operation.",
 	},
 }
 
@@ -243,6 +246,25 @@ func errorResponse(description string) *huma.Response {
 	return humabind.ErrorResponse(description)
 }
 
+// bodyLocation is the location Huma gives a refusal of the request body as a whole, and the start of every body
+// field's location (body.name).
+const bodyLocation = "body"
+
+// jsonFormat reads and writes JSON as Huma's own format does, and refuses a body with two keys that fill one struct
+// field, such as name and NAME. Huma decodes a body twice: into an any for the schema check, where a failure is
+// answered as a body that does not parse, and then into the request's own type, where a failure is answered as one
+// that does not validate. An any has no struct to fill, so the check refuses only on the second decode, and the
+// caller gets a 400 validation_failed.
+var jsonFormat = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, v any) error {
+		if err := json.Unmarshal(data, v); err != nil {
+			return err
+		}
+		return jsonkeys.Check(data, bodyLocation, v)
+	},
+}
+
 // openAPIConfig builds the Huma/OpenAPI configuration shared by every Router
 // serving this API.
 func (s *Server) openAPIConfig() huma.Config {
@@ -274,7 +296,8 @@ func (s *Server) openAPIConfig() huma.Config {
 			},
 			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
-		Formats:       huma.DefaultFormats,
+		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
+		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},
 		DefaultFormat: "application/json",
 		Transformers:  []huma.Transformer{noteRefusals},
 	}
@@ -450,15 +473,12 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 // deps is what this server's controllers run on.
 func (s *Server) deps() deps.Container {
 	return deps.New(deps.Options{
-		Sessions:   s.sessions,
-		Store:      s.store,
-		Stream:     s.stream,
-		UserTeams:  s.userTeams,
-		Tasks:      s.tasks,
-		Logger:     s.logger,
-		Auth:       s.authenticator,
-		ManageAuth: s.manageAuth,
-		AuthMode:   s.authMode,
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
 	})
 }
 

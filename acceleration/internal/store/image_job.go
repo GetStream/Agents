@@ -202,9 +202,9 @@ func (r *ImageJobs) DecideFailure(ctx context.Context, job ImageJob, message str
 	})
 }
 
-// SavePicture keeps the uploaded picture and lets go of the drawn one. It reports false
+// SetPicture keeps the uploaded picture and lets go of the drawn one. It reports false
 // when the claim no longer holds the job.
-func (r *ImageJobs) SavePicture(ctx context.Context, job ImageJob, picture json.RawMessage) (bool, error) {
+func (r *ImageJobs) SetPicture(ctx context.Context, job ImageJob, picture json.RawMessage) (bool, error) {
 	return r.update(ctx, job, "save image job picture", func(update *bun.UpdateQuery) *bun.UpdateQuery {
 		return update.Set("picture = ?", picture).Set("drawn = NULL")
 	})

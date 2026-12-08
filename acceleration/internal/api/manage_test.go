@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -263,6 +264,144 @@ func (s *ManageOffSuite) TestManagementIsOffWithoutKeys() {
 			var answered ErrorResponse
 			s.Require().NoError(json.Unmarshal(body, &answered))
 			s.Equal(codeNotConfigured, answered.Error.Code)
+			s.Equal(errNoManagement.Message, answered.Error.Message)
+			s.NotContains(answered.Error.Message, "ROUTER_", "a caller is told no setting of the deployment")
 		}
 	}
+}
+
+func (s *ManageSuite) TestAnOrganizationPutWithoutATierKeepsTheStoredOne() {
+	orgID := "org-manage-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "Acme", Tier: "enterprise"}, nil))
+
+	var org ManagedOrganization
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "Acme Inc"}, &org))
+
+	s.Equal("Acme Inc", org.Name)
+	s.Equal("enterprise", org.Tier)
+	stored, err := s.store.Organizations.Get(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("enterprise", stored.Tier)
+}
+
+func (s *ManageSuite) TestAnAppUnderAnOrganizationThatDoesNotExistIsAValidationFailure() {
+	status, payload := s.staff.call(http.MethodPut, "/v1/manage/apps/app-manage-"+s.utils.uuid(),
+		UpsertAppRequest{OrganizationID: "org-missing-" + s.utils.uuid(), Name: "Prod App"})
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, answered.Error.Code)
+	s.Contains(answered.Error.Message, "body.organization_id")
+}
+
+func (s *ManageSuite) TestAnOrganizationAndAnAppAreAuditedAsCreatedThenUpdated() {
+	orgID := "org-manage-" + s.utils.uuid()
+	appID := "app-manage-" + s.utils.uuid()
+	for _, name := range []string{"first", "renamed"} {
+		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+			UpsertOrganizationRequest{Name: "Acme " + name, Tier: "scale"}, nil))
+		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/apps/"+appID,
+			UpsertAppRequest{OrganizationID: orgID, Name: "Prod " + name}, nil))
+	}
+
+	actions := func(resourceType, id string) []string {
+		var entries []store.AuditEntry
+		s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&entries).
+			Where("resource_type = ? AND resource_id = ?", resourceType, id).Order("created_at").Scan(context.Background()))
+		var found []string
+		for _, entry := range entries {
+			found = append(found, string(entry.Action))
+		}
+		return found
+	}
+	s.Equal([]string{string(store.AuditCreated), string(store.AuditUpdated)}, actions(store.AuditOrganization, orgID))
+	s.Equal([]string{string(store.AuditCreated), string(store.AuditUpdated)}, actions(store.AuditApp, appID))
+}
+
+func (s *ManageSuite) TestAnOrganizationWhoseStoredRecordCannotBeReadIsNotWrittenAsNew() {
+	orgID := "org-manage-" + s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "Acme", Tier: "scale"}, nil))
+	s.failQueriesAfter("FROM \"organizations\"", 0, 1)
+
+	status, _ := s.staff.failure(http.MethodPut, "/v1/manage/organizations/"+orgID, UpsertOrganizationRequest{Name: "Renamed"})
+
+	s.Equal(http.StatusInternalServerError, status)
+	stored, err := s.store.Organizations.Get(context.Background(), orgID)
+	s.Require().NoError(err)
+	s.Equal("Acme", stored.Name, "a read that failed is not a record that was not there")
+}
+
+// The tier policy a request is admitted under is read from a cache the upsert drops, so the
+// answer after a change is the new one at once and not after the cache's TTL.
+func (s *ManageSuite) TestAnUpsertDropsTheCachedTierAndTheCachedOrganizationOfAnApp() {
+	ctx := context.Background()
+	first, second := "org-manage-"+s.utils.uuid(), "org-manage-"+s.utils.uuid()
+	appID := "app-manage-" + s.utils.uuid()
+	for org, tier := range map[string]string{first: "tier-first", second: "tier-second"} {
+		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+org,
+			UpsertOrganizationRequest{Name: org, Tier: tier}, nil))
+	}
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/apps/"+appID,
+		UpsertAppRequest{OrganizationID: first, Name: "Prod App"}, nil))
+	// Admitting the app's work keeps its decision, with the organization it was read under.
+	_, err := s.enforcer.Admit(ctx, routing.Owner{CustomerID: appID})
+	s.Require().NoError(err)
+	admitted, err := s.enforcer.Attribute(ctx, appID)
+	s.Require().NoError(err)
+	s.Require().Equal(first, admitted.OrganizationID)
+	s.Require().Equal("tier-first", admitted.OrganizationTier)
+
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/organizations/"+first,
+		UpsertOrganizationRequest{Name: first, Tier: "tier-changed"}, nil))
+	admitted, err = s.enforcer.Attribute(ctx, appID)
+	s.Require().NoError(err)
+	s.Equal("tier-changed", admitted.OrganizationTier, "the organization's upsert drops its cached tier")
+
+	// The organization's upsert cleared every decision, so the app's is kept again.
+	_, err = s.enforcer.Admit(ctx, routing.Owner{CustomerID: appID})
+	s.Require().NoError(err)
+	s.Require().Equal(first, s.attributedTo(appID))
+	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodPut, "/v1/manage/apps/"+appID,
+		UpsertAppRequest{OrganizationID: second, Name: "Prod App"}, nil))
+	admitted, err = s.enforcer.Attribute(ctx, appID)
+	s.Require().NoError(err)
+	s.Equal(second, admitted.OrganizationID, "the app's upsert drops the organization cached for it")
+	s.Equal("tier-second", admitted.OrganizationTier)
+}
+
+func (s *ManageSuite) TestAManagementTokenNamesAnActorOfALimitedLengthWithNoControlCharacter() {
+	for name, test := range map[string]struct {
+		actor string
+		want  int
+	}{
+		"256 characters":      {strings.Repeat("é", 256), http.StatusOK},
+		"257 characters":      {strings.Repeat("é", 257), http.StatusBadRequest},
+		"a control character": {"staff\x07bell", http.StatusBadRequest},
+		"a new line":          {"staff\nline", http.StatusBadRequest},
+	} {
+		client := s.manageClient(auth.ScopeManage, test.actor, "")
+		s.Equal(test.want, client.do(http.MethodGet, "/v1/manage/status", nil, nil), name)
+	}
+}
+
+func (s *ManageSuite) TestARefusedActorLeavesNothingAudited() {
+	orgID := "org-manage-" + s.utils.uuid()
+	bad := s.manageClient(auth.ScopeManage, "staff\x07bell", "")
+
+	s.Equal(http.StatusBadRequest, bad.do(http.MethodPut, "/v1/manage/organizations/"+orgID,
+		UpsertOrganizationRequest{Name: "Acme"}, nil))
+
+	_, err := s.store.Organizations.Get(context.Background(), orgID)
+	s.ErrorIs(err, store.ErrNoOrganization)
+}
+
+// attributedTo is the organization the enforcer says an app's work is billed to.
+func (s *ManageSuite) attributedTo(appID string) string {
+	admitted, err := s.enforcer.Attribute(context.Background(), appID)
+	s.Require().NoError(err)
+	return admitted.OrganizationID
 }
