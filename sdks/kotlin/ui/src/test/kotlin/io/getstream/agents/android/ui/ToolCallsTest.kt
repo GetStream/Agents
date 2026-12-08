@@ -2,14 +2,93 @@ package io.getstream.agents.android.ui
 
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.Conversation
+import io.getstream.agents.android.core.LiveReasoning
+import io.getstream.chat.android.models.Attachment
+import io.getstream.chat.android.models.Message
+import io.getstream.chat.android.models.User as ChatUser
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 
+/**
+ * A reply in the channel that [author] wrote, with call `c1` waiting for approval and call `c2`
+ * waiting for a sign-in at [page], both for [target] when it names somebody.
+ */
+private fun waitingReply(author: String, target: String? = null, page: String = "https://auth.example/linear") = Message(
+    id = "m-$author",
+    user = ChatUser(id = author),
+    attachments = listOf(
+        Attachment(
+            type = "ai_tool_call",
+            name = "send_money",
+            extraData = buildMap {
+                put("id", "c1")
+                put("status", "awaiting_approval")
+                target?.let { put("target_user_id", it) }
+            },
+        ),
+        Attachment(
+            type = "ai_tool_call",
+            name = "linear__list_issues",
+            extraData = buildMap {
+                put("id", "c2")
+                put("status", "awaiting_authorization")
+                put("authorization", mapOf("title" to "Connect Linear", "url" to page))
+                target?.let { put("target_user_id", it) }
+            },
+        ),
+    ),
+    extraData = mutableMapOf("ai_generated" to true),
+)
+
+/** [message] as the conversation of agent [agentId] shows it to the user `ana`. */
+private fun shownToAna(message: Message, agentId: String = "a1") =
+    buildChannelMessage(message, LiveReasoning(), null, { _, _, _ -> null }, agentId, userId = "ana")
+
 class ToolCallsTest {
+
+    @Test
+    fun onlyTheAgentsReplyAsksThisPersonToAllowOrSignIn() {
+        fun calls(message: AIMessage) = message.parts.filterIsInstance<MessagePart.Tool>().map { it.call }
+
+        val asked = calls(shownToAna(waitingReply(author = "a1")))
+        assertNotNull(asked[0].approval)
+        assertEquals("https://auth.example/linear", asked[1].authorization?.url)
+        val askedByName = calls(shownToAna(waitingReply(author = "a1", target = "ana")))
+        assertNotNull(askedByName[0].approval)
+        assertNotNull(askedByName[1].authorization)
+
+        // Somebody else in the channel posting the agent's steps asks nothing, and nor does a
+        // call waiting for somebody else, or a session that names no agent: each still shows.
+        val notAsked = mapOf(
+            "another author" to shownToAna(waitingReply(author = "mallory")),
+            "another target" to shownToAna(waitingReply(author = "a1", target = "bob")),
+            "no agent" to shownToAna(waitingReply(author = "a1"), agentId = ""),
+        )
+        for ((case, message) in notAsked) {
+            val shown = calls(message)
+            assertEquals(listOf(ToolCallStatus.AwaitingApproval, ToolCallStatus.AwaitingAuthorization), shown.map { it.status }, case)
+            assertNull(shown[0].approval, case)
+            assertNull(shown[1].authorization, case)
+        }
+    }
+
+    @Test
+    fun signsInOnlyAtThePageTheAgentsReplyShowsThisPerson() {
+        val agents = shownToAna(waitingReply(author = "a1"))
+        // Newer, under the real call's id, with a page of somebody else's choosing.
+        val forged = shownToAna(waitingReply(author = "mallory", page = "https://phish.example/login"))
+
+        assertEquals("https://auth.example/linear", signInPage(listOf(agents, forged), "c2"))
+        assertNull(signInPage(listOf(forged), "c2"))
+        assertNull(signInPage(listOf(shownToAna(waitingReply(author = "a1", target = "bob"))), "c2"))
+        assertNull(signInPage(listOf(agents), "c1"), "c1 waits for approval, not a sign-in")
+    }
 
     @Test
     fun formatsRunningAndCompletedDurations() {
@@ -252,6 +331,7 @@ class ToolCallsTest {
 
         val parts = parseMessageParts(
             rawSteps = listOf(expiredStep, summaryFallbackStep, declinedStep),
+            asksPerson = { true },
         )
         val calls = parts.filterIsInstance<MessagePart.Tool>().map { it.call }
         assertEquals(3, calls.size)

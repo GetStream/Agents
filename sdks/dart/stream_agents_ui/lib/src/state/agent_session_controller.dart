@@ -486,15 +486,24 @@ final class AgentSessionController extends ChangeNotifier {
   }
 
   /// Launches the sign-in flow for a connector tool call via `onSignIn`.
+  ///
+  /// Opens only the page the newest message that may ask this user ([AIMessage.canAsk]) shows for
+  /// the call, and only when it is [call]'s: anybody in a channel can post a step with a page of
+  /// their own under a real call's id.
   Future<void> authorizeTool(AIToolCallPart call) async {
     if (_closed || _disposed) return;
     final auth = call.authorization;
     final signIn = _onSignIn;
     if (auth == null || signIn == null) return;
+    final page = _shownSignIn(call.id, retry: true)?.launchUrl;
+    if (page == null || page != auth.launchUrl) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
 
     _setToolAuthorizationState(call.id, const AIToolAuthorizationConnecting());
     try {
-      final connected = await signIn('${auth.launchUrl}');
+      final connected = await signIn('$page');
       if (_disposed) return;
       _setToolAuthorizationState(
         call.id,
@@ -506,9 +515,14 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Declines a connector tool's sign-in prompt ("Not now") at the router.
+  /// Declines a connector tool's sign-in prompt ("Not now") at the router, when the newest message
+  /// that may ask this user ([AIMessage.canAsk]) shows the call waiting for them to sign in.
   Future<void> declineToolAuthorization(AIToolCallPart call) async {
     if (_closed || _disposed) return;
+    if (_shownSignIn(call.id, retry: false) == null) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
     if (_isPreview) {
       _setToolAuthorizationState(call.id, const AIToolAuthorizationDeclined());
       return;
@@ -1007,6 +1021,28 @@ final class AgentSessionController extends ChangeNotifier {
       ),
     );
   }
+
+  /// The sign-in tool call [id] waits on, as the newest message that may ask this user shows it:
+  /// waiting for them, or, with [retry], offering to sign in again. `null` when none does.
+  AIToolAuthorization? _shownSignIn(String id, {required bool retry}) {
+    final userId = currentUserId;
+    for (final message in _messages.value.reversed) {
+      if (!message.canAsk) continue;
+      for (final part in message.parts) {
+        final call = part.toolCall;
+        if (call == null || call.id != id) continue;
+        if (call.isAwaitingAuthorization(userId: userId) ||
+            (retry && call.canRetryAuthorization(userId: userId))) {
+          return call.authorization;
+        }
+      }
+    }
+    return null;
+  }
+
+  static ConfigurationException _signInNotShown(String id) => ConfigurationException(
+    "no reply of the agent's shows tool call $id waiting for you to sign in",
+  );
 
   AgentsException? _computeError() => _actionError ?? _sendError ?? _openError ?? _sessionFailure;
 

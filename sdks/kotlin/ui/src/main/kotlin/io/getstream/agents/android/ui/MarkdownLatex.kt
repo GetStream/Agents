@@ -128,10 +128,15 @@ public fun AIMessageItem(
                     is MessagePart.Text -> textParts += part
                     is MessagePart.Reasoning -> reasoning += part
                     is MessagePart.Tool -> {
-                        if (part.call.status.requiresUserAction) {
-                            actionTools += part.call
+                        // A call that is not this person's to answer has no approval or sign-in
+                        // on it, and shows as a row, not a card.
+                        val call = part.call
+                        val asks = (call.status == ToolCallStatus.AwaitingApproval && call.approval != null) ||
+                            (call.status == ToolCallStatus.AwaitingAuthorization && call.authorization != null)
+                        if (asks) {
+                            actionTools += call
                         } else {
-                            passiveTools += part.call
+                            passiveTools += call
                         }
                     }
                     is MessagePart.UI -> uiParts += part
@@ -591,13 +596,10 @@ private fun ActionRequiredToolCalls(
     ) {
         calls.forEach { call ->
             key(call.id) {
-                when (call.status) {
-                    ToolCallStatus.AwaitingApproval -> {
-                        val approval = call.approval ?: ToolApproval(
-                            id = call.id,
-                            title = call.title,
-                            message = call.detail.orEmpty(),
-                        )
+                val approval = call.approval
+                val authorization = call.authorization
+                when {
+                    call.status == ToolCallStatus.AwaitingApproval && approval != null -> {
                         val onDecide = remember(onDecideTool, call.id) {
                             { allowed: Boolean -> onDecideTool(call.id, allowed) }
                         }
@@ -606,12 +608,7 @@ private fun ActionRequiredToolCalls(
                             onDecide = onDecide,
                         )
                     }
-                    ToolCallStatus.AwaitingAuthorization -> {
-                        val authorization = call.authorization ?: ToolAuthorization(
-                            id = call.id,
-                            title = call.title,
-                            message = call.detail.orEmpty(),
-                        )
+                    call.status == ToolCallStatus.AwaitingAuthorization && authorization != null -> {
                         val onConnect = remember(onConnectTool, call.id, authorization.url) {
                             { onConnectTool(call.id, authorization.url) }
                         }
@@ -626,7 +623,6 @@ private fun ActionRequiredToolCalls(
                             ),
                         )
                     }
-                    else -> Unit
                 }
             }
         }

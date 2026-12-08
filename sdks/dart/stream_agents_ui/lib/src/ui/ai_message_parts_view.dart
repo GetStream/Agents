@@ -19,6 +19,7 @@ class AIMessagePartsView extends StatelessWidget {
   const AIMessagePartsView({
     super.key,
     required this.parts,
+    this.canAsk = true,
     this.controller,
     this.reasoningText,
     this.showToolCalls,
@@ -31,6 +32,10 @@ class AIMessagePartsView extends StatelessWidget {
 
   /// Ordered AI steps to render.
   final List<MessagePart> parts;
+
+  /// Whether the tool calls in [parts] may ask the person to allow them or to sign in
+  /// ([AIMessage.canAsk]). When `false`, a waiting call shows as a row, with no card.
+  final bool canAsk;
 
   /// Optional session controller used to resolve current user id, approval/authorization states,
   /// and direct decision/authorization callbacks.
@@ -86,7 +91,7 @@ class AIMessagePartsView extends StatelessWidget {
       }
 
       if (part.toolCall case final call?) {
-        if (call.isAwaitingApproval(userId: userId)) {
+        if (canAsk && call.isAwaitingApproval(userId: userId)) {
           Widget buildApproval(AIToolApprovalState state) => ToolApprovalCard(
             approval: call.approval ?? const AIToolApproval(),
             toolName: call.displayName.isEmpty ? null : call.displayName,
@@ -120,7 +125,7 @@ class AIMessagePartsView extends StatelessWidget {
           continue;
         }
 
-        if (call.isAwaitingAuthorization(userId: userId) && call.authorization != null) {
+        if (canAsk && call.isAwaitingAuthorization(userId: userId) && call.authorization != null) {
           final canConnect = onAuthorizeTool != null || (controller?.hasSignInHandler ?? false);
           final canDecline = onDeclineAuthorization != null || controller != null;
           Widget buildAuthorization(AIToolAuthorizationState state) => ToolAuthorizationCard(
@@ -164,6 +169,7 @@ class AIMessagePartsView extends StatelessWidget {
 
         if (effectiveShowToolCalls) {
           final canRetryAuth =
+              canAsk &&
               call.canRetryAuthorization(userId: userId) &&
               (onAuthorizeTool != null || (controller?.hasSignInHandler ?? false));
           children.add(
