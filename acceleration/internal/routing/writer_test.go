@@ -345,30 +345,40 @@ func (s *WriterSuite) TestAFailedBatchIsRetriedUntilWritten() {
 }
 
 func (s *WriterSuite) TestRecordNeverWaitsOnTheDatabase() {
-	writer := s.newWriter(nil)
+	// The writer's store has no lock or statement timeout and one connection, which its first write
+	// keeps: a query that a Record made would wait until the test lets go of the lock.
+	own, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "writer") + "&lock_timeout=0&statement_timeout=0&read_timeout=1m")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	own.ShardDB().DB.SetMaxOpenConns(1)
+	own.GlobalDB().DB.SetMaxOpenConns(1)
+	writer := s.newWriter(func(options *WriterOptions) { options.Store = own; options.WriteTimeout = time.Minute })
 	recorder := NewRecorderOn(STT, writer, nil, s.logger)
 	config := ProviderConfig{Provider: "deepgram", Model: "flux", Price: Price{PerAudioHour: 0.6}}
 	release := s.lock()
-
 	started := time.Now()
+	stat := Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true}
+	s.Require().True(writer.enqueue(s.row(nil)))
+	s.waitsOnTheLock()
+
 	recorded := make(chan struct{})
 	go func() {
 		defer close(recorded)
 		for range 1000 {
-			recorder.Record(config, Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true})
+			recorder.Record(config, stat)
 		}
 	}()
-	// The lock is held until the test lets go of it, so a Record that waited on Postgres would never return.
+	// The writer's store has no lock timeout, so a Record that waits on Postgres stays stuck until
+	// the test lets go of the lock.
 	select {
 	case <-recorded:
 	case <-time.After(10 * time.Second):
 		s.FailNow("a thousand stats were not queued while Postgres is stuck, so Record waits on it")
 	}
 
-	s.waitsOnTheLock()
-	s.EqualValues(1000, writer.pending(), "every stat is held in memory, none written")
+	s.EqualValues(1001, writer.pending(), "every stat is held in memory, none written")
 	release()
-	s.written(1000)
+	s.written(1001)
 }
 
 func (s *WriterSuite) TestAFullQueueLosesTheRowLoudly() {
