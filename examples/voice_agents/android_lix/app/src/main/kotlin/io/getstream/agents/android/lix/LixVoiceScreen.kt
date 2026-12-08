@@ -127,6 +127,7 @@ fun LixVoiceScreen(
     )
 }
 
+@Composable
 private fun lixVoiceSubtitle(phase: CallConnectionState, isMuted: Boolean): String = when {
     isMuted -> "Microphone muted"
     phase == CallConnectionState.Connecting -> "Connecting to LIX…"

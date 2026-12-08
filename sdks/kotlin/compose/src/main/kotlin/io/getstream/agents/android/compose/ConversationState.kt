@@ -605,7 +605,7 @@ internal fun createPreviewChatEngine(
                 throw e
             } catch (e: Throwable) {
                 statusFlow.value = ThinkingStatus.Error(
-                    message = e.message ?: "Something went wrong.",
+                    message = e.message.orEmpty(),
                     cause = e,
                 )
             }
@@ -920,8 +920,8 @@ private fun parseToolApproval(
                 ?: humanizeToolName(name),
             message = (map["message"] as? String).orEmpty(),
             reason = (map["reason"] as? String)?.takeIf { it.isNotBlank() },
-            allowTitle = (map["allow_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Allow",
-            declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Decline",
+            allowTitle = (map["allow_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
+            declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
         )
     }
     if (status == ToolCallStatus.AwaitingApproval) {
@@ -950,25 +950,23 @@ private fun parseToolAuthorization(
         } else {
             rawUrl
         }
-        val providerTitle = (map["provider_name"] as? String ?: map["provider"] as? String)
+        val providerName = (map["provider_name"] as? String ?: map["provider"] as? String)
             ?.takeIf { it.isNotBlank() }
-            ?.let { "Connect $it" }
+        val explicitTitle = (map["title"] as? String)?.takeIf { it.isNotBlank() }
         return ToolAuthorization(
             id = id,
-            title = (map["title"] as? String)?.takeIf { it.isNotBlank() }
-                ?: providerTitle
-                ?: displayTitle
-                ?: "Connect account",
+            title = explicitTitle ?: if (providerName == null) displayTitle.orEmpty() else "",
             message = (map["message"] as? String).orEmpty(),
             url = fullUrl,
-            connectTitle = (map["connect_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Connect",
-            declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() } ?: "Not now",
+            connectTitle = (map["connect_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
+            declineTitle = (map["decline_title"] as? String)?.takeIf { it.isNotBlank() }.orEmpty(),
+            providerName = providerName,
         )
     }
     if (status == ToolCallStatus.AwaitingAuthorization) {
         return ToolAuthorization(
             id = id,
-            title = displayTitle ?: "Connect account",
+            title = displayTitle.orEmpty(),
             message = summary.orEmpty(),
             url = (fields["url"] as? String ?: fields["launch_url"] as? String).orEmpty(),
         )
@@ -1070,30 +1068,26 @@ internal fun computeThinkingStatus(
     val isStreaming = messages.any { it.isGenerating && it.id != stoppedMessageId }
     if (isStreaming) return ThinkingStatus.Streaming
 
-    val thinkingLabel: String? = when (conversationState) {
-        Conversation.State.Responding -> null
-        is Conversation.State.Working -> conversationState.skills
-            .takeIf { it.isNotEmpty() }
-            ?.let { names -> "Working on " + names.joinToString(" and ") { it.replace('_', ' ') } }
-            ?: "Checking sources…"
-        else -> null
+    if (conversationState is Conversation.State.Working) {
+        return ThinkingStatus.Thinking(
+            skills = conversationState.skills,
+            isWorking = true,
+        )
     }
-    val isWorkingOrResponding = conversationState is Conversation.State.Responding ||
-        conversationState is Conversation.State.Working
-    if (inFlight || isWorkingOrResponding) {
-        return ThinkingStatus.Thinking(label = thinkingLabel)
+    if (inFlight || conversationState is Conversation.State.Responding) {
+        return ThinkingStatus.Thinking()
     }
 
     if (sendError != null) {
         return ThinkingStatus.Error(
-            message = sendError.message?.takeIf { it.isNotBlank() } ?: "Something went wrong.",
+            message = sendError.message?.takeIf { it.isNotBlank() }.orEmpty(),
             cause = sendError,
             canRetry = true,
         )
     }
     if (agentFailed) {
         return ThinkingStatus.Error(
-            message = "The agent couldn't answer.",
+            message = "",
             canRetry = false,
         )
     }

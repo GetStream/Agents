@@ -3,11 +3,17 @@
 package io.getstream.agents.android.compose
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,7 +29,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -52,6 +57,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -69,9 +79,6 @@ import com.mikepenz.markdown.model.rememberMarkdownState
 
 /** Precomputed chat markdown typography shared by [SessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
-
-private val LatexBlockShape = RoundedCornerShape(14.dp)
-private val ReasoningCardShape = RoundedCornerShape(12.dp)
 
 /**
  * Renders an AI assistant message with native Material 3 Markdown support (headings, bold/italic,
@@ -143,6 +150,12 @@ public fun MarkdownMessage(
     val renderToolCalls = showToolCalls && partitioned.passiveTools.isNotEmpty()
     val factory = LocalSessionComponentFactory.current
 
+    val liveRegionModifier = if (message.isGenerating) {
+        modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    } else {
+        modifier
+    }
+
     MaterialTheme(typography = chatTypography) {
         val hasExtras = partitioned.reasoning.isNotEmpty() ||
             renderToolCalls ||
@@ -160,13 +173,13 @@ public fun MarkdownMessage(
                 }
             }
             if (formatted.isNotBlank()) {
-                MarkdownBody(text = formatted, modifier = modifier)
+                MarkdownBody(text = formatted, modifier = liveRegionModifier)
             }
             return@MaterialTheme
         }
 
         Column(
-            modifier = modifier.fillMaxWidth(),
+            modifier = liveRegionModifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             partitioned.reasoning.forEach { step ->
@@ -276,16 +289,19 @@ private fun SourcesRow(
     ) {
         sources.forEach { source ->
             key(source.id) {
+                val sourceDescription = stringResource(R.string.stream_ai_source_open, source.title)
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = LocalStreamAIShapes.current.sourceChip,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     border = border,
-                    modifier = Modifier.clickable {
-                        val safe = source.url.startsWith("https://") || source.url.startsWith("http://")
-                        if (safe) {
-                            runCatching { uriHandler.openUri(source.url) }
-                        }
-                    },
+                    modifier = Modifier
+                        .semantics { contentDescription = sourceDescription }
+                        .clickable {
+                            val safe = source.url.startsWith("https://") || source.url.startsWith("http://")
+                            if (safe) {
+                                runCatching { uriHandler.openUri(source.url) }
+                            }
+                        },
                 ) {
                     Text(
                         text = source.title,
@@ -346,7 +362,8 @@ private fun ReasoningPanel(
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
 
-    val shimmerAlpha = if (part.isStreaming) {
+    val animationsEnabled = rememberAnimationsEnabled()
+    val shimmerAlpha = if (part.isStreaming && animationsEnabled) {
         val transition = rememberInfiniteTransition(label = "reasoning-shimmer")
         val animated by transition.animateFloat(
             initialValue = 0.45f,
@@ -362,18 +379,26 @@ private fun ReasoningPanel(
         1f
     }
 
-    val headerLabel = remember(part.isStreaming, part.durationMs) {
-        when {
-            part.isStreaming -> "Thinking…"
-            part.durationMs != null && part.durationMs > 0L ->
-                "Thought for ${formatToolCallDuration(part.durationMs, isRunning = false)}"
-            else -> "Thought"
-        }
+    val headerLabel = when {
+        part.isStreaming -> stringResource(R.string.stream_ai_reasoning_thinking)
+        part.durationMs != null && part.durationMs > 0L -> stringResource(
+            R.string.stream_ai_reasoning_thought_for,
+            formatToolCallDuration(part.durationMs, isRunning = false),
+        )
+        else -> stringResource(R.string.stream_ai_reasoning_thought)
     }
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = ReasoningCardShape,
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (part.isStreaming) {
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                } else {
+                    Modifier
+                },
+            ),
+        shape = LocalStreamAIShapes.current.reasoningCard,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = border,
     ) {
@@ -418,14 +443,24 @@ private fun ReasoningPanel(
                         } else {
                             Icons.Rounded.KeyboardArrowDown
                         },
-                        contentDescription = if (expanded) "Collapse reasoning" else "Expand reasoning",
+                        contentDescription = stringResource(
+                            if (expanded) {
+                                R.string.stream_ai_reasoning_collapse
+                            } else {
+                                R.string.stream_ai_reasoning_expand
+                            },
+                        ),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                 }
             }
 
-            AnimatedVisibility(visible = expanded && hasProse) {
+            AnimatedVisibility(
+                visible = expanded && hasProse,
+                enter = if (animationsEnabled) expandVertically() + fadeIn() else EnterTransition.None,
+                exit = if (animationsEnabled) shrinkVertically() + fadeOut() else ExitTransition.None,
+            ) {
                 Text(
                     text = prose.orEmpty().trim(),
                     style = MaterialTheme.typography.bodySmall.copy(
@@ -530,7 +565,7 @@ public fun LatexBlock(
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = LatexBlockShape,
+        shape = LocalStreamAIShapes.current.latexBlock,
         color = containerColor,
         border = border,
     ) {

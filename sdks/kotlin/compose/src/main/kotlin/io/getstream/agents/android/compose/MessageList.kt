@@ -9,6 +9,8 @@ import android.graphics.Matrix
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -38,7 +40,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
@@ -72,6 +73,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,10 +90,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val UserBubbleShape = RoundedCornerShape(20.dp)
-private val ImageAttachmentShape = RoundedCornerShape(16.dp)
-private val FileChipShape = RoundedCornerShape(14.dp)
 
 private const val MAX_DECODE_DIMENSION = 1024
 private const val NETWORK_TIMEOUT_MS = 10_000
@@ -164,6 +165,7 @@ private fun MessageListContent(
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
+    val animationsEnabled = rememberAnimationsEnabled()
     val factory = LocalSessionComponentFactory.current
     val onDecideTool = remember(state) { state::decideTool }
     val onConnectTool = remember(state) { state::connectTool }
@@ -200,12 +202,16 @@ private fun MessageListContent(
     }
 
     // Re-engage auto-scroll whenever the user sends a new prompt.
-    LaunchedEffect(latestUserId) {
+    LaunchedEffect(latestUserId, animationsEnabled) {
         if (latestUserId != null) {
             autoScrollEnabled = true
             val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
             if (target > 0) {
-                listState.animateScrollToItem(target)
+                if (animationsEnabled) {
+                    listState.animateScrollToItem(target)
+                } else {
+                    listState.scrollToItem(target)
+                }
             }
         }
     }
@@ -216,12 +222,12 @@ private fun MessageListContent(
     } else {
         0
     }
-    LaunchedEffect(messages.size, showThinking, streamingLength) {
+    LaunchedEffect(messages.size, showThinking, streamingLength, animationsEnabled) {
         if (!autoScrollEnabled) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total <= 0) return@LaunchedEffect
         val target = total - 1
-        if (streamingLength > 0) {
+        if (streamingLength > 0 || !animationsEnabled) {
             listState.scrollToItem(target)
         } else {
             listState.animateScrollToItem(target)
@@ -293,7 +299,7 @@ private fun MessageListContent(
                     key = "__agent_thinking__",
                     contentType = "thinking",
                 ) {
-                    AgentThinkingIndicator(label = activeThinking.label)
+                    AgentThinkingIndicator(thinking = activeThinking)
                 }
             }
 
@@ -314,8 +320,16 @@ private fun MessageListContent(
 
         AnimatedVisibility(
             visible = showScrollToLatest,
-            enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.85f),
-            exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.85f),
+            enter = if (animationsEnabled) {
+                fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.85f)
+            } else {
+                EnterTransition.None
+            },
+            exit = if (animationsEnabled) {
+                fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.85f)
+            } else {
+                ExitTransition.None
+            },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp),
@@ -325,7 +339,11 @@ private fun MessageListContent(
                     autoScrollEnabled = true
                     val target = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                     coroutineScope.launch {
-                        listState.animateScrollToItem(target)
+                        if (animationsEnabled) {
+                            listState.animateScrollToItem(target)
+                        } else {
+                            listState.scrollToItem(target)
+                        }
                     }
                 },
                 shape = CircleShape,
@@ -334,7 +352,7 @@ private fun MessageListContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Scroll to latest message",
+                    contentDescription = stringResource(R.string.stream_ai_scroll_to_latest),
                 )
             }
         }
@@ -363,7 +381,7 @@ internal fun DefaultUserMessage(params: UserMessageParams) {
         }
         if (message.text.isNotBlank()) {
             Surface(
-                shape = UserBubbleShape,
+                shape = LocalStreamAIShapes.current.userBubble,
                 color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier.widthIn(max = 312.dp),
             ) {
@@ -390,7 +408,7 @@ internal fun DefaultAttachmentView(params: AttachmentParams) {
     if (isImage) {
         ImageAttachmentCard(
             uri = attachment.uri,
-            contentDescription = attachment.name ?: "Image attachment",
+            contentDescription = attachment.name ?: stringResource(R.string.stream_ai_attachment_image),
             modifier = params.modifier,
         )
         return
@@ -414,7 +432,7 @@ private fun ImageAttachmentCard(
 
     Surface(
         modifier = modifier,
-        shape = ImageAttachmentShape,
+        shape = LocalStreamAIShapes.current.imageAttachment,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = border,
     ) {
@@ -452,16 +470,14 @@ private fun FileAttachmentChip(
     val isVideo = attachment.kind == MessageAttachment.Kind.Video ||
         attachment.mimeType?.startsWith("video/") == true
     val displayName = attachment.name?.takeIf { it.isNotBlank() }
-        ?: if (isVideo) "Video" else "Attachment"
-    val sizeText = remember(attachment.size) {
-        attachment.size?.takeIf { it > 0L }?.let(::formatAttachmentSize)
-    }
+        ?: stringResource(if (isVideo) R.string.stream_ai_attachment_video else R.string.stream_ai_attachment_file)
+    val sizeText = attachment.size?.takeIf { it > 0L }?.let { formatAttachmentSize(it) }
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
 
     Surface(
         modifier = modifier.widthIn(max = 260.dp),
-        shape = FileChipShape,
+        shape = LocalStreamAIShapes.current.fileChip,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = border,
     ) {
@@ -499,24 +515,41 @@ private fun FileAttachmentChip(
 
 @Composable
 private fun AgentThinkingIndicator(
-    label: String?,
+    thinking: ThinkingStatus.Thinking,
     modifier: Modifier = Modifier,
 ) {
-    val displayLabel = label?.takeIf { it.isNotBlank() } ?: "Thinking…"
+    val displayLabel = when {
+        !thinking.label.isNullOrBlank() -> thinking.label
+        thinking.skills.isNotEmpty() -> {
+            val separator = stringResource(R.string.stream_ai_list_conjunction)
+            val formatted = thinking.skills.joinToString(separator) { it.replace('_', ' ') }
+            stringResource(R.string.stream_ai_voice_status_working_on, formatted)
+        }
+        thinking.isWorking -> stringResource(R.string.stream_ai_thinking_checking_sources)
+        else -> stringResource(R.string.stream_ai_thinking)
+    }
 
-    val transition = rememberInfiniteTransition(label = "thinking-pulse")
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 800),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "thinking-alpha",
-    )
+    val animationsEnabled = rememberAnimationsEnabled()
+    val pulseAlpha = if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "thinking-pulse")
+        val animated by transition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 800),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "thinking-alpha",
+        )
+        animated
+    } else {
+        1f
+    }
 
     Row(
-        modifier = modifier.padding(vertical = 4.dp),
+        modifier = modifier
+            .padding(vertical = 4.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -657,12 +690,13 @@ private fun applyExifOrientation(bitmap: Bitmap, bytes: ByteArray): Bitmap {
     }.getOrDefault(bitmap)
 }
 
+@Composable
 private fun formatAttachmentSize(bytes: Long): String {
-    if (bytes < 1024L) return "$bytes B"
+    if (bytes < 1024L) return stringResource(R.string.stream_ai_size_bytes, bytes)
     val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.0f KB", kb)
+    if (kb < 1024.0) return stringResource(R.string.stream_ai_size_kb, kb)
     val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
+    if (mb < 1024.0) return stringResource(R.string.stream_ai_size_mb, mb)
     val gb = mb / 1024.0
-    return String.format(Locale.US, "%.1f GB", gb)
+    return stringResource(R.string.stream_ai_size_gb, gb)
 }

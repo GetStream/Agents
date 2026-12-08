@@ -16,7 +16,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +25,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,15 +61,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.util.Locale
-
-private val ComposerPillShape = RoundedCornerShape(28.dp)
-private val QueuedThumbnailShape = RoundedCornerShape(12.dp)
 
 /**
  * Pill-styled AI message composer with send/stop controls, photo attachment picker, queued
@@ -80,7 +77,7 @@ private val QueuedThumbnailShape = RoundedCornerShape(12.dp)
 public fun MessageComposer(
     state: AgentSessionState,
     modifier: Modifier = Modifier,
-    placeholder: String = "Ask Assistant",
+    placeholder: String = stringResource(R.string.stream_ai_composer_placeholder),
     enableAttachments: Boolean = true,
     enableVoiceDictation: Boolean = true,
     leadingActions: (@Composable RowScope.() -> Unit)? = null,
@@ -263,35 +260,48 @@ public fun MessageComposer(
             if (leadingActions != null) {
                 leadingActions()
             } else if (enableAttachments) {
-                Surface(
-                    onClick = {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    enabled = !isBusy,
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                Box(
                     modifier = Modifier.size(44.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Attach photo",
-                            tint = if (isBusy) {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            modifier = Modifier.size(22.dp),
-                        )
+                    Surface(
+                        onClick = {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        enabled = !isBusy,
+                        shape = CircleShape,
+                        color = Color.Transparent,
+                        modifier = Modifier.requiredSize(48.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = stringResource(R.string.stream_ai_composer_attach_photo),
+                                    tint = if (isBusy) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             Surface(
                 modifier = Modifier.weight(1f),
-                shape = ComposerPillShape,
+                shape = LocalStreamAIShapes.current.composer,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = pillBorder,
             ) {
@@ -310,7 +320,11 @@ public fun MessageComposer(
                     ) {
                         if (draft.isEmpty()) {
                             Text(
-                                text = if (isListening) "Listening…" else placeholder,
+                                text = if (isListening) {
+                                    stringResource(R.string.stream_ai_composer_listening)
+                                } else {
+                                    placeholder
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -345,7 +359,7 @@ public fun MessageComposer(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Stop,
-                                    contentDescription = "Stop generating",
+                                    contentDescription = stringResource(R.string.stream_ai_composer_stop_generating),
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -358,7 +372,7 @@ public fun MessageComposer(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = "Send message",
+                                    contentDescription = stringResource(R.string.stream_ai_composer_send_message),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -379,7 +393,13 @@ public fun MessageComposer(
                             ) {
                                 Icon(
                                     imageVector = if (isListening) Icons.Rounded.GraphicEq else Icons.Rounded.Mic,
-                                    contentDescription = if (isListening) "Stop dictation" else "Voice dictation",
+                                    contentDescription = stringResource(
+                                        if (isListening) {
+                                            R.string.stream_ai_composer_stop_dictation
+                                        } else {
+                                            R.string.stream_ai_composer_voice_dictation
+                                        },
+                                    ),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -393,7 +413,7 @@ public fun MessageComposer(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.ArrowUpward,
-                                    contentDescription = "Send message",
+                                    contentDescription = stringResource(R.string.stream_ai_composer_send_message),
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -413,16 +433,31 @@ private fun ComposerActionCircle(
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = contentColor,
+    // Keep the 36 dp layout footprint while expanding the interactive touch target to 48 dp.
+    // Material 3's minimumInteractiveComponentSize() does not work here because an outer .size(36.dp) wins.
+    Box(
         modifier = Modifier.size(36.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            content()
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            shape = CircleShape,
+            color = Color.Transparent,
+            contentColor = contentColor,
+            modifier = Modifier.requiredSize(48.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(containerColor),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    content()
+                }
+            }
         }
     }
 }
@@ -441,7 +476,7 @@ private fun QueuedAttachmentChip(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 4.dp, end = 4.dp),
-            shape = QueuedThumbnailShape,
+            shape = LocalStreamAIShapes.current.queuedAttachment,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = border,
         ) {
@@ -449,7 +484,7 @@ private fun QueuedAttachmentChip(
             if (loaded != null) {
                 Image(
                     bitmap = loaded,
-                    contentDescription = "Attached photo",
+                    contentDescription = stringResource(R.string.stream_ai_composer_attached_photo),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -457,7 +492,7 @@ private fun QueuedAttachmentChip(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Image,
-                        contentDescription = "Attached photo",
+                        contentDescription = stringResource(R.string.stream_ai_composer_attached_photo),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(22.dp),
                     )
@@ -468,18 +503,32 @@ private fun QueuedAttachmentChip(
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .size(20.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.onSurface)
-                .clickable(onClick = onRemove),
+                .size(20.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Remove attachment",
-                tint = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.size(13.dp),
-            )
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier.requiredSize(48.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.onSurface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = stringResource(R.string.stream_ai_composer_remove_attachment),
+                            tint = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

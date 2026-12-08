@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +18,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -114,11 +116,18 @@ public fun VoiceCaptions(
     caption: VoiceCaption?,
     modifier: Modifier = Modifier,
 ) {
-    val alpha by animateFloatAsState(
-        targetValue = if (caption?.isVisible == true) 1f else 0f,
-        animationSpec = tween(350),
-        label = "voice-caption-alpha",
-    )
+    val animationsEnabled = rememberAnimationsEnabled()
+    val targetAlpha = if (caption?.isVisible == true) 1f else 0f
+    val alpha = if (animationsEnabled) {
+        val animated by animateFloatAsState(
+            targetValue = targetAlpha,
+            animationSpec = tween(350),
+            label = "voice-caption-alpha",
+        )
+        animated
+    } else {
+        targetAlpha
+    }
     val style = MaterialTheme.typography.bodyLarge.copy(
         fontWeight = FontWeight.Medium,
         fontStyle = if (caption?.isUser == true) FontStyle.Italic else FontStyle.Normal,
@@ -150,8 +159,9 @@ public fun VoiceCaptions(
                 maxLines = 2,
                 modifier = Modifier
                     .alpha(alpha)
-                    .background(Color.Black.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = BAND_PADDING, vertical = 8.dp),
+                    .background(Color.Black.copy(alpha = 0.7f), LocalStreamAIShapes.current.captionBand)
+                    .padding(horizontal = BAND_PADDING, vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
     }

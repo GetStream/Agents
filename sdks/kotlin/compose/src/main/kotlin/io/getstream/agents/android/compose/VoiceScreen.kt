@@ -5,6 +5,8 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +49,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -147,10 +153,11 @@ public fun VoiceScreen(
             if (permissionDenied) {
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = "Microphone permission is required to talk to the agent.",
+                    text = stringResource(R.string.stream_ai_voice_mic_permission_required),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                     textAlign = TextAlign.Center,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -177,13 +184,14 @@ private fun VoiceFeedbackSlot(state: VoiceState) {
     val error by state.error.collectAsStateWithLifecycle()
     val pendingApproval by state.pendingApproval.collectAsStateWithLifecycle()
 
-    error?.let { message ->
+    error?.let { trouble ->
         Spacer(Modifier.height(12.dp))
         Text(
-            text = message,
+            text = trouble.message(),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 
@@ -246,15 +254,23 @@ public fun VoiceIndicator(
         }
 
         if (showStatusLabel) {
+            val animationsEnabled = rememberAnimationsEnabled()
             AnimatedContent(
                 targetState = phase.statusLabel(),
-                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(200)) },
+                transitionSpec = {
+                    if (animationsEnabled) {
+                        fadeIn(tween(200)) togetherWith fadeOut(tween(200))
+                    } else {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    }
+                },
                 label = "voice-phase-status",
             ) { label ->
                 Text(
                     text = label.ifEmpty { " " },
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
         }
@@ -286,7 +302,7 @@ public fun VoiceControls(
             Button(onClick = onStart) {
                 Icon(Icons.Filled.Mic, contentDescription = null)
                 Spacer(Modifier.size(8.dp))
-                Text("Talk")
+                Text(stringResource(R.string.stream_ai_voice_talk))
             }
         } else {
             FilledTonalIconButton(
@@ -296,7 +312,9 @@ public fun VoiceControls(
             ) {
                 Icon(
                     imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                    contentDescription = stringResource(
+                        if (isMuted) R.string.stream_ai_voice_unmute else R.string.stream_ai_voice_mute,
+                    ),
                 )
             }
             FilledIconButton(
@@ -307,7 +325,10 @@ public fun VoiceControls(
                     contentColor = MaterialTheme.colorScheme.onError,
                 ),
             ) {
-                Icon(Icons.Filled.CallEnd, contentDescription = "Hang up")
+                Icon(
+                    Icons.Filled.CallEnd,
+                    contentDescription = stringResource(R.string.stream_ai_voice_hang_up),
+                )
             }
         }
     }

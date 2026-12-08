@@ -1,8 +1,10 @@
 package io.getstream.agents.android.compose
 
 import android.os.SystemClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.ui.res.stringResource
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
@@ -55,18 +57,47 @@ public sealed interface CallConnectionState {
     public val isActive: Boolean
         get() = this != Idle && this != Failed
 
+    @Composable
     public fun statusLabel(): String = when (this) {
         Idle, Failed -> ""
-        Connecting -> "Connecting"
-        Ready -> "Ready"
-        Listening -> "Listening"
-        Thinking -> "Thinking"
+        Connecting -> stringResource(R.string.stream_ai_voice_status_connecting)
+        Ready -> stringResource(R.string.stream_ai_voice_status_ready)
+        Listening -> stringResource(R.string.stream_ai_voice_status_listening)
+        Thinking -> stringResource(R.string.stream_ai_voice_status_thinking)
         is Working -> if (skills.isEmpty()) {
-            "Working"
+            stringResource(R.string.stream_ai_voice_status_working)
         } else {
-            "Working on " + skills.joinToString(" and ") { it.replace('_', ' ') }
+            val separator = stringResource(R.string.stream_ai_list_conjunction)
+            val formatted = skills.joinToString(separator) { it.replace('_', ' ') }
+            stringResource(R.string.stream_ai_voice_status_working_on, formatted)
         }
-        Speaking -> "Speaking"
+        Speaking -> stringResource(R.string.stream_ai_voice_status_speaking)
+    }
+}
+
+/**
+ * User-facing voice trouble reported on [VoiceState.error], resolved to localized text at render
+ * time via [message].
+ */
+@Immutable
+public sealed interface VoiceTrouble {
+    public data object Offline : VoiceTrouble
+    public data object StartFailed : VoiceTrouble
+    public data object SpeechRecognition : VoiceTrouble
+    public data object Model : VoiceTrouble
+    public data object VoiceSynthesis : VoiceTrouble
+    public data object Agent : VoiceTrouble
+    public data class Custom(public val detail: String) : VoiceTrouble
+
+    @Composable
+    public fun message(): String = when (this) {
+        Offline -> stringResource(R.string.stream_ai_voice_error_offline)
+        StartFailed -> stringResource(R.string.stream_ai_voice_error_start_failed)
+        SpeechRecognition -> stringResource(R.string.stream_ai_voice_error_stt)
+        Model -> stringResource(R.string.stream_ai_voice_error_model)
+        VoiceSynthesis -> stringResource(R.string.stream_ai_voice_error_tts)
+        Agent -> stringResource(R.string.stream_ai_voice_error_agent)
+        is Custom -> detail.ifBlank { stringResource(R.string.stream_ai_voice_error_agent) }
     }
 }
 
@@ -86,7 +117,7 @@ public class VoiceState internal constructor(
     public val isCallJoined: StateFlow<Boolean>,
     public val caption: StateFlow<VoiceCaption?>,
     public val pendingApproval: StateFlow<ToolApproval?>,
-    public val error: StateFlow<String?>,
+    public val error: StateFlow<VoiceTrouble?>,
     public val audioLevel: StateFlow<Float?>,
     private val startAction: () -> Unit,
     private val setMutedAction: (Boolean) -> Unit,
@@ -155,7 +186,7 @@ public class VoiceState internal constructor(
                 null
             },
             pendingApproval: ToolApproval? = null,
-            error: String? = null,
+            error: VoiceTrouble? = null,
             audioLevel: Float? = 0.55f,
             onStart: () -> Unit = {},
             onHangUp: () -> Unit = {},
@@ -230,11 +261,11 @@ internal fun filterLiveVoiceTurn(
     preExistingTurnIds: Set<String>,
 ): Turn? = turns.lastOrNull()?.takeUnless { it.id in preExistingTurnIds }
 
-internal fun voiceTroubleText(context: String): String = when (context) {
-    "stt" -> "Couldn't hear you right now: speech recognition isn't working."
-    "llm", "sts" -> "Couldn't answer right now: the AI model isn't working."
-    "tts" -> "Couldn't speak right now: voice synthesis isn't working."
-    else -> "Something went wrong on the agent's side."
+internal fun voiceTroubleForContext(context: String): VoiceTrouble = when (context) {
+    "stt" -> VoiceTrouble.SpeechRecognition
+    "llm", "sts" -> VoiceTrouble.Model
+    "tts" -> VoiceTrouble.VoiceSynthesis
+    else -> VoiceTrouble.Agent
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -249,7 +280,7 @@ private class LiveVoiceController(
     private val isCallJoinedFlow = MutableStateFlow(false)
     private val captionFlow = MutableStateFlow<VoiceCaption?>(null)
     private val pendingApprovalFlow = MutableStateFlow<ToolApproval?>(null)
-    private val errorFlow = MutableStateFlow<String?>(null)
+    private val errorFlow = MutableStateFlow<VoiceTrouble?>(null)
     private val audioLevel = MutableStateFlow<Float?>(null)
 
     @Volatile private var activeVoice: VoiceSession? = null
@@ -279,14 +310,14 @@ private class LiveVoiceController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val message = if (isOfflineError(e)) {
-                    "You're offline. Check your internet connection and tap to retry."
-                } else {
-                    e.message ?: "Couldn't start the voice session."
+                val trouble = when {
+                    isOfflineError(e) -> VoiceTrouble.Offline
+                    !e.message.isNullOrBlank() -> VoiceTrouble.Custom(e.message!!)
+                    else -> VoiceTrouble.StartFailed
                 }
                 setPhase(CallConnectionState.Failed)
                 isCallJoinedFlow.value = false
-                errorFlow.value = message
+                errorFlow.value = trouble
                 return@launch
             }
 
@@ -306,7 +337,11 @@ private class LiveVoiceController(
                     }
                     if (failure != null) {
                         setPhase(CallConnectionState.Failed)
-                        errorFlow.value = failure.message
+                        errorFlow.value = when {
+                            isOfflineError(failure) -> VoiceTrouble.Offline
+                            !failure.message.isNullOrBlank() -> VoiceTrouble.Custom(failure.message!!)
+                            else -> VoiceTrouble.Agent
+                        }
                     }
                 }
             }
@@ -316,7 +351,7 @@ private class LiveVoiceController(
                 voice.session.events().collect { event ->
                     when (event.kind) {
                         AgentEvent.Kind.Error -> {
-                            errorFlow.value = voiceTroubleText(event.string("context"))
+                            errorFlow.value = voiceTroubleForContext(event.string("context"))
                         }
                         AgentEvent.Kind.Heard,
                         AgentEvent.Kind.Responding,
@@ -537,8 +572,8 @@ private fun ToolApprovalRequest.toToolApproval(existing: ToolApproval?): ToolApp
     title = approval.title,
     message = approval.message.orEmpty(),
     reason = reason.ifEmpty { null },
-    allowTitle = approval.allowTitle?.takeIf { it.isNotBlank() } ?: "Allow",
-    declineTitle = approval.declineTitle?.takeIf { it.isNotBlank() } ?: "Decline",
+    allowTitle = approval.allowTitle?.takeIf { it.isNotBlank() }.orEmpty(),
+    declineTitle = approval.declineTitle?.takeIf { it.isNotBlank() }.orEmpty(),
     isSending = existing?.isSending == true,
     failed = existing?.failed == true,
 )

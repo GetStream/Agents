@@ -24,6 +24,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -239,25 +243,37 @@ private fun ConversationErrorBanner(state: AgentSessionState) {
     if (isOfflineError(error.cause)) {
         OfflineBanner(
             onRetry = onRetry,
-            title = "You're offline",
-            message = "Couldn't send your message. Check your internet connection and try again.",
+            title = stringResource(R.string.stream_ai_offline_title),
+            message = stringResource(R.string.stream_ai_offline_send_message),
         )
     } else {
+        val displayMessage = error.message.ifBlank {
+            if (error.canRetry) {
+                stringResource(R.string.stream_ai_error_generic)
+            } else {
+                stringResource(R.string.stream_ai_error_agent_could_not_answer)
+            }
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = error.message,
+                text = displayMessage,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error,
                 modifier = Modifier.weight(1f, fill = false),
             )
             TextButton(onClick = if (error.canRetry) onRetry else onClearError) {
-                Text(if (error.canRetry) "Retry" else "Dismiss")
+                Text(
+                    stringResource(
+                        if (error.canRetry) R.string.stream_ai_action_retry else R.string.stream_ai_action_dismiss,
+                    ),
+                )
             }
         }
     }
@@ -276,13 +292,13 @@ internal fun DefaultSessionEmptyState(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "How can I help?",
+                text = stringResource(R.string.stream_ai_empty_title),
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "Send a message below to start a conversation.",
+                text = stringResource(R.string.stream_ai_empty_subtitle),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -299,7 +315,7 @@ private fun DefaultSessionConnectingState() {
     ) {
         CircularProgressIndicator()
         Text(
-            text = "Connecting…",
+            text = stringResource(R.string.stream_ai_session_connecting),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
