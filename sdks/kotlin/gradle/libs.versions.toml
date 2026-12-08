@@ -53,6 +53,11 @@ markdown-renderer = { module = "com.mikepenz:multiplatform-markdown-renderer", v
 markdown-renderer-m3 = { module = "com.mikepenz:multiplatform-markdown-renderer-m3", version.ref = "markdown-renderer" }
 markdown-renderer-code = { module = "com.mikepenz:multiplatform-markdown-renderer-code", version.ref = "markdown-renderer" }
 stream-chat-client = { module = "io.getstream:stream-chat-android-client", version.ref = "stream-chat" }
+# Linear-time regex for agent-written patterns in the openui and a2ui renderers.
+re2j = { module = "com.google.re2j:re2j", version = "1.8" }
+# JUnit 4 tests (openui, a2ui) run on the JUnit Platform through the vintage engine.
+junit4 = { module = "junit:junit", version = "4.13.2" }
+junit-vintage-engine = { module = "org.junit.vintage:junit-vintage-engine", version = "5.10.1" }
 # Android's org.json is a stub under unit tests; Stream's AI parser writes JSON with it.
 org-json = { module = "org.json:json", version = "20240303" }
 

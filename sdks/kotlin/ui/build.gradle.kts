@@ -148,4 +148,7 @@ dependencies {
     testImplementation(libs.coroutines.test)
     testImplementation(libs.ktor.server.cio)
     testImplementation(libs.ktor.server.websockets)
+    // The generative UI host tests are JUnit 4, run on the JUnit Platform through the vintage engine.
+    testImplementation(libs.junit4)
+    testRuntimeOnly(libs.junit.vintage.engine)
 }
