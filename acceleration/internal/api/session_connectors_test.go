@@ -36,6 +36,8 @@ import (
 const (
 	connectorEcho     = "crm" + mcp.Separator + "echo"
 	connectorEchoText = "said through the connector"
+	// openEcho is the fake's echo under a second binding, called open.
+	openEcho = "open" + mcp.Separator + "echo"
 )
 
 // SessionConnectorsSuite is connectors in a session, end to end: a connection made, given
@@ -332,6 +334,59 @@ func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnect
 	s.NotContains(guests.Tools(), connectorEcho)
 	s.Len(users.Spec().ConnectorBindings, 1)
 	s.Contains(users.Tools(), connectorEcho)
+}
+
+// A guest may not answer an approval, so each call of a binding that needs one would wait until it
+// times out. A guest's carry-on of its backend's session gets none of those bindings, and keeps the others.
+func (s *SessionConnectorsSuite) TestAGuestCarryingOnABackendsSessionLosesTheConnectorThatNeedsApproval() {
+	guest := s.data.createGuest()
+
+	carried := s.carriedOnWithApproval(guest, guest)
+
+	s.Require().Len(carried.Spec().ConnectorBindings, 1)
+	s.Equal("open", carried.Spec().ConnectorBindings[0].Name)
+	s.NotContains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// The control: a signed-in user may answer approvals, so a check that dropped the binding for every
+// device would take it from them too.
+func (s *SessionConnectorsSuite) TestASignedInUserCarryingOnABackendsSessionKeepsTheConnectorThatNeedsApproval() {
+	user := s.data.createUser()
+
+	carried := s.carriedOnWithApproval(user, user)
+
+	s.Contains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// The control: the backend answers approvals for its guest, so its own carry-on keeps the binding.
+func (s *SessionConnectorsSuite) TestTheBackendCarryingOnItsGuestsSessionKeepsTheConnectorThatNeedsApproval() {
+	carried := s.carriedOnWithApproval(s.data.createGuest(), nil)
+
+	s.Contains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// carriedOnWithApproval is a session the backend opened for owner and stopped, then carried on by
+// by, or by the backend for a nil by. Its config binds crm, which needs approval for echo, and open,
+// which needs none.
+func (s *SessionConnectorsSuite) carriedOnWithApproval(owner, by *testClient) *session.Session {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held, s.binding("open", connector, "fixed", app, echo))
+	acting := s.serverClient.actingFor(owner)
+	opened := acting.createSession(CreateSessionRequest{ConfigId: &config})
+	acting.stopSession(opened.Id)
+	if by == nil {
+		by = acting
+	}
+
+	status, payload := by.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	return s.heldSession(opened.Id)
 }
 
 // A connection the backend chose for a guest's session is the backend's choice. Refused, the guest

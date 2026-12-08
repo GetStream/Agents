@@ -556,7 +556,7 @@ func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInK
 // still be offered.
 func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	spec := FromConfig(store.AgentConfig{
-		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}, heldBinding},
 		Scheduling: store.AgentScheduling{Enabled: true},
 	})
 	nothing := permission.For("", routing.Caller{})
@@ -564,7 +564,7 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	asked, configured := spec.features()
 	dropped := checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
 	s.Require().Equal([]permission.Name{permission.SearchRun, permission.SessionConnectors, permission.SessionVideo,
-		permission.TaskManage}, dropped)
+		permission.TaskManage, permission.ToolApprove}, dropped)
 
 	s.Require().NoError(spec.drop(dropped))
 
@@ -690,6 +690,60 @@ func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession(
 	s.Contains(backends.inheritedPermissions, permission.SessionIncognito)
 }
 
+// A guest's carry-on of the backend's session keeps the connectors the backend chose, but not the
+// approvals: the guest itself would have to answer them. A carry-on that inherited them would let the
+// guest keep every binding that needs approval.
+func (s *SpecSuite) TestACarryOnOfTheBackendsSessionDoesNotInheritApprovals() {
+	spec := Spec{Text: true, BackendOpened: true, ConnectorBindings: []store.ConnectorBinding{heldBinding}}
+
+	spec.CarriedOn(routing.Caller{Guest: true}, auth.KindGuest)
+
+	s.Contains(spec.inheritedPermissions, permission.SessionConnectors)
+	s.NotContains(spec.inheritedPermissions, permission.ToolApprove)
+}
+
+// The approval row takes out only the bindings that need approval, with the connections chosen for
+// them. A chosen connection left behind would fail the session, since its binding is gone. The fork
+// shares its slices with its parent, so the parent must keep its own.
+func (s *SpecSuite) TestDroppingApprovalsTakesOutOnlyTheBindingsThatNeedOne() {
+	open := store.ConnectorBinding{Name: "open"}
+	bindings := []store.ConnectorBinding{heldBinding, open}
+	selections := []ConnectorSelection{{Name: heldBinding.Name, ConnectionID: "c1"}, {Name: "open", ConnectionID: "c2"}}
+	spec := Spec{ConnectorBindings: bindings, ConnectorSelections: selections}
+
+	s.Require().NoError(spec.drop([]permission.Name{permission.ToolApprove}))
+
+	s.Equal([]store.ConnectorBinding{open}, spec.ConnectorBindings)
+	s.Equal([]ConnectorSelection{{Name: "open", ConnectionID: "c2"}}, spec.ConnectorSelections)
+	s.Equal(heldBinding.Name, bindings[0].Name, "the parent's bindings changed")
+	s.Equal(heldBinding.Name, selections[0].Name, "the parent's selections changed")
+}
+
+// In enforce a guest's carry-on loses the binding that needs approval. In shadow it keeps both and
+// the drop is counted: a shadow that dropped it would answer differently from main.
+func (s *SpecSuite) TestShadowKeepsTheBindingThatNeedsApprovalAndCountsIt() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest),
+		string(permission.ToolApprove))
+	carriedOn := func() Spec {
+		spec := Spec{Text: true, SearchTarget: noSearch, BackendOpened: true,
+			ConnectorBindings: []store.ConnectorBinding{heldBinding, {Name: "open"}}}
+		spec.CarriedOn(routing.Caller{UserID: "g", Guest: true}, auth.KindGuest)
+		return spec
+	}
+	enforced, shadowed := carriedOn(), carriedOn()
+	before := testutil.ToFloat64(counted)
+
+	s.Require().NoError((&Manager{options: ManagerOptions{Permissions: testPermissions}}).checkPermissions(s.T().Context(), &enforced))
+	s.Require().NoError((&Manager{options: ManagerOptions{Permissions: shadowPermissions}}).checkPermissions(s.T().Context(), &shadowed))
+
+	s.Equal([]store.ConnectorBinding{{Name: "open"}}, enforced.ConnectorBindings)
+	s.Len(shadowed.ConnectorBindings, 2)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+}
+
+// heldBinding is a connector binding whose every call of echo waits for a person to allow it.
+var heldBinding = store.ConnectorBinding{Name: "held", RequireApproval: []string{"echo"}}
+
 // A row the config or a fork can turn on but with no drop would be counted as dropped and stay on.
 // A row with a drop that nothing turns on is a drop no test reaches.
 func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigOrAForkCanTurnItOn() {
@@ -702,7 +756,7 @@ func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigOrAForkCanTur
 // feature that can be dropped, so a new row fails here until it is added to the spec.
 func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
 	full := FromConfig(store.AgentConfig{
-		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}, heldBinding},
 		Scheduling: store.AgentScheduling{Enabled: true},
 	})
 	full.Memory = MemorySpec{UserID: "u"}
@@ -720,9 +774,12 @@ func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
 		spec := full
 		s.Require().NoError(spec.drop([]permission.Name{name}))
 
+		// The bindings that need approval are connector bindings, so dropping the connectors drops them too.
+		gone := func(n permission.Name) bool {
+			return n == name || name == permission.SessionConnectors && n == permission.ToolApprove
+		}
 		_, left := spec.features()
-		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), func(n permission.Name) bool { return n == name }),
-			left, name)
+		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), gone), left, name)
 	}
 }
 
