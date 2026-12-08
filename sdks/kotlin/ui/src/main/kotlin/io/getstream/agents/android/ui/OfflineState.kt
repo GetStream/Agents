@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.shareIn
 
 /**
@@ -99,13 +100,24 @@ internal fun userFacingErrorMessage(error: Throwable?, isOffline: Boolean): Stri
     else -> error?.message?.takeIf { it.isNotBlank() }.orEmpty()
 }
 
-/** Checks whether the device currently has no usable internet connection. */
-internal fun isDeviceCurrentlyOffline(context: Context): Boolean = runCatching {
-    if (!hasNetworkStatePermission(context)) return@runCatching false
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        ?: return@runCatching false
-    !cm.hasActiveInternet()
-}.getOrDefault(false)
+/**
+ * Whether the network is gone: a reading of none that followed one of a network, until a network
+ * is back. A first reading of none is not believed, as when a router on this device can still be
+ * reached.
+ */
+internal fun Flow<Boolean>.wentOffline(): Flow<Boolean> = flow {
+    var wasOnline = false
+    var gone = false
+    collect { offline ->
+        if (!offline) {
+            gone = false
+        } else if (wasOnline) {
+            gone = true
+        }
+        wasOnline = !offline
+        emit(gone)
+    }
+}.distinctUntilChanged()
 
 private val NetworkMonitorLock = Any()
 private var SharedNetworkMonitorScope: CoroutineScope? = null

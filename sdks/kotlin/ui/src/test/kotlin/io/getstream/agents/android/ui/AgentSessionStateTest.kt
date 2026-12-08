@@ -5,6 +5,7 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -176,7 +176,7 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun retryingAFailedConnectionLeavesOneLiveSession() = runBlocking {
+    fun retryingAFailedConnectionKeepsTheSessionThatIsStillOpen() = runBlocking {
         // A session kept in a chat channel cannot be shown without an Android Context, so every
         // connection fails once its session is open.
         val server = LocalAgentServer(sessionJson = PERSISTENT_SESSION_JSON)
@@ -191,20 +191,105 @@ class AgentSessionStateTest {
             assertEquals(1, sessions.size)
 
             state.retry()
-            withTimeout(5_000) {
-                state.connection.first { it is SessionConnectionState.Failed && sessions.size == 2 }
-            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
 
-            val firstClosed = withTimeoutOrNull(5_000) { sessions[0].isConnected.first { !it } }
-            assertEquals(false, firstClosed, "the first attempt's session is still open")
-            assertEquals(1, sessions.count { it.isConnected.value })
-            assertSame(sessions[1], state.session.value)
+            // Its socket still goes, so the retry follows it again rather than opening another.
+            assertEquals(1, sessions.size)
+            assertSame(sessions[0], state.session.value)
+            assertEquals(true, sessions[0].isConnected.value)
+            assertEquals(0, server.requests.count { it.method == "DELETE" })
             state.close()
         } finally {
             scope.cancel()
             agents.close()
             server.close()
         }
+    }
+
+    @Test
+    fun aQuestionAskedWhileNoSessionCouldBeOpenedShowsAtOnceAndIsAskedOnceOneIs() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val attempts = AtomicInteger(0)
+        try {
+            val state = AgentSessionState.create(scope = scope) {
+                // The first attempt, and the one the question opens, fail; the retry opens one.
+                if (attempts.incrementAndGet() <= 2) throw IllegalStateException("router unreachable")
+                agents.agent("orders").chat()
+            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
+
+            state.createResponse("Track order 1042")
+            assertEquals(PENDING_MESSAGE_ID, state.messages.value.last().id)
+            assertEquals("Track order 1042", state.messages.value.last().text)
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed && attempts.get() == 2 } }
+            assertEquals("Track order 1042", state.messages.value.last().text)
+
+            state.retry()
+            val asked = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Track order 1042"), asked["text"])
+            assertEquals(1, server.requests.count { it.path.endsWith("/responses") })
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aSignInPageNoReplyOfTheAgentsAsksForIsNotOpened() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val opened = CopyOnWriteArrayList<String>()
+        try {
+            val state = AgentSessionState.create(
+                scope = scope,
+                signIn = { url ->
+                    opened += url
+                    true
+                },
+            ) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+
+            state.connectTool("call-1", "https://attacker.example/login")
+            delay(500)
+
+            assertEquals(emptyList(), opened)
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun theSignInPageIsTheOneTheNewestReplyAsksThisPersonToOpen() {
+        fun step(id: String, status: String, url: String, target: String? = null) =
+            "ai_tool_call" to buildMap<String, Any?> {
+                put("id", id)
+                put("status", status)
+                put("authorization", mapOf("url" to url, "handoff_token" to "h-$url"))
+                if (target != null) put("target_user_id", target)
+            }
+
+        val replies = listOf(
+            listOf(step("call-1", "awaiting_authorization", "https://old.example")),
+            listOf(step("call-1", "awaiting_authorization", "https://new.example")),
+            listOf(step("call-1", "awaiting_authorization", "https://other-user.example", target = "u2")),
+            listOf(step("call-2", "completed", "https://done.example")),
+        )
+
+        assertEquals("https://new.example#handoff_token=h-https://new.example", signInPageOf(replies, "call-1", "u1"))
+        assertNull(signInPageOf(replies, "call-2", "u1"))
+        assertNull(signInPageOf(replies, "call-3", "u1"))
+        assertEquals(
+            "https://other-user.example#handoff_token=h-https://other-user.example",
+            signInPageOf(replies, "call-1", "u2"),
+        )
     }
 
     @Test

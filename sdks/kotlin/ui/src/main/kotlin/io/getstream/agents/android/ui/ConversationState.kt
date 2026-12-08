@@ -85,9 +85,11 @@ internal class ChatEngine(
     val decideTool: (String, Boolean) -> Unit,
     val connectTool: (String, String) -> Unit,
     val declineToolAuthorization: (String) -> Unit,
+    /** The question whose send failed, which retry() would ask again, or null. */
+    val unsent: () -> PendingAttempt? = { null },
 )
 
-private data class PendingAttempt(
+internal data class PendingAttempt(
     val text: String,
     val attachments: List<Uri> = emptyList(),
     val uiAction: Map<String, Any?>? = null,
@@ -142,6 +144,7 @@ internal suspend fun connectChatEngine(
     var sawActiveSinceSend = false
     var sendJob: Job? = null
     var loadOlderJob: Job? = null
+    var latestTurns: List<TurnMessage> = emptyList()
 
     fun pruneSettledDecisions(messages: List<AIMessage>) {
         val current = pendingDecisionsFlow.value
@@ -268,6 +271,7 @@ internal suspend fun connectChatEngine(
         scope.launch {
             val cache = HashMap<String, CachedTurnMessage>()
             session.turnMessages.collect { turns ->
+                latestTurns = turns
                 val built = ArrayList<AIMessage>(turns.size)
                 for (turn in turns) {
                     val existing = cache[turn.id]
@@ -337,16 +341,7 @@ internal suspend fun connectChatEngine(
         pendingDecisionsFlow,
     ) { base, pending, decisions ->
         val overlaid = if (decisions.isEmpty()) base else overlayToolDecisions(base, decisions)
-        if (pending == null) {
-            overlaid
-        } else {
-            overlaid + AIMessage(
-                id = PENDING_MESSAGE_ID,
-                role = MessageRole.User,
-                text = pending.text,
-                attachments = pending.attachments.map { MessageAttachment.image(it) },
-            )
-        }
+        if (pending == null) overlaid else overlaid + pending.asPendingMessage()
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val statusFlow: StateFlow<ThinkingStatus> = combine(
@@ -521,17 +516,37 @@ internal suspend fun connectChatEngine(
         }
     }
 
+    /**
+     * The page the agent's own reply asks this person to sign in at for [toolCallId], or null.
+     * Anybody in the channel can post a step with a page of their own under a real call's id, so
+     * only a message the session's agent wrote counts.
+     */
+    fun signInPage(toolCallId: String): String? {
+        val userId = session.backend.user?.id.orEmpty()
+        val replies = if (channel != null) {
+            val agentId = session.session.agentId
+            if (agentId.isEmpty()) return null
+            channel.value?.messages?.value.orEmpty()
+                .filter { it.deletedAt == null && it.user.id == agentId }
+                .map { message -> message.attachments.map { it.type.orEmpty() to it.extraData } }
+        } else {
+            latestTurns.filter { it.isAgentReply }.map { turn -> turn.steps.map { it.type to it.fields } }
+        }
+        return signInPageOf(replies, toolCallId, userId)
+    }
+
     fun doConnectTool(toolCallId: String, url: String) {
         if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
         val handler = signIn
-        if (handler == null || url.isBlank()) {
+        val page = signInPage(toolCallId)
+        if (handler == null || page == null || page != url) {
             pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
             return
         }
         pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
         scope.launch {
             try {
-                val connected = handler(url)
+                val connected = handler(page)
                 if (!connected) {
                     pendingDecisionsFlow.update { it - toolCallId }
                 }
@@ -546,6 +561,11 @@ internal suspend fun connectChatEngine(
 
     fun doDeclineToolAuthorization(toolCallId: String) {
         if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        // Only a call the agent's reply shows waiting for this person to sign in can be declined.
+        if (signInPage(toolCallId) == null) {
+            pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            return
+        }
         pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
         scope.launch {
             try {
@@ -571,7 +591,42 @@ internal suspend fun connectChatEngine(
         decideTool = ::doDecideTool,
         connectTool = ::doConnectTool,
         declineToolAuthorization = ::doDeclineToolAuthorization,
+        unsent = { lastAttempt?.takeIf { sendErrorFlow.value != null } },
     )
+}
+
+/** [PendingAttempt] as the person's message, shown while it waits to be sent. */
+internal fun PendingAttempt.asPendingMessage(): AIMessage = AIMessage(
+    id = PENDING_MESSAGE_ID,
+    role = MessageRole.User,
+    text = text,
+    attachments = attachments.map { MessageAttachment.image(it) },
+)
+
+/**
+ * The page to sign in at for tool call [toolCallId], as the newest of [replies] (each one's steps,
+ * oldest first) that shows it waiting for [userId], or nobody in particular, to sign in names it,
+ * with its handoff token; null when none does.
+ */
+internal fun signInPageOf(
+    replies: List<List<Pair<String, Map<String, Any?>>>>,
+    toolCallId: String,
+    userId: String,
+): String? {
+    for (steps in replies.asReversed()) {
+        for ((type, fields) in steps) {
+            if (!isToolCallStepType(type, fields)) continue
+            val id = fields["id"] as? String ?: fields["tool_call_id"] as? String
+            if (id != toolCallId) continue
+            val status = ToolCallStatus.fromWire(fields["status"] as? String)
+            if (status != ToolCallStatus.AwaitingAuthorization) continue
+            val target = fields["target_user_id"] as? String
+            if (!target.isNullOrEmpty() && target != userId) continue
+            val page = parseToolAuthorization(id, fields, status, displayTitle = null, summary = null)?.url
+            if (!page.isNullOrBlank()) return page
+        }
+    }
+    return null
 }
 
 /** Creates an offline in-memory [ChatEngine] for `@Preview`, demos, and Compose UI tests. */
