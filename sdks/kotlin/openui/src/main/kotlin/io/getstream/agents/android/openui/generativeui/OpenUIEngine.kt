@@ -2,11 +2,15 @@ package io.getstream.agents.android.openui.generativeui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.getstream.agents.android.ui.AIUIAction
 import io.getstream.agents.android.ui.AIUIComponent
 import io.getstream.agents.android.ui.AIUIComponentContext
@@ -106,6 +110,17 @@ internal class OpenUIEngine(
             untitledLabel = untitled
             runtime.update(program, isStreaming)
         }
+        // A reply off screen, or in an app in the background, doesn't keep running the host's tools.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(runtime, lifecycleOwner) {
+            val lifecycle = lifecycleOwner.lifecycle
+            val observer = LifecycleEventObserver { _, _ -> refreshWhileShown(runtime, lifecycle.currentState) }
+            lifecycle.addObserver(observer)
+            onDispose {
+                lifecycle.removeObserver(observer)
+                runtime.queryManager.pauseRefreshes()
+            }
+        }
         CompositionLocalProvider(LocalReply provides Reply(messageId, uriHandler)) {
             OpenUIView(runtime, library = library, onOpenUrl = { url -> host.open(url, uriHandler) })
         }
@@ -120,6 +135,9 @@ internal class OpenUIEngine(
         // What password fields hold stays on the device.
         runtime.onStateUpdate = { snapshot -> host.setState(messageId, snapshot.withoutSecrets.plainValue) }
         runtimes[messageId] = runtime
+        // Its queries refresh only while its view shows it, which a reply without a root never
+        // has; they still fetch once.
+        runtime.queryManager.pauseRefreshes()
         runtime.update(program, isStreaming)
         return runtime
     }
@@ -188,6 +206,15 @@ internal fun Library.withEntrances(): Library = Library(
         renderer(name)?.let { render -> { context -> AIUIEntrance { render(context) } } }
     },
 )
+
+// Refreshes a reply's queries only while its view shows in an app in the foreground.
+internal fun refreshWhileShown(runtime: OpenUIRuntime, state: Lifecycle.State) {
+    if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+        runtime.queryManager.resumeRefreshes()
+    } else {
+        runtime.queryManager.pauseRefreshes()
+    }
+}
 
 // The payload key that names the app's component an event came from.
 private const val ComponentKey = "component"

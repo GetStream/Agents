@@ -107,6 +107,8 @@ val apiBuild = tasks.register<KotlinApiBuildTask>("apiBuild") {
     inputClassesDirs.from(tasks.named<JavaCompile>("compileReleaseJavaWithJavac").flatMap { it.destinationDirectory })
     outputApiFile = layout.buildDirectory.file("api/${project.name}.api")
     runtimeClasspath.from(apiValidationRuntimeClasspath)
+    // What the SDK's own modules share with each other, such as the image loader, isn't the API.
+    ignoredPackages.add("io.getstream.agents.android.ui.internal")
 }
 val apiCheck = tasks.register<KotlinApiCompareTask>("apiCheck") {
     group = LifecycleBasePlugin.VERIFICATION_GROUP

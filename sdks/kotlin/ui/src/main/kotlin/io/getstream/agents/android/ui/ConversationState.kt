@@ -374,9 +374,20 @@ internal suspend fun connectChatEngine(
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
-    fun doSend(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
+    fun doSend(text: String, attachments: List<Uri>, sentAction: Map<String, Any?>?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
+        // An empty action says nothing, so only the person's words go.
+        val uiAction = sentAction?.takeIf { it.isNotEmpty() }
+        val problem = uiAction?.let(::uiActionProblem)
+        if (problem != null) {
+            // The router would refuse it, and the person's message with it: nothing is sent, and
+            // Retry has nothing to send again.
+            lastAttempt = null
+            pendingAttemptFlow.value = null
+            sendErrorFlow.value = AgentsException.Configuration(problem)
+            return
+        }
 
         val attempt = PendingAttempt(text = trimmed, attachments = attachments, uiAction = uiAction)
         lastAttempt = attempt
@@ -868,7 +879,8 @@ internal fun parseMessageParts(
 private fun parseUIPart(raw: Any?): MessagePart.UI? {
     val map = raw as? Map<*, *> ?: return null
     val content = (map["content"] as? String)?.takeIf { it.isNotBlank() } ?: return null
-    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: "openui"
+    // Like the document a reply's UI shows from, a field that names no format carries none.
+    val format = (map["format"] as? String)?.takeIf { it.isNotBlank() } ?: return null
     val status = (map["status"] as? String)?.lowercase(Locale.US)
     val version = (map["version"] as? String)?.takeIf { it.isNotBlank() }
     return MessagePart.UI(

@@ -142,15 +142,11 @@ public fun AIMessageItem(
         }
     }
 
-    val fullText = remember(message.text, partitioned.textParts) {
+    val text = remember(message.text, partitioned.textParts) {
         message.text.ifBlank {
             partitioned.textParts.joinToString("\n") { it.text }
         }
     }
-    val text by rememberRevealedText(
-        text = fullText,
-        reveal = message.isGenerating && rememberAnimationsEnabled(),
-    )
     val hasMathSyntax = remember(text) {
         text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
@@ -551,7 +547,11 @@ private fun ReasoningPanel(
                 exit = if (animationsEnabled) shrinkVertically() + fadeOut() else ExitTransition.None,
             ) {
                 val proseScroll = rememberScrollState()
-                val shownProse = prose.orEmpty().trim()
+                // Live thoughts that arrive in bursts read as a steady stream.
+                val shownProse by rememberRevealedText(
+                    text = prose.orEmpty().trim(),
+                    animated = part.isStreaming && animationsEnabled,
+                )
                 // Live reasoning keeps its newest lines in view.
                 LaunchedEffect(shownProse, part.isStreaming) {
                     if (part.isStreaming) proseScroll.scrollTo(proseScroll.maxValue)

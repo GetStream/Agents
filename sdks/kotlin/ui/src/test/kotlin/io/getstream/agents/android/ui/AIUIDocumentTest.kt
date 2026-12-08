@@ -3,6 +3,7 @@ package io.getstream.agents.android.ui
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -108,6 +109,18 @@ internal class AIUIDocumentTest {
         val document = AIUIDocument.from(part)
 
         assertEquals(AIUIDocument(AIUIFormat.OpenUI, version = "1.0", isStreaming = true, content = "[root]"), document)
+    }
+
+    @Test
+    fun `a UI part's JSON is read once while its text stays the same`() {
+        // A new string each time, as each message list update brings.
+        val content = { StringBuilder("{\"createSurface\":{\"surfaceId\":\"s1\"}}").toString() }
+
+        val first = AIUIDocument.from(MessagePart.UI(format = "a2ui", content = content())).content
+        val second = AIUIDocument.from(MessagePart.UI(format = "a2ui", content = content())).content
+
+        assertEquals(mapOf("createSurface" to mapOf("surfaceId" to "s1")), first)
+        assertSame(first, second)
     }
 
     @Test
