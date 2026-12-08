@@ -528,6 +528,20 @@ func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {
 	s.Equal(0.0, testutil.ToFloat64(counted(permission.TaskManage))-schedules)
 }
 
+// An agent that names no search has no search tool, on a router that routes search too. If shadow
+// counted it, the agent's guest sessions would show a search they never had.
+func (s *ShadowPermissionsSuite) TestAnAgentThatNamesNoSearchCountsNoSearch() {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		AgentConfigRequest{Name: "agent-" + s.utils.uuid(), Search: pointerTo("none")}, &created))
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SearchRun))
+	before := testutil.ToFloat64(counted)
+
+	s.guestClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
+
+	s.Equal(0.0, testutil.ToFloat64(counted)-before)
+}
+
 // The line that shadow logs for a session names the app once, from the request.
 func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
 	s.guestClient.createSession(CreateSessionRequest{ConfigId: pointerTo(s.schedulingConfig())})
