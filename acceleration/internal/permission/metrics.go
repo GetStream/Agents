@@ -12,6 +12,7 @@ var WouldRefuse = promauto.NewCounterVec(prometheus.CounterOpts{
 	Name:      "permissions_would_refuse_total",
 	Help: "Requests of end-user devices that shadow mode admitted and enforce would have refused, by check " +
 		"(operation for an operation the device may not call, session for a feature of a session it opened), " +
-		"auth, the caller kind whose permissions the caller got (a guest the router minted is guest), and operation: " +
-		"the operation id, or for session the permission of the feature enforce would refuse or take out",
+		"by auth (the kind of caller whose permissions applied; a guest the router minted is guest), " +
+		"and by operation (the operation id, or for session the permission of the feature enforce would " +
+		"refuse or take out).",
 }, []string{"check", "auth", "operation"})
