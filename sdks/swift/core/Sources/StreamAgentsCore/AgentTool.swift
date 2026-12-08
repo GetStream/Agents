@@ -27,6 +27,12 @@ public struct AgentTool: Sendable {
     /// A call that asks waits in `AgentSession.approvals` until `decide` answers it.
     public let approval: Approval?
 
+    /// How long one call may take, in seconds, in place of the session's
+    /// `SessionOptions.toolTimeout`: up to 30 minutes. A call still unanswered then fails: the
+    /// model is told so and the router cancels it. In a written conversation a call that asks
+    /// first waits for the person's answer within it too. Nil or zero takes the session's.
+    public let timeout: TimeInterval?
+
     /// Runs the tool. What it returns is given to the model as the result; throwing tells the
     /// model the tool failed and why.
     public let run: @Sendable ([String: RawJSON]) async throws -> ToolOutput
@@ -83,6 +89,7 @@ public struct AgentTool: Sendable {
         executor: Executor? = nil,
         displayTitle: String? = nil,
         approval: Approval? = nil,
+        timeout: TimeInterval? = nil,
         run: @escaping @Sendable ([String: RawJSON]) async throws -> ToolOutput
     ) {
         self.name = name
@@ -91,6 +98,7 @@ public struct AgentTool: Sendable {
         self.executor = executor
         self.displayTitle = displayTitle
         self.approval = approval
+        self.timeout = timeout
         self.run = run
     }
 
@@ -102,11 +110,12 @@ public struct AgentTool: Sendable {
         executor: Executor? = nil,
         displayTitle: String? = nil,
         approval: Approval? = nil,
+        timeout: TimeInterval? = nil,
         run: @escaping @Sendable ([String: RawJSON]) async throws -> String
     ) {
         self.init(
             name: name, description: description, parameters: parameters, executor: executor,
-            displayTitle: displayTitle, approval: approval
+            displayTitle: displayTitle, approval: approval, timeout: timeout
         ) { ToolOutput(text: try await run($0)) }
     }
 
@@ -119,11 +128,12 @@ public struct AgentTool: Sendable {
         executor: Executor? = nil,
         displayTitle: String? = nil,
         approval: Approval? = nil,
+        timeout: TimeInterval? = nil,
         run: @escaping @Sendable (Arguments) async throws -> ToolOutput
     ) {
         self.init(
             name: name, description: description, parameters: parameters, executor: executor,
-            displayTitle: displayTitle, approval: approval,
+            displayTitle: displayTitle, approval: approval, timeout: timeout,
             run: { (arguments: [String: RawJSON]) in try await run(Self.decode(JSONEncoder().encode(arguments))) })
         runWritten = { try await run(Self.decode(Data($0.utf8))) }
     }
@@ -144,11 +154,12 @@ public struct AgentTool: Sendable {
         executor: Executor? = nil,
         displayTitle: String? = nil,
         approval: Approval? = nil,
+        timeout: TimeInterval? = nil,
         run: @escaping @Sendable (Arguments) async throws -> String
     ) {
         self.init(
             name: name, description: description, parameters: parameters, executor: executor,
-            displayTitle: displayTitle, approval: approval,
+            displayTitle: displayTitle, approval: approval, timeout: timeout,
             run: { (arguments: Arguments) in ToolOutput(text: try await run(arguments)) })
     }
 
@@ -235,7 +246,19 @@ extension AgentTool {
             executor: executor.map { .init(rawValue: $0.rawValue) },
             name: name,
             // A schema that is not an object describes no arguments the router can read.
-            parameters: parameters.map { $0.dictionaryValue ?? [:] })
+            parameters: parameters.map { $0.dictionaryValue ?? [:] },
+            timeoutMs: timeout?.wholeMilliseconds)
+    }
+}
+
+extension TimeInterval {
+    /// These seconds as the router's whole milliseconds. Any time above zero is at least 1,
+    /// since 0 is the router's default, and one too long for an `Int`, or not a number, is the
+    /// longest there is, for the router to judge rather than a crash here.
+    var wholeMilliseconds: Int {
+        let milliseconds = (self * 1000).rounded()
+        guard milliseconds < Double(Int.max) else { return Int.max }
+        return self > 0 ? max(1, Int(milliseconds)) : Int(max(milliseconds, Double(Int.min)))
     }
 }
 

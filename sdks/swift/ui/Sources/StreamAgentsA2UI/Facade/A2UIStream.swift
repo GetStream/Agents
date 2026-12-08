@@ -38,6 +38,13 @@ struct A2UIStreamScanner {
         depth > 0
     }
 
+    // Whether `text` is an older copy of the text scanned last: shorter, and the start of it.
+    mutating func hasPassed(_ text: String) -> Bool {
+        var text = text
+        guard text.utf8.count < source.utf8.count else { return false }
+        return Self.text(&source, startsWith: &text)
+    }
+
     // Scans `text` for messages. Returns false when it doesn't carry on from the text scanned
     // before, so it was scanned again from its start, and messages found before may have changed.
     @discardableResult

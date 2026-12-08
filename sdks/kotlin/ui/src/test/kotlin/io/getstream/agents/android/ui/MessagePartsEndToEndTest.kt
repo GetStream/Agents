@@ -574,7 +574,7 @@ internal class LocalAgentServer(
                 try {
                     for (frame in incoming) {
                         if (frame is Frame.Text) {
-                            frame.readText()
+                            requests += RecordedRequest("SOCKET", call.request.path(), frame.readText())
                         }
                     }
                 } finally {

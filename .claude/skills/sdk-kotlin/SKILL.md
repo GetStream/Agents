@@ -297,8 +297,14 @@ JUnit 5 through `kotlin-test`. Never mock; assert on state and outputs, never on
 4. **Live.** `LiveTest` is gated on `VISION_AGENTS_URL` (`@EnabledIfEnvironmentVariable`), the
    Kotlin answer to `@pytest.mark.integration`. `KeyedRouterPostureTest` is gated on
    `INTEGRATION_ROUTER_KEY` and checks a device token's 403s against a router in `api_key` mode.
+5. **An Activity and a composition.** What only a real Activity shows (where a `remember*`
+   holder is kept, a configuration change) runs under Robolectric with the Compose test rule
+   (`junit4.v2.createAndroidComposeRule<ComponentActivity>()`): JUnit 4 on the vintage engine,
+   `@Config(sdk = [36])`, as `RememberAgentSessionStateTest` and `RememberVoiceStateTest` do.
+   Wait with `waitForIdle()` in a loop with a deadline, since `waitUntil` does not run the main
+   looper the holders' coroutines resume on.
 
-The tests are plain JVM unit tests run by AGP (`:core:testDebugUnitTest`), with no emulator.
+The tests are JVM unit tests run by AGP (`:core:testDebugUnitTest`), with no emulator.
 
 CI is [`client-sdks.yml`](../../../.github/workflows/client-sdks.yml), on any change under
 `sdks/kotlin` or to the spec: `:core:testDebugUnitTest`, `:core:apiCheck` and

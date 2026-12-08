@@ -232,6 +232,59 @@ import os
         #expect(try await server.request().body["timezone"] == nil)
     }
 
+    @Test func aSessionAndEachOfItsToolsSayHowLongACallMayTakeInMilliseconds() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        var options = SessionOptions(agent: "myagent")
+        options.toolTimeout = 600
+        options.tools = [
+            AgentTool(name: "issue_refund", description: "Refund an order.", timeout: 300) { _ in "Refunded." },
+            AgentTool(name: "ping", description: "Check the line.", timeout: 0.0004) { _ in "pong" },
+            AgentTool(name: "lookup_order", description: "Look up an order.") { _ in "Order A-1042." },
+        ]
+
+        _ = try await agents.createSession(options)
+
+        let body = try await server.request().body
+        #expect(body["tool_timeout_ms"] == .number(600_000))
+        let declared = try #require(body["tools"]?.arrayValue)
+        #expect(declared.map { $0["name"] } == [.string("issue_refund"), .string("ping"), .string("lookup_order")])
+        // Under a millisecond is still a time of its own, not the router's default of 0.
+        #expect(declared.map { $0["timeout_ms"] } == [.number(300_000), .number(1), nil])
+    }
+
+    @Test func aSessionWithNoTimeoutsLeavesThemToTheRouter() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let options = SessionOptions(
+            agent: "myagent",
+            tools: [AgentTool(name: "lookup_order", description: "Look up an order.") { _ in "Order A-1042." }])
+
+        _ = try await agents.createSession(options)
+
+        let body = try await server.request().body
+        #expect(body["tool_timeout_ms"] == nil)
+        let declared = try #require(body["tools"]?.arrayValue)
+        #expect(declared.count == 1)
+        #expect(declared.first?["timeout_ms"] == nil)
+    }
+
+    /// The router multiplies the session's into nanoseconds, so an `Int.max` there would come out
+    /// negative and be read as its 30 seconds.
+    @Test func anEndlessToolTimeoutIsTheLongestTheRouterCanCountRatherThanACrash() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        var options = SessionOptions(agent: "myagent")
+        options.toolTimeout = .infinity
+
+        _ = try await agents.createSession(options)
+
+        #expect(try await server.request().body["tool_timeout_ms"] == .number(Double(Int32.max)))
+    }
+
     @Test func aForkNamesTheAgentAndWhatItChanges() async throws {
         let server = try SessionServer()
         defer { server.listener.cancel() }

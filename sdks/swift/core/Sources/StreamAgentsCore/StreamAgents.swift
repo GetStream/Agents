@@ -47,6 +47,11 @@ public struct SessionOptions: Sendable {
     public var timezone: String?
     /// Functions of yours the agent may call, answered on this device.
     public var tools: [AgentTool] = []
+    /// How long the model waits for the result of a tool, one of `tools` or a worker's, in
+    /// seconds. Nil or zero is 30 seconds. A tool's own `AgentTool.timeout` replaces it for that
+    /// tool. In a written conversation a call that asks first waits for the person's answer
+    /// within it too.
+    public var toolTimeout: TimeInterval?
     /// Whether to watch the conversation over its socket, which is what answers `tools` and
     /// reports what the agent is doing as it happens. False opens it with no socket and no
     /// tools: ask through `responses.create` and read the turn back from `responses`.
@@ -276,6 +281,9 @@ public struct StreamAgents: Sendable {
             startVoice: options.startVoice ? true : nil,
             timezone: options.timezone,
             title: options.title,
+            // The router counts it in nanoseconds, where the longest an Int holds overflows into its
+            // default, so a longer time is the longest an Int32 holds, as Kotlin sends.
+            toolTimeoutMs: options.toolTimeout.map { Int(Int32(clamping: $0.wholeMilliseconds)) },
             tools: options.tools.map(\.schema),
             ui: options.ui)
 

@@ -29,6 +29,7 @@ android {
     testOptions {
         // Compose runtime traces and logs through android.os stubs in JVM tests.
         unitTests.isReturnDefaultValues = true
+        unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
             test.useJUnitPlatform()
             test.testLogging {
@@ -154,5 +155,9 @@ dependencies {
     testImplementation(libs.ktor.server.websockets)
     // The generative UI host tests are JUnit 4, run on the JUnit Platform through the vintage engine.
     testImplementation(libs.junit4)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.compose.ui.test.junit4)
+    // Declares the ComponentActivity the Compose test rule starts.
+    testImplementation(libs.compose.ui.test.manifest)
     testRuntimeOnly(libs.junit.vintage.engine)
 }
