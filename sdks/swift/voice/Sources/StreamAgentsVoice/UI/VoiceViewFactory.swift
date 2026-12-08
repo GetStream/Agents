@@ -20,7 +20,7 @@ public protocol VoiceViewFactory {
         audioLevel: Double?,
         visual: VoiceVisual,
         colors: [Color]?,
-        listeningColors: [Color]
+        listeningColors: [Color]?
     ) -> IndicatorView
 
     associatedtype ToolApprovalView: View
@@ -50,7 +50,7 @@ public extension VoiceViewFactory {
         audioLevel: Double?,
         visual: VoiceVisual,
         colors: [Color]?,
-        listeningColors: [Color]
+        listeningColors: [Color]?
     ) -> some View {
         VoiceIndicator(
             phase: phase,

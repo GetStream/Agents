@@ -22,13 +22,15 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
     public let autoStart: Bool
     public let containerColor: Color?
     public let indicatorColors: [Color]?
-    public let listeningColors: [Color]
+    public let listeningColors: [Color]?
     public let viewFactory: Factory
 
     @State private var permissionError: String?
     @State private var didAutoStart = false
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
         state: VoiceState,
@@ -36,7 +38,7 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
         autoStart: Bool = false,
         containerColor: Color? = nil,
         indicatorColors: [Color]? = nil,
-        listeningColors: [Color] = VoiceIndicator.defaultListeningColors,
+        listeningColors: [Color]? = nil,
         viewFactory: Factory = DefaultVoiceViewFactory.shared
     ) {
         self.state = state
@@ -49,13 +51,13 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
     }
 
     public var body: some View {
-        let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
+        let bg = containerColor ?? Color(colors.voiceBackground)
         let displayedError = permissionError ?? state.error
 
         VStack(spacing: 0) {
             viewFactory.makeTopBar()
 
-            Spacer(minLength: 16)
+            Spacer(minLength: layout.spacingMd)
 
             viewFactory.makeIndicator(
                 phase: state.phase,
@@ -65,23 +67,23 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
                 listeningColors: listeningColors
             )
 
-            Spacer(minLength: 12)
+            Spacer(minLength: layout.spacingSm)
 
             if let displayedError, !displayedError.isEmpty {
                 Text(displayedError)
-                    .font(.footnote)
-                    .foregroundStyle(Color(tokenColors.accentError))
+                    .font(fonts.voiceError)
+                    .foregroundStyle(Color(colors.voiceErrorText))
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 8)
+                    .padding(.horizontal, layout.spacingXl)
+                    .padding(.bottom, layout.spacingXs)
             }
 
             if let approval = state.pendingApproval {
                 viewFactory.makeToolApproval(approval: approval) { allowed in
                     state.decideTool(approval.id, allowed: allowed)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 12)
+                .padding(.horizontal, layout.spacingLg)
+                .padding(.bottom, layout.spacingSm)
             }
 
             viewFactory.makeCaptions(caption: state.caption)

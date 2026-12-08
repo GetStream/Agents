@@ -186,38 +186,42 @@ public struct MessageList<
 /// sent.
 @available(iOS 15.0, macOS 12.0, *)
 public struct DefaultSessionEmptyState: View {
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init() {}
 
     public var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: layout.spacingXs) {
             Text("How can I help?")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(Color(tokenColors.textPrimary))
+                .font(fonts.sessionEmptyTitle)
+                .foregroundStyle(Color(colors.sessionEmptyTitle))
             Text("Ask anything to start the conversation.")
-                .font(.subheadline)
-                .foregroundStyle(Color(tokenColors.textSecondary))
+                .font(fonts.sessionEmptySubtitle)
+                .foregroundStyle(Color(colors.sessionEmptySubtitle))
         }
         .multilineTextAlignment(.center)
-        .padding(24)
+        .padding(layout.spacingXl)
     }
 }
 
 /// Default connecting state shown inside ``AgentSessionView`` while the session is opening.
 @available(iOS 15.0, macOS 12.0, *)
 public struct DefaultSessionConnectingState: View {
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init() {}
 
     public var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: layout.spacingSm) {
             ProgressView()
-                .tint(Color(tokenColors.accentPrimary))
+                .tint(Color(colors.sessionConnectingIndicator))
             Text("Connecting…")
-                .font(.subheadline)
-                .foregroundStyle(Color(tokenColors.textSecondary))
+                .font(fonts.sessionEmptySubtitle)
+                .foregroundStyle(Color(colors.sessionEmptySubtitle))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -233,7 +237,8 @@ public struct DefaultSessionFooter: View {
     public let showToolCalls: Bool?
 
     @Environment(\.showToolCalls) private var envShowToolCalls
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(state: AgentSessionState, showToolCalls: Bool? = nil) {
@@ -254,10 +259,10 @@ public struct DefaultSessionFooter: View {
                 HStack(spacing: layout.spacingXs) {
                     ProgressView()
                         .controlSize(.mini)
-                        .tint(Color(tokenColors.accentPrimary))
+                        .tint(Color(colors.sessionConnectingIndicator))
                     Text(label)
-                        .font(.footnote)
-                        .foregroundStyle(Color(tokenColors.textSecondary))
+                        .font(fonts.sessionFooterText)
+                        .foregroundStyle(Color(colors.sessionEmptySubtitle))
                 }
             }
 
@@ -272,32 +277,32 @@ public struct DefaultSessionFooter: View {
             }
 
             if case let .error(message, _, canRetry) = state.status {
-                HStack(spacing: 10) {
+                HStack(spacing: layout.spacingXs) {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(Color(tokenColors.accentError))
+                        .foregroundStyle(Color(colors.sessionErrorIcon))
                     Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(Color(tokenColors.textPrimary))
+                        .font(fonts.sessionFooterText)
+                        .foregroundStyle(Color(colors.sessionErrorText))
                         .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 8)
+                    Spacer(minLength: layout.spacingXs)
                     if canRetry {
                         Button("Retry") { state.retry() }
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Color(tokenColors.accentPrimary))
+                            .font(fonts.sessionFooterAction)
+                            .foregroundStyle(Color(colors.sessionErrorAction))
                     }
                     Button("Dismiss") { state.clearError() }
-                        .font(.footnote)
-                        .foregroundStyle(Color(tokenColors.textSecondary))
+                        .font(fonts.sessionFooterText)
+                        .foregroundStyle(Color(colors.sessionErrorDismiss))
                 }
                 .padding(.horizontal, layout.spacingSm)
-                .padding(.vertical, 10)
+                .padding(.vertical, layout.spacingXs)
                 .background(
-                    Color(tokenColors.accentError).opacity(0.08),
+                    Color(colors.sessionErrorBackground),
                     in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
-                        .strokeBorder(Color(tokenColors.accentError).opacity(0.25), lineWidth: 1)
+                        .strokeBorder(Color(colors.sessionErrorBorder), lineWidth: 1)
                 )
             }
         }

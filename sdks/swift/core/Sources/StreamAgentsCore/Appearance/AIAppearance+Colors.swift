@@ -89,6 +89,11 @@ extension AIAppearance {
         public lazy var toolCallAccent: UIColor = colors.accentPrimary
         public lazy var toolCallSuccess: UIColor = colors.accentSuccess
         public lazy var toolCallFailure: UIColor = colors.accentError
+        /// A call waiting for user approval or sign-in.
+        public lazy var toolCallWarning: UIColor = colors.accentWarning
+        /// The card behind a tool call status row.
+        public lazy var toolCallBackground: UIColor = colors.backgroundCoreSurfaceSubtle
+        public lazy var toolCallBorder: UIColor = colors.borderCoreDefault
 
         // MARK: - Tool Approval
 
@@ -137,6 +142,36 @@ extension AIAppearance {
         /// A file's type and size.
         public lazy var attachmentDetails: UIColor = colors.textSecondary
 
+        // MARK: - Sources
+
+        /// The citation chips rendered in `SourcesRow`.
+        public lazy var sourceBackground: UIColor = colors.backgroundCoreSurfaceDefault
+        public lazy var sourceBorder: UIColor = colors.borderCoreDefault
+        public lazy var sourceIcon: UIColor = colors.accentPrimary
+        public lazy var sourceTitle: UIColor = colors.textPrimary
+        public lazy var sourceHost: UIColor = colors.textSecondary
+
+        // MARK: - Session
+
+        /// The background of `AgentSessionView`.
+        public lazy var sessionBackground: UIColor = colors.backgroundCoreApp
+        /// The empty and connecting states in `AgentSessionView` and `MessageList`.
+        public lazy var sessionEmptyTitle: UIColor = colors.textPrimary
+        public lazy var sessionEmptySubtitle: UIColor = colors.textSecondary
+        public lazy var sessionConnectingIndicator: UIColor = colors.accentPrimary
+        /// Inline error banners in `DefaultSessionFooter` and `OfflineBanner`.
+        public lazy var sessionErrorBackground: UIColor = colors.accentError.withAlphaComponent(0.08)
+        public lazy var sessionErrorBorder: UIColor = colors.accentError.withAlphaComponent(0.25)
+        public lazy var sessionErrorIcon: UIColor = colors.accentError
+        public lazy var sessionErrorText: UIColor = colors.textPrimary
+        public lazy var sessionErrorAction: UIColor = colors.accentPrimary
+        public lazy var sessionErrorDismiss: UIColor = colors.textSecondary
+        /// The full-screen `SessionErrorState`.
+        public lazy var sessionErrorBadgeBackground: UIColor = colors.backgroundCoreSurfaceSubtle
+        public lazy var sessionOfflineIcon: UIColor = colors.textSecondary
+        public lazy var sessionRetryButtonBackground: UIColor = colors.buttonPrimaryBackground
+        public lazy var sessionRetryButtonText: UIColor = colors.buttonPrimaryTextOnAccent
+
         // MARK: - Sidebar
 
         public lazy var sidebarBackground: UIColor = colors.backgroundCoreApp
@@ -150,9 +185,39 @@ extension AIAppearance {
         /// fifth are ignored.
         public lazy var voiceVisualization: [UIColor] = [colors.accentPrimary]
 
+        /// The palette of `VoiceGlow` and `VoiceWave` while the user is speaking (`.listening`).
+        public lazy var voiceListeningVisualization: [UIColor] = [colors.accentError, colors.accentWarning]
+
+        /// The background of `VoiceView`.
+        public lazy var voiceBackground: UIColor = colors.backgroundCoreApp
+        /// The status label beneath `VoiceIndicator`.
+        public lazy var voiceStatusText: UIColor = colors.textSecondary
+        /// The inline error message in `VoiceView`.
+        public lazy var voiceErrorText: UIColor = colors.accentError
+        /// The caption band in `VoiceCaptions`.
+        public lazy var voiceCaptionText: UIColor = colors.textPrimary
+        public lazy var voiceCaptionBackground: UIColor = colors.backgroundCoreSurfaceDefault.withAlphaComponent(0.9)
+        public lazy var voiceCaptionBorder: UIColor = colors.borderCoreDefault
+        /// The mute, hang-up, and start buttons in `VoiceControls`.
+        public lazy var voiceMuteButtonBackground: UIColor = colors.backgroundCoreSurfaceSubtle
+        public lazy var voiceMuteButtonIcon: UIColor = colors.textPrimary
+        public lazy var voiceMutedButtonBackground: UIColor = colors.backgroundCoreInverse
+        public lazy var voiceMutedButtonIcon: UIColor = colors.textOnInverse
+        public lazy var voiceHangUpButtonBackground: UIColor = colors.buttonDestructiveBackground
+        public lazy var voiceHangUpButtonIcon: UIColor = colors.buttonDestructiveTextOnAccent
+        public lazy var voiceStartButtonBackground: UIColor = colors.buttonPrimaryBackground
+        public lazy var voiceStartButtonText: UIColor = colors.buttonPrimaryTextOnAccent
+
         // ``voiceVisualization``, or the accent when it was emptied.
         package var voiceVisualizationPalette: [UIColor] {
             voiceVisualization.isEmpty ? [colors.accentPrimary] : voiceVisualization
+        }
+
+        // ``voiceListeningVisualization``, or the warm accent fallback when emptied.
+        package var voiceListeningVisualizationPalette: [UIColor] {
+            voiceListeningVisualization.isEmpty
+                ? [colors.accentError, colors.accentWarning]
+                : voiceListeningVisualization
         }
 
         public nonisolated init(tokens: DesignSystemTokens = DesignSystemTokens()) {

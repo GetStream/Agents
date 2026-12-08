@@ -15,7 +15,9 @@ public struct VoiceControls: View {
     public let onToggleMute: (@MainActor () -> Void)?
     public let onHangUp: (@MainActor () -> Void)?
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
         state: VoiceState,
@@ -33,15 +35,17 @@ public struct VoiceControls: View {
         let toggleMute = onToggleMute ?? { state.toggleMute() }
         let hangUp = onHangUp ?? { state.hangUp() }
 
-        HStack(spacing: 24) {
+        HStack(spacing: layout.spacingXl) {
             if state.isActive {
                 Button(action: toggleMute) {
                     Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color(state.isMuted ? tokenColors.textOnInverse : tokenColors.textPrimary))
+                        .font(fonts.voiceControlIcon)
+                        .foregroundStyle(
+                            Color(state.isMuted ? colors.voiceMutedButtonIcon : colors.voiceMuteButtonIcon)
+                        )
                         .frame(width: 56, height: 56)
                         .background(
-                            Color(state.isMuted ? tokenColors.backgroundCoreInverse : tokenColors.backgroundCoreSurfaceSubtle),
+                            Color(state.isMuted ? colors.voiceMutedButtonBackground : colors.voiceMuteButtonBackground),
                             in: Circle()
                         )
                 }
@@ -51,28 +55,28 @@ public struct VoiceControls: View {
 
                 Button(action: hangUp) {
                     Image(systemName: "phone.down.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundStyle(Color(tokenColors.textOnAccent))
+                        .font(fonts.voiceControlIcon)
+                        .foregroundStyle(Color(colors.voiceHangUpButtonIcon))
                         .frame(width: 56, height: 56)
-                        .background(Color(tokenColors.accentError), in: Circle())
+                        .background(Color(colors.voiceHangUpButtonBackground), in: Circle())
                 }
                 .accessibilityLabel(Text("Hang up"))
             } else {
                 Button(action: onStart) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: layout.spacingXs) {
                         Image(systemName: "mic.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(fonts.voiceControlIcon)
                         Text(state.phase == .failed ? "Retry" : "Talk")
-                            .font(.headline)
+                            .font(fonts.voiceControlLabel)
                     }
-                    .foregroundStyle(Color(tokenColors.textOnAccent))
-                    .padding(.horizontal, 32)
-                    .padding(.vertical, 16)
-                    .background(Color(tokenColors.accentPrimary), in: Capsule())
+                    .foregroundStyle(Color(colors.voiceStartButtonText))
+                    .padding(.horizontal, layout.spacing2xl)
+                    .padding(.vertical, layout.spacingMd)
+                    .background(Color(colors.voiceStartButtonBackground), in: Capsule())
                 }
                 .accessibilityLabel(Text(state.phase == .failed ? "Retry voice call" : "Start voice call"))
             }
         }
-        .padding(.bottom, 24)
+        .padding(.bottom, layout.spacingXl)
     }
 }

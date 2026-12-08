@@ -52,12 +52,23 @@ extension AIAppearance {
         public lazy var reasoningFootnote: Font = fonts.caption1
         /// The chevron that opens and closes the reasoning.
         public lazy var reasoningDisclosure: Font = fonts.caption1.weight(.semibold)
+        /// A tool call's title in `ToolCallsPanel`.
+        public lazy var toolCallTitle: Font = fonts.footnote.weight(.medium)
         /// A tool call's outcome and duration.
         public lazy var toolCallDetail: Font = fonts.caption1
+        /// A tool call's retry action in `ToolCallsPanel`.
+        public lazy var toolCallAction: Font = fonts.caption1.weight(.semibold)
         /// The agent's reason and what allowing a tool call shares.
         public lazy var toolApprovalMessage: Font = fonts.footnote
         /// The note when an answer could not be sent.
         public lazy var toolApprovalFailure: Font = fonts.caption1
+
+        // MARK: - Sources
+
+        /// The title of a citation chip in `SourcesRow`.
+        public lazy var sourceTitle: Font = fonts.caption1.weight(.medium)
+        /// The host label and icon of a citation chip in `SourcesRow`.
+        public lazy var sourceHost: Font = fonts.caption1
 
         // MARK: - Conversation
 
@@ -67,6 +78,44 @@ extension AIAppearance {
         public lazy var messageAction: Font = fonts.subheadline
         /// The arrow of the button that scrolls to the end of the conversation.
         public lazy var conversationScrollButton: Font = fonts.bodyBold
+
+        // MARK: - Session
+
+        /// The title of `DefaultSessionEmptyState`.
+        public lazy var sessionEmptyTitle: Font = fonts.title3.weight(.semibold)
+        /// The subtitle of `DefaultSessionEmptyState` and label of `DefaultSessionConnectingState`.
+        public lazy var sessionEmptySubtitle: Font = fonts.subheadline
+        /// The icon of `SessionErrorState`.
+        public lazy var sessionErrorIcon: Font = fonts.title2.weight(.medium)
+        /// The title of `SessionErrorState`.
+        public lazy var sessionErrorTitle: Font = fonts.headline
+        /// The description of `SessionErrorState`.
+        public lazy var sessionErrorMessage: Font = fonts.subheadline
+        /// The retry button of `SessionErrorState`.
+        public lazy var sessionErrorButton: Font = fonts.subheadline.weight(.semibold)
+        /// The title of `OfflineBanner`.
+        public lazy var sessionBannerTitle: Font = fonts.subheadline.weight(.semibold)
+        /// The message of `OfflineBanner`.
+        public lazy var sessionBannerMessage: Font = fonts.caption1
+        /// The retry button of `OfflineBanner`.
+        public lazy var sessionBannerAction: Font = fonts.caption1.weight(.semibold)
+        /// The status and error text in `DefaultSessionFooter`.
+        public lazy var sessionFooterText: Font = fonts.footnote
+        /// The retry action in `DefaultSessionFooter`.
+        public lazy var sessionFooterAction: Font = fonts.footnoteBold
+
+        // MARK: - Voice
+
+        /// The status label beneath `VoiceIndicator`.
+        public lazy var voiceStatus: Font = fonts.subheadline.weight(.medium)
+        /// The live speech caption in `VoiceCaptions`.
+        public lazy var voiceCaption: Font = fonts.subheadline
+        /// The inline error message in `VoiceView`.
+        public lazy var voiceError: Font = fonts.footnote
+        /// The icons on buttons in `VoiceControls`.
+        public lazy var voiceControlIcon: Font = .system(size: layout.iconSizeMd, weight: .semibold)
+        /// The label on the start button in `VoiceControls`.
+        public lazy var voiceControlLabel: Font = fonts.headline
 
         // MARK: - Message Attachments
 

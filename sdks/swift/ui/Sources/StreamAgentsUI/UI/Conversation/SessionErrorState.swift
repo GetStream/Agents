@@ -14,7 +14,9 @@ public struct SessionErrorState: View {
     public let onRetry: @MainActor () -> Void
     public let isOffline: Bool
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
         failed: SessionConnectionState.Failed,
@@ -40,32 +42,32 @@ public struct SessionErrorState: View {
     }
 
     public var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: layout.spacingSm) {
             ZStack {
                 Circle()
-                    .fill(Color(tokenColors.backgroundCoreSurfaceSubtle))
+                    .fill(Color(colors.sessionErrorBadgeBackground))
                     .frame(width: 56, height: 56)
                 Image(systemName: isOffline ? "wifi.slash" : "exclamationmark.triangle")
-                    .font(.system(size: 24, weight: .medium))
-                    .foregroundStyle(Color(isOffline ? tokenColors.textSecondary : tokenColors.accentError))
+                    .font(fonts.sessionErrorIcon)
+                    .foregroundStyle(Color(isOffline ? colors.sessionOfflineIcon : colors.sessionErrorIcon))
             }
             Text(isOffline ? "You're offline" : "Couldn't connect")
-                .font(.headline)
-                .foregroundStyle(Color(tokenColors.textPrimary))
+                .font(fonts.sessionErrorTitle)
+                .foregroundStyle(Color(colors.sessionErrorText))
             Text(failed.message)
-                .font(.subheadline)
-                .foregroundStyle(Color(tokenColors.textSecondary))
+                .font(fonts.sessionErrorMessage)
+                .foregroundStyle(Color(colors.sessionEmptySubtitle))
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Retry", action: onRetry)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(Color(tokenColors.textOnAccent))
-                .padding(.horizontal, 24)
-                .padding(.vertical, 10)
-                .background(Color(tokenColors.accentPrimary), in: Capsule())
-                .padding(.top, 4)
+                .font(fonts.sessionErrorButton)
+                .foregroundStyle(Color(colors.sessionRetryButtonText))
+                .padding(.horizontal, layout.spacingXl)
+                .padding(.vertical, layout.buttonPaddingYMd)
+                .background(Color(colors.sessionRetryButtonBackground), in: Capsule())
+                .padding(.top, layout.spacingXxs)
         }
-        .padding(32)
+        .padding(layout.spacing2xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -79,7 +81,8 @@ public struct OfflineBanner: View {
     public let message: String
     public let retryLabel: String
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -95,35 +98,35 @@ public struct OfflineBanner: View {
     }
 
     public var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: layout.spacingSm) {
             Image(systemName: "wifi.slash")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color(tokenColors.accentError))
-            VStack(alignment: .leading, spacing: 2) {
+                .font(.system(size: layout.iconSizeSm, weight: .semibold))
+                .foregroundStyle(Color(colors.sessionErrorIcon))
+            VStack(alignment: .leading, spacing: layout.spacingXxxs) {
                 Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color(tokenColors.textPrimary))
+                    .font(fonts.sessionBannerTitle)
+                    .foregroundStyle(Color(colors.sessionErrorText))
                 Text(message)
-                    .font(.caption)
-                    .foregroundStyle(Color(tokenColors.textSecondary))
+                    .font(fonts.sessionBannerMessage)
+                    .foregroundStyle(Color(colors.sessionEmptySubtitle))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: layout.spacingXs)
             Button(retryLabel, action: onRetry)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Color(tokenColors.accentPrimary))
+                .font(fonts.sessionBannerAction)
+                .foregroundStyle(Color(colors.sessionErrorAction))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, layout.spacingSm)
+        .padding(.vertical, layout.spacingXs)
         .background(
-            Color(tokenColors.accentError).opacity(0.10),
+            Color(colors.sessionErrorBackground),
             in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
         )
         .overlay(
             RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
-                .strokeBorder(Color(tokenColors.accentError).opacity(0.28), lineWidth: 1)
+                .strokeBorder(Color(colors.sessionErrorBorder), lineWidth: 1)
         )
         .padding(.horizontal, layout.spacingMd)
-        .padding(.vertical, 6)
+        .padding(.vertical, layout.spacingXxs)
     }
 }

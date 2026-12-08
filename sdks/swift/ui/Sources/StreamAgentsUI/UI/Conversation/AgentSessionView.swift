@@ -19,7 +19,7 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
     public let showToolCalls: Bool
     public let componentFactory: Factory
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
 
     public init(
         state: AgentSessionState,
@@ -38,7 +38,7 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
     }
 
     public var body: some View {
-        let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
+        let bg = containerColor ?? Color(colors.sessionBackground)
 
         VStack(spacing: 0) {
             componentFactory.makeTopBar(hasMessages: state.hasMessages)

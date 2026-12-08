@@ -12,7 +12,8 @@ import SwiftUI
 public struct VoiceCaptions: View {
     public let caption: VoiceCaption?
 
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(caption: VoiceCaption?) {
@@ -26,19 +27,19 @@ public struct VoiceCaptions: View {
             if let caption, !caption.text.isEmpty {
                 let text = caption.isUser ? Text(caption.text).italic() : Text(caption.text)
                 text
-                    .font(.subheadline)
-                    .foregroundStyle(Color(tokenColors.textPrimary))
+                    .font(fonts.voiceCaption)
+                    .foregroundStyle(Color(colors.voiceCaptionText))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, layout.spacingMd)
-                    .padding(.vertical, 10)
+                    .padding(.vertical, layout.spacingXs)
                     .background(
-                        Color(tokenColors.backgroundCoreSurfaceDefault).opacity(0.9),
+                        Color(colors.voiceCaptionBackground),
                         in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
-                            .strokeBorder(Color(tokenColors.borderCoreDefault), lineWidth: 1)
+                            .strokeBorder(Color(colors.voiceCaptionBorder), lineWidth: 1)
                     )
                     .opacity(isVisible ? 1 : 0)
                     .animation(.easeInOut(duration: 0.25), value: isVisible)
@@ -46,6 +47,6 @@ public struct VoiceCaptions: View {
         }
         .frame(maxWidth: .infinity)
         .frame(height: 72)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, layout.spacingXl)
     }
 }

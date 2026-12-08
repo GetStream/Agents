@@ -35,7 +35,7 @@ public struct ToolCallsPanel: View {
     public let onRetryAuthorization: (@MainActor (ToolCall) -> Void)?
 
     @Environment(\.showToolCalls) private var envShowToolCalls
-    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.colors) private var colors
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     public init(
@@ -55,9 +55,9 @@ public struct ToolCallsPanel: View {
     public var body: some View {
         let visible = showToolCalls ?? envShowToolCalls
         if visible, !toolCalls.isEmpty {
-            let bg = containerColor ?? Color(tokenColors.backgroundCoreSurfaceSubtle)
-            let border = borderColor ?? Color(tokenColors.borderCoreDefault)
-            VStack(alignment: .leading, spacing: 6) {
+            let bg = containerColor ?? Color(colors.toolCallBackground)
+            let border = borderColor ?? Color(colors.toolCallBorder)
+            VStack(alignment: .leading, spacing: layout.spacingXs) {
                 ForEach(toolCalls) { call in
                     ToolCallStatusRow(
                         call: call,
@@ -81,35 +81,41 @@ private struct ToolCallStatusRow: View {
     let onRetryAuthorization: (@MainActor (ToolCall) -> Void)?
 
     @Injected(\.aiAppearance.colors) private var colors
+    @Injected(\.aiAppearance.fonts) private var fonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: layout.spacingXs) {
             statusIcon
-                .frame(width: 16, height: 16)
-            VStack(alignment: .leading, spacing: 2) {
+                .frame(width: layout.iconSizeSm, height: layout.iconSizeSm)
+            VStack(alignment: .leading, spacing: layout.spacingXxxs) {
                 Text(call.title)
-                    .font(.footnote.weight(.medium))
+                    .font(fonts.toolCallTitle)
                     .foregroundStyle(Color(colors.toolCallTitle))
                     .lineLimit(1)
                 if let detail = resolvedDetail {
                     Text(detail)
-                        .font(.caption)
+                        .font(fonts.toolCallDetail)
                         .foregroundStyle(detailColor)
                         .lineLimit(2)
                 }
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: layout.spacingXs)
             if call.authorization?.canRetry == true, let onRetryAuthorization {
                 Button("Try again") {
                     onRetryAuthorization(call)
                 }
-                .font(.caption.weight(.semibold))
+                .font(fonts.toolCallAction)
                 .foregroundStyle(Color(colors.toolCallAccent))
             }
-            ToolCallElapsedLabel(call: call, color: Color(colors.toolCallDetail))
+            ToolCallElapsedLabel(
+                call: call,
+                font: fonts.toolCallDetail.monospacedDigit(),
+                color: Color(colors.toolCallDetail)
+            )
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, layout.spacingSm)
+        .padding(.vertical, layout.spacingXs)
         .background(containerColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -139,20 +145,20 @@ private struct ToolCallStatusRow: View {
         switch call.status {
         case .completed:
             Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
+                .font(fonts.toolCallDetail.weight(.semibold))
                 .foregroundStyle(Color(colors.toolCallSuccess))
         case .failed:
             Image(systemName: "xmark.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
+                .font(fonts.toolCallDetail.weight(.semibold))
                 .foregroundStyle(Color(colors.toolCallFailure))
         case .cancelled:
             Image(systemName: "minus.circle.fill")
-                .font(.system(size: 13, weight: .semibold))
+                .font(fonts.toolCallDetail.weight(.semibold))
                 .foregroundStyle(Color(colors.toolCallDetail))
         case .awaitingApproval, .awaitingAuthorization:
             Circle()
-                .fill(Color.orange)
-                .frame(width: 8, height: 8)
+                .fill(Color(colors.toolCallWarning))
+                .frame(width: layout.spacingXs, height: layout.spacingXs)
         default:
             ProgressView()
                 .controlSize(.mini)
@@ -166,6 +172,7 @@ private struct ToolCallStatusRow: View {
 @available(iOS 15.0, macOS 12.0, *)
 private struct ToolCallElapsedLabel: View {
     let call: ToolCall
+    let font: Font
     let color: Color
 
     var body: some View {
@@ -173,12 +180,12 @@ private struct ToolCallElapsedLabel: View {
             TimelineView(.periodic(from: .now, by: 0.1)) { context in
                 let elapsed = call.elapsed(at: context.date)
                 Text(formatToolCallDuration(elapsed, isRunning: true))
-                    .font(.caption.monospacedDigit())
+                    .font(font)
                     .foregroundStyle(color)
             }
         } else if let duration = call.duration, duration > 0 {
             Text(formatToolCallDuration(duration, isRunning: false))
-                .font(.caption.monospacedDigit())
+                .font(font)
                 .foregroundStyle(color)
         }
     }
