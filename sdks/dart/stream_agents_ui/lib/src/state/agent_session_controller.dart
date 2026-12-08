@@ -30,6 +30,12 @@ typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback?
 ///   parallel.
 final class AgentSessionController extends ChangeNotifier {
   /// Creates a session controller backed by [agents].
+  ///
+  /// When [closeOnDispose] is `true` (the default), [close] and [dispose] end the underlying
+  /// session on the router. Pass `closeOnDispose: false` for a persistent conversation the user
+  /// can come back to so [close] and [dispose] call [AgentSession.detach] instead (leaving the
+  /// session running on the router while still closing and deleting an unused pre-warmed lazy
+  /// session).
   AgentSessionController({
     required StreamAgents this._agents,
     this._agent,
@@ -37,12 +43,14 @@ final class AgentSessionController extends ChangeNotifier {
     this._options = const SessionOptions(),
     this._lazy = false,
     bool? autoOpen,
+    bool closeOnDispose = true,
     MessageComposerController? composer,
     this._onSignIn,
     this._requestBuilder,
     this._onRate,
     this._onSessionStarted,
-  }) : _ownsComposer = composer == null,
+  }) : _closeOnDispose = closeOnDispose,
+       _ownsComposer = composer == null,
        _isPreview = false,
        _previewOnSend = null,
        _composer = composer ?? MessageComposerController() {
@@ -84,6 +92,7 @@ final class AgentSessionController extends ChangeNotifier {
        _sessionId = null,
        _options = const SessionOptions(),
        _lazy = false,
+       _closeOnDispose = false,
        _requestBuilder = null,
        _onSessionStarted = null,
        _ownsComposer = composer == null,
@@ -121,6 +130,7 @@ final class AgentSessionController extends ChangeNotifier {
   final String? _sessionId;
   final SessionOptions _options;
   final bool _lazy;
+  final bool _closeOnDispose;
   final Future<bool> Function(String url)? _onSignIn;
   final AgentRequestOptions Function(AIRequestContext request)? _requestBuilder;
   final Future<void> Function(AIMessage reply, AIMessageRating? rating)? _onRate;
@@ -517,8 +527,8 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Closes the channel sync and underlying session, deleting an unused lazy session if one was
-  /// pre-opened.
+  /// Disconnects channel sync and ends or detaches the underlying session according to
+  /// `closeOnDispose`, deleting an unused pre-warmed lazy session if one was opened.
   Future<void> close() => _closing ??= _doClose();
 
   Future<void> _performSend(AIRequestContext request) async {
@@ -1106,9 +1116,14 @@ final class AgentSessionController extends ChangeNotifier {
     }
 
     if (session == null) return;
-    await session.close().then<void>((_) {}, onError: (Object _) {});
-    if (_sessionId == null && _lazy && !_used) {
-      await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+    final deleteUnusedLazy = _sessionId == null && _lazy && !_used;
+    if (_closeOnDispose || deleteUnusedLazy) {
+      await session.close().then<void>((_) {}, onError: (Object _) {});
+      if (deleteUnusedLazy) {
+        await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+      }
+    } else {
+      await session.detach().then<void>((_) {}, onError: (Object _) {});
     }
   }
 
