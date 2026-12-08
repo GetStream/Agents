@@ -111,13 +111,14 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
     public val isServerSideOnly: Boolean
         get() = this is Http && status == 403 && code == "server_side_only"
 
-    internal companion object {
+    @InternalAgentsApi
+    public companion object {
         /**
          * What to report [error] as: nothing for none or a cancellation, which is a leave or a
          * screen going away rather than a failure; itself when it is one of these; and otherwise
          * a failure to get through, which keeps it.
          */
-        fun reporting(error: Throwable?): AgentsException? = when (error) {
+        public fun reporting(error: Throwable?): AgentsException? = when (error) {
             null, is CancellationException -> null
             is AgentsException -> error
             else -> Transport(error)

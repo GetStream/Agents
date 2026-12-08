@@ -2778,6 +2778,149 @@ impl Client {
         )
         .await
     }
+    /// List every organization's Agents activity by day
+    ///
+    /// `GET /v1/manage/activity` (`listActivity`).
+    pub async fn list_activity(&self, query: &ListActivityQuery) -> Result<types::ActivityPage> {
+        self.send(
+            Method::GET,
+            "/v1/manage/activity",
+            Some(query),
+            None::<&()>,
+            "listActivity",
+        )
+        .await
+    }
+    /// Create or update an app
+    ///
+    /// `PUT /v1/manage/apps/{app_id}` (`upsertApp`).
+    pub async fn upsert_app(
+        &self,
+        app_id: &str,
+        body: &types::UpsertAppRequest,
+    ) -> Result<types::ManagedApp> {
+        self.send(
+            Method::PUT,
+            &format!("/v1/manage/apps/{app_id}", app_id = segment(app_id)),
+            None::<&()>,
+            Some(body),
+            "upsertApp",
+        )
+        .await
+    }
+    /// Make Stream's own app a customer's provider app
+    ///
+    /// `PUT /v1/manage/apps/{app_id}/connectors/{id}/provider-app` (`setOperatorProviderApp`).
+    pub async fn set_operator_provider_app(
+        &self,
+        app_id: &str,
+        id: &str,
+    ) -> Result<types::ConnectorProviderApp> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+                app_id = segment(app_id),
+                id = segment(id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "setOperatorProviderApp",
+        )
+        .await
+    }
+    /// Stop Stream's own app being a customer's provider app
+    ///
+    /// `DELETE /v1/manage/apps/{app_id}/connectors/{id}/provider-app` (`deleteOperatorProviderApp`).
+    pub async fn delete_operator_provider_app(&self, app_id: &str, id: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+                app_id = segment(app_id),
+                id = segment(id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "deleteOperatorProviderApp",
+        )
+        .await
+    }
+    /// Get why an app's telephony is suspended
+    ///
+    /// `GET /v1/manage/apps/{app_id}/telephony-suspension` (`getTelephonySuspension`).
+    pub async fn get_telephony_suspension(
+        &self,
+        app_id: &str,
+    ) -> Result<types::TelephonySuspension> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "getTelephonySuspension",
+        )
+        .await
+    }
+    /// Suspend an app's telephony
+    ///
+    /// `PUT /v1/manage/apps/{app_id}/telephony-suspension` (`suspendTelephony`).
+    pub async fn suspend_telephony(
+        &self,
+        app_id: &str,
+        body: &types::SuspendTelephonyRequest,
+    ) -> Result<types::TelephonySuspension> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            Some(body),
+            "suspendTelephony",
+        )
+        .await
+    }
+    /// Lift an app's telephony suspension
+    ///
+    /// `DELETE /v1/manage/apps/{app_id}/telephony-suspension` (`liftTelephonySuspension`).
+    pub async fn lift_telephony_suspension(&self, app_id: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "liftTelephonySuspension",
+        )
+        .await
+    }
+    /// Create or update an organization
+    ///
+    /// `PUT /v1/manage/organizations/{organization_id}` (`upsertOrganization`).
+    pub async fn upsert_organization(
+        &self,
+        organization_id: &str,
+        body: &types::UpsertOrganizationRequest,
+    ) -> Result<types::ManagedOrganization> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/organizations/{organization_id}",
+                organization_id = segment(organization_id)
+            ),
+            None::<&()>,
+            Some(body),
+            "upsertOrganization",
+        )
+        .await
+    }
     /// Read a customer's policy
     ///
     /// `GET /v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (`getCustomerPolicy`).
@@ -2822,6 +2965,26 @@ impl Client {
             None::<&()>,
             Some(body),
             "updateCustomerPolicy",
+        )
+        .await
+    }
+    /// Get an organization's Agents activity
+    ///
+    /// `GET /v1/manage/orgs/{org_id}/activity` (`getOrganizationActivity`).
+    pub async fn get_organization_activity(
+        &self,
+        org_id: &str,
+        query: &GetOrganizationActivityQuery,
+    ) -> Result<types::OrganizationActivity> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/manage/orgs/{org_id}/activity",
+                org_id = segment(org_id)
+            ),
+            Some(query),
+            None::<&()>,
+            "getOrganizationActivity",
         )
         .await
     }
@@ -3113,6 +3276,19 @@ impl Client {
         )
         .await
     }
+    /// Aggregate request rows into a rollup table
+    ///
+    /// `POST /v1/manage/stats/rollup` (`runRollup`).
+    pub async fn run_rollup(&self, body: &types::RollupRequest) -> Result<types::RollupResult> {
+        self.send(
+            Method::POST,
+            "/v1/manage/stats/rollup",
+            None::<&()>,
+            Some(body),
+            "runRollup",
+        )
+        .await
+    }
     /// Check a management call gets through
     ///
     /// `GET /v1/manage/status` (`getManageStatus`).
@@ -3142,159 +3318,16 @@ impl Client {
         )
         .await
     }
-    /// Read the text of one page, and return it as Markdown
-    ///
-    /// `POST /v1/ocr` (`readPage`).
-    pub async fn read_page(&self, body: &types::OcrRequest) -> Result<types::OcrResult> {
-        self.send(Method::POST, "/v1/ocr", None::<&()>, Some(body), "readPage")
-            .await
-    }
-    /// List every organization's Agents activity by day
-    ///
-    /// `GET /v1/ops/activity` (`listActivity`).
-    pub async fn list_activity(&self, query: &ListActivityQuery) -> Result<types::ActivityPage> {
-        self.send(
-            Method::GET,
-            "/v1/ops/activity",
-            Some(query),
-            None::<&()>,
-            "listActivity",
-        )
-        .await
-    }
-    /// Make Stream's own app a customer's provider app
-    ///
-    /// `PUT /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` (`setOperatorProviderApp`).
-    pub async fn set_operator_provider_app(
-        &self,
-        customer_id: &str,
-        id: &str,
-    ) -> Result<types::ConnectorProviderApp> {
-        self.send(
-            Method::PUT,
-            &format!(
-                "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-                customer_id = segment(customer_id),
-                id = segment(id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "setOperatorProviderApp",
-        )
-        .await
-    }
-    /// Stop Stream's own app being a customer's provider app
-    ///
-    /// `DELETE /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` (`deleteOperatorProviderApp`).
-    pub async fn delete_operator_provider_app(&self, customer_id: &str, id: &str) -> Result<()> {
-        self.send(
-            Method::DELETE,
-            &format!(
-                "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-                customer_id = segment(customer_id),
-                id = segment(id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "deleteOperatorProviderApp",
-        )
-        .await
-    }
-    /// Get why an app's telephony is suspended
-    ///
-    /// `GET /v1/ops/customers/{customer_id}/telephony-suspension` (`getTelephonySuspension`).
-    pub async fn get_telephony_suspension(
-        &self,
-        customer_id: &str,
-    ) -> Result<types::TelephonySuspension> {
-        self.send(
-            Method::GET,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "getTelephonySuspension",
-        )
-        .await
-    }
-    /// Suspend an app's telephony
-    ///
-    /// `PUT /v1/ops/customers/{customer_id}/telephony-suspension` (`suspendTelephony`).
-    pub async fn suspend_telephony(
-        &self,
-        customer_id: &str,
-        body: &types::SuspendTelephonyRequest,
-    ) -> Result<types::TelephonySuspension> {
-        self.send(
-            Method::PUT,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            Some(body),
-            "suspendTelephony",
-        )
-        .await
-    }
-    /// Lift an app's telephony suspension
-    ///
-    /// `DELETE /v1/ops/customers/{customer_id}/telephony-suspension` (`liftTelephonySuspension`).
-    pub async fn lift_telephony_suspension(&self, customer_id: &str) -> Result<()> {
-        self.send(
-            Method::DELETE,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "liftTelephonySuspension",
-        )
-        .await
-    }
-    /// Get an organization's Agents activity
-    ///
-    /// `GET /v1/ops/orgs/{org_id}/activity` (`getOrganizationActivity`).
-    pub async fn get_organization_activity(
-        &self,
-        org_id: &str,
-        query: &GetOrganizationActivityQuery,
-    ) -> Result<types::OrganizationActivity> {
-        self.send(
-            Method::GET,
-            &format!("/v1/ops/orgs/{org_id}/activity", org_id = segment(org_id)),
-            Some(query),
-            None::<&()>,
-            "getOrganizationActivity",
-        )
-        .await
-    }
-    /// Aggregate request rows into a rollup table
-    ///
-    /// `POST /v1/ops/stats/rollup` (`runRollup`).
-    pub async fn run_rollup(&self, body: &types::RollupRequest) -> Result<types::RollupResult> {
-        self.send(
-            Method::POST,
-            "/v1/ops/stats/rollup",
-            None::<&()>,
-            Some(body),
-            "runRollup",
-        )
-        .await
-    }
     /// List use cases waiting on Stream
     ///
-    /// `GET /v1/ops/use-cases` (`listUseCasesForReview`).
+    /// `GET /v1/manage/use-cases` (`listUseCasesForReview`).
     pub async fn list_use_cases_for_review(
         &self,
         query: &ListUseCasesForReviewQuery,
     ) -> Result<types::ReviewQueue> {
         self.send(
             Method::GET,
-            "/v1/ops/use-cases",
+            "/v1/manage/use-cases",
             Some(query),
             None::<&()>,
             "listUseCasesForReview",
@@ -3303,11 +3336,11 @@ impl Client {
     }
     /// Get a use case to review
     ///
-    /// `GET /v1/ops/use-cases/{id}` (`getUseCaseForReview`).
+    /// `GET /v1/manage/use-cases/{id}` (`getUseCaseForReview`).
     pub async fn get_use_case_for_review(&self, id: &str) -> Result<types::UseCaseForReview> {
         self.send(
             Method::GET,
-            &format!("/v1/ops/use-cases/{id}", id = segment(id)),
+            &format!("/v1/manage/use-cases/{id}", id = segment(id)),
             None::<&()>,
             None::<&()>,
             "getUseCaseForReview",
@@ -3316,7 +3349,7 @@ impl Client {
     }
     /// Review a submitted use case
     ///
-    /// `POST /v1/ops/use-cases/{id}/review` (`reviewUseCase`).
+    /// `POST /v1/manage/use-cases/{id}/review` (`reviewUseCase`).
     pub async fn review_use_case(
         &self,
         id: &str,
@@ -3324,12 +3357,19 @@ impl Client {
     ) -> Result<types::UseCaseForReview> {
         self.send(
             Method::POST,
-            &format!("/v1/ops/use-cases/{id}/review", id = segment(id)),
+            &format!("/v1/manage/use-cases/{id}/review", id = segment(id)),
             None::<&()>,
             Some(body),
             "reviewUseCase",
         )
         .await
+    }
+    /// Read the text of one page, and return it as Markdown
+    ///
+    /// `POST /v1/ocr` (`readPage`).
+    pub async fn read_page(&self, body: &types::OcrRequest) -> Result<types::OcrResult> {
+        self.send(Method::POST, "/v1/ocr", None::<&()>, Some(body), "readPage")
+            .await
     }
     /// Get the business profile
     ///
@@ -4602,7 +4642,7 @@ pub struct ListAgentConfigsQuery {
 /// The query string `listConnections` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ListConnectionsQuery {
-    /// app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+    /// app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_type: Option<String>,
     /// Keeps one connector's.
@@ -4914,6 +4954,35 @@ pub struct ImportDataQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
 }
+/// The query string `listActivity` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListActivityQuery {
+    /// The first UTC day read, YYYY-MM-DD.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Up to 1000. Omitted is 500.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+/// The query string `getOrganizationActivity` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GetOrganizationActivityQuery {
+    /// Read from this on, at most 90 days ago. Omitted is 30 days ago.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+}
 /// The query string `getActivePriceList` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GetActivePriceListQuery {
@@ -5023,35 +5092,6 @@ pub struct ManageListTeamsQuery {
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<String>,
-}
-/// The query string `listActivity` takes. A field left `None` is left out.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct ListActivityQuery {
-    /// The first UTC day read, YYYY-MM-DD.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub from: Option<String>,
-    /// The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub to: Option<String>,
-    /// Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub org_id: Option<String>,
-    /// Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub app_id: Option<String>,
-    /// Up to 1000. Omitted is 500.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<i64>,
-    /// The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
-}
-/// The query string `getOrganizationActivity` takes. A field left `None` is left out.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct GetOrganizationActivityQuery {
-    /// Read from this on, at most 90 days ago. Omitted is 30 days ago.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
 }
 /// The query string `listUseCasesForReview` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]

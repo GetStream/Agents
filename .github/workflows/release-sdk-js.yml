@@ -41,27 +41,33 @@ jobs:
           # another run would hand that token to whatever it planted.
           package-manager-cache: false
 
+      # The runner's own `yarn` reads .yarnrc.yml's yarnPath and runs the release committed under
+      # .yarn/releases, without Corepack. The install is the SDK and the workspace root, whose
+      # devDependencies are the release tooling: both come from the root yarn.lock, so every
+      # package this job runs is locked and went through .yarnrc.yml's npmMinimalAgeGate.
       - name: Install
-        run: npm ci
+        run: yarn workspaces focus @stream-io/stream-agents-root @stream-io/stream-agents
 
       - name: Check the generated types are in step with the spec
-        run: npm run types -- --check
+        run: yarn types --check
 
       - name: Test
-        run: npm test
+        run: yarn test
 
-      # Installed here rather than as dev dependencies, so the SDK's own lockfile carries
-      # none of the release tooling. The preset stays on 9: semantic-release's notes
-      # generator ships conventional-changelog-writer 8, which cannot render preset 10.
+      # semantic-release and its preset are the workspace root's devDependencies, run from sdks/js,
+      # where release.config.mjs is. The root's release:sdk-js script turns off npm's workspace
+      # update: @semantic-release/npm runs `npm version` in sdks/js, and npm would otherwise
+      # reinstall the root workspace itself and fail on the examples' `workspace:*`.
       - name: Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
-        run: >
-          npx --yes
-          -p semantic-release@25.0.9
-          -p conventional-changelog-conventionalcommits@9.3.1
-          semantic-release $([ "$DRY_RUN" = "true" ] && echo --dry-run)
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            yarn release:sdk-js --dry-run
+          else
+            yarn release:sdk-js
+          fi
 
       # The release is created as a draft so that publishing it can leave the repository's
       # latest release where it is: the repo's `vX.Y.Z` release.

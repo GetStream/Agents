@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// The exact body `POST /v1/agents/sessions/query` is sent, and the pin a session update carries.
 @Suite struct SessionQueryTests {

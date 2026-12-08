@@ -1,7 +1,7 @@
 /**
  * Generated from sdks/go/agents/a2ui. Do not edit.
  *
- * Regenerate with `npm run a2ui` in sdks/js, after sdks/go/agents/a2ui/generate.sh.
+ * Regenerate with `yarn a2ui` in sdks/js, after sdks/go/agents/a2ui/generate.sh.
  */
 
 /** A JSON Schema as the A2UI catalog has it. */

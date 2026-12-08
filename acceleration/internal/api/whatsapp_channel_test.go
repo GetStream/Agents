@@ -32,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -125,9 +126,9 @@ func (s *WhatsAppChannelSuite) TestTheConnectionsAccountIsItsPhoneNumberID() {
 }
 
 // The connection SetupTest makes, with phone_number_id alone and its token saved again, is on
-// revision 5 and has no waba_id: no value for it, not an empty one.
-func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnRevision5() {
-	s.Equal(5, s.connection.DefinitionRevision)
+// the latest revision, 7, and has no waba_id: no value for it, not an empty one.
+func (s *WhatsAppChannelSuite) TestAConnectionWithoutAWABAIDIsMadeOnTheLatestRevision() {
+	s.Equal(7, s.connection.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, s.connection.Inputs)
 	s.Equal(store.ConnectionConnected, string(s.connection.Status))
 }
@@ -139,14 +140,14 @@ func (s *WhatsAppChannelSuite) TestAConnectionWithAWABAIDKeepsIt() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
 		appOwned("whatsapp", "phone_number_id", unit, "waba_id", waba), &created))
-	s.Equal(5, created.DefinitionRevision)
+	s.Equal(7, created.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, created.Inputs)
 
 	var saved Connection
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
 		map[string]any{"expected_revision": created.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(5, saved.DefinitionRevision)
+	s.Equal(7, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": unit, "waba_id": waba}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 	s.Equal(unit, saved.AccountID)
@@ -169,17 +170,22 @@ func (s *WhatsAppChannelSuite) TestTheCatalogShowsWABAIDAsOptional() {
 	var connector Connector
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &connector))
 
-	s.Equal([]ConnectorInput{
-		{Name: "phone_number_id", Pattern: "[0-9]{1,32}"},
-		{Name: "waba_id", Pattern: "[0-9]{1,32}", Optional: true},
-	}, connector.Inputs)
+	type shown struct {
+		name, pattern string
+		optional      bool
+	}
+	var inputs []shown
+	for _, input := range connector.Inputs {
+		inputs = append(inputs, shown{input.Name, input.Pattern, input.Optional})
+	}
+	s.Equal([]shown{{"phone_number_id", "[0-9]{1,32}", false}, {"waba_id", "[0-9]{1,32}", true}}, inputs)
 }
 
 // The control: a connection pinned to revision 3, as every WhatsApp connection made before
-// revision 5 is, still answers from its number. Its token saved again moves it to revision 5
-// with its inputs as they were, as a saved token moves a bearer connection to any latest
-// revision that takes its inputs.
-func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToRevision5AsItWas() {
+// revision 5 is, still answers from its number. Its token saved again moves it to the latest
+// revision, 7, with its inputs as they were, as a saved token moves a bearer connection to any
+// latest revision that takes its inputs.
+func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToTheLatestRevisionAsItWas() {
 	s.pinTo(3)
 	person := "16505551234"
 	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, person, "Is it open on Sunday?")))
@@ -192,7 +198,7 @@ func (s *WhatsAppChannelSuite) TestARevision3ConnectionAnswersAndMovesToRevision
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+s.connection.ID+"/credentials",
 		map[string]any{"expected_revision": pinned.Revision, "values": map[string]string{bearer.SuppliedToken: s.token}}, &saved))
 
-	s.Equal(5, saved.DefinitionRevision)
+	s.Equal(7, saved.DefinitionRevision)
 	s.Equal(map[string]string{"phone_number_id": s.unit}, saved.Inputs)
 	s.Equal(store.ConnectionConnected, string(saved.Status))
 }
@@ -206,6 +212,30 @@ func (s *WhatsAppChannelSuite) TestMetasHandshakeIsAnsweredWithItsChallenge() {
 	s.Equal("1158201444", body)
 	s.Equal("text/plain; charset=utf-8", response.Header.Get("Content-Type"))
 	s.Equal("nosniff", response.Header.Get("X-Content-Type-Options"))
+}
+
+// TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn (AI-2915): what a
+// dashboard shows a person to paste at Meta, the catalog's events URL prefix followed by the app
+// id as the Callback URL and the app id as the Verify token, is answered with the challenge, on a
+// router whose ROUTER_PUBLIC_URL is the test's server.
+func (s *WhatsAppChannelSuite) TestTheCatalogsCallbackURLAndVerifyTokenAreWhatMetasHandshakeIsAnsweredOn() {
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+	s.router.publicURL = s.server.URL
+	var whatsapp Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/whatsapp", nil, &whatsapp))
+	s.Require().NotNil(whatsapp.ProviderApp)
+	s.Require().True(whatsapp.ProviderApp.VerifyToken)
+
+	query := url.Values{"hub.mode": {"subscribe"}, "hub.verify_token": {s.app}, "hub.challenge": {"1158201444"}}
+	response, err := http.Get(whatsapp.ProviderApp.EventsURLPrefix + s.app + "?" + query.Encode())
+
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.Equal("1158201444", string(body))
 }
 
 // A handshake with another token, another mode or a challenge that is not digits is refused
@@ -936,11 +966,11 @@ func (s *WhatsAppChannelSuite) TestATapOnALineWithoutAWABAIDGoesToTheUnhandledDe
 	s.Len(unhandled.requests(), 1, "the text is answered, so it is not forwarded")
 }
 
-// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap.
-// The tap still opens the 24-hour window, so without the record the backend's next follow-up would reach the person as
-// free text. The bridge sends no confirmation, since the customer's backend sent the template and gets the tap.
-// Defect caught: a person who tapped «Stop promotions» on a template a day after they last wrote gets the follow-ups.
-func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut() {
+// A tap that opts out on a line without a waba_id records the person's opt-out, though the line does not take the tap,
+// and the person gets the one confirmation a typed STOP gets. The tap still opens the 24-hour window, so without the
+// record the backend's next follow-up would reach the person as free text. Defects caught: a person who tapped «Stop
+// promotions» on a template a day after they last wrote gets the follow-ups, or is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOutAndConfirmsIt() {
 	s.Require().NotContains(s.connection.Inputs, "waba_id")
 	for _, label := range []string{"Stop promotions", "Unsubscribe from All", "Opt-out"} {
 		s.Run(label, func() {
@@ -949,24 +979,187 @@ func (s *WhatsAppChannelSuite) TestAStopTapOnALineWithoutAWABAIDOptsThePersonOut
 
 			s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", label))))
 
+			s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped},
+				s.took(sent + 1)[sent].withoutAuthorization(), "the confirmation goes out as text, as the tap opened the window")
 			s.Equal(1, s.liveOptOuts("+"+person))
 			s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
 			s.settled()
-			s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond,
-				"neither a confirmation nor the follow-up goes out")
+			s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond,
+				"nothing follows the confirmation")
 		})
 	}
 }
 
-// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs.
-func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOut() {
+// The same on a line still on revision 3, which drops every tap for its revision, not for its inputs. Its revision
+// reads no tap, so the confirmation's recipient comes from the latest revision, which read the tap. Defect caught: the
+// thread's parts read with the connection's own revision, so a revision 3 line confirms nothing.
+func (s *WhatsAppChannelSuite) TestAStopTapOnARevision3LineOptsThePersonOutAndConfirmsIt() {
 	s.pinTo(3)
 	person, channel := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
 
 	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
 
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
 	s.Equal(1, s.liveOptOuts("+"+person))
 	s.ErrorIs(s.followUp(channel), channelbridge.ErrOptedOut)
+}
+
+// The confirmation of a dropped Stop tap is the use case's text when the line's use case has one, as a typed STOP's is.
+// Defect caught: the dropped tap confirmed with the default text while a typed STOP on the same line gets the
+// customer's own.
+func (s *WhatsAppChannelSuite) TestAStopTapIsConfirmedWithTheUseCasesText() {
+	useCase := store.UseCase{CustomerID: s.customerID(), Name: "acme", IsDefault: true, Status: dlc.Draft, OptOutMessage: "Acme: you are unsubscribed."}
+	s.Require().NoError(s.store.UseCases.Insert(context.Background(), &useCase))
+	person, typist := s.digits(), s.digits()
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))))
+	s.Require().Equal(http.StatusOK, s.deliver(s.received(s.unit, typist, "STOP")))
+
+	confirmations := s.took(2)
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: useCase.OptOutMessage}, confirmations[0].withoutAuthorization())
+	s.Equal(metaMessage{unit: s.unit, to: "+" + typist, kind: "text", text: useCase.OptOutMessage}, confirmations[1].withoutAuthorization())
+}
+
+// The same tap delivered again, as Meta retries a delivery or as anyone the customer forwards the signed body to sends it
+// again, gets no second confirmation: the tap's claim is the record of the answer. Defect caught: each delivery of the
+// tap tells the person again that they are unsubscribed.
+func (s *WhatsAppChannelSuite) TestAStopTapDeliveredAgainIsConfirmedOnce() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.took(sent + 1)
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+}
+
+// A delivery answered 500 after the tap's opt-out was recorded, here because the window cannot be recorded, still
+// confirms the tap, and Meta's retry confirms nothing. Defects caught: the confirmation skipped on the 500, so the person
+// is never told, since the retry finds the tap claimed; or sent again by the retry.
+func (s *WhatsAppChannelSuite) TestAStopTapAnswered500IsConfirmedOnce() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failFirstQueries("SET last_inbound_at = '", 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent+1 }, dropped, 20*time.Millisecond)
+}
+
+// Two people tap stop in one delivery, and the second one's opt-out cannot be recorded, so the delivery is answered 500.
+// The first person, whose tap is claimed already, is confirmed now, and Meta's retry confirms only the second. Defect
+// caught: the taps claimed before the failure are left out, so the first person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestATapClaimedBeforeAnotherOneFailsIsConfirmed() {
+	first, second := s.digits(), s.digits()
+	body := s.delivery(s.unit, s.tap(first, "PROMO_OPT_OUT", "Stop promotions"), s.tap(second, "PROMO_OPT_OUT", "Stop promotions"))
+	s.failQueriesAfter(`INSERT INTO "opt_outs"`, 1, 1)
+
+	s.Require().Equal(http.StatusInternalServerError, s.deliver(body))
+	s.Equal(metaMessage{unit: s.unit, to: "+" + first, kind: "text", text: telnyxStopped}, s.took(1)[0].withoutAuthorization())
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + second, kind: "text", text: telnyxStopped}, s.took(2)[1].withoutAuthorization())
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > 2 }, dropped, 20*time.Millisecond)
+}
+
+// Meta hangs up while the tap's opt-out is being recorded. The record is kept off the request, so it still completes, and
+// the person is confirmed once. Defect caught: the record runs on the request, so the hang-up rolls it back and the
+// delivery's retry, if any, starts again, or, when it committed as the hang-up came, the tap is claimed but never
+// confirmed.
+func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnWhileItsOptOutIsRecordedIsConfirmed() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	s.trigger("slow_opt_out", "opt_outs", "INSERT", "NEW.customer_id = '"+s.customerID()+"'", "PERFORM pg_sleep(1);")
+
+	s.hangUp(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions")), 300*time.Millisecond)
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+person))
+}
+
+// Meta hangs up while the delivery's window is being recorded, before the confirmation starts. The confirmation does not
+// depend on the request, because the retry finds the tap claimed and would send nothing. Defect caught: the confirmation
+// runs on the request's context, so the hang-up cuts it and the person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAStopTapMetaHangsUpOnBeforeTheConfirmationStartsIsConfirmed() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	s.trigger("slow_window", "channel_threads", "UPDATE",
+		"NEW.customer_id = '"+s.customerID()+"' AND NEW.last_inbound_at > now() - interval '1 minute'", "PERFORM pg_sleep(1);")
+
+	s.hangUp(s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions")), 300*time.Millisecond)
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + person, kind: "text", text: telnyxStopped}, s.took(sent + 1)[sent].withoutAuthorization())
+}
+
+// Several people tap stop in one delivery, and Meta does not answer the confirmations. The confirmations share one
+// timeout, so the delivery waits for it once, not once per tap, and each person is still opted out. Defect caught: each
+// confirmation has its own timeout, so a delivery of n taps holds Meta's webhook n times as long.
+func (s *WhatsAppChannelSuite) TestTheConfirmationsOfOneDeliveryShareOneTimeout() {
+	people := []string{s.digits(), s.digits(), s.digits()}
+	s.meta.heldTexts = make(chan struct{})
+	s.T().Cleanup(func() { close(s.meta.heldTexts) })
+	taps := make([]map[string]any, len(people))
+	for i, person := range people {
+		taps[i] = s.tap(person, "PROMO_OPT_OUT", "Stop promotions")
+	}
+
+	started := time.Now()
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit, taps...)))
+
+	s.Less(time.Since(started), 2*confirmTimeout, "the delivery waited for one confirmation timeout, not one per tap")
+	for _, person := range people {
+		s.Equal(1, s.liveOptOuts("+"+person))
+	}
+}
+
+// A confirmation Meta did not take is not sent again: the bridge cannot tell whether Meta delivered it, as with a router
+// that stops during the send, so the tap stays claimed and the delivery is answered 200. Defects caught: the failed send
+// answered 500, or the claim given back, so Meta's retry may send the person a second confirmation.
+func (s *WhatsAppChannelSuite) TestAConfirmationMetaDidNotTakeIsNotSentAgain() {
+	person, _ := s.wroteADayAgo(s.unit)
+	sent := len(s.meta.sent())
+	body := s.delivery(s.unit, s.tap(person, "PROMO_OPT_OUT", "Stop promotions"))
+	failed := strings.Count(s.logged.String(), "could not answer a keyword")
+	s.meta.textRefusal = &metaRefusal{status: http.StatusInternalServerError, body: `{"error": {"message": "synthetic failure", "code": 1}}`}
+
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+	s.Equal(failed+1, strings.Count(s.logged.String(), "could not answer a keyword"), "the bridge tried the send")
+	s.Equal(1, s.liveOptOuts("+"+person))
+
+	s.meta.textRefusal = nil
+	s.Require().Equal(http.StatusOK, s.deliver(body))
+
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > sent }, dropped, 20*time.Millisecond)
+}
+
+// Two people tap stop in one delivery, and the first one's confirmation cannot be prepared because the store fails. The
+// second person is still confirmed, and both are opted out. Defect caught: the first failure ends the loop, so the
+// second person is opted out without being told.
+func (s *WhatsAppChannelSuite) TestAConfirmationThatFailsDoesNotStopTheNextOne() {
+	first, second := s.digits(), s.digits()
+	// The events route reads the latest revision first, then each confirmation reads it before its send does.
+	s.failQueriesAfter(`ORDER BY "revision" DESC`, 1, 1)
+
+	s.Require().Equal(http.StatusOK, s.deliver(s.delivery(s.unit,
+		s.tap(first, "PROMO_OPT_OUT", "Stop promotions"), s.tap(second, "PROMO_OPT_OUT", "Stop promotions"))))
+
+	s.Equal(metaMessage{unit: s.unit, to: "+" + second, kind: "text", text: telnyxStopped}, s.took(1)[0].withoutAuthorization())
+	s.Equal(1, s.liveOptOuts("+"+first))
+	s.Equal(1, s.liveOptOuts("+"+second))
+	s.settled()
+	s.Never(func() bool { return len(s.meta.sent()) > 1 }, dropped, 20*time.Millisecond)
 }
 
 // The control: a dropped tap whose label does not opt out records no opt-out, and the follow-up after it goes out, as
@@ -1237,9 +1430,9 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 }
 
 // pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
-// revision 3 is revision 5 without the waba_id input and the button kind, revision 2 is revision
-// 3 without the photo's file (also[0].media, media_lookup), and revision 1 is revision 2 without
-// its caption entries.
+// revision 3 is revision 7 without the waba_id input, the button kind and the credential check,
+// revision 2 is revision 3 without the photo's file (also[0].media, media_lookup), and revision 1
+// is revision 2 without its caption entries.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
 	older := string(s.revision3())
@@ -1275,23 +1468,27 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 		}))
 }
 
-// revision3 is whatsapp.yaml as revision 3 was: revision 5 without the waba_id input and
-// without the button kind.
+// revision3 is whatsapp.yaml as revision 3 was: revision 7 without the waba_id input, the
+// button kind and the credential check. The labels and setup steps it keeps are read by no
+// delivery.
 func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)
 	start := strings.Index(string(raw), "  # The WhatsApp Business Account (WABA) that owns")
-	waba := "  - name: waba_id\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+	waba := "    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
 	end := strings.Index(string(raw), waba)
 	s.Require().True(start >= 0 && end > start)
+	s.Require().Contains(string(raw)[start:end], "  - name: waba_id\n")
 	tapStart := strings.Index(string(raw), "      # [button]: a tap on a quick-reply button")
 	tap := "      - match:\n          $.entry[*].changes[*].value.messages[*].type: button\n" +
 		"        text: $.entry[*].changes[*].value.messages[*].button.text\n" +
 		"        requires: waba_id\n"
 	tapEnd := strings.Index(string(raw), tap)
 	s.Require().True(tapStart >= 0 && tapEnd > tapStart)
-	older := strings.NewReplacer("\nrevision: 5\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
-		string(raw)[tapStart:tapEnd+len(tap)], "").Replace(string(raw))
+	check := credentialCheckBlock(s.T(), string(raw))
+	older := strings.NewReplacer("\nrevision: 7\n", "\nrevision: 3\n", string(raw)[start:end+len(waba)], "",
+		string(raw)[tapStart:tapEnd+len(tap)], "", check, "").Replace(string(raw))
+	s.Require().NotContains(older, "\n  credential_check: ")
 	s.Require().NotContains(older, "name: waba_id")
 	s.Require().NotContains(older, "button.text")
 	return []byte(older)
@@ -1435,6 +1632,19 @@ func (s *WhatsAppChannelSuite) deliverSigned(body []byte, secret string) int {
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	return response.StatusCode
+}
+
+// hangUp posts body to the app's events URL as deliverSigned does, and gives up after wait, as Meta does when the router
+// is slow to answer.
+func (s *WhatsAppChannelSuite) hangUp(body []byte, wait time.Duration) {
+	mac := hmac.New(sha256.New, []byte(s.secret))
+	mac.Write(body)
+	request, err := http.NewRequest(http.MethodPost, s.server.URL+providerAppEventsPath+"whatsapp/"+s.app, bytes.NewReader(body))
+	s.Require().NoError(err)
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	_, err = (&http.Client{Timeout: wait}).Do(request)
+	s.Require().Error(err, "the router answered before Meta hung up")
 }
 
 // handshake is Meta's GET on an app's events URL.
@@ -1587,6 +1797,9 @@ type fakeMeta struct {
 	// held, when set, keeps the answer to each template send the fake takes until it is closed,
 	// as a send Meta is slow to answer.
 	held chan struct{}
+	// heldTexts is the same for each text send: its answer waits until it is closed, or the sender gives up, as a Graph that
+	// does not answer a confirmation.
+	heldTexts chan struct{}
 }
 
 // metaRefusal is an answer in which Meta refuses a send: its status and body, and its
@@ -1709,6 +1922,10 @@ func (m metaMessage) withoutAuthorization() metaMessage {
 	return m
 }
 
+// confirmTimeout is how long the test's bridge lets one delivery's confirmations take (channelBridgeOptions), not the
+// production sendTimeout of 20 s.
+const confirmTimeout = time.Second
+
 // metaTokenPrefix starts the access token of every test's number: the bearer header of a send
 // tells whose test it came from.
 const metaTokenPrefix = "synthetic-meta-token-"
@@ -1783,8 +2000,11 @@ func (f *fakeMeta) send(w http.ResponseWriter, r *http.Request) {
 		f.dropAnswers--
 	}
 	held := f.held
+	if sent.Type != "template" {
+		held = f.heldTexts
+	}
 	f.mu.Unlock()
-	if held != nil && sent.Type == "template" {
+	if held != nil {
 		select {
 		case <-held:
 		case <-r.Context().Done():

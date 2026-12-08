@@ -80,7 +80,7 @@ env:
   PINNED_SHARD_2: >-
     ./internal/llm/openaicompat ./internal/api ./internal/sandbox/daytona ./internal/metered
   PINNED_SHARD_3: >-
-    ./internal/audiofloor ./internal/agent ./cmd/router ./internal/video
+    ./internal/audiofloor ./internal/agent ./cmd/router ./internal/video ./internal/echocancel
 
 jobs:
   lint:
@@ -305,10 +305,10 @@ jobs:
             go-test-other-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('**/go.sum', 'go.work.sum') }}-
             go-test-other-${{ runner.os }}-${{ runner.arch }}-${{ steps.setup-go.outputs.go-version }}-
 
-      # Without the experiment the Opus codec runs its scalar code, which must still build
-      # and pass.
+      # Without the experiment the Opus codec and the echo canceller run their scalar code,
+      # which must still build and pass.
       - name: Test the audio without SIMD
-        run: go build ./... && go test ./internal/audio/... ./internal/audiofloor/... ./internal/agent/streamedge/...
+        run: go build ./... && go test ./internal/audio/... ./internal/audiofloor/... ./internal/agent/streamedge/... ./internal/echocancel/...
         working-directory: acceleration
 
       - name: Test phonecheck

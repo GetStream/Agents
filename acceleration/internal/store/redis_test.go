@@ -91,13 +91,15 @@ func (s *StoreSuite) TestAnAppMovedToAnotherOrganizationIsWhatTheReplicaOnAClust
 	var stale atomic.Int64
 	var moves sync.WaitGroup
 	prefix := rand.Text()
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-first"))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-second"))
 	for writer := range 16 {
 		moves.Add(1)
 		go func() {
 			defer moves.Done()
 			for attempt := range 500 {
 				app := fmt.Sprintf("app-%s-%d-%d", prefix, writer, attempt)
-				if err := replica.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-first"}); err != nil {
+				if err := replica.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: "org-first", Name: app}); err != nil {
 					stale.Add(1)
 				}
 				for range 2 {
@@ -105,7 +107,7 @@ func (s *StoreSuite) TestAnAppMovedToAnotherOrganizationIsWhatTheReplicaOnAClust
 						stale.Add(1)
 					}
 				}
-				if err := replica.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-second"}); err != nil {
+				if err := replica.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: "org-second", Name: app}); err != nil {
 					stale.Add(1)
 				}
 				if now, err := replica.Policies.OfApp(s.ctx, app); err != nil || now.OrganizationID != "org-second" {
@@ -124,24 +126,26 @@ func (s *StoreSuite) TestAnAppMovedToAnotherOrganizationIsWhatTheReplicaOnAClust
 	var stale atomic.Int64
 	var moves sync.WaitGroup
 	prefix := rand.Text()
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-first"))
+	s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-second"))
 	for writer := range 16 {
 		moves.Add(1)
 		go func() {
 			defer moves.Done()
 			for attempt := range 500 {
 				app := fmt.Sprintf("app-%s-%d-%d", prefix, writer, attempt)
-				if err := replica.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-first"}); err != nil {
+				if err := replica.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: "org-first", Name: app}); err != nil {
 					stale.Add(1)
 				}
 				for range 2 {
-					if _, err := replica.AppOrganizations.Get(s.ctx, app); err != nil {
+					if _, err := replica.Apps.OrganizationOf(s.ctx, app); err != nil {
 						stale.Add(1)
 					}
 				}
-				if err := replica.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-second"}); err != nil {
+				if err := replica.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: "org-second", Name: app}); err != nil {
 					stale.Add(1)
 				}
-				if now, err := replica.AppOrganizations.Get(s.ctx, app); err != nil || now.OrganizationID != "org-second" {
+				if now, err := replica.Apps.OrganizationOf(s.ctx, app); err != nil || now != "org-second" {
 					stale.Add(1)
 				}
 			}
@@ -1021,8 +1025,10 @@ func (s *StoreSuite) TestAWriteWithNoCacheReadsNoTransactionID() {
 	s.T().Cleanup(func() { s.NoError(uncached.Close()) })
 	uncached.global.AddQueryHook(&s.queries)
 
+	s.Require().NoError(uncached.Organizations.Ensure(s.ctx, "org-1"))
 	s.Equal(3, s.countQueries(func() {
-		s.Require().NoError(uncached.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-" + newID(), OrganizationID: "org-1"}))
+		id := "app-" + newID()
+		s.Require().NoError(uncached.Apps.Upsert(s.ctx, &App{ID: id, OrganizationID: "org-1", Name: id}))
 	}), "begin, the write and commit")
 }
 
@@ -1277,23 +1283,25 @@ func (s *StoreSuite) TestEveryCachedWriteARequestGaveUpOnLeavesNoStaleCopy() {
 			_, err = s.store.AgentConfigs.GetByName(s.ctx, "acme-app", was)
 			s.ErrorIs(err, ErrNoAgentConfig)
 		},
-		"AppOrganizations.Upsert": func() {
+		"Apps.Upsert": func() {
 			app := "app-" + newID()
-			s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: "org-before"}))
-			err := s.readWhileWriting(s.lockingWhere("app_organizations", "app_id = ?", app), func(ctx context.Context) error {
-				return s.store.AppOrganizations.Upsert(ctx, &AppOrganization{AppID: app, OrganizationID: "org-after"})
+			s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-before"))
+			s.Require().NoError(s.store.Organizations.Ensure(s.ctx, "org-after"))
+			s.Require().NoError(s.store.Apps.Upsert(s.ctx, &App{ID: app, OrganizationID: "org-before", Name: app}))
+			err := s.readWhileWriting(s.lockingWhere("apps", "id = ?", app), func(ctx context.Context) error {
+				return s.store.Apps.Upsert(ctx, &App{ID: app, OrganizationID: "org-after", Name: app})
 			}, func() {
-				seen, err := s.store.AppOrganizations.Get(s.ctx, app)
+				seen, err := s.store.Apps.OrganizationOf(s.ctx, app)
 				s.Require().NoError(err)
-				s.Require().Equal("org-before", seen.OrganizationID, "the app has not moved yet")
+				s.Require().Equal("org-before", seen, "the app has not moved yet")
 				policies, err := s.store.Policies.OfApp(s.ctx, app)
 				s.Require().NoError(err)
 				s.Require().Equal("org-before", policies.OrganizationID, "the app's policies are not moved yet")
 			}, bun.Tx.Commit)
 			s.Require().NoError(err)
-			seen, err := s.store.AppOrganizations.Get(s.ctx, app)
+			seen, err := s.store.Apps.OrganizationOf(s.ctx, app)
 			s.Require().NoError(err)
-			s.Equal("org-after", seen.OrganizationID)
+			s.Equal("org-after", seen)
 			policies, err := s.store.Policies.OfApp(s.ctx, app)
 			s.Require().NoError(err)
 			s.Equal("org-after", policies.OrganizationID, "the app's policies are read under the new organization")

@@ -851,6 +851,25 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 	s.Equal("resident", owner)
 }
 
+// Defect: a row from a release before error codes, with an error and no error_code, refused, or
+// read back with a code it never had.
+func (s *DataMoveSuite) TestAnImportedRowWithoutAnErrorCodeKeepsNone() {
+	page := KnowledgeURL{CustomerID: "acme", Namespace: "docs", URL: "https://acme.example/faq", RefreshHours: 24}
+	s.Require().NoError(s.source.KnowledgeURLs.Insert(s.ctx, &page))
+	exported := s.export("acme").of("knowledge_urls")[0]
+	delete(exported, "error_code")
+	exported["state"], exported["error"] = KnowledgeURLFailed, "urls: the page could not be read"
+	row, err := json.Marshal(exported)
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "acme", "knowledge_urls", row))
+
+	imported, err := s.destination.KnowledgeURLs.Get(s.ctx, "acme", page.ID)
+	s.Require().NoError(err)
+	s.Equal("urls: the page could not be read", imported.Error)
+	s.Empty(imported.ErrorCode)
+}
+
 // A refused import reads the row it would replace only among the importer's own rows: another
 // customer's row of that id is not forgotten under the importer's cached names.
 func (s *DataMoveSuite) TestAnImportOverAnotherCustomersIdKeepsTheImportersCachedConfig() {
@@ -1979,7 +1998,8 @@ func (s *DataMoveSuite) TestAnImportedConfigOverTheSandboxLimitsIsRefused() {
 }
 
 func (s *DataMoveSuite) TestAnImportedRequestIsNotBilledAndCountsAgainstTheAppsOwnOrganization() {
-	s.Require().NoError(s.destination.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "acme", OrganizationID: "acme-org"}))
+	s.Require().NoError(s.destination.Organizations.Ensure(s.ctx, "acme-org"))
+	s.Require().NoError(s.destination.Apps.Upsert(s.ctx, &App{ID: "acme", OrganizationID: "acme-org", Name: "acme"}))
 	s.Require().NoError(insertRequest(s.ctx, s.source, &Request{UsageID: uuid.Must(uuid.NewV7()), Modality: "stt",
 		CustomerID: "acme", OrganizationID: "another-org", Billable: true, CostMicros: -5_000_000,
 		Provider: "deepgram", Model: "flux", StartedAt: time.Now().UTC(), Success: true}))
@@ -3628,7 +3648,7 @@ func (s *DataMoveSuite) TestCopyingAgainDuringARefreshKeepsCredentialsSealedUnde
 	connection.CredentialsSealed = []byte("sealed under the data key of moved")
 	connection.CredentialsKEKVersion = 0
 	connection.CredentialsDataKeyVersion = new(1)
-	s.Require().NoError(s.destination.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(s.destination.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 
 	s.move("acme", "moved")
 
@@ -3650,7 +3670,7 @@ func (s *DataMoveSuite) authorizeAgain(store *Store, customerID, id string) Conn
 	connection.CredentialsSealed = []byte("sealed on " + customerID)
 	connection.CredentialsKEKVersion = 1
 	connection.ExpiresAt = &expires
-	s.Require().NoError(store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, connection.Revision-1))
+	s.Require().NoError(store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, connection.Revision-1))
 	return connection
 }
 
@@ -4996,7 +5016,7 @@ func (s *DataMoveSuite) TestAMovedNumberLeavesItsTrunkBehind() {
 	s.ownNumber("+15550000110")
 	s.Require().NoError(s.source.StreamTrunks.InGroup(s.ctx, TrunkGroup{CustomerID: "acme", Vendor: sipTrunkVendor},
 		func(_ context.Context, tx *TrunkGroupTx) error {
-			if err := tx.SaveTrunk(StreamTrunk{
+			if err := tx.UpsertTrunk(StreamTrunk{
 				ID: trunkID, BridgeURI: "sip:trunk.example.com", BridgeUsername: "agent",
 				BridgePasswordSealed: []byte("sealed bridge"), BridgePasswordKEKVersion: 1, Own: true,
 			}); err != nil {

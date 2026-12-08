@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -100,7 +101,7 @@ func (s *LimitsSuite) TestGrantsListWithTheCallersKeyInTheQuery() {
 func (s *LimitsSuite) TestAGrantUntilMidnightLetsTheUserSpendAgainToday() {
 	s.create(map[string]any{"subject": "user", "app_id": s.customerID(), "interval": "daily", "limit_micros": 1_000_000})
 	s.spend(1_000_000, func(event *usage.Event) { event.UserID = "u1" })
-	u1 := s.signedIn(jwt.MapClaims{"user_id": "u1"}, "jwt", user, "u1")
+	u1 := s.signedIn(auth.KindAuthenticated, "u1", user)
 	s.searchedUntil(u1, http.StatusTooManyRequests)
 	_, midnight := usage.Window(usage.Daily, time.Now())
 
@@ -312,6 +313,29 @@ func (s *LimitsSuite) TestAGrantsReasonIsMoreThanSpaces() {
 		map[string]any{"reason": "   "})
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeValidationFailed, failure.Code)
+}
+
+func (s *LimitsSuite) TestAGrantsReasonOfOnlyAnyKindOfSpaceIsRefused() {
+	s.create(map[string]any{"subject": "organization", "interval": "monthly", "limit_micros": 5})
+	made := s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "x"})
+	paths := map[string]string{
+		"create":   "/v1/spend/limits/grants",
+		"revoke":   grantPath(made.Id, "revoke"),
+		"unrevoke": grantPath(made.Id, "unrevoke"),
+	}
+
+	for _, blank := range []string{"\u00a0", "\u2003", "\v", "\u0085", "\u2028", "\u3000"} {
+		for operation, path := range paths {
+			body := map[string]any{"reason": blank}
+			if operation == "create" {
+				body = map[string]any{"subject": "organization", "amount_micros": 5, "reason": blank}
+			}
+			status, failure := s.refusal(s.serverClient, http.MethodPost, path, body)
+			s.Equal(http.StatusBadRequest, status, "%s %q", operation, blank)
+			s.Equal(codeValidationFailed, failure.Code, "%s %q", operation, blank)
+		}
+	}
+	s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "\u00a0close\u2003"})
 }
 
 func (s *LimitsSuite) TestACustomerGrantDoesNotLiftTheSpendHardLimit() {

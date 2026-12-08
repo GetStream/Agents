@@ -212,6 +212,34 @@ func TestTheRoutersSentryEventsCarryNoStaffKey(t *testing.T) {
 	}
 }
 
+// A socket's JWT rides in Sec-WebSocket-Protocol, which sentry-go's header filter does not
+// scrub, so the router's own redaction takes the header out.
+func TestTheRoutersSentryEventsCarryNoSocketToken(t *testing.T) {
+	token := rand.Text()
+	options := sentryOptions()
+	var sent []*sentry.Event
+	redact := options.BeforeSend
+	options.BeforeSend = func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
+		sent = append(sent, redact(event, hint))
+		return nil
+	}
+	client, err := sentry.NewClient(options)
+	require.NoError(t, err)
+	scope := sentry.NewScope()
+	request := httptest.NewRequest(http.MethodGet, "/v1/agents/socket?api_key=k", nil)
+	request.Header.Set("Upgrade", "websocket")
+	request.Header.Set("X-Stream-Client", "stream-agents-go")
+	request.Header.Set("Sec-WebSocket-Protocol", "stream-agents.v1, stream-auth."+token)
+	scope.SetRequest(request)
+	sentry.NewHub(client, scope).CaptureException(errors.New("boom"))
+
+	require.Len(t, sent, 1)
+	require.Equal(t, "stream-agents-go", sent[0].Request.Headers["X-Stream-Client"])
+	for header, value := range sent[0].Request.Headers {
+		require.NotContains(t, value, token, header)
+	}
+}
+
 // The logger main builds takes a key out of a startup failure: a config path that names one is
 // unreadable, and the failure is logged without it. A path, not ROUTER_ENV: the integration
 // build's testenv resets ROUTER_ENV in the child.
@@ -230,4 +258,20 @@ func TestTheRouterBinaryLogsAStartupFailureWithoutTheKeyInIt(t *testing.T) {
 
 	require.NotContains(t, stderr.String(), key)
 	require.Contains(t, stderr.String(), `msg="router stopped" error="config: read /missing/[redacted] open /missing/[redacted]`)
+}
+
+// The line the router writes when it stops for a key set pasted without its key id names the
+// setting and holds no secret.
+func TestTheStartLineForABadKeySetHoldsNoSecret(t *testing.T) {
+	for _, secret := range []string{"PROBE0123456789abcdefghijklmnopqrstuv", "Zq3vR8pLx2Nw7Ks9Tb4Hc6Md1Fg5Jy0Ae8Uo2Wi"} {
+		t.Setenv("ROUTER_AUTH_MANAGE_KEYS", secret)
+		_, _, err := config.Load("")
+		require.Error(t, err)
+		var out bytes.Buffer
+
+		newLogger(&out, 0).Error("router stopped", "error", err)
+
+		require.Contains(t, out.String(), "ROUTER_AUTH_MANAGE_KEYS")
+		require.NotContains(t, out.String(), secret)
+	}
 }

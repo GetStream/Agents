@@ -34,6 +34,8 @@ final readonly class SimulationCase
         public ?array $transcript = null,
         // What in the conversation decided it.
         public ?string $verdict = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -57,6 +59,7 @@ final readonly class SimulationCase
             score: array_key_exists('score', $data) && $data['score'] !== null ? Json::int($data, 'score') : null,
             transcript: array_key_exists('transcript', $data) && $data['transcript'] !== null ? array_map(SimulationLine::fromArray(...), Json::objects($data, 'transcript')) : null,
             verdict: array_key_exists('verdict', $data) && $data['verdict'] !== null ? Json::string($data, 'verdict') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -97,6 +100,9 @@ final readonly class SimulationCase
         }
         if ($this->verdict !== null) {
             $out['verdict'] = $this->verdict;
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

@@ -12,7 +12,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package, `core`: state and API, the chat channel, and voice over Stream Video. Its views are Stream Chat's AI components (`StreamChatAI`) |
+| `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |
@@ -31,7 +31,7 @@ For any change to Go code or Go tests in this repository, use the `go` skill
 - A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
 - A log line, or a value that you log: `.claude/skills/go/logging.md`.
 - A goroutine or background work: `.claude/skills/go/async.md`.
-- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule), or a
+- What an HTTP request accepts (a request field, a struct tag, a `Validate` rule), or a
   description of the API (a `doc:` tag, the summary of an operation): `.claude/skills/go/api.md`.
 - A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
 
@@ -119,8 +119,8 @@ The Go structs are the source of truth: `acceleration/api/openapi.yaml` is rende
 is never edited by hand.
 
 - A new operation is a controller: read `acceleration/internal/api/AGENTS.md`. The operations
-  still in `package api` use `register` (the function in `internal/api/validate.go`, not
-  `huma.Register`), as `internal/api/policies.go` does; do not add new ones that way.
+  still in `package api` are mounted with `route.<Method>` and `apirouting.LegacyHumaController`,
+  as `internal/api/session_update.go` does; do not add new ones that way.
 - Describe fields with `doc:` tags and constrain them with `minimum:`, `enum:`, `readOnly:` and
   the rest, so what validates a request is also what documents it. A type's own description goes
   in a `TransformSchema` method, and a named string enum in a `Schema` method using `namedEnum`.
@@ -128,26 +128,35 @@ is never edited by hand.
 - Validate input as `internal/api/validate.go` describes, in this order:
   - The request is a struct. A required field (the body) is a value, an optional one a pointer;
     never a pointer tagged `required:"true"`, and never a `nil` check in a handler.
-  - Tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...). Huma
-    checks them before the handler runs; a handler never re-checks what a tag says.
+  - Huma's tags say what they can (`minLength`, `minimum`, `enum`, `pattern`, `maxItems`, ...).
+    Huma checks them before the handler runs; a handler never re-checks what a tag says.
+  - A rule on one value that Huma has no tag for is a `validate:"..."` tag
+    (`internal/api/valuerule`). Today there is one rule, `notblank`: the text has a character that
+    is not a space of any kind (what `strings.TrimSpace` removes). Huma checks it with its own tags, in the same 400 `validation_failed`, and it
+    shows in `openapi.yaml`. A new rule is one entry in the table in `valuerule.go`. It works on a
+    field of a request body, not on a path or query parameter.
   - A field only a backend may send carries `serverside:"true"`
-    and is a pointer, slice, map or interface, so nil is "not sent". `register` refuses a
-    client-side request that sends it with a 403 `server_side_only`, naming each field. The
-    session socket calls `refuseServerSideFields` to do the same. Never write that check by hand.
-  - A rule a tag cannot say (two fields that exclude each other, a value that must parse) is a
-    `Resolve(ctx huma.Context, prefix *huma.PathBuffer) []error` method on the request type
-    (`huma.ResolverWithPath`). Build its errors with `invalid(prefix, "field", "message", value)`,
-    a `*huma.ErrorDetail` located at the field, and keep the Resolve free of stored state: what
-    only a store can decide stays in the handler. The message follows "Messages for a caller" in
-    `.claude/skills/go/errors.md`. A refusal that needs its own status or code is returned from
-    `Resolve` as an `APIError`.
+    and is a pointer, slice, map or interface, so nil is "not sent". The validators in
+    `internal/api/validate.go` refuse a client-side request that sends it with a 403
+    `server_side_only`, naming each field. The
+    session socket calls `serverside.Refuse` to do the same. Never write that check by hand.
+  - A rule across fields (two fields that exclude each other) or on a value that must be parsed
+    is a `Validate(ctx context.Context) error` method on the body type, or on the request type
+    when it needs a path or query parameter too. It returns `field.Errors`
+    (`internal/api/validation/field`), which is a 400 `validation_failed` that names each field,
+    or an `apierr.APIError` when the refusal needs its own status or code. Keep it free of stored
+    state: what only a store can decide stays in the handler. The message follows "Messages for a
+    caller" in `.claude/skills/go/errors.md`. Some old operations in `package api` still have a
+    `Resolve` method; new code writes `Validate`.
   - Never `UnmarshalJSON` (or `SkipValidateBody`) to validate: a type that keeps raw JSON to be
-    read later has its `Resolve` read it.
+    read later has its `Validate` read it.
   - Changing a tag changes `openapi.yaml` and so every SDK. A rule that would add `minLength`
-    or the like to a published field is a `Resolve` when the spec must not move.
+    or the like to a published field is a `Validate` when the spec must not move.
   - `TestRequestsFollowTheValidationRules` and `TestRequestStructsFollowTheValidationRules` fail on a
     `serverside` field that nil cannot say, a `serverside` tag whose value is not `"true"`, a pointer
-    body tagged `required`, and `SkipValidateBody`.
+    body tagged `required`, `SkipValidateBody`, and a wrong `validate` tag. A `validate` tag is wrong
+    when it names an unknown rule, or sits on a parameter, on a field that has a `pattern` tag too, or
+    on a field that is not a `string` or `*string`.
 - Fail with an `APIError` (`internal/api/apierror.go`, which wraps the constructors in `internal/api/apierr`): `invalidRequest(...)`, `notFound(...)`
   and their siblings, whose type decides the status. A failure answered from several places is
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
@@ -174,18 +183,27 @@ is never edited by hand.
 
 - A query parameter a request may leave out is an `optionalParam[T]`; `ptr()` is nil when it was
   left out. Huma takes no pointer for one.
-- A route served by hand (a socket, a stream) is still declared, in `internal/api/handwritten.go`,
-  so readers and client generators see it and the server-side check reads its marks.
+- A hand-written route, such as a socket or a stream, is still declared in
+  `internal/api/handwritten.go`, so readers and client generators see it. Its
+  `x-client-accessible` mark only documents it. The route is server-side only when
+  `internal/api/routes/api.go` mounts it in the `auth.ServerOnly` group. `PostureSuite` asks each
+  declared route that takes an app credential as a device. A route that answers a device
+  differently from its mark fails a test.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 
-The JavaScript SDK is its own npm package, checked with node 22, with one runtime dependency (`@stream-io/state-store`):
+The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
+(`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
+one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
+itself committed under `.yarn/releases` (no Corepack). The examples depend on the SDK as
+`workspace:*`, so they run `sdks/js/dist`, not a release.
 
 ```bash
+yarn install    # anywhere in the repository: the SDK and every example app
 cd sdks/js
-npm install
-npm run types   # regenerate src/generated/api.ts from the spec; --check in CI
-npm test        # typecheck, then the suite against a real http and ws server
+yarn types      # regenerate src/generated/api.ts from the spec; --check in CI
+yarn test       # typecheck, then the suite against a real http and ws server
+yarn dev        # rebuild dist/ and its types on every change, for the example apps
 ```
 
 ## Benchmark

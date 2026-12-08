@@ -12,9 +12,10 @@ app/                  the phone half: Compose over stream-agents-android-core an
 
 ## Run it
 
-Start the router in proxy mode, as in the [Swift demo](../swift_demo/README.md#run-it), so it
-trusts the customer and user ids the phone sends. Then store the agent and leave its backend
-running, both from swift_assistant, as [its README](../swift_assistant/README.md#run-it) says:
+Start the router in noauth mode (`ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true`), as in the
+[Swift demo](../swift_demo/README.md#run-it), so it trusts the unsigned token naming the app and
+user that the phone sends. Then store the agent and leave its backend running, both from
+swift_assistant, as [its README](../swift_assistant/README.md#run-it) says:
 
 ```bash
 cd examples/voice_agents/swift_assistant

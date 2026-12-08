@@ -151,8 +151,13 @@ type Action struct {
 type floor struct {
 	// Quiet reports whether the agent has stopped talking.
 	Quiet bool
+	// PlayoutPending reports that audio for Speaking is still queued at the edge after TTS
+	// settled, so Stop/Shorten rulings still cut the tail and drop edge playout.
+	PlayoutPending bool
 	// Recovering reports that a lost voice is still being replaced.
 	Recovering bool
+	// Interrupting reports that an abandoned reply is still cancelling its voice and playout.
+	Interrupting bool
 	// Speaking is the reply currently allowed to make audio, empty when there is none.
 	Speaking string
 	// Talking reports whether the agent is writing or saying a reply, which Quiet cannot
@@ -302,6 +307,10 @@ type queuedCandidate struct {
 	// heard says the turn was already reported as what the caller said. One queued before
 	// it was ruled on is reported once it is answered.
 	heard bool
+	// overlapID is the provisional overlap ask this turn was queued behind, empty when
+	// queued directly from a settled ruling, so an Ignore/Clarify ruling on that exact ask
+	// only applies when the queued words still match what the overlap ask saw.
+	overlapID string
 	// line is the line the turn was heard as, or for one not yet heard, the line it was
 	// being said in when it was queued, and said is what that line showed of it then.
 	line string
@@ -441,14 +450,14 @@ func (c *converse) Observe(transcript stt.Transcript, state floor) []Action {
 // overlap is asked about and no backchannel is offered, as the words say nothing about a
 // pause: the transcriber will say when the turn has ended, with its final, which is observed
 // as any final is, under the same line.
-func (c *converse) Glimpsed(transcript stt.Transcript) {
+func (c *converse) Glimpsed(transcript stt.Transcript, state floor) []Action {
 	c.cadence.Speaking(transcript.Participant, transcript.Utterance)
 	c.mu.Lock()
 	line := c.lineLocked(transcript.Participant.ID)
 	shown := c.lineTextLocked(transcript.Participant.ID, strings.TrimSpace(transcript.Text))
 	c.mu.Unlock()
 	if shown == "" {
-		return
+		return nil
 	}
 	c.emitter.Send(Hearing{
 		Participant: transcript.Participant,
@@ -456,6 +465,10 @@ func (c *converse) Glimpsed(transcript stt.Transcript) {
 		Language:    transcript.Language,
 		LineID:      line,
 	})
+	if stale, ok := c.stale(transcript, shown, state); ok {
+		return []Action{stale}
+	}
+	return nil
 }
 
 // Overheard turns a ruling the chorus-asr model made over the agent, asked by the transcriber
@@ -513,6 +526,12 @@ func saysMore(text, stop string) bool {
 func (c *converse) renumbered(participantID string) {
 	c.mu.Lock()
 	delete(c.stops, participantID)
+	for id, cand := range c.candidates {
+		if cand.Participant.ID == participantID && cand.Stopped {
+			cand.Stopped = false
+			c.candidates[id] = cand
+		}
+	}
 	// The turn queued behind a reply keeps a copy of its candidate, numbered by the old
 	// transcriber: the new one's utterance 1 would read as the caller adding to it.
 	if c.queued != nil && c.queued.candidate.Participant.ID == participantID {
@@ -741,6 +760,12 @@ func (c *converse) answeredByHeld(ready candidate, state floor) (Action, bool) {
 		Language:    ready.Language,
 		LineID:      line,
 	})
+	// When a turn-ending floor itself confirmed the end of the lone greeting, release the
+	// held reply immediately (zero time shortens the hold timer) instead of waiting callerHold.
+	releaseAt := ready.RevisedAt.Add(callerHold)
+	if ready.Ended {
+		releaseAt = time.Time{}
+	}
 	return c.decide(Action{
 		Kind:        ActReleaseUnheard,
 		Reason:      "the caller's lone greeting settled, and the reply held for it answers it",
@@ -748,7 +773,7 @@ func (c *converse) answeredByHeld(ready candidate, state floor) (Action, bool) {
 		TurnID:      turnID,
 		Text:        shown,
 		LineID:      line,
-		At:          ready.RevisedAt.Add(callerHold),
+		At:          releaseAt,
 	}), true
 }
 
@@ -786,7 +811,17 @@ func (c *converse) Settled(ready candidate, state floor) Action {
 	if !state.Quiet {
 		if seen, ok := c.overlapping[ready.Participant.ID]; ok && seen.inflight != "" {
 			line := c.lines[ready.Participant.ID]
-			said := c.lineTextLocked(ready.Participant.ID, ready.Text)
+			replacing := c.queued != nil && c.queued.candidate.Participant.ID == ready.Participant.ID && c.queued.candidate.ID != ready.ID
+			var said string
+			if replacing {
+				if c.grown[ready.Participant.ID] {
+					said = ready.Text
+				} else {
+					said = unrepeated(ready.Text, c.repeated[ready.Participant.ID])
+				}
+			} else {
+				said = c.lineTextLocked(ready.Participant.ID, ready.Text)
+			}
 			c.mu.Unlock()
 			// Retrying cadence here used to re-Settle every 700ms for as long as the
 			// overlap Create sat behind a Cerebras generate, so a follow-up never left
@@ -794,10 +829,7 @@ func (c *converse) Settled(ready candidate, state floor) Action {
 			if !c.cadence.Hold(&ready) {
 				return Action{}
 			}
-			c.mu.Lock()
-			c.queuedSaid[ready.Participant.ID] = said
-			c.mu.Unlock()
-			c.hold(queuedCandidate{candidate: ready, line: line, said: said})
+			c.hold(queuedCandidate{candidate: ready, overlapID: seen.inflight, line: line, said: said})
 			return c.decide(Action{
 				Kind:        ActQueue,
 				Reason:      "the floor is already being asked about, so the settled turn waits",
@@ -841,10 +873,85 @@ func (c *converse) settled(candidateID string) (candidate, bool) {
 // another chance at it rather than losing it to a failure they had no part in.
 func (c *converse) Unasked(candidateID string) {
 	c.mu.Lock()
+	if ready, ok := c.candidates[candidateID]; ok && ready.Stopped && ready.Utterance != 0 {
+		if prev, exists := c.stops[ready.Participant.ID]; !exists || prev.utterance <= ready.Utterance {
+			c.stops[ready.Participant.ID] = stoppedOn{utterance: ready.Utterance, words: ready.Text}
+		}
+	}
 	delete(c.candidates, candidateID)
 	c.forgetOverlapLocked(candidateID)
 	c.mu.Unlock()
 	c.cadence.Resolve(candidateID, true)
+}
+
+// clearOnLeave drops transient per-participant state (stops, asides, queued turn, active
+// overlap, greeting hold) immediately on ParticipantLeft while leaving cadence and in-flight
+// candidates intact until a still-closing transcriber finishes draining late finals.
+func (c *converse) clearOnLeave(participantID string) {
+	var releasedQueued string
+	c.mu.Lock()
+	if seen, ok := c.overlapping[participantID]; ok {
+		delete(c.overlaps, seen.inflight)
+		delete(c.overlapping, participantID)
+	}
+	for id, who := range c.overlaps {
+		if who == participantID {
+			delete(c.overlaps, id)
+		}
+	}
+	if c.queued != nil && c.queued.candidate.Participant.ID == participantID {
+		releasedQueued = c.queued.candidate.ID
+		c.queued = nil
+	}
+	delete(c.queuedSaid, participantID)
+	delete(c.stops, participantID)
+	delete(c.greeted, participantID)
+	delete(c.asides, participantID)
+	c.mu.Unlock()
+	if releasedQueued != "" {
+		c.cadence.ReleaseHeld(releasedQueued)
+	}
+}
+
+// Forget removes every per-participant state entry kept for a participant who left the call,
+// so a later reconnection with the same ID cannot inherit half a turn or stale asides/stops.
+func (c *converse) Forget(participant stt.Participant) {
+	participantID := participant.ID
+	var releasedQueued string
+	c.mu.Lock()
+	for id, cand := range c.candidates {
+		if cand.Participant.ID == participantID {
+			delete(c.candidates, id)
+		}
+	}
+	if seen, ok := c.overlapping[participantID]; ok {
+		delete(c.overlaps, seen.inflight)
+		delete(c.overlapping, participantID)
+	}
+	for id, who := range c.overlaps {
+		if who == participantID {
+			delete(c.overlaps, id)
+		}
+	}
+	if c.queued != nil && c.queued.candidate.Participant.ID == participantID {
+		releasedQueued = c.queued.candidate.ID
+		c.queued = nil
+	}
+	delete(c.waiting, participantID)
+	delete(c.wentOn, participantID)
+	delete(c.lines, participantID)
+	delete(c.grown, participantID)
+	delete(c.lastHeard, participantID)
+	delete(c.repeated, participantID)
+	delete(c.queuedSaid, participantID)
+	delete(c.stops, participantID)
+	delete(c.greeted, participantID)
+	delete(c.asides, participantID)
+	c.mu.Unlock()
+	if releasedQueued != "" {
+		c.cadence.ReleaseHeld(releasedQueued)
+	}
+	c.cadence.Forget(participant)
 }
 
 // Unruled drops the turns put to a flow controller that is gone, so no ruling on them will come.
@@ -970,8 +1077,9 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 	aside := ruling.Ruler == harness.Heard && ruling.Disposition == harness.Ignore &&
 		words(ready.Text) != "" && !overlapNoise(ready.Text)
 
-	queue := !state.Quiet && !overlapNoise(ready.Text) && ruling.Disposition != harness.Ignore &&
-		(state.Recovering || ruling.Floor != harness.Stop)
+	overPlayout := state.Quiet && state.PlayoutPending && (ruling.Floor == harness.Stop || ruling.Floor == harness.Shorten)
+	queue := (!state.Quiet || overPlayout) && !overlapNoise(ready.Text) && ruling.Disposition != harness.Ignore &&
+		(state.Recovering || state.Interrupting || ruling.Floor != harness.Stop)
 	var resolved bool
 	if queue {
 		resolved = c.cadence.Hold(&ready)
@@ -1002,7 +1110,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		// Heard, as the caller said it, and the next reply to them sees it; nothing is said
 		// to it alone.
 		shown, line := c.closeLine(ready.Participant.ID, ready.Text, true)
-		c.keepAside(ready.Participant.ID, ready.Text)
+		c.keepAside(ready.Participant.ID, ready.Said())
 		sendHeard(c.emitter, c.onHeard, Heard{
 			Participant: ready.Participant,
 			Text:        shown,
@@ -1079,7 +1187,7 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		answer.Reason = clarified
 	}
 
-	if state.Quiet {
+	if state.Quiet && !overPlayout {
 		answer.Aside = c.takeAside(ready.Participant.ID)
 		return []Action{c.decide(answer)}
 	}
@@ -1101,8 +1209,15 @@ func (c *converse) Ruled(ruling harness.Decided, state floor) (actions []Action)
 		answering := answer
 		if queue {
 			answering.Kind = ActQueue
-			answering.Reason = "the voice is being replaced, so the caller's answer waits until it is ready"
+			if state.Interrupting {
+				answering.Reason = "an interruption is already stopping the reply, so the caller's answer waits until it finishes"
+			} else {
+				answering.Reason = "the voice is being replaced, so the caller's answer waits until it is ready"
+			}
 			c.hold(queuedCandidate{candidate: ready, clarify: clarify, heard: true, line: line})
+			if state.Interrupting && state.Speaking == "" {
+				return []Action{c.decide(answering)}
+			}
 		} else {
 			answering.Aside = c.takeAside(ready.Participant.ID)
 		}
@@ -1185,7 +1300,36 @@ func (c *converse) overlapRuled(ruling harness.Decided, seen overlapState, state
 			"candidate", ruling.CandidateID, "error", ruling.Error())
 		return nil
 	}
-	if state.Quiet || state.Speaking == "" || state.Speaking != seen.turnID {
+	// If the caller's words already settled into c.queued behind this exact provisional ask
+	// without growing beyond what the ask saw, apply Ignore/Clarify even if the agent just
+	// went quiet so ignored background speech is never spuriously answered by Waiting().
+	if ruling.Disposition == harness.Ignore {
+		var dropID, dropText string
+		c.mu.Lock()
+		if c.queued != nil && c.queued.overlapID == ruling.CandidateID &&
+			c.queued.candidate.Participant.ID == seen.participant.ID &&
+			sameWords(c.queued.candidate.Text, seen.askedText) {
+			dropID = c.queued.candidate.ID
+			dropText = c.queued.candidate.Text
+			delete(c.queuedSaid, seen.participant.ID)
+			c.queued = nil
+		}
+		c.mu.Unlock()
+		if dropID != "" {
+			c.cadence.ReleaseHeld(dropID)
+			c.closeLine(seen.participant.ID, dropText, false)
+		}
+	} else if ruling.Disposition == harness.Clarify {
+		c.mu.Lock()
+		if c.queued != nil && c.queued.overlapID == ruling.CandidateID &&
+			c.queued.candidate.Participant.ID == seen.participant.ID &&
+			sameWords(c.queued.candidate.Text, seen.askedText) &&
+			c.queued.clarify == "" {
+			c.queued.clarify = ambiguousNote
+		}
+		c.mu.Unlock()
+	}
+	if state.Quiet || state.Speaking == "" || state.Speaking != seen.turnID || strings.HasPrefix(state.Speaking, backchannelPrefix) {
 		c.logger.Debug("not acting on a provisional ruling, the moment has passed",
 			"candidate", ruling.CandidateID, "quiet", state.Quiet,
 			"speaking", state.Speaking, "asked", seen.turnID)
@@ -1280,6 +1424,9 @@ func (c *converse) update(state floor, participant stt.Participant) []Action {
 func (c *converse) Tick(state floor) []Action {
 	participant, _, hearing := c.cadence.Active()
 	if !hearing {
+		if c.Undecided() {
+			return nil
+		}
 		participant = state.LastParticipant
 		switch {
 		case state.Composing:
@@ -1334,6 +1481,14 @@ func (c *converse) Undecided() bool {
 	return c.queued != nil && (c.queued.declined.IsZero() || time.Since(c.queued.declined) < c.undecidedFor)
 }
 
+// wordsUndecided reports whether somebody has unsettled words in cadence younger than
+// undecidedFor (longer than callerHold so Waiting does not fire an older queued turn over
+// an active ActWait or slow flow ruling).
+func (c *converse) wordsUndecided() bool {
+	_, revised, hearing := c.cadence.Active()
+	return hearing && time.Since(revised) < c.undecidedFor
+}
+
 // Waiting hands back the turn held while the agent finished speaking, now that it has.
 //
 // A caller who has started talking again keeps the floor: the turn stays queued, so the
@@ -1351,12 +1506,13 @@ func (c *converse) Waiting(state floor) (Action, bool) {
 	}
 	// A copy: what is queued changes with the line it is in, under the lock.
 	held := *c.queued
-	listening := c.Listening()
+	listening := c.wordsUndecided()
 	if listening && c.queued.declined.IsZero() {
 		c.queued.declined = time.Now()
 	}
 	if !listening {
 		if !c.cadence.CommitHeld(held.candidate.ID) {
+			delete(c.queuedSaid, held.candidate.Participant.ID)
 			c.queued = nil
 			c.mu.Unlock()
 			return Action{}, false
@@ -1794,6 +1950,17 @@ func (c *converse) keepAside(participantID, text string) {
 	c.asides[participantID] = newestWords(strings.TrimSpace(c.asides[participantID]+" "+strings.TrimSpace(text)), missedWords)
 }
 
+// restoreAside puts back an aside taken for an unheard reply that was dropped, ahead of any
+// newer aside heard since.
+func (c *converse) restoreAside(participantID, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.asides[participantID] = newestWords(strings.TrimSpace(strings.TrimSpace(text)+" "+c.asides[participantID]), missedWords)
+}
+
 // takeAside is what was kept for the next reply to participant to see (keepAside), taken: a
 // reply sees it once. Empty when nothing was kept.
 func (c *converse) takeAside(participantID string) string {
@@ -1821,9 +1988,13 @@ func (c *converse) hold(held queuedCandidate) {
 	if c.queued != nil {
 		c.logger.Debug("dropping a turn that never got answered",
 			"candidate", c.queued.candidate.ID, "text", c.queued.candidate.Text)
+		delete(c.queuedSaid, c.queued.candidate.Participant.ID)
 		if c.queued.candidate.ID != held.candidate.ID {
 			released = c.queued.candidate.ID
 		}
+	}
+	if held.said != "" {
+		c.queuedSaid[held.candidate.Participant.ID] = held.said
 	}
 	c.queued = &held
 	c.mu.Unlock()
@@ -1878,15 +2049,23 @@ var interruptsAlone = map[string]bool{
 	"hello": true, "hey": true,
 }
 
+// nonSpeechNoise are standalone STT annotations/vocalizations (cough, ahem) that are not
+// spoken turns when they make up the entire transcript. Matched per word so real sentences
+// mentioning them ("my cough is getting worse") are never treated as non-speech noise.
+var nonSpeechNoise = map[string]bool{
+	"cough": true, "coughs": true, "coughing": true, "ahem": true,
+}
+
 func overlapNoise(text string) bool {
 	t := strings.ToLower(words(text))
 	if t == "" {
 		return false
 	}
-	if strings.Contains(t, "cough") || strings.Contains(t, "ahem") {
+	if murmurs[t] {
 		return true
 	}
-	return murmurs[t]
+	fields := strings.Fields(t)
+	return len(fields) > 0 && !slices.ContainsFunc(fields, func(w string) bool { return !nonSpeechNoise[w] })
 }
 
 // murmurs are the words of someone listening rather than taking the floor. True marks the ones
@@ -1895,7 +2074,7 @@ func overlapNoise(text string) bool {
 var murmurs = map[string]bool{
 	"huh": true, "uh": true, "mm": true, "hm": true, "hmm": true,
 	"okay": false, "ok": false, "yeah": false, "yes": false, "yep": false, "yup": false,
-	"uhhuh": false, "mhm": false, "mmhmm": false, "right": false, "sure": false, "alright": false,
+	"uhhuh": false, "mhm": false, "mhmm": false, "mmhmm": false, "right": false, "sure": false, "alright": false,
 	"got": false, "it": false, "gotcha": false, "thank": false, "thanks": false, "you": false,
 }
 

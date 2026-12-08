@@ -275,7 +275,8 @@ func (s *StreamsSuite) TestAStartPinnedToABatchModelEndsAsAPolicyViolation() {
 	var closed *websocket.CloseError
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.ClosePolicyViolation, closed.Code, "the caller's to change, not the router's failure")
-	s.True(strings.HasPrefix(read[0]["error"].(string), closed.Text), "the refusal is the reason, cut to fit")
+	s.Equal(read[0]["code"], closed.Text, "the close reason is the code of the refusal. The frame before it contains the message")
+	s.NotEmpty(read[0]["error"])
 }
 
 func (s *StreamsSuite) TestAVendorThatFailsToStartEndsAsAnInternalError() {
@@ -300,7 +301,7 @@ func (s *StreamsSuite) TestAConfigThatCannotBeReadEndsAsAnInternalError() {
 	var closed *websocket.CloseError
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.CloseInternalServerErr, closed.Code)
-	s.Equal(somethingWentWrong, closed.Text)
+	s.Equal("internal_error", closed.Text)
 }
 
 func (s *StreamsSuite) TestATermTheNamedModelDoesNotTakeEndsAsAPolicyViolation() {
@@ -315,18 +316,18 @@ func (s *StreamsSuite) TestATermTheNamedModelDoesNotTakeEndsAsAPolicyViolation()
 }
 
 func (s *StreamsSuite) TestAStartWithNoTargetEndsWithTheSameClose() {
-	s.refusedStartEndsWithItsMessage(frame{"tts": frame{"target": "en-low-latency"}})
+	s.refusedStartEndsWithItsCode(frame{"tts": frame{"target": "en-low-latency"}})
 }
 
 func (s *StreamsSuite) TestAStartNamingAnUnknownConfigEndsWithTheSameClose() {
-	s.refusedStartEndsWithItsMessage(frame{"config_id": "no such config " + s.utils.uuid()})
+	s.refusedStartEndsWithItsCode(frame{"config_id": "no such config " + s.utils.uuid()})
 }
 
 func (s *StreamsSuite) TestAStartWithABadTagEndsWithTheSameClose() {
-	s.refusedStartEndsWithItsMessage(frame{"target": "en-low-latency", "tags": frame{"Not A Key!": "x"}})
+	s.refusedStartEndsWithItsCode(frame{"target": "en-low-latency", "tags": frame{"Not A Key!": "x"}})
 }
 
-func (s *StreamsSuite) refusedStartEndsWithItsMessage(opening frame) {
+func (s *StreamsSuite) refusedStartEndsWithItsCode(opening frame) {
 	read, ended := s.ending(s.start("/v1/stt/stream", opening))
 
 	s.Require().Len(read, 1)
@@ -334,7 +335,7 @@ func (s *StreamsSuite) refusedStartEndsWithItsMessage(opening frame) {
 	var closed *websocket.CloseError
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.CloseInternalServerErr, closed.Code)
-	s.Equal(read[0]["error"], closed.Text)
+	s.Equal(read[0]["code"], closed.Text)
 }
 
 func (s *StreamsSuite) TestAFailureThatIsNotUTF8IsSentAsTextThatIs() {
@@ -371,8 +372,9 @@ func (s *StreamsSuite) TestACallerThatNeverAnswersTheCloseIsHungUpOn() {
 	}
 }
 
-func (s *StreamsSuite) TestARefusalTooLongForACloseFrameIsCutBetweenCharacters() {
-	listening := s.start("/v1/stt/stream", frame{"target": "nobody/" + strings.Repeat("é", 100)})
+func (s *StreamsSuite) TestARefusalTooLongForACloseFrameClosesWithItsCodeAndSaysItWholeInItsFrame() {
+	target := "nobody/" + strings.Repeat("é", 100)
+	listening := s.start("/v1/stt/stream", frame{"target": target})
 
 	read, ended := s.ending(listening)
 
@@ -380,10 +382,8 @@ func (s *StreamsSuite) TestARefusalTooLongForACloseFrameIsCutBetweenCharacters()
 	var closed *websocket.CloseError
 	s.Require().ErrorAs(ended, &closed)
 	s.Equal(websocket.ClosePolicyViolation, closed.Code)
-	s.LessOrEqual(len(closed.Text), 123, "RFC 6455 5.5: a control frame's payload is 125 bytes")
-	s.True(utf8.ValidString(closed.Text))
-	s.True(strings.HasPrefix(read[0]["error"].(string), closed.Text))
-	s.Greater(len(closed.Text), 120, "only what does not fit is cut")
+	s.Equal(read[0]["code"], closed.Text)
+	s.Contains(read[0]["error"], target, "the error frame contains the whole message, which the close frame cannot contain")
 }
 
 func (s *StreamsSuite) TestASocketTheRouterEndsWithoutAFailureClosesNormally() {
@@ -1455,4 +1455,3 @@ func (s *StreamsSuite) TestSTSStreamEmitsStandardizedTranscriptMetadataAndClosin
 	s.Equal("response_complete", complete["type"])
 	s.Equal("Booked for four.", complete["text"])
 }
-

@@ -138,6 +138,13 @@ func (t *Transports) Client(ref ConnectionRef, scheme Scheme) *http.Client {
 	return &copied
 }
 
+// Anonymous is an outbound client of no connection: egress's policy and the same timeout,
+// carrying no credential, for a request made before any connection reads the server, such as
+// trying a custom connector's new endpoint. It shares no pool with a connection's client.
+func (t *Transports) Anonymous() *http.Client {
+	return t.newClient(t.timeout, func(base http.RoundTripper) http.RoundTripper { return base })
+}
+
 // Close drops ref's client and closes its idle connections, for a connection that was
 // deleted or disconnected. A copy a caller still holds keeps working, and each request it
 // sends still asks the Resolver first, which refuses a connection that is gone. The next

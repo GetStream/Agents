@@ -10,6 +10,11 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/js/**'
+      # The root Yarn workspace the JS SDK is installed from.
+      - 'package.json'
+      - 'yarn.lock'
+      - '.yarnrc.yml'
+      - '.yarn/releases/**'
       - 'sdks/dotnet/**'
       - 'sdks/php/**'
       - 'sdks/rust/**'
@@ -31,6 +36,11 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/js/**'
+      # The root Yarn workspace the JS SDK is installed from.
+      - 'package.json'
+      - 'yarn.lock'
+      - '.yarnrc.yml'
+      - '.yarn/releases/**'
       - 'sdks/dotnet/**'
       - 'sdks/php/**'
       - 'sdks/rust/**'
@@ -110,52 +120,63 @@ jobs:
         working-directory: sdks/go
         run: go test -race ./...
 
+      # The JS SDK is a workspace of the repository's Yarn workspace (package.json at the root),
+      # installed from the root yarn.lock. Yarn is the release committed under .yarn/releases:
+      # the runner's own `yarn` reads .yarnrc.yml's yarnPath and runs that, without Corepack.
       - name: 'JS: set up Node 24'
         if: ${{ !cancelled() }}
         uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: sdks/js/package-lock.json
+          cache: yarn
+          cache-dependency-path: yarn.lock
 
+      # Only the SDK and what it needs: the example apps in the workspace are not installed.
       - name: 'JS: install'
         if: ${{ !cancelled() }}
-        working-directory: sdks/js
-        run: npm ci
+        run: yarn workspaces focus @stream-io/stream-agents
 
       # The generated types are committed so that installing the package needs no code
       # generation, which only holds while they are the ones the spec describes.
       - name: 'JS: check the generated types are in step with the spec'
         if: ${{ !cancelled() }}
         working-directory: sdks/js
-        run: npm run types -- --check
+        run: yarn types --check
 
       - name: 'JS: test'
         if: ${{ !cancelled() }}
         working-directory: sdks/js
-        run: npm test
+        run: yarn test
 
       - name: 'JS: build'
         if: ${{ !cancelled() }}
         working-directory: sdks/js
-        run: npm run build
+        run: yarn build
 
-      # The same suite again with stream-chat 10 in place of the 9 the lockfile has: an app may
-      # hand either to the SDK, and the SDK reads both by shape. It runs last, after the build,
-      # because it changes node_modules. The newest 10 there is, release candidates included,
-      # so a release candidate that breaks the SDK shows here before it ships. The log says
-      # which one ran.
-      - name: 'JS: install stream-chat 10'
+      # The same suite again with stream-chat 9 in place of the 10 the lockfile has: an app may
+      # hand either to the SDK, and the SDK reads both by shape. Then with the newest 10, rather
+      # than the one the lockfile pins: an app installing the SDK today gets the newest, so a 10
+      # release that breaks the SDK shows here before the lockfile moves. Both run last, after
+      # the build, because they change node_modules; the log says which version ran.
+      - name: 'JS: install stream-chat 9'
         if: ${{ !cancelled() }}
         working-directory: sdks/js
-        run: |
-          npm install --no-save stream-chat@^10.0.2
-          node -p "'stream-chat ' + require('./node_modules/stream-chat/package.json').version"
+        run: scripts/use-stream-chat.sh 9
 
-      - name: 'JS: test with stream-chat 10'
+      - name: 'JS: test with stream-chat 9'
         if: ${{ !cancelled() }}
         working-directory: sdks/js
-        run: npm test
+        run: yarn test
+
+      - name: 'JS: install the newest stream-chat 10'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: scripts/use-stream-chat.sh 10
+
+      - name: 'JS: test with the newest stream-chat 10'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn test
 
       - name: '.NET: set up .NET'
         if: ${{ !cancelled() }}

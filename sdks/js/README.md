@@ -11,9 +11,9 @@ function calling — because the functions are here.
 npm install @stream-io/stream-agents
 ```
 
-Node 22 or newer, or any browser. One runtime dependency, `@stream-io/state-store`, the store
-Stream Chat keeps its state in: `fetch`, `WebSocket` and Web Crypto are all taken from the
-runtime. `session.chat()` works with `stream-chat` 9 or 10
+Node 22 or newer, or any browser. Two runtime dependencies, `@stream-io/state-store`, the store
+Stream Chat keeps its state in, and `@stream-io/logger`, the logging Stream Chat and Video share:
+`fetch`, `WebSocket` and Web Crypto are all taken from the runtime. `session.chat()` works with `stream-chat` 9 or 10
 (10 needs Node 22.18 or newer), once `import "@stream-io/stream-agents/chat"` has run, which
 loads stream-chat; an app that hands its own `StreamChat` to `client.use({ chat })` needs no
 such import.
@@ -78,11 +78,11 @@ A page there names its user with `setUser`, and is then that user rather than th
 backend: it lists only their conversations, and `serverSide` is false. A server that passes
 `userId` instead stays the backend, acting for that user.
 
-It is a switch rather than an extra header or two because the two spellings contradict each
-other: a router reached directly needs `Stream-Auth-Type: server` before it admits a
-backend, and that is the one thing the proxy refuses. Opt in rather than let the presence of
-a credential decide, because a Stream key and secret are in the environment for plenty of
-reasons that have nothing to do with this router.
+`authenticate` is a switch rather than something the presence of a credential decides,
+because a Stream key and secret are in the environment for plenty of reasons that have nothing
+to do with this router. Off, a router reached by customer id is told the app in an unsigned
+token. On, every request carries `?api_key=` and a token signed with the secret, or the user's
+own token.
 
 A page that signs somebody out calls `api.clearUser()`, and a guest from `api.guestUser()` is
 acted as with `api.setUser(guest)`, which takes the token it was minted with. The router stops
@@ -220,7 +220,7 @@ An agent whose `agent.yaml` has `tags: team: finance` counts its sessions under 
 neither the caller's token nor the session names one.
 
 A client built with `team` (and `usageCategories`) signs them into every token it mints, and
-sends them in `X-Stream-Usage-Categories` to a router with no proxy in front of it. A device's
+the router reads them from the token. A device's
 token carries its own, from `api.createUserToken("user-42", { team: "finance" })`, so neither can
 be passed beside a token; a session naming a team other than its token's is refused with a 400,
 and a device naming one at all with a 403. What the router answers is in micros too:
@@ -247,8 +247,8 @@ await api.connections.list({ userId: "alice" }); // or one connector's: { connec
 await api.connections.delete(connection.id, { userId: "alice" });
 ```
 
-`userId` is named on each call, and the SDK sends it as the owner and as `X-Stream-User-Id`, so
-the two never differ. Without it a call is about the app's own connections, which any of its
+`userId` is named on each call, and the SDK sends it as the owner and signs it into the token
+as the user the call acts for, so the two never differ. Without it a call is about the app's own connections, which any of its
 agents may be bound to. Another user's connection is not found, the same as one that does not
 exist; the app's are reached whatever `userId` a call names, but `list({ userId })` lists only
 that user's. Only a server holding the API secret may name a user: a device or page gets a
@@ -333,10 +333,10 @@ and the hour in. Opened from a page and left out, it is the zone the browser rep
 device, when that reads as a zone name; anywhere else nothing is read from the machine, and
 `timezone: ""` sends none anywhere, leaving the user's stored zone to decide.
 
-`memory: {}` has the session recall what the agent learned about the user in earlier ones, and
-keep what it learns in this one, with `filter` and `app_id` to narrow it. From a page it is
-remembered for the user `setUser` named, whatever `user_id` it was handed, since a device may
-only name its own; a backend names whichever of its users it means, or the one it acts for.
+With `memory: { enabled: true }` the session recalls what the agent learned about the user in earlier
+sessions, and keeps what it learns in this one. `filter` and `app_id` narrow what is recalled. From a page,
+the memories belong to the user `setUser` signed in, and the page sends no `user_id`, because the router
+refuses one from a device. From a backend, they belong to `user_id`; if you leave it out, the SDK uses the user the backend acts for, or its own user.
 
 `session.close()` ends a conversation for everyone watching it, other pages and devices
 included, and keeps everything it recorded and remembered. `session.detach()` lets go of it
@@ -628,9 +628,8 @@ them. A worker that also answers calls or messages hosts them with `dispatch.hos
 before `run`.
 
 The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
-calls, how many it has handled, their average and p99 time, and how many failed.
-`new Client({ logging: false })` keeps it quiet, and `logging` also takes a `Logger` (anything
-with `info` and `warn`, such as `console`) to send the lines elsewhere.
+calls, how many it has handled, their average and p99 time, and how many failed, under the
+`agents:dispatch` scope: [Logging](#logging) says how to quiet it or send it elsewhere.
 
 Tool names must be unique across the clients hosted by one worker. `stop` also cancels a
 socket upgrade still in progress; work already running is drained. A hosted call still running
@@ -1368,35 +1367,98 @@ for await (const message of socket.messages()) {
 A page's credentials go in the query string, because a browser WebSocket carries no headers of
 its own. A backend holding the secret sends its credential as headers instead, so its token, which
 speaks for the whole app, is never written into an access log with the URL; `Socket.open` adds
-them. A socket never says it is a backend: `Stream-Auth-Type: server` has no query
-counterpart on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is how
-it reads a user's token.
+them.
+
+## Logging
+
+The SDK logs through `@stream-io/logger`, as Stream Chat 10 and Stream Video do: at `info` and
+above, to the console, until it is told otherwise. Each line names the scope it came from, and a
+session's lines its id:
+
+```
+[agents:dispatch]: running tool dispatch for tools: [weather_lookup]
+[agents:session](sess_1): socket dropped: the router closed the socket (1012: restarting)
+[agents:session](sess_1): resumed, complete=true
+```
+
+| Scope | What it logs |
+| --- | --- |
+| `agents:dispatch` | the tools a worker runs, a tool that throws, and every minute that saw calls, how they went |
+| `agents:session` | a socket dropping, each attempt to dial it again (`debug`), resuming and giving up; a socket let go of; a listener of the app's that threw (`error`) |
+| `agents:stream` | a token the Stream Chat or Video client could not be given, and a client that could not be disconnected |
+
+A level and a sink can be set for every scope at once, through `default`, or for one scope:
+
+```ts
+import { Client, agentsLoggerSystem } from "@stream-io/stream-agents";
+
+new Client({ logOptions: { default: { level: "warn" }, "agents:dispatch": { level: "info" } } });
+// or, for a client built from a Backend:
+agentsLoggerSystem.configureLoggers({ default: { level: "warn" } });
+```
+
+The configuration belongs to the SDK, not to one client: every client logs the same way, and a
+client given no `logOptions` leaves it as it is. There is no level that turns logging off; a sink
+that does nothing does. A sink is a function of the level, the line and what came with it, such as
+the error a tool threw, so the one an app hands Stream Chat and Video takes this SDK's lines too:
+
+```ts
+import { chatLoggerSystem } from "stream-chat";
+import { videoLoggerSystem } from "@stream-io/video-client";
+import { agentsLoggerSystem, type Sink } from "@stream-io/stream-agents";
+
+const sink: Sink = (level, message, ...data) => myLogger[level](message, ...data);
+for (const system of [chatLoggerSystem, videoLoggerSystem, agentsLoggerSystem]) {
+  system.configureLoggers({ default: { level: "info", sink } });
+}
+```
+
+Stream Chat 9 has no `chatLoggerSystem`: it takes a `logger` function of its own. A line never
+carries a token, a URL or what was said: a request that got no answer is named, not described,
+since what the network says of it names the router's host.
+
+A listener of the app's that throws, on a session or its speech, is logged at `error` and also
+reported through `reportError` as a browser reports a DOM event listener's error, or, where there
+is no `reportError` (Node, React Native), printed with `console.error`. A sink that keeps the SDK
+quiet does not hide the app's own bug, and with the default sink the console can show it twice.
 
 ## Working on this package
 
+The package is a workspace of the repository's Yarn workspace, with the example apps that use
+it (`package.json` and `yarn.lock` at the repository root). Install from anywhere in the
+repository with `yarn install`; the `yarn` you already have runs the release committed under
+`.yarn/releases`, so Corepack is not needed. Then, here:
+
 ```bash
-npm install
-npm run types                          # regenerate src/generated/api.ts from the spec
-npm test                               # typecheck, then the suite
-npm run test:local                     # against a router running on this machine
-npm run test:qa                        # against the hosted deployments
-npm run test:integration               # device posture and one Stream connection, see below
-npm run build                          # dist/, what gets published
-npm run example build/examples/voice.js
+yarn types                          # regenerate src/generated/api.ts from the spec
+yarn test                           # typecheck, then the suite
+yarn test:local                     # against a router running on this machine
+yarn test:qa                        # against the hosted deployments
+yarn test:integration               # device posture and one Stream connection, see below
+yarn build                          # dist/, what gets published
+yarn dev                            # build, then rebuild dist/ and its types on every change
+yarn example build/examples/voice.js
 ```
 
+The example apps depend on this package as `workspace:*`, so they run its `dist/`, not a
+release: `yarn dev` here (or `yarn sdk:dev` from the root) next to an app's own dev server is
+the loop for a change that spans both. Yarn does not install a package version published less
+than two days ago (`npmMinimalAgeGate` in `.yarnrc.yml`).
+
 The generated types are committed, so installing the package needs no code generation, and
-`npm run types -- --check` is what CI uses to catch a spec that has moved without them.
+`yarn types --check` is what CI uses to catch a spec that has moved without them.
 `acceleration/api/openapi.yaml` is the source of truth: after editing it, regenerate every
 client — see [acceleration/README.md](../../acceleration/README.md).
 
 The tests run against a real HTTP server and a real WebSocket upgrade rather than a stubbed
 `fetch`, so what they exercise is the request this SDK actually puts on the wire.
 
-`npm test` is hermetic and is what CI runs, once with the `stream-chat` 9 the lockfile has
-and once with 10. To run it against 10 here: `npm install --no-save stream-chat@^10.0.2`,
-then `npm test`, then `npm ci` to go back. The two live suites are not part of it and are
-not in CI: they talk to a deployment, and they skip rather than fail when there is none to
+`yarn test` is hermetic and is what CI runs, once with the `stream-chat` 10 the lockfile has,
+once with the newest 9 and once with the newest 10. To run it against 9 here:
+`yarn add -D 'stream-chat@^9'`, then `yarn test`, then `git checkout package.json ../../yarn.lock`
+and `yarn install` to go back. The two
+live suites are not part of it and are not in CI: they talk to a deployment, and they skip
+rather than fail when there is none to
 talk to — a laptop with no router up, or a checkout with no credentials, is not a broken
 build. `test:local` wants a router on `LOCAL_ACCELERATION_URL`, default
 `http://127.0.0.1:8098`. `test:qa` wants `STREAM_API_KEY` and `STREAM_API_SECRET`, and
@@ -1423,11 +1485,11 @@ go run ./cmd/router keys create --app-name sdk-suite      # prints the key and s
 ROUTER_ADDR=:8099 ROUTER_AUTH_MODE=api_key ROUTER_PUBLIC_URL=http://localhost:8099 go run ./cmd/router
 ```
 
-Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… npm run
+Then `INTEGRATION_ROUTER_KEY=vak_live_… INTEGRATION_ROUTER_SECRET=vas_live_… yarn
 test:integration` (`INTEGRATION_ROUTER_URL` defaults to `http://localhost:8099`). The Stream
 half wants the Docker router on `STREAM_ACCELERATION_URL` with `STREAM_ACCELERATION_CUSTOMER_ID`,
 `STREAM_API_KEY` and `STREAM_API_SECRET`, all read from `.env`. Each half skips without its own.
-Run it from a shell without `.env` sourced, or `npm test` reads the same variables and fails.
+Run it from a shell without `.env` sourced, or `yarn test` reads the same variables and fails.
 
 They hold real conversations, so they spend the app's daily token allowance, and run often
 enough they will spend all of it. A test that finds it gone skips saying so rather than
@@ -1442,6 +1504,8 @@ counts only those scoped `sdk-js`: `feat(sdk-js):` moves the minor, `fix(sdk-js)
 `perf(sdk-js):` the patch, and while the package is 0.x a breaking change moves the minor too.
 A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
 as a dry run unless that box is unticked, printing the version and notes it would publish.
+semantic-release and its preset are devDependencies of the workspace root, locked in
+`yarn.lock`, and the workflow runs them as `yarn release:sdk-js`.
 
 It publishes with npm trusted publishing, so there is no token: npmjs.com trusts GitHub Actions
 for `GetStream/Agents`, workflow `release-sdk-js.yml`, which was set up once the first version

@@ -163,8 +163,8 @@ func (s *ActivitySuite) TestAnSDKNamingItsReleaseIsCountedAsTheSDK() {
 	s.Equal(int64(2), s.counted(activity.AreaDashboardReads, store.AuditSourceAPI).requests)
 }
 
-// Defect: a refusal answered before the request reached its route (withServerSide) counted as
-// a success, under no area, or without the code the caller was told.
+// Defect: the server-side check answers a request before it reaches its route. The count then
+// shows that refusal as a success, under no area, or without the code the caller gets.
 func (s *ActivitySuite) TestARequestRefusedBeforeItsRouteIsCountedAsRefusedWithItsCode() {
 	status, payload := s.client.with(clientHeader, store.AuditSourceDashboard).
 		call(http.MethodGet, "/v1/usage/events", nil)
@@ -179,8 +179,12 @@ func (s *ActivitySuite) TestARequestRefusedBeforeItsRouteIsCountedAsRefusedWithI
 // Defect: a request refused for usage categories that break the rule counted under no app,
 // although its key proved which app made it.
 func (s *ActivitySuite) TestARequestNamingInvalidUsageCategoriesIsCountedAsRefusedUnderItsApp() {
-	status, payload := s.serverClient.with(clientHeader, store.AuditSourceSDK).
-		with(auth.UsageCategoriesHeader, "not a category!").call(http.MethodGet, "/v1/agents/skills", nil)
+	bad := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UsageCategories: []string{"not a category!"},
+	}, server)
+	status, payload := bad.with(clientHeader, store.AuditSourceSDK).
+		call(http.MethodGet, "/v1/agents/skills", nil)
 	s.Require().Equal(http.StatusBadRequest, status)
 
 	row := s.countedOnce(activity.AreaDashboardReads, store.AuditSourceSDK)
@@ -217,22 +221,13 @@ func (s *ActivitySuite) TestARequestThatDidNotValidateIsCountedAsRefused() {
 
 // Defect: the code of a refusal a Huma middleware wrote (writeOperationError) left out.
 func (s *ActivitySuite) TestARefusalAnOperationsMiddlewareWroteIsCountedWithItsCode() {
-	status, payload := s.serverClient.with(clientHeader, store.AuditSourceCLI).
-		call(http.MethodGet, "/v1/ops/use-cases", nil)
-	s.Require().Equal(http.StatusUnauthorized, status)
+	status, payload := s.client.with(clientHeader, store.AuditSourceCLI).
+		call(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{Name: "blocked"})
+	s.Require().Equal(http.StatusForbidden, status)
 
-	row := s.countedOnce(activity.AreaOther, store.AuditSourceCLI)
+	row := s.countedOnce(activity.AreaAgentSetup, store.AuditSourceCLI)
 	s.Equal(int64(1), row.refused)
 	s.Equal(s.errorCode(payload), row.code)
-}
-
-// Defect: a successful health probe an app made with its own credential left out of the activity
-// record, since its access line is skipped (answeredHealthy) and the record was written after it.
-func (s *ActivitySuite) TestASuccessfulHealthProbeIsStillCounted() {
-	s.Require().Equal(http.StatusOK, s.serverClient.with(clientHeader, store.AuditSourceCLI).
-		do(http.MethodGet, "/health", nil, nil))
-
-	s.countedOnce(activity.AreaOther, store.AuditSourceCLI)
 }
 
 // Defect: a request nobody authenticated counted under an empty app, which is everybody's.
@@ -353,11 +348,11 @@ func (s *ActivitySuite) TestABrowserSocketNamingAClientNobodyKnowsIsCountedAsThe
 // Defect: a socket refused in a frame, after its 101, counted as answered.
 func (s *ActivitySuite) TestASocketWhoseFirstFrameIsNoStartIsCountedAsRefused() {
 	refusal := s.refusedSocket(map[string]any{"type": "hello"})
-	s.NotContains(refusal, "code", "the frame says what it always said")
 
 	row := s.countedOnce(activity.AreaConversations, store.AuditSourceSDK)
 	s.Equal(int64(1), row.refused)
 	s.Equal(invalidRequest("").Code, row.code)
+	s.Equal(row.code, refusal["code"], "the frame contains the code that the refusal is counted with")
 }
 
 // Defect: a socket refused for an agent config it named counted with no code, or the code of

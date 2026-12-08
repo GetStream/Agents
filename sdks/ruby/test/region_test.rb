@@ -49,8 +49,8 @@ class TestRegion < LocalRouterTest
     assert_equal [host], RegionalRedirect.hosts
     request = @router.last(:get, "/v1/agents/simulations")
     assert_equal host, request.headers["host"]
-    assert_equal "test-key", request.headers["api_key"]
-    assert_equal "jwt", request.headers["stream-auth-type"]
+    assert_equal "test-key", request.query["api_key"]
+    refute request.headers.key?("stream-auth-type")
     refute_empty request.headers["authorization"].to_s
   end
 
@@ -76,6 +76,29 @@ class TestRegion < LocalRouterTest
     assert_raises(VA::ConfigurationError) do
       VA::Client.new(region: "us-east4.evil.com/x", url: VA::Backend::DEFAULT_URL)
     end
+  end
+
+  def test_the_hosted_router_without_a_key_names_the_variable
+    ENV.delete(VA::Backend::API_KEY_ENV)
+
+    error = assert_raises(VA::ConfigurationError) { VA::Client.new }
+    assert_equal "STREAM_API_KEY is not set: pass api_key or set the STREAM_API_KEY environment variable",
+                 error.message
+  end
+
+  def test_a_key_in_the_environment_beside_a_customer_id_is_said_to_be_unread
+    ENV[VA::Backend::CUSTOMER_ENV] = "acme"
+
+    error = assert_raises(VA::ConfigurationError) { VA::Client.new }
+    assert_equal "STREAM_API_KEY is not read when a customer id is set: pass api_key", error.message
+  end
+
+  def test_a_key_without_a_secret_names_the_secret
+    ENV.delete(VA::Backend::API_SECRET_ENV)
+
+    error = assert_raises(VA::ConfigurationError) { VA::Client.new }
+    assert_equal "STREAM_API_SECRET is not set: pass api_secret or set the STREAM_API_SECRET environment variable, " \
+                 "or pass a token minted with api_key", error.message
   end
 
   def test_a_regional_client_can_act_for_a_user

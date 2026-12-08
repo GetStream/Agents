@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -64,8 +65,9 @@ func (h *Harness) MaybeCompact(history []llm.Message, inputTokens, cachedTokens 
 	prefixLength := len(history) - compactionKeepRecent
 	// What is kept starts at something the caller said. Cut mid-turn, it would open on a
 	// tool call or result without what led to it, which Gemini refuses outright, and cut
-	// at a note it would keep the note without what it was about.
-	for prefixLength > 0 && (history[prefixLength].Role != llm.User || IsNote(history[prefixLength])) {
+	// at a note or router-injected message it would split a summary pair or keep the note
+	// without what it was about.
+	for prefixLength > 0 && (history[prefixLength].Role != llm.User || IsNote(history[prefixLength]) || history[prefixLength].Router) {
 		prefixLength--
 	}
 	if prefixLength <= 0 {
@@ -139,11 +141,18 @@ func (h *Harness) finishCompaction(result Result) {
 	})
 }
 
+// transcribedCall is one tool invocation preserved inside a compacted assistant turn.
+type transcribedCall struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments,omitempty"`
+}
+
 // transcribed is one message of the transcript a compaction summarises.
 type transcribed struct {
-	Role    llm.Role `json:"role"`
-	Speaker string   `json:"speaker,omitempty"`
-	Content string   `json:"content"`
+	Role      llm.Role          `json:"role"`
+	Speaker   string            `json:"speaker,omitempty"`
+	Content   string            `json:"content"`
+	ToolCalls []transcribedCall `json:"tool_calls,omitempty"`
 }
 
 // compactionPrompt is history as the JSON transcript the summariser reads. Each message's
@@ -156,7 +165,19 @@ func compactionPrompt(history []llm.Message) string {
 		if message.Role == llm.System && IsNote(message) {
 			continue
 		}
-		messages = append(messages, transcribed{Role: message.Role, Speaker: message.Speaker, Content: message.Content})
+		var calls []transcribedCall
+		if len(message.ToolCalls) > 0 {
+			calls = make([]transcribedCall, 0, len(message.ToolCalls))
+			for _, call := range message.ToolCalls {
+				calls = append(calls, transcribedCall{Name: call.Name, Arguments: call.Arguments})
+			}
+		}
+		messages = append(messages, transcribed{
+			Role:      message.Role,
+			Speaker:   message.Speaker,
+			Content:   cmp.Or(message.Content, llm.TextOf(message.Parts)),
+			ToolCalls: calls,
+		})
 	}
 	transcript, _ := json.Marshal(struct {
 		Messages []transcribed `json:"messages"`

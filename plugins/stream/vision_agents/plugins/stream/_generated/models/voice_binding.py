@@ -25,6 +25,9 @@ class VoiceBinding:
         synced_at (datetime.datetime | Unset): When this provider last came back with a voice that can be spoken in,
             absent until one does. It is not updated_at, which moves again when a binding goes back to pending.
         updated_at (datetime.datetime | Unset):
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An
+            older binding can have error and no error_code.
     """
 
     provider: str
@@ -33,6 +36,7 @@ class VoiceBinding:
     external_id: str | Unset = UNSET
     synced_at: datetime.datetime | Unset = UNSET
     updated_at: datetime.datetime | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -52,6 +56,8 @@ class VoiceBinding:
         if not isinstance(self.updated_at, Unset):
             updated_at = self.updated_at.isoformat()
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -68,6 +74,8 @@ class VoiceBinding:
             field_dict["synced_at"] = synced_at
         if updated_at is not UNSET:
             field_dict["updated_at"] = updated_at
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -96,6 +104,8 @@ class VoiceBinding:
         else:
             updated_at = datetime.datetime.fromisoformat(_updated_at)
 
+        error_code = d.pop("error_code", UNSET)
+
         voice_binding = cls(
             provider=provider,
             state=state,
@@ -103,6 +113,7 @@ class VoiceBinding:
             external_id=external_id,
             synced_at=synced_at,
             updated_at=updated_at,
+            error_code=error_code,
         )
 
         voice_binding.additional_properties = d

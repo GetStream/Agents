@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 @MainActor
 @Suite struct ToolCallStateTests {

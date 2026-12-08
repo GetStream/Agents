@@ -303,9 +303,20 @@ func (e *EndpointError) Unwrap() error {
 	return e.Err
 }
 
+// HostsLogged is an error whose text names URLs a log line keeps to their scheme and host
+// (KeepHosts), since their paths can carry a token: oauth2code's DiscoveryError names a
+// connector's endpoint and the well-known URLs built from its path, and a custom connector's
+// URL can hold a token in its path, such as https://host/mcp/s/<token>/mcp (AI-4862). Core
+// imports no adapter, so the adapter's error says it with this method.
+type HostsLogged interface {
+	error
+	LoggedWithHostsOnly()
+}
+
 // LoggedError is err as a log line has it: with why its endpoint was refused, when one was, and
 // that endpoint kept to its scheme and host. An error with text written for the log (LoggedText)
 // is logged as that text alone, since its message can quote what a caller or a provider sent.
+// An error that wraps a HostsLogged is logged with every URL kept to its scheme and host.
 func LoggedError(err error) string {
 	var written interface{ LoggedText() string }
 	if errors.As(err, &written) && written.LoggedText() != "" {
@@ -313,6 +324,9 @@ func LoggedError(err error) string {
 	}
 	if refused, ok := errors.AsType[*EndpointError](err); ok {
 		return KeepHosts(err.Error()) + ": " + refused.Err.Error()
+	}
+	if _, ok := errors.AsType[HostsLogged](err); ok {
+		return KeepHosts(err.Error())
 	}
 	return err.Error()
 }

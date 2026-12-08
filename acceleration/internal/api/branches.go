@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -189,7 +190,7 @@ func (s *Server) getResponseBranch(ctx context.Context, request *getResponseBran
 	rows, more := page(shown[branchFrom(shown, after):], store.ClampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
 	listed.HasMore = more
 	for _, row := range rows {
-		listed.Items = append(listed.Items, branchMessageOf(row))
+		listed.Items = append(listed.Items, toBranchMessage(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -271,8 +272,8 @@ type branchPosition struct {
 	ID string    `json:"id"`
 }
 
-// branchMessageOf renders a copy of a hidden message as Chat would show it.
-func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
+// toBranchMessage renders a copy of a hidden message as Chat would show it.
+func toBranchMessage(row store.AgentBranchMessage) BranchMessage {
 	rendered := BranchMessage{Id: row.OriginalMessageID, CreatedAt: row.ChatCreatedAt, UserId: row.AuthorID,
 		Attachments: []map[string]any{}, Custom: map[string]any{}}
 	rendered.Text, _ = row.Message["text"].(string)
@@ -294,11 +295,9 @@ func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
 }
 
 // registerBranches declares the operations served in branches.go.
-func (s *Server) registerBranches(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerBranches(route *apirouting.Router) {
+	route.Get("/agents/sessions/{id}/responses/{response_id}/siblings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseSiblings",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/siblings",
 		Summary:     "The alternatives to one response: its regenerations, or the edits of its question",
 		Description: "What a ‹ i/n › control pages through. of=reply lists every answer to the response's " +
 			"question, the response's own included; of=question lists the questions asked at the same " +
@@ -312,11 +311,9 @@ func (s *Server) registerBranches(api huma.API) {
 			"200": {Description: "The response's siblings, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponseSiblings)
-	register(api, huma.Operation{
+	}, s.listResponseSiblings))
+	route.Get("/agents/sessions/{id}/responses/{response_id}/branch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getResponseBranch",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/branch",
 		Summary:     "The messages of a hidden branch, to show in place of the conversation's",
 		Description: "A regenerate or an edit hides the conversation from that point on in Stream Chat " +
 			"and keeps what it hid as a branch. This reads a branch back: its messages from where it " +
@@ -332,11 +329,9 @@ func (s *Server) registerBranches(api huma.API) {
 			"410": errorResponse("The branch's copies were deleted"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getResponseBranch)
-	register(api, huma.Operation{
+	}, s.getResponseBranch))
+	route.Post("/agents/sessions/{id}/responses/{response_id}/activate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "activateResponse",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/activate",
 		Summary:     "Make a hidden branch the conversation again",
 		Description: "The conversation from where the branch leaves it is hidden in Stream Chat and kept as " +
 			"a branch of its own, and the branch ending at the newest response under the one named is " +
@@ -356,7 +351,7 @@ func (s *Server) registerBranches(api huma.API) {
 			"503": errorResponse("The conversation's queued messages cannot be written to Stream Chat now"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.activateResponse)
+	}, s.activateResponse))
 }
 
 type listResponseSiblingsRequest struct {

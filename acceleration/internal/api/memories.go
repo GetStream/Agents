@@ -8,6 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -30,11 +31,9 @@ type deleteSessionMemoriesRequest struct {
 	ID string `path:"id" doc:"The session whose memories to delete."`
 }
 
-func (s *Server) registerMemories(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerMemories(route *apirouting.Router) {
+	route.Delete("/agents/users/{user_id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "truncateMemories",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/users/{user_id}/memories",
 		Summary:       "Delete everything remembered about one user",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes every memory about the user, whichever session and agent learned " +
@@ -45,11 +44,9 @@ func (s *Server) registerMemories(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The memories are deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusServiceUnavailable},
-	}, s.truncateMemories)
-	register(api, huma.Operation{
+	}, s.truncateMemories))
+	route.Delete("/agents/sessions/{id}/memories", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSessionMemories",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/sessions/{id}/memories",
 		Summary:       "Delete what one session remembered",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Deletes every memory learned in the session, running or ended, and " +
@@ -61,7 +58,7 @@ func (s *Server) registerMemories(api huma.API) {
 		Responses: map[string]*huma.Response{"204": {Description: "The memories are deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusServiceUnavailable},
-	}, s.deleteSessionMemories)
+	}, s.deleteSessionMemories))
 }
 
 // truncateMemories deletes everything the calling app remembers about one user.

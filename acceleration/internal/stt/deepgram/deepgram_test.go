@@ -1,11 +1,15 @@
 package deepgram
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	msginterfaces "github.com/deepgram/deepgram-go-sdk/v3/pkg/api/listen/v2/websocket/interfaces"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -405,6 +409,21 @@ func (s *DeepgramSuite) TestTransportErrorsAreReported() {
 	s.ErrorContains(failure.Err, "socket died")
 }
 
+func (s *DeepgramSuite) TestAFatalErrorFromFluxIsAFailureOfTheProvider() {
+	provider := s.newSTT(Options{})
+	handler := &callbacks{stt: provider}
+
+	s.Require().NoError(handler.FatalError(&msginterfaces.FatalErrorResponse{Code: "INTERNAL", Description: "flux is down"}))
+
+	events := s.drain(provider)
+	s.Require().Len(events, 1)
+	failure, ok := events[0].(stt.Error)
+	s.Require().True(ok)
+	s.EqualError(failure.Err, "INTERNAL: flux is down")
+	_, fromProvider := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(fromProvider, "a failure that Flux sent is the provider's, not the router's")
+}
+
 func (s *DeepgramSuite) TestTeardownErrorsAreNotReportedAsFailures() {
 	provider := s.newSTT(Options{})
 	handler := &callbacks{stt: provider}
@@ -504,4 +523,20 @@ func (s *DeepgramSuite) TestUnexpectedCloseEmitsUncleanDisconnectAndResetsTurnIn
 
 func (s *DeepgramSuite) TestSatisfiesSTTInterface() {
 	var _ stt.STT = s.newSTT(Options{})
+}
+
+// Defect: a failed transcription job says that the router failed when Deepgram refused the audio.
+func (s *DeepgramSuite) TestARefusalOfTheBatchEndpointIsAFailureOfTheVendor() {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"err_code":"INTERNAL"}`))
+	}))
+	defer refusing.Close()
+	prerecorded, err := NewPrerecorded(PrerecordedOptions{APIKey: "test-key", BaseURL: refusing.URL})
+	s.Require().NoError(err)
+
+	_, err = prerecorded.Transcribe(s.T().Context(), stt.Recording{Audio: []byte("RIFF\x00\x00\x00\x00WAVE")})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }

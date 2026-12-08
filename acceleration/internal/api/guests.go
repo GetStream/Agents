@@ -13,6 +13,8 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -60,7 +62,7 @@ const newGuestsPrefix = "guests:new:"
 // gives a guest coming back a fresh token.
 //
 // Called by the app's backend. Stream's hosted gateway answers a caller with no token
-// (Stream-Auth-Type: anonymous) with a 401 on every route, this one included, so a page cannot
+// with a 401 on every route, this one included, so a page cannot
 // mint its own guest there: it asks its backend, which mints the guest with the app's secret
 // and hands the page the token (CHA-7265). A router reached without that gateway still takes
 // the call from a page holding only the app's key, unless the app turned anonymous callers
@@ -70,6 +72,10 @@ const newGuestsPrefix = "guests:new:"
 // to a caller that proves it is that guest (returningGuest); any other caller naming an id is
 // minted a new guest, exactly as if it had named none.
 func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRequest) (*createGuestUserResponse, error) {
+	body := GuestUserRequest{}
+	if request.Body != nil {
+		body = *request.Body
+	}
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
 		return nil, errMissingCustomer
@@ -91,11 +97,6 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 		return nil, errNoStreamKeys
 	}
 
-	body := GuestUserRequest{}
-	if request.Body != nil {
-		body = *request.Body
-	}
-
 	// Asked before the guest is minted rather than after. A token handed out by an app that
 	// does not admit guests is one the next request rejects, which reads as a broken
 	// deployment rather than as a setting somebody chose.
@@ -111,7 +112,7 @@ func (s *Server) createGuestUser(ctx context.Context, request *createGuestUserRe
 
 	// A reserved id is never a guest's, so it is taken as naming none, and a new guest is
 	// minted, as for any id the caller cannot prove is theirs.
-	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !strings.HasPrefix(requested, reservedUserIDPrefix) {
+	if requested := strings.TrimSpace(value(body.Id)); requested != "" && !validation.ReservedUserID(requested) {
 		returning, err := s.returningGuest(ctx, customerID, bound, requested, body)
 		if err != nil || returning != nil {
 			return returning, err
@@ -183,8 +184,8 @@ func (s *Server) newGuest(ctx context.Context, customerID string, bound streamap
 //   - the refresh secret the guest was last handed, which is spent by being used.
 func (s *Server) returningGuest(ctx context.Context, customerID string, bound streamapp.Bound, requested string, body GuestUserRequest) (*createGuestUserResponse, error) {
 	kind := KindFrom(ctx)
-	server := kind == auth.KindServer
-	self := (kind == auth.KindAuthenticated || kind == auth.KindGuest) && CallerFrom(ctx).UserID == requested
+	server := kind.IsServer()
+	self := kind.IsEndUser() && CallerFrom(ctx).UserID == requested
 	if s.store == nil {
 		// Nothing records which ids are guests, so nothing can say this one is not
 		// somebody's real account.
@@ -230,7 +231,7 @@ func (s *Server) returningGuest(ctx context.Context, customerID string, bound st
 	// What a guest keeps is kept for the kind their token proves (auth.Kind.Reaches), so the
 	// next token proves the same one. The backend's says nothing of the guest's.
 	var role string
-	if kind == auth.KindGuest || (server && s.seenAsGuest(customerID, bound, held)) {
+	if kind.IsGuest() || (server && s.seenAsGuest(customerID, bound, held)) {
 		role = guestRole
 	}
 	token, expiresAt, err := s.mintGuestToken(ctx, bound, requested, role)
@@ -324,10 +325,16 @@ func (s *Server) updateGuestProfile(ctx context.Context, bound streamapp.Bound, 
 }
 
 // mintGuestToken mints a guest's Stream token, saying role when it is not empty, and says when
-// it stops working.
+// it stops working. The token says the kind the router reads it as: a guest by role is a guest,
+// and one the router minted with no role is kept as an account's and known for a guest by its row
+// (guestUser), so its sessions stay where they were kept before the token said a kind.
 func (s *Server) mintGuestToken(ctx context.Context, bound streamapp.Bound, userID, role string) (string, time.Time, error) {
 	expiresAt := time.Now().UTC().Add(guestTokenValidity)
-	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, guestTokenValidity)
+	kind := auth.KindAuthenticated
+	if role != "" {
+		kind = auth.KindGuest
+	}
+	token, _, err := s.stream.MintUserTokenAs(ctx, bound, requestKeyFrom(ctx), userID, role, string(kind), guestTokenValidity)
 	if err != nil {
 		return "", time.Time{}, stack.Wrap(err)
 	}
@@ -512,12 +519,10 @@ func conversationChannel(cid string) string {
 	return id
 }
 
-// registerGuests declares the operations served in guests.go.
-func (s *Server) registerGuests(api huma.API) {
-	register(api, huma.Operation{
+// createGuestController declares POST /v1/agents/guests (allows unauthenticated callers).
+func (s *Server) createGuestController() apirouting.Handler {
+	return apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests",
 		Summary:     "Mint a guest so somebody can talk to an agent before signing up",
 		Description: "Returns a user id and a Stream token with role guest, which is what the chat and video " +
 			"SDKs connect with, and a refresh_secret to come back with once it has expired. From the " +
@@ -527,11 +532,9 @@ func (s *Server) registerGuests(api huma.API) {
 			"for an existing guest goes only to the app's backend, to the guest's own still-valid " +
 			"token, or to the refresh_secret the guest was last handed; any other caller naming an id " +
 			"is minted a new guest.\n" +
-			"Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a " +
-			"caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its " +
-			"own guest there: it asks its backend, which mints the guest and hands the page the token " +
-			"to connect with. A router reached without that gateway also takes the call from a page " +
-			"holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off " +
+			"Callers may invoke this endpoint authenticated (with a server or guest JWT) or " +
+			"unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT " +
+			"carrying `app_id` (behind a proxy). An app that has turned guests off " +
 			"refuses it, and so does a suspended organization. One address may mint 60 new guests " +
 			"of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.",
 		Extensions:    map[string]any{clientAccessibleExtension: true},
@@ -543,10 +546,12 @@ func (s *Server) registerGuests(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized},
 	}, s.createGuestUser)
-	register(api, huma.Operation{
+}
+
+// registerClaimGuest declares POST /v1/agents/guests/claim (server-side only).
+func (s *Server) registerClaimGuest(route *apirouting.Router) {
+	route.Post("/agents/guests/claim", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "claimGuestUser",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/guests/claim",
 		Summary:     "Move a guest's conversations onto the account they turned out to be",
 		Description: "For somebody who talked to an agent and then signed up. Their sessions are rewritten to " +
 			"the real user and the guest is marked claimed, in one transaction: a guest marked " +
@@ -564,7 +569,7 @@ func (s *Server) registerGuests(api huma.API) {
 			"409": errorResponse("That guest was already claimed"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.claimGuestUser)
+	}, s.claimGuestUser))
 }
 
 type createGuestUserRequest struct {

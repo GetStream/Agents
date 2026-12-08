@@ -376,7 +376,7 @@ func (s *RecordFlushSuite) TestTheItemsOfATurnWhoseIdIsAnotherCustomersAreNotWri
 
 	s.records.Responding(store.AgentResponse{ID: turn, SessionID: row.ID, CustomerID: s.customer})
 	s.records.Item(store.AgentResponseItem{ResponseID: turn, SessionID: row.ID, Kind: "message", Text: "app's answer"})
-	s.records.Responded(s.customer, turn, store.ResponseCompleted, "", time.Now().UTC())
+	s.records.Responded(s.customer, turn, store.ResponseCompleted, "", "", time.Now().UTC())
 	s.Require().NoError(s.records.Flush(s.bounded()))
 
 	written, err := s.store.ResponseItems.Select(s.ctx, other, row.ID, store.ItemFilter{ResponseID: turn})
@@ -605,7 +605,7 @@ func (s *RecordFlushSuite) TestEveryWriteCutOffByADroppedConnectionIsStored() {
 	}, {
 		name: "a turn ending",
 		queue: func(r *sessionRecorder, rows cutRows) {
-			r.Responded(s.customer, rows.response.ID, store.ResponseCompleted, "", time.Now().UTC())
+			r.Responded(s.customer, rows.response.ID, store.ResponseCompleted, "", "", time.Now().UTC())
 		},
 		check: func(rows cutRows) {
 			got, err := s.store.Responses.Get(s.ctx, s.customer, rows.session.ID, rows.response.ID)
@@ -812,7 +812,7 @@ func (s *RecordFlushSuite) TestTheItemsOfATurnWhoseRowIsMissingDoNotFailEveryLat
 		"each item of the missing turn is not counted, one by one")
 
 	// Once the turn ended its id is tried again, as any other turn's is.
-	records.Responded(s.customer, missing, store.ResponseCompleted, "", time.Now().UTC())
+	records.Responded(s.customer, missing, store.ResponseCompleted, "", "", time.Now().UTC())
 	batch(2, "Anything else?")
 	s.Equal(2, strings.Count(logged.String(), "its response was never recorded"),
 		"the turn found missing is still kept after it ended")

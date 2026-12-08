@@ -198,7 +198,7 @@ var dataTables = []dataTable{
 	{name: "knowledge_urls", customer: "customer_id"},
 	// A file still waiting to be read is in this deployment's bucket, which a move does not
 	// carry, so an imported document is taken as read: its text is what it had.
-	{name: "knowledge_documents", customer: "customer_id", vouched: []string{"state", "error", "object_key"}},
+	{name: "knowledge_documents", customer: "customer_id", vouched: []string{"state", "error", "error_code", "object_key"}},
 	{name: "campaigns", customer: "customer_id"},
 	{name: "campaign_contacts", parent: "campaigns", parentColumn: "campaign_id"},
 	{name: "campaign_attempts", parent: "campaigns", parentColumn: "campaign_id",
@@ -925,7 +925,7 @@ func (s *Store) importRow(ctx context.Context, db bun.IDB, customerID, table str
 		// The organization a request counts against is the app's here, whatever the row says.
 		// It is in the shared database and requests in this shard's, so it is read first. An app
 		// this deployment neither saw nor registered has none here, and its requests keep none.
-		organization, err := s.AppOrganizations.OrganizationOf(ctx, customerID)
+		organization, err := s.Apps.OrganizationOf(ctx, customerID)
 		if err != nil {
 			return err
 		}

@@ -429,14 +429,16 @@ func (f FloorControl) IsZero() bool {
 
 // ResumeHistory is how much of a conversation a model is handed back when a session opens
 // on it: reopened, resumed by id, joined by voice or forked. A field left unset is no
-// opinion, and the zero value is the router's default: replies as text, the newest 100 turns
-// within 60000 characters. It is set at four levels, the most specific winning field by
+// opinion, and the zero value is the router's default: the newest 100 turns within 60000
+// characters, as text. A thread channel's sessions that offer tools also get each reply's
+// tool calls (session.Manager.restoring). It is set at four levels, the most specific winning field by
 // field (Over): a session, its agent config, its app's policy, its organization's.
 type ResumeHistory struct {
 	// IncludeTools hands each reply back with the tool calls it made and what they
 	// returned, as they were recorded. Over MaxCharacters the oldest results are trimmed
 	// first, and the conversation's first message is kept. Nil is no opinion, so a level
-	// can turn off what a broader one turned on.
+	// can turn off what a broader one turned on. Nil at every level is on for a thread session
+	// that offers tools and off for any other.
 	IncludeTools *bool `json:"include_tools,omitempty"`
 	// MaxMessages is how many turns are handed back, zero for 100. Tool calls and their
 	// results are not turns.

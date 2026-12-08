@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -437,6 +438,9 @@ type Request struct {
 	// Spent adds up what the session's rows cost for the request or socket that opened it. A
 	// router takes it from the context it is opened with (SpentFrom).
 	Spent *Spent
+	// Purpose is stored on the rows the request itself records, such as a provider that failed
+	// to start, as Meter.Purpose is on the rows of its work. Empty names nothing.
+	Purpose string
 	// Target is a "provider/model" name or a capability shortcut.
 	Target string
 	// Providers is a priority list of where to try, in the order given, and it wins over
@@ -1199,9 +1203,10 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	if err != nil {
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    time.Now().UTC(),
 			Success:      false,
-			ErrorCode:    "build_failed",
+			ErrorCode:    errcode.BuildFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err
@@ -1225,10 +1230,11 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 		provider.Close()
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    startedAt.UTC(),
 			LatencyMs:    MsSince(startedAt),
 			Success:      false,
-			ErrorCode:    "start_failed",
+			ErrorCode:    errcode.StartFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err

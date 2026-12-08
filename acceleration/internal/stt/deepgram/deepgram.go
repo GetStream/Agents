@@ -21,6 +21,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -401,7 +402,7 @@ func (c *callbacks) ConfigureFailure(*msginterfaces.ConfigureFailureResponse) er
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      errors.New("configure rejected"),
+		Err:      providerfailure.Wrap(errors.New("configure rejected")),
 		Context:  "configure",
 	})
 	return nil
@@ -411,7 +412,7 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.Code, response.Description),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.Code, response.Description)),
 		Context:  "fatal",
 		Fatal:    true,
 	})
@@ -444,7 +445,7 @@ func (c *callbacks) Error(response *msginterfaces.ErrorResponse) error {
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg)),
 		Context:  "transport",
 	})
 	return nil

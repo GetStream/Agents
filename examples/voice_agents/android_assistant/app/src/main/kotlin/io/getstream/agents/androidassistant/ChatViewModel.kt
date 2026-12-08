@@ -15,12 +15,11 @@ import io.getstream.chat.android.ai.compose.parts.AIClientIdentity
 import io.getstream.chat.android.ai.compose.ui.component.AIToolApprover
 import io.getstream.chat.android.ai.compose.ui.component.AIToolAuthorizer
 import io.getstream.chat.android.ai.openui.generativeui.OpenUIRenderer
-import io.getstream.agents.android.core.AgentMessage
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.SessionOptions
-import io.getstream.agents.android.core.VoiceSession
+import io.getstream.agents.android.voice.VoiceSession
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers

@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
@@ -122,10 +124,13 @@ class AgentSessionTest {
         val chat = agents.chat()
 
         val handshake = router.handshakes.single()
+        val expectedToken = Backend.unsignedToken("acme", "jlahey")
         assertEquals("/v1/agents/sessions/s1/events", handshake.path)
-        assertEquals("jwt", handshake.header("Stream-Auth-Type"))
-        assertEquals("acme", handshake.header("X-Customer-Id"))
-        assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
+        assertNull(handshake.header("Stream-Auth-Type"))
+        assertNull(handshake.header("X-Customer-Id"))
+        assertNull(handshake.header("X-Stream-User-Id"))
+        assertEquals("Bearer $expectedToken", handshake.header("Authorization"))
+        assertEquals("stream-agents.v1, stream-auth.$expectedToken", handshake.header("Sec-WebSocket-Protocol"))
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(
@@ -1934,6 +1939,14 @@ class AgentSessionTest {
         assertEquals(
             listOf("Bearer token-1", "Bearer token-2"),
             router.handshakes.map { it.header("Authorization") },
+        )
+        assertEquals(
+            listOf("stream-agents.v1, stream-auth.token-1", "stream-agents.v1, stream-auth.token-2"),
+            router.handshakes.map { it.header("Sec-WebSocket-Protocol") },
+        )
+        assertEquals(
+            listOf(listOf("key"), listOf("key")),
+            router.handshakes.map { it.query["api_key"] },
         )
         chat.close()
         signedIn.close()

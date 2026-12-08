@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 	"github.com/uptrace/bun/driver/pgdriver"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -166,12 +167,12 @@ type InputParts struct {
 // provider answered or by closing the stream it had opened. It is not a success, but it is no
 // failure either, so the rollups count it as a request and for what it cost and leave it out
 // of errors, uptime and latency.
-const ErrorCancelled = "cancelled"
+const ErrorCancelled = errcode.Cancelled
 
 // ErrorRefused is the error code of a response the router's prompt injection screen refused.
 // The provider answered as asked, so like a cancelled request it is no failure of the
 // provider's, and the rollups leave it out of errors, uptime and latency.
-const ErrorRefused = "refused"
+const ErrorRefused = errcode.Refused
 
 // measured is the SQL condition that a request says something about its provider, neither
 // cancelled nor refused, on the request row the prefix names.
@@ -675,7 +676,7 @@ GROUP BY 1, 2, 3, 4, 5 ORDER BY customer_id, rows DESC, api_key, modality, provi
 		apps = append(apps, group.App)
 	}
 	var memberships []string
-	if err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").Where("app_id IN (?)", bun.In(apps)).
+	if err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").Where("id IN (?)", bun.In(apps)).
 		Scan(ctx, &memberships); err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: unowned usage: %w", err))
 	}
@@ -1190,6 +1191,19 @@ func vendorCostGaps(ctx context.Context, db bun.IDB, since time.Time, widest int
 		models[i].Widest = widestOf(models[i].Widest, widest)
 	}
 	return models, nil
+}
+
+// RequestLogModality is the modality of the request a provider_request log row records, read
+// from the message requestLogEntry writes, and empty for any other row.
+func RequestLogModality(row AgentLog) string {
+	if row.EventType != "provider_request" {
+		return ""
+	}
+	modality, _, found := strings.Cut(row.Message, " request ")
+	if !found {
+		return ""
+	}
+	return modality
 }
 
 // requestLogEntry is the provider_request agent log row of a written request in call, as the

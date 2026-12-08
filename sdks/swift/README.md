@@ -1,18 +1,21 @@
 # Swift SDK
 
-One iOS package for talking to an agent from a phone, `core/`, whose module is
-`StreamAgents`: the generated client, the session socket and the conversation state, the
-Stream Chat channel a text conversation is kept in, and `VoiceSession`, which joins the agent's
-call over Stream Video. It depends on `stream-chat-swift` 5.17+ (`StreamChat` and
-`StreamChatAI`), `stream-video-swift` (`StreamVideo`) and the `StreamCore` both of them stand on.
-`User` and `RawJSON` are StreamCore's, and `import StreamAgents` brings them in.
+One iOS package for talking to an agent from a phone. `StreamAgentsCore` (`core/`) is the
+generated client, the session socket and the conversation state, the Stream Chat channel a
+text conversation is kept in, and `AIAppearance`, the colors, fonts, icons and texts every view
+here is drawn with. It depends on `stream-chat-swift` 5.17+ (`StreamChat`) and the
+`StreamCore` and `StreamCoreUI` it stands on. `StreamAgentsVoice` (`voice/`) is `VoiceSession`,
+which joins the agent's call over Stream Video, and the views that show a voice agent
+(`VoiceView`, `VoiceIndicator`, `VoiceCaptions`, `VoiceControls`, `VoiceGlow`, `VoiceWave`). It is the only module that depends on
+`stream-video-swift` (`StreamVideo`). `User` and `RawJSON` are StreamCore's, and
+`import StreamAgentsCore` brings them in.
 
-It has no views. The views are Stream Chat's AI components, the `StreamChatAI` library of the
-same `stream-chat-swift` package, which render what the router writes into a conversation's
-channel: the reply streaming in, each round of the model's reasoning, each tool call, and the
-question a tool asks before it runs. `AIConversation(session:)` connects them to a session, and
-the app imports `StreamChatAI` without adding it, since `StreamAgents` brings it. It builds with
-Xcode 26 from `stream-chat-swift` 5.17.0.
+The views are `StreamAgentsUI` (`ui/`): Stream Chat's AI components on this SDK's own types,
+which render what the router writes into a conversation: the reply streaming in, each round of
+the model's reasoning, each tool call, and the question a tool asks before it runs.
+`AgentSessionView(state:)` and `MessageList(state:)` show an `AgentSessionState`. A reply's generated UI is drawn by
+`StreamAgentsOpenUI` and `StreamAgentsA2UI`, one product per format, so an app links only the
+ones its agent writes.
 
 iOS 15 is the floor. `AgentSession` and `VoiceSession` are `ObservableObject`s, so a view holds
 one with `@StateObject` or `@ObservedObject`, and observing a `VoiceSession` follows its
@@ -20,7 +23,11 @@ conversation too. It is iOS only, because Stream Video is and Stream Chat's macO
 not compile under Swift 6.
 
 An app adds it with Swift Package Manager from this repository,
-`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgents` product. Its
+`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgentsCore` product,
+`StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An
+app that only writes to an agent takes `StreamAgentsCore`, and `StreamAgentsUI` if it shows the
+conversation, and does not compile or link Stream Video. SwiftPM still downloads
+`stream-video-swift` for it, since the package declares it. Its
 manifest is the `Package.swift` at the root of the repository, the only place SwiftPM looks, and
 its versions are the repository's `v` tags, which release the Python packages too. The tags from
 before the first one with Swift in it (0.7.0 or later) have no manifest, so keep them out of the
@@ -30,7 +37,7 @@ is new after that. The examples reach the package by path, so they build against
 ## Using them
 
 ```swift
-import StreamAgents
+import StreamAgentsCore
 import StreamChat   // for Token
 
 let agents = StreamAgents(apiKey: "your_api_key")
@@ -56,7 +63,7 @@ let quiet = try await agents.agent("myagent").sessions.create(unwatched)
 let asked = try await quiet.responses.create("And on Sundays?")
 // quiet.say(...) and the rest of what needs the socket throw AgentsError.configuration.
 
-// Out loud. The agent joins a call and so does this device.
+// Out loud, with `import StreamAgentsVoice`. The agent joins a call and so does this device.
 let voice = try await VoiceSession.start(agents: agents, agent: "myagent")
 await voice.join()
 
@@ -86,7 +93,7 @@ hands it over instead, and it is used rather than a second one, and never discon
 
 ```swift
 agents.use(chatClient)
-agents.use(streamVideo)
+agents.use(streamVideo)   // from StreamAgentsVoice
 ```
 
 One connected as somebody other than the user `setUser` named is refused, and so is one still
@@ -96,29 +103,45 @@ connect with the key.
 
 ### Showing a conversation
 
-`AIConversation(session:)` is the conversation Stream's AI components show, for one session:
+`AgentSessionState` is one session's conversation, made for a screen, and `StreamAgentsUI` shows it:
 
 ```swift
-import StreamChatAI
+import StreamAgentsUI
 
-let conversation = try await AIConversation(session: session)
+@StateObject var state = AgentSessionState.create {
+    try await agents.agent("myagent").sessions.create()
+}
 
-AIConversationView(conversation: conversation)
-    .safeAreaInset(edge: .bottom) { AIComposerView(conversation: conversation) }
+AgentSessionView(
+    state: state,
+    suggestions: ["Summarize today's notes", "What can you help with?"]
+)
 ```
+
+For voice calls (with `StreamAgentsVoice`), use `VoiceView(state: state.voice)` or a standalone
+`VoiceState.create { try await VoiceSession.start(agents: agents, agent: "myagent") }`.
 
 A text session is kept in its channel, which the router writes: the person's message, then the
 reply, marked `ai_generated`, with `generating` true until it is done and its steps as
-attachments in the order they happened. `AgentTransport` shows the channel's messages as
-`AgentMessage`s: each reply with its steps, the whole of each round of its thinking, and, while
-it is written, the UI the session's socket streamed for it. It says what the agent is doing
-before the reply shows anything, asks with `session.responses.create`, the photos the person
-picked shrunk to 1280 pixels, and stops the agent with `session.interrupt()`. Its `approver`
-answers a tool that asks first, reading the call from the agent's own reply, and with a
-`callbackScheme` it offers the sign-ins a connector waits for. To set the conversation up
-further, make an `AgentTransport` and pass it to `AIConversation(transport:approver:actions:)`.
+attachments in the order they happened. `state.messages` are the channel's messages as
+`AIMessage`s: each reply with its steps, the whole of each round of its thinking, cited sources
+(`MessagePart.Source`), and, while it is written, the UI the session's socket streamed for it.
+`state.status` says what the agent is doing before the reply shows anything; `createResponse` asks
+with `session.responses.create` (encoding attached photos at up to 1280 pixels and audio clips up
+to 8 MiB), and `interrupt()` stops the agent. `decideTool` answers a tool that asks first, reading
+the call from the agent's own reply, and a state made with `signIn`
+(`AIWebAuthentication.signIn(callbackURLScheme:)`) offers connector sign-ins (and
+`retryToolAuthorization(_:)` retries expired or failed ones). `AgentSessionState.create` opens the
+session itself, or on the first message when `startsImmediately: false`.
 
-Views of your own read the channel the same way. A step keeps only the opening of its
+Drop-in UI components in `StreamAgentsUI` include `AgentSessionView`, `MessageList`,
+`UserMessageItem`, `AssistantMessageItem`, `MessageComposer`, `MessageComposerState`,
+`SuggestionsView`, `ToolCallsPanel`, `ToolApprovalCard`, `ToolAuthorizationCard`,
+`SessionErrorState`, `OfflineBanner`, and `SourcesRow` (`AIAppearance` lives in
+`StreamAgentsCore`; `VoiceView`, `VoiceViewFactory`, `VoiceIndicator`, `VoiceCaptions`,
+`VoiceControls`, `VoiceToolApprovalCard`, `VoiceGlow`, and `VoiceWave` live in
+`StreamAgentsVoice`). Customize chat rendering with `AgentSessionComponentFactory` and composer
+slots with `MessageComposerFactory`. Ones that read the channel themselves do it the same way. A step keeps only the opening of its
 reasoning. The whole of it comes with the reply's live updates, a window at a time, and
 `LiveReasoning` puts it back together: read every `MessageUpdatedEvent` into it, from
 `chatClient.eventsController()`, and look a step up by its reply and its id: every reply numbers
@@ -150,20 +173,16 @@ the person's message a second time. It stops when the session ends, or for good 
 refuses it back, which `failure` says. A call's socket also stops when the router goes down,
 which takes the call with it, or once the call ended while the socket was away.
 
-An incognito session has no channel, so `chat()` throws, and `AIConversation(session:)` shows it
-from its socket. For views of your own, `session.turnMessages` is the conversation in the same shape, one reply per question with its
-steps as attachment payloads and the whole of each round of thinking. A call waiting in
-`approvals` shows its question on its step, for the session's user:
+An incognito session has no channel, so `chat()` throws, and `AgentSessionState` shows it
+from its socket in the same shape: one reply per question with its steps and the whole of each
+round of thinking. A call waiting in `approvals` shows its question on its step, for the
+session's user:
 
 ```swift
 var options = SessionOptions()
 options.incognito = true
 let session = try await agents.agent("juno").sessions.create(options)
-
-for message in session.turnMessages {
-    let parts = AIMessagePart.parts(from: message.steps.map { ($0.type, $0.payload) })
-    // StreamingReasoningView(part: step, text: message.reasoning[step.id]) for each round of thinking
-}
+let state = AgentSessionState.fromSession(session)
 ```
 
 ### A tool that runs on the phone
@@ -237,15 +256,13 @@ let refund = AgentTool(
 ) { arguments in
     try await Refunds.issue(arguments["order_id"]?.stringValue ?? "")
 }
-
-let approver = AIToolApprover(userID: user.id, clientID: AIClientIdentity.installID) { call, allowed in
-    try await session.decide(call.id, allowed: allowed)
-}
 ```
 
-The call's step carries the question, and `AIConversation(session:)` asks it for the session's
-user and answers with their choice. On a call screen that does not show the conversation, show
-`session.approvals` yourself, with `AIToolApprovalCard` and an approver like this one.
+The call's step carries the question, and `MessageList(state:)` asks it for the session's
+user and answers with their choice. On a call screen that does not show the conversation,
+`state.voice.pendingApproval` (`StreamAgentsVoice`) is the call waiting: show it with `ToolApprovalCard` and answer
+with `state.voice.decideTool(_:allowed:)`, or read `session.approvals` and answer with
+`session.decide(_:allowed:)` in views of your own.
 The router addresses a client tool's question to the install the message came from, which a
 device cannot name yet, so declare a tool that asks first with the default executor.
 
@@ -354,23 +371,17 @@ Stream's hosted one for now, throws `.configuration`, and your backend mints the
 
 ### When the app has a type of the same name
 
-The module and its client are both `StreamAgents`, as Stream Video's module and client are both
-`StreamVideo`. So in an app, `StreamAgents.Session` names a member of the `StreamAgents` struct,
-which has none of that name, and does not compile. That matters only when the app has a type of
-its own named like one of the SDK's, such as `Session`, `Page`, `Response`, `Router`, `Agent` or
-`Turn`: the app's type wins everywhere in its own module. An app that wrote its own
-`AgentMessage` and `AgentTransport`, as the quickstart had it before 0.9.0, keeps building on
-them; delete them to use the SDK's. With Swift 6.4 (Xcode 27), a module
-selector names the SDK's:
+The module is `StreamAgentsCore` and its client `StreamAgents`. That matters only when the app
+has a type of its own named like one of the SDK's, such as `Session`, `Page`, `Response`,
+`Router`, `Agent` or `Turn`: the app's type wins everywhere in its own module, and the module's
+name picks the SDK's. An app that wrote its own `AgentMessage` and `AgentTransport`, as the
+quickstart had it before 0.9.0, keeps building on them.
 
 ```swift
 struct Session { /* the app's own */ }
 
-let page: StreamAgents::Page<StreamAgents::Session> = try await agents.sessions.query()
+let page: StreamAgentsCore.Page<StreamAgentsCore.Session> = try await agents.sessions.query()
 ```
-
-With an older compiler, rename the app's type, or keep the code that uses the SDK's in a module of
-its own that does not see the app's.
 
 ## What is deliberately not here
 
@@ -392,9 +403,10 @@ What that leaves out, and where it went instead:
 [`examples/voice_agents/swift_demo`](../../examples/voice_agents/swift_demo) shows both halves:
 `configure/` writes the agent and `backend/` signs the user's Stream token.
 
-Every request and socket handshake sends `Stream-Auth-Type: jwt`, which is what declares this
-caller a device. It is sent even against a local router with no proxy in front, where the
-router would otherwise assume a caller is a backend.
+Every request and socket handshake sends `Authorization: Bearer <jwt>`: the user's own token, or,
+against a local router with no proxy in front, an unsigned token naming the app and the user
+(kind `authenticated`, or `anonymous` with no user). A socket also offers the token as a
+subprotocol.
 
 **Somebody else's conversation.** A session belongs to whoever opened it, so `sessions.query()`
 only ever lists this caller's own and `sessions.attach(_:)` does not find one opened elsewhere. On a
@@ -439,10 +451,11 @@ hand-written against the contract in
 ## Tests
 
 The package is iOS only, so the tests run on a simulator rather than with `swift test`, from
-the root of the repository:
+the root of the repository. One test target covers both modules, through the scheme Xcode makes
+for the whole package:
 
 ```bash
-xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
 `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` is needed whenever
@@ -456,7 +469,7 @@ Against a running router:
 
 ```bash
 TEST_RUNNER_VISION_AGENTS_URL=http://localhost:8080 TEST_RUNNER_VISION_AGENTS_CUSTOMER_ID=examples \
-  xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+  xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 ```
 
 That enables `LiveTests`, which creates a real session, asks the model something and waits for

@@ -1,0 +1,132 @@
+//
+// Copyright © 2026 Stream.io Inc. All rights reserved.
+//
+
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
+import StreamAgentsCore
+import StreamCore
+import SwiftUI
+
+/// Drop-in full-screen voice call UI backed by a ``VoiceState``.
+///
+/// Handles iOS microphone permission requests cleanly before starting a call, displays the live
+/// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, tool approval cards
+/// (``VoiceToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
+/// ``VoiceViewFactory``.
+@available(iOS 15.0, macOS 12.0, *)
+public struct VoiceView<Factory: VoiceViewFactory>: View {
+    @ObservedObject public var state: VoiceState
+    public let visual: VoiceVisual
+    public let autoStart: Bool
+    public let containerColor: Color?
+    public let indicatorColors: [Color]?
+    public let listeningColors: [Color]
+    public let viewFactory: Factory
+
+    @State private var permissionError: String?
+    @State private var didAutoStart = false
+
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+
+    public init(
+        state: VoiceState,
+        visual: VoiceVisual = .glow,
+        autoStart: Bool = false,
+        containerColor: Color? = nil,
+        indicatorColors: [Color]? = nil,
+        listeningColors: [Color] = VoiceIndicator.defaultListeningColors,
+        viewFactory: Factory = DefaultVoiceViewFactory.shared
+    ) {
+        self.state = state
+        self.visual = visual
+        self.autoStart = autoStart
+        self.containerColor = containerColor
+        self.indicatorColors = indicatorColors
+        self.listeningColors = listeningColors
+        self.viewFactory = viewFactory
+    }
+
+    public var body: some View {
+        let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
+        let displayedError = permissionError ?? state.error
+
+        VStack(spacing: 0) {
+            viewFactory.makeTopBar()
+
+            Spacer(minLength: 16)
+
+            viewFactory.makeIndicator(
+                phase: state.phase,
+                audioLevel: state.audioLevel,
+                visual: visual,
+                colors: indicatorColors,
+                listeningColors: listeningColors
+            )
+
+            Spacer(minLength: 12)
+
+            if let displayedError, !displayedError.isEmpty {
+                Text(displayedError)
+                    .font(.footnote)
+                    .foregroundStyle(Color(tokenColors.accentError))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 8)
+            }
+
+            if let approval = state.pendingApproval {
+                viewFactory.makeToolApproval(approval: approval) { allowed in
+                    state.decideTool(approval.id, allowed: allowed)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 12)
+            }
+
+            viewFactory.makeCaptions(caption: state.caption)
+
+            viewFactory.makeControls(state: state, onStart: requestPermissionAndStart)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(bg.ignoresSafeArea())
+        .task {
+            if autoStart, !didAutoStart, !state.isActive {
+                didAutoStart = true
+                requestPermissionAndStart()
+            }
+        }
+    }
+
+    @MainActor
+    private func requestPermissionAndStart() {
+        permissionError = nil
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted:
+            state.start()
+        case .denied:
+            permissionError = "Microphone permission is required to talk to the agent. Enable it in Settings."
+        case .undetermined:
+            Task { @MainActor in
+                let granted = await withCheckedContinuation { continuation in
+                    session.requestRecordPermission { allowed in
+                        continuation.resume(returning: allowed)
+                    }
+                }
+                if granted {
+                    permissionError = nil
+                    state.start()
+                } else {
+                    permissionError = "Microphone permission is required to talk to the agent."
+                }
+            }
+        @unknown default:
+            state.start()
+        }
+        #else
+        state.start()
+        #endif
+    }
+}

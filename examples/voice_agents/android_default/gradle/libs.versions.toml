@@ -8,7 +8,8 @@ lifecycle = "2.11.0"
 stream-agents = "0.7.1"
 
 [libraries]
-stream-agents-android-compose = { module = "io.getstream:stream-agents-android-compose", version.ref = "stream-agents" }
+stream-agents-android-ui = { module = "io.getstream:stream-agents-android-ui", version.ref = "stream-agents" }
+stream-agents-android-voice = { module = "io.getstream:stream-agents-android-voice", version.ref = "stream-agents" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-material-icons = { module = "androidx.compose.material:material-icons-extended", version.ref = "material-icons" }

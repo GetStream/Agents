@@ -2,6 +2,7 @@ package channelbridge
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,10 +12,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metagraph"
@@ -191,6 +194,67 @@ func (s *TemplateAnswersSuite) TestASendAnsweredWithAnEmptyMessageIDIsNotConfirm
 	_, err := (&Bridge{}).postTemplate(s.T().Context(), line, store.ChannelThread{}, "https://graph.facebook.com/v25.0/200000000000001/messages", []byte(`{}`))
 
 	s.ErrorContains(err, "no message id")
+}
+
+// A send that Meta does not answer ends at sendTimeout, and the router reports it as a failure. This
+// pins the bound graphOf gives metagraph, which is a second bound behind the connection client's
+// 10 s timeout in the router (cmd/router connectorHTTPTimeout). The test's client has no such
+// timeout, so this bound is the only one that can end the send. Defect caught: graphOf passing
+// a longer bound, such as an hour, so that nothing here stops a send that waits for Meta.
+func (s *TemplateAnswersSuite) TestASendMetaDoesNotAnswerEndsAtTheSendTimeout() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		line, held := s.lineWhereMetaDoesNotAnswer()
+		started := time.Now()
+
+		_, err := (&Bridge{}).postTemplate(t.Context(), line, store.ChannelThread{},
+			"https://graph.facebook.com/v25.0/200000000000001/messages", []byte(`{}`))
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded)
+		s.Equal(sendTimeout, time.Since(started))
+		s.Equal(1, held.asked, "the request reached Meta and was held there")
+	})
+}
+
+// The read a send makes before it posts has the same bound. Defect caught: the same as the send's:
+// graphOf passing a longer bound, so that nothing here stops a template read that waits for Meta.
+func (s *TemplateAnswersSuite) TestTheReadASendMakesEndsAtTheSendTimeoutWhenMetaDoesNotAnswer() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		line, held := s.lineWhereMetaDoesNotAnswer()
+		started := time.Now()
+
+		_, err := (&Bridge{}).readTemplate(t.Context(), line, store.ChannelThread{}, "100000000000001", "order_update", "en_US", false)
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded)
+		s.Equal(sendTimeout, time.Since(started))
+		s.Equal(1, held.asked, "the request reached Meta and was held there")
+	})
+}
+
+// lineWhereMetaDoesNotAnswer is the graph SendTemplate builds with graphOf, on a client whose requests
+// Meta holds until their context ends. It needs no socket, so it runs in a synctest bubble, where the
+// timeout runs out at once; a loopback server would keep the fake clock from moving.
+func (s *TemplateAnswersSuite) lineWhereMetaDoesNotAnswer() (graph, *heldRequests) {
+	held := &heldRequests{}
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: stubResolver{},
+		// The client has no Timeout on purpose: the router's 10 s would end the request first and hide sendTimeout.
+		NewClient: func(_ time.Duration, _ func(http.RoundTripper) http.RoundTripper) *http.Client {
+			return &http.Client{Transport: held}
+		}})
+	s.Require().NoError(err)
+	bridge := &Bridge{transports: transports}
+	return bridge.graphOf(store.ConnectorConnection{ID: "connection-1", CustomerID: "app-1"}, stubScheme{}), held
+}
+
+// heldRequests is a Graph API that takes each request and answers none, until the request's context
+// ends.
+type heldRequests struct {
+	asked int
+}
+
+func (h *heldRequests) RoundTrip(request *http.Request) (*http.Response, error) {
+	h.asked++
+	<-request.Context().Done()
+	return nil, request.Context().Err()
 }
 
 // graphAnswers answers each request to Graph with the next of answers, and keeps a line for each

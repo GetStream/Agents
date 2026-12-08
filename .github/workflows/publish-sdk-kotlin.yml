@@ -1,6 +1,6 @@
 name: Publish Kotlin SDK
 
-# Publishes io.getstream:stream-agents-android-core to the Stream repository (stream-io-repo.com).
+# Publishes io.getstream:stream-agents-android-{core,ui,voice} to the Stream repository (stream-io-repo.com).
 #
 # A GitHub release of the whole repo publishes, and so do release-kotlin-* branches, whose
 # gradle.properties `version` must match the branch:
@@ -194,7 +194,7 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" >/dev/null
 
       - name: Test
-        run: ./gradlew :core:testDebugUnitTest
+        run: ./gradlew :core:testDebugUnitTest :ui:testDebugUnitTest :voice:testDebugUnitTest
 
       - name: Sign and stage
         env:
@@ -202,7 +202,7 @@ jobs:
           SIGNING_KEY_ID: ${{ secrets.SIGNING_KEY_ID }}
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
           SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
-        run: ./gradlew :core:publishReleasePublicationToStreamRepoStagingRepository -Pversion="$VERSION"
+        run: ./gradlew :core:publishReleasePublicationToStreamRepoStagingRepository :ui:publishReleasePublicationToStreamRepoStagingRepository :voice:publishReleasePublicationToStreamRepoStagingRepository -Pversion="$VERSION"
 
       # The repository rejects an unsigned file, so fail here rather than after the upload.
       - name: Check every file is signed

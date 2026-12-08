@@ -275,9 +275,10 @@ func (s *KnowledgeGateSuite) TestWithLimitsOffMoneyRefusesNoLookup() {
 func (s *KnowledgeGateSuite) unenforced() {
 	app := uuid.NewString()
 	s.owner = routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: "org-" + app}}
-	s.Require().NoError(s.money.Store.AppOrganizations.Upsert(s.ctx,
-		&store.AppOrganization{AppID: app, OrganizationID: s.owner.OrganizationID}))
+	s.Require().NoError(s.money.Store.Organizations.Ensure(s.ctx, s.owner.OrganizationID))
+	s.Require().NoError(s.money.Store.Apps.Upsert(s.ctx,
+		&store.App{ID: app, OrganizationID: s.owner.OrganizationID, Name: app}))
 	s.money.Usage.Suspend(s.T(), s.owner.OrganizationID, "review")
-	s.money.Enforcer.Join(s.ctx, app, s.owner.OrganizationID, usage.DefaultTier)
+	s.money.Enforcer.Join(s.ctx, app, s.owner.OrganizationID)
 	s.owned = s.base(s.money.Enforcer, nil).For(s.owner)
 }

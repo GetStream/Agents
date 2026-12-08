@@ -30,8 +30,8 @@ type opener struct {
 	kind   auth.Kind
 }
 
-// signedIn is a user's own device, holding a token signed for them (server.go withCustomer:
-// Verified for a kind that is).
+// signedIn is a user's own device. It holds a token signed for that user. wrapAppHTTP in
+// server.go sets Verified when the kind is verified.
 func signedIn(user string) opener {
 	return opener{routing.Caller{UserID: user, Verified: true}, auth.KindAuthenticated}
 }

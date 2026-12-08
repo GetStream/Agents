@@ -37,8 +37,7 @@ class RegionalRouter:
             return httpx.Response(404, json={"message": "not found"})
         if (
             request.url.host != self.host
-            or request.headers.get("api_key") != "test-key"
-            or request.headers.get("stream-auth-type") != "jwt"
+            or request.url.params.get("api_key") != "test-key"
             or not request.headers.get("Authorization")
         ):
             return httpx.Response(
@@ -86,8 +85,8 @@ async def read_config(
     assert config is not None and config.id == "config-1"
     request = router.asked[-1]
     assert request.url.host == host
-    assert request.headers["api_key"] == "test-key"
-    assert request.headers["stream-auth-type"] == "jwt"
+    assert request.url.params["api_key"] == "test-key"
+    assert "stream-auth-type" not in request.headers
     assert request.headers["Authorization"]
 
 

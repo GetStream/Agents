@@ -6,14 +6,17 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
@@ -1419,4 +1422,128 @@ func (s *TTSRouterSuite) TestCartesiaRecorderRefusesAnIdThatIsNotItsOwnAsTheCall
 		s.ErrorIs(err, routing.ErrRequest, voice)
 		s.ErrorIs(err, voiceid.ErrInvalid, voice)
 	}
+}
+
+type blockingReserver struct {
+	mu       sync.Mutex
+	in       chan struct{}
+	release  chan struct{}
+	hold     bool
+	reserved map[uuid.UUID]int64
+	released []uuid.UUID
+}
+
+func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
+	return routing.Admission{}, nil
+}
+
+func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+	r.mu.Lock()
+	if r.reserved == nil {
+		r.reserved = map[uuid.UUID]int64{}
+	}
+	r.reserved[usageID] = micros
+	hold, in, rel := r.hold, r.in, r.release
+	r.mu.Unlock()
+	if hold {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+		<-rel
+	}
+	return nil
+}
+
+func (r *blockingReserver) Release(usageID uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.reserved, usageID)
+	r.released = append(r.released, usageID)
+}
+
+func (s *TTSRouterSuite) TestInterruptDuringReserveAbortsStreamingSynthesisWithoutCallingProvider() {
+	// If Interrupt runs while Synthesize is blocked in reserve(), Synthesize must abort with
+	// ErrInterrupted without calling provider.Synthesize, release the unused reservation, and
+	// for a second chunk on an already-started utterance keep ended=true and roll back to chunk 1.
+	config := routing.ProviderConfig{
+		Provider: "stub",
+		Model:    "stub-model",
+		Price:    routing.Price{PerMillionChars: 1_000_000},
+	}
+	prices, err := routing.Prices(routing.Config{routing.TTS: {Providers: []routing.ProviderConfig{config}}}, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	gate := &blockingReserver{in: make(chan struct{}, 1), release: make(chan struct{}), hold: true}
+	writer := routing.NewWriter(routing.WriterOptions{Store: new(store.Store), Gate: gate, Logger: slog.New(slog.DiscardHandler)})
+	s.T().Cleanup(func() { writer.Close(context.Background()) })
+	recorder := routing.NewRecorderOn(routing.TTS, writer, prices, slog.New(slog.DiscardHandler))
+	provider := newStubTTS()
+	session := newSession(context.Background(), provider, config, routing.Owner{CustomerID: "acme"}, recorder, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	// Case 1: first chunk interrupted while in reserve() -> provider never called, pending forgotten.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u1", Text: "Hello there."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize did not return")
+	}
+	s.Empty(provider.said, "interrupted first chunk must never be sent to provider")
+	session.mu.Lock()
+	s.Empty(session.sentences["u1"], "interrupted first chunk must be removed from pending sentences")
+	session.mu.Unlock()
+	gate.mu.Lock()
+	s.Empty(gate.reserved, "unused reservation must be released")
+	gate.mu.Unlock()
+
+	// Case 2: chunk 1 already sent, chunk 2 interrupted while in reserve() -> chunk 1 stays ended=true
+	// with only chunk 1's characters reserved, and chunk 2 is never sent.
+	gate.mu.Lock()
+	gate.hold = false
+	gate.in = make(chan struct{}, 2)
+	gate.release = make(chan struct{})
+	gate.mu.Unlock()
+	s.Require().NoError(session.Synthesize(tts.Request{ID: "u2", Text: "First."}))
+	s.Require().Len(provider.said, 1)
+
+	gate.mu.Lock()
+	gate.hold = true
+	gate.mu.Unlock()
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u2", Text: "Second."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk did not return")
+	}
+	s.Len(provider.said, 1, "interrupted second chunk must never be sent to provider")
+	session.mu.Lock()
+	queue := session.sentences["u2"]
+	s.Require().Len(queue, 1)
+	s.True(queue[0].ended, "Interrupt must keep chunk 1 marked ended=true")
+	s.Equal(int64(len("First.")), queue[0].characters, "characters must roll back to chunk 1 only")
+	session.mu.Unlock()
 }

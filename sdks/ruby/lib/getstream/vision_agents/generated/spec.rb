@@ -339,8 +339,8 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "deleteOperatorProviderApp" => {
-          method: :delete, path: "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-          path_params: %w[customer_id id].freeze, query: [].freeze,
+          method: :delete, path: "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+          path_params: %w[app_id id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -675,7 +675,7 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "getOrganizationActivity" => {
-          method: :get, path: "/v1/ops/orgs/{org_id}/activity",
+          method: :get, path: "/v1/manage/orgs/{org_id}/activity",
           path_params: %w[org_id].freeze, query: %w[since].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
@@ -795,8 +795,8 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "getTelephonySuspension" => {
-          method: :get, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
-          path_params: %w[customer_id].freeze, query: [].freeze,
+          method: :get, path: "/v1/manage/apps/{app_id}/telephony-suspension",
+          path_params: %w[app_id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -819,7 +819,7 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "getUseCaseForReview" => {
-          method: :get, path: "/v1/ops/use-cases/{id}",
+          method: :get, path: "/v1/manage/use-cases/{id}",
           path_params: %w[id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
@@ -885,8 +885,8 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "liftTelephonySuspension" => {
-          method: :delete, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
-          path_params: %w[customer_id].freeze, query: [].freeze,
+          method: :delete, path: "/v1/manage/apps/{app_id}/telephony-suspension",
+          path_params: %w[app_id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -897,7 +897,7 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "listActivity" => {
-          method: :get, path: "/v1/ops/activity",
+          method: :get, path: "/v1/manage/activity",
           path_params: [].freeze, query: %w[from to org_id app_id limit cursor].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
@@ -1167,7 +1167,7 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "listUseCasesForReview" => {
-          method: :get, path: "/v1/ops/use-cases",
+          method: :get, path: "/v1/manage/use-cases",
           path_params: [].freeze, query: %w[status limit cursor].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
@@ -1515,7 +1515,7 @@ module GetStream
           socket: false, client_accessible: true
         }.freeze,
         "reviewUseCase" => {
-          method: :post, path: "/v1/ops/use-cases/{id}/review",
+          method: :post, path: "/v1/manage/use-cases/{id}/review",
           path_params: %w[id].freeze, query: [].freeze,
           body: "ReviewUseCaseRequest", body_required: true,
           socket: false, client_accessible: false
@@ -1545,7 +1545,7 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "runRollup" => {
-          method: :post, path: "/v1/ops/stats/rollup",
+          method: :post, path: "/v1/manage/stats/rollup",
           path_params: [].freeze, query: [].freeze,
           body: "RollupRequest", body_required: true,
           socket: false, client_accessible: false
@@ -1599,8 +1599,8 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "setOperatorProviderApp" => {
-          method: :put, path: "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-          path_params: %w[customer_id id].freeze, query: [].freeze,
+          method: :put, path: "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+          path_params: %w[app_id id].freeze, query: [].freeze,
           body: nil, body_required: false,
           socket: false, client_accessible: false
         }.freeze,
@@ -1671,8 +1671,8 @@ module GetStream
           socket: false, client_accessible: false
         }.freeze,
         "suspendTelephony" => {
-          method: :put, path: "/v1/ops/customers/{customer_id}/telephony-suspension",
-          path_params: %w[customer_id].freeze, query: [].freeze,
+          method: :put, path: "/v1/manage/apps/{app_id}/telephony-suspension",
+          path_params: %w[app_id].freeze, query: [].freeze,
           body: "SuspendTelephonyRequest", body_required: true,
           socket: false, client_accessible: false
         }.freeze,
@@ -1826,6 +1826,18 @@ module GetStream
           body: nil, body_required: true,
           socket: false, client_accessible: false
         }.freeze,
+        "upsertApp" => {
+          method: :put, path: "/v1/manage/apps/{app_id}",
+          path_params: %w[app_id].freeze, query: [].freeze,
+          body: "UpsertAppRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
+        "upsertOrganization" => {
+          method: :put, path: "/v1/manage/organizations/{organization_id}",
+          path_params: %w[organization_id].freeze, query: [].freeze,
+          body: "UpsertOrganizationRequest", body_required: true,
+          socket: false, client_accessible: false
+        }.freeze,
         "validateConnection" => {
           method: :post, path: "/v1/agents/connections/{id}/validate",
           path_params: %w[id].freeze, query: [].freeze,
@@ -1964,7 +1976,7 @@ module GetStream
           required: %w[coverage dropped_logs has_more items next_cursor resume_cursor].freeze, open: false
         }.freeze,
         "AgentResponse" => {
-          properties: %w[branch created_at error finished_at id parent_response_id rewound_to said session_id status].freeze,
+          properties: %w[branch created_at error error_code finished_at id parent_response_id rewound_to said session_id status].freeze,
           required: %w[created_at id session_id status].freeze, open: false
         }.freeze,
         "AgentResponseItem" => {
@@ -2052,7 +2064,7 @@ module GetStream
           required: %w[id kind launch_url handoff_token expires_at].freeze, open: false
         }.freeze,
         "AuthorizationRequest" => {
-          properties: %w[return_url].freeze,
+          properties: %w[email return_url].freeze,
           required: [].freeze, open: false
         }.freeze,
         "AvailableNumber" => {
@@ -2308,7 +2320,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id inputs name redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
+          properties: %w[category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
           required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
@@ -2352,7 +2364,7 @@ module GetStream
           required: %w[destination secret].freeze, open: false
         }.freeze,
         "ConnectorInput" => {
-          properties: %w[default enum name optional pattern].freeze,
+          properties: %w[default description enum label name optional pattern].freeze,
           required: %w[name].freeze, open: false
         }.freeze,
         "ConnectorOAuthClient" => {
@@ -2370,6 +2382,10 @@ module GetStream
         "ConnectorProviderApp" => {
           properties: %w[client_id connector_id created_at provider_app_id registration updated_at].freeze,
           required: %w[connector_id registration provider_app_id client_id created_at updated_at].freeze, open: false
+        }.freeze,
+        "ConnectorProviderAppFields" => {
+          properties: %w[events_url_prefix id_description id_label secret_description secret_label verify_token].freeze,
+          required: %w[verify_token].freeze, open: false
         }.freeze,
         "ConnectorProviderAppRequest" => {
           properties: %w[allowed_ip_address_ranges config_refresh_token name].freeze,
@@ -2572,7 +2588,7 @@ module GetStream
           required: %w[text].freeze, open: false
         }.freeze,
         "GuardrailCheck" => {
-          properties: %w[allowed failed held_ms kind latency_ms mode model probability threshold].freeze,
+          properties: %w[allowed failed held_ms kind label latency_ms mode model probability threshold].freeze,
           required: %w[allowed kind latency_ms mode].freeze, open: false
         }.freeze,
         "GuestUser" => {
@@ -2616,7 +2632,7 @@ module GetStream
           required: %w[url].freeze, open: false
         }.freeze,
         "IndexedKnowledgeDocument" => {
-          properties: %w[bytes content_type created_at error id namespace pages passages source state text updated_at].freeze,
+          properties: %w[bytes content_type created_at error error_code id namespace pages passages source state text updated_at].freeze,
           required: %w[bytes content_type created_at id namespace pages passages source state updated_at].freeze, open: false
         }.freeze,
         "IngestKnowledgeRequest" => {
@@ -2644,7 +2660,7 @@ module GetStream
           required: %w[id source text].freeze, open: false
         }.freeze,
         "KnowledgeUrl" => {
-          properties: %w[created_at description error id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
+          properties: %w[created_at description error error_code id last_indexed_at namespace passages refresh_hours state title updated_at url].freeze,
           required: %w[created_at id namespace passages state updated_at url].freeze, open: false
         }.freeze,
         "KnowledgeUrlDeclaration" => {
@@ -2744,8 +2760,16 @@ module GetStream
           required: %w[organization_id reason subject].freeze, open: false
         }.freeze,
         "ManageStatus" => {
-          properties: %w[actor name].freeze,
-          required: %w[actor].freeze, open: false
+          properties: %w[actor kid name scope].freeze,
+          required: %w[scope kid].freeze, open: false
+        }.freeze,
+        "ManagedApp" => {
+          properties: %w[created_at id name organization_id].freeze,
+          required: %w[id organization_id name created_at].freeze, open: false
+        }.freeze,
+        "ManagedOrganization" => {
+          properties: %w[created_at id name tier].freeze,
+          required: %w[id name created_at].freeze, open: false
         }.freeze,
         "ModelCallTiming" => {
           properties: %w[duration_ms error_code error_message input_tokens model operation_id output_tokens provider purpose started_at success ttft_ms].freeze,
@@ -2756,7 +2780,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "ModelTokens" => {
-          properties: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze,
+          properties: %w[cached_input_tokens cost_micros input_parts input_tokens label modality model output_tokens provider requests].freeze,
           required: %w[cached_input_tokens cost_micros input_parts input_tokens modality model output_tokens provider requests].freeze, open: false
         }.freeze,
         "ModelVoice" => {
@@ -2784,7 +2808,7 @@ module GetStream
           required: %w[name description tokens].freeze, open: false
         }.freeze,
         "OfferedTools" => {
-          properties: %w[tokens tools].freeze,
+          properties: %w[tokens tools ungrouped_worker_tools].freeze,
           required: %w[tools tokens].freeze, open: false
         }.freeze,
         "OptOut" => {
@@ -3104,8 +3128,8 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "SessionMemory" => {
-          properties: %w[app_id filter user_id].freeze,
-          required: [].freeze, open: false
+          properties: %w[app_id enabled filter user_id].freeze,
+          required: %w[enabled].freeze, open: false
         }.freeze,
         "SessionPage" => {
           properties: %w[has_more items next_cursor].freeze,
@@ -3160,7 +3184,7 @@ module GetStream
           required: %w[assertion config_id created_at id max_turns mode name scenario variations].freeze, open: false
         }.freeze,
         "SimulationCase" => {
-          properties: %w[call_id ended error finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
+          properties: %w[call_id ended error error_code finished_at id passed scenario score started_at state transcript turns variation verdict].freeze,
           required: %w[id scenario started_at state turns variation].freeze, open: false
         }.freeze,
         "SimulationDeclaration" => {
@@ -3176,7 +3200,7 @@ module GetStream
           required: %w[assertion config_id name scenario].freeze, open: false
         }.freeze,
         "SimulationRun" => {
-          properties: %w[assertion cases config_id conversations error failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
+          properties: %w[assertion cases config_id conversations error error_code failed finished_at id judge_target mode passed scenario simulation_id started_at state].freeze,
           required: %w[cases failed id passed simulation_id started_at state].freeze, open: false
         }.freeze,
         "SipTrunk" => {
@@ -3196,7 +3220,7 @@ module GetStream
           required: %w[reason vendor].freeze, open: false
         }.freeze,
         "Speech" => {
-          properties: %w[audio audio_duration_ms characters completed_at created_at error format id model provider status updated_at url voice].freeze,
+          properties: %w[audio audio_duration_ms characters completed_at created_at error error_code format id model provider status updated_at url voice].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "SpeechRequest" => {
@@ -3224,7 +3248,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "StatsBucket" => {
-          properties: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total latency_p50_ms latency_p95_ms model output_tokens_total provider request_count uptime].freeze,
+          properties: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total label latency_p50_ms latency_p95_ms model output_tokens_total provider request_count uptime].freeze,
           required: %w[audio_ms_total bucket cached_input_tokens_total characters_total cost_micros_total error_count images_total input_tokens_total model output_tokens_total provider request_count].freeze, open: false
         }.freeze,
         "StoredConnectorOAuthClient" => {
@@ -3336,7 +3360,7 @@ module GetStream
           required: %w[end_ms start_ms text].freeze, open: false
         }.freeze,
         "Transcription" => {
-          properties: %w[audio_duration_ms completed_at created_at entities error id language model provider speakers status subtitles summary text updated_at words].freeze,
+          properties: %w[audio_duration_ms completed_at created_at entities error error_code id language model provider speakers status subtitles summary text updated_at words].freeze,
           required: %w[created_at id status updated_at].freeze, open: false
         }.freeze,
         "TranscriptionRequest" => {
@@ -3383,8 +3407,16 @@ module GetStream
           properties: %w[codecs host late_offer name password port transport username].freeze,
           required: [].freeze, open: false
         }.freeze,
+        "UpsertAppRequest" => {
+          properties: %w[name organization_id].freeze,
+          required: %w[organization_id name].freeze, open: false
+        }.freeze,
+        "UpsertOrganizationRequest" => {
+          properties: %w[name tier].freeze,
+          required: %w[name].freeze, open: false
+        }.freeze,
         "UsageEvent" => {
-          properties: %w[agent_id app_id attributes billable call_id cost_micros error_code meter model occurred_at origin provider purpose quantities session_id sku success tags team usage_categories usage_id user_id].freeze,
+          properties: %w[agent_id app_id attributes billable call_id cost_micros error_code label meter model occurred_at origin provider purpose quantities session_id sku success tags team usage_categories usage_id user_id].freeze,
           required: %w[usage_id occurred_at app_id origin usage_categories meter quantities cost_micros billable success].freeze, open: false
         }.freeze,
         "UsageEventPage" => {
@@ -3440,7 +3472,7 @@ module GetStream
           required: %w[created_at id name updated_at].freeze, open: false
         }.freeze,
         "VoiceBinding" => {
-          properties: %w[error external_id provider state synced_at updated_at].freeze,
+          properties: %w[error error_code external_id provider state synced_at updated_at].freeze,
           required: %w[provider state].freeze, open: false
         }.freeze,
         "VoicePreview" => {

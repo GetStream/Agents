@@ -16,6 +16,7 @@ import (
 	"github.com/redis/rueidis"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
@@ -27,12 +28,12 @@ import (
 
 // chatInboundPath is where Stream Chat delivers the messages written in agent channels
 // itself, rather than through the app's webhook, which the customer can overwrite.
-const chatInboundPath = "/v1/chat/internal/messages"
+const chatInboundPath = routes.Version + routes.ChatInboundPath
 
 // chatInboundPeerPath is where an async worker hands a queued delivery to the router
 // answering in its channel. It is served by hand and named in no spec: only a peer calls it,
 // through the peer forwarder, which is what node.Forwarded(ctx) attests.
-const chatInboundPeerPath = "/internal/chat-inbound/answer"
+const chatInboundPeerPath = routes.ChatInboundPeerPath
 
 // errChatInboundUnsettled is a queued delivery nothing took this time: the reason is logged
 // where it happened, and the task is retried.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -80,7 +81,7 @@ func (s *Server) connectChannel(ctx context.Context, request *connectChannelRequ
 		return nil, err
 	}
 
-	rendered := s.channelAccountOf(account)
+	rendered := s.toChannelAccount(account)
 	// A number bought here can be pointed at this router without anybody visiting a
 	// dashboard, so it is, and the reply says the line is ready. WhatsApp and iMessage have
 	// no such call: their webhook is set where the app lives, which is why the URL is shown.
@@ -189,7 +190,7 @@ func (s *Server) listChannelAccounts(ctx context.Context, _ *struct{}) (*listCha
 	}
 	listed := make([]ChannelAccount, 0, len(found))
 	for _, account := range found {
-		listed = append(listed, s.channelAccountOf(account))
+		listed = append(listed, s.toChannelAccount(account))
 	}
 	return &listChannelAccountsResponse{Body: listed}, nil
 }
@@ -272,9 +273,9 @@ func channelCredentialsComplaint(kind channels.Kind, body ConnectChannelRequest)
 	return "", true
 }
 
-// channelAccountOf renders a line for the wire, with the URL its provider delivers to. That
+// toChannelAccount renders a line for the wire, with the URL its provider delivers to. That
 // URL is the point of connecting: it is what is pasted into Meta's or Linq's setup.
-func (s *Server) channelAccountOf(account store.ChannelAccount) ChannelAccount {
+func (s *Server) toChannelAccount(account store.ChannelAccount) ChannelAccount {
 	rendered := ChannelAccount{
 		Id:         account.ID,
 		Kind:       ChannelKind(account.Kind),
@@ -339,15 +340,15 @@ func (s *Server) channelsWarnings(ctx context.Context, config store.AgentConfig)
 	return unconnected, "", true, nil
 }
 
-// channelsOf reads the lines a caller named, defaulting how a sender is identified.
-func channelsOf(declared *AgentChannels) store.AgentChannels {
+// toStoreChannels reads the lines a caller named, defaulting how a sender is identified.
+func toStoreChannels(declared *AgentChannels) store.AgentChannels {
 	if declared == nil {
 		return store.AgentChannels{}
 	}
 	named := store.AgentChannels{
-		WhatsApp: channelLineOf(declared.Whatsapp),
-		SMS:      channelLineOf(declared.Sms),
-		IMessage: channelLineOf(declared.Imessage),
+		WhatsApp: toStoreChannelLine(declared.Whatsapp),
+		SMS:      toStoreChannelLine(declared.Sms),
+		IMessage: toStoreChannelLine(declared.Imessage),
 	}
 	if len(named.Lines()) == 0 {
 		return store.AgentChannels{}
@@ -361,7 +362,7 @@ func channelsOf(declared *AgentChannels) store.AgentChannels {
 	return named
 }
 
-func channelLineOf(line *ChannelLineRequest) *store.ChannelLine {
+func toStoreChannelLine(line *ChannelLineRequest) *store.ChannelLine {
 	if line == nil || strings.TrimSpace(line.Number) == "" {
 		return nil
 	}
@@ -489,11 +490,9 @@ type disconnectChannelRequest struct {
 
 // registerChannels declares the channel account operations. They are server-side only: they
 // carry a provider's credentials, which an end user's device has no business holding.
-func (s *Server) registerChannels(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerChannels(route *apirouting.Router) {
+	route.Post("/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "connectChannel",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/channels",
 		Summary:     "Connect a channel line",
 		Description: "Stores an app's credentials for a WhatsApp, text or iMessage line and " +
 			"answers with the URL its provider should deliver to. An agent is then reachable " +
@@ -503,31 +502,25 @@ func (s *Server) registerChannels(api huma.API) {
 			"Server-side only: it carries provider credentials.",
 		Responses: map[string]*huma.Response{"200": {Description: "The line, with where to deliver"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.connectChannel)
-	register(api, huma.Operation{
+	}, s.connectChannel))
+	route.Get("/agents/channels", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listChannelAccounts",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/channels",
 		Summary:     "List channel lines",
 		Description: "The lines this app has connected, oldest first. Credentials are never " +
 			"read back.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The lines"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listChannelAccounts)
-	register(api, huma.Operation{
+	}, s.listChannelAccounts))
+	route.Delete("/agents/channels/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "disconnectChannel",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/channels/{id}",
 		Summary:       "Disconnect a channel line",
 		Description:   "Drops the line's credentials, so nothing is delivered or sent on it again.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Disconnected"}},
 		Errors:        []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.disconnectChannel)
-	register(api, huma.Operation{
+	}, s.disconnectChannel))
+	route.Post("/agents/channels/links", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "linkChannelNumber",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/channels/links",
 		Summary:     "Mint a code to claim a number",
 		Description: "Answers with a code to show somebody already signed in. The number that texts " +
 			"it to the agent belongs to that end user from then on, which is what an agent " +
@@ -535,7 +528,7 @@ func (s *Server) registerChannels(api huma.API) {
 			"agent whose `channels.identity` is `link` has anything to link.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The code and when it stops working"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.linkChannelNumber)
+	}, s.linkChannelNumber))
 }
 
 // ChannelLink is a code somebody texts to claim their number.

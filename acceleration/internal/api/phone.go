@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
@@ -1042,11 +1043,9 @@ func (s *Server) anotherCustomersSession(ctx context.Context, customerID, id str
 }
 
 // registerPhone declares the operations served in phone.go.
-func (s *Server) registerPhone(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerPhone(route *apirouting.Router) {
+	route.Get("/phone/vendors", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPhoneVendors",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/vendors",
 		Summary:     "List the telephony vendors and whether they can be used",
 		Description: "Every vendor this service knows about. A vendor that is declared but not implemented is " +
 			"listed rather than hidden, so what is missing is visible before a number is bought.",
@@ -1054,11 +1053,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"200": {Description: "The declared vendors"},
 		},
 		Errors: []int{http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listPhoneVendors)
-	register(api, huma.Operation{
+	}, s.listPhoneVendors))
+	route.Get("/phone/numbers/available", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "searchPhoneNumbers",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/numbers/available",
 		Summary:     "Search for numbers to buy, at one vendor or all of them",
 		Description: "Naming a vendor searches only that one. Leaving it out asks every vendor that has its " +
 			"credentials, at once, and merges what they offer cheapest first. Vendors do not agree " +
@@ -1074,11 +1071,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"200": {Description: "What the vendors are offering, and which could not answer"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.searchPhoneNumbers)
-	register(api, huma.Operation{
+	}, s.searchPhoneNumbers))
+	route.Get("/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPhoneNumbers",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/numbers",
 		Summary:     "The numbers the calling customer holds",
 		// Declared rather than read off the input, so the default is documented without
 		// being filled in: the handler tells a parameter left out from one sent.
@@ -1089,11 +1084,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"200": {Description: "The customer's numbers, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listPhoneNumbers)
-	register(api, huma.Operation{
+	}, s.listPhoneNumbers))
+	route.Post("/phone/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "buyPhoneNumber",
-		Method:        http.MethodPost,
-		Path:          "/v1/phone/numbers",
 		Summary:       "Buy a number, which starts its monthly charge",
 		Description:   "Numbers are sold only in the US and Canada. A number in any other country is refused, whatever `country` says: +1 is also the dial code of Jamaica, Puerto Rico and others.",
 		DefaultStatus: http.StatusCreated,
@@ -1101,11 +1094,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"201": {Description: "The number is bought and recorded"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.buyPhoneNumber)
-	register(api, huma.Operation{
+	}, s.buyPhoneNumber))
+	route.Delete("/phone/numbers/{e164}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "releasePhoneNumber",
-		Method:      http.MethodDelete,
-		Path:        "/v1/phone/numbers/{e164}",
 		Summary:     "Give a number back, which stops its monthly charge",
 		Description: "A vendor still setting up a number bought in the last minute may refuse to give it " +
 			"back: that is a 409 `phone_number_settling`, and the same release goes through once it has. " +
@@ -1116,11 +1107,9 @@ func (s *Server) registerPhone(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusConflict, http.StatusServiceUnavailable},
-	}, s.releasePhoneNumber)
-	register(api, huma.Operation{
+	}, s.releasePhoneNumber))
+	route.Post("/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "attachPhoneNumber",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/numbers/{e164}/attach",
 		Summary:     "Point a number at a Stream call",
 		Description: "Creates the SIP inbound trunk and routing rule and tells the vendor to send calls " +
 			"there. This is what turns a bought number into one that reaches an agent. Attaching a " +
@@ -1129,11 +1118,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"200": {Description: "The number now reaches a call"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.attachPhoneNumber)
-	register(api, huma.Operation{
+	}, s.attachPhoneNumber))
+	route.Delete("/phone/numbers/{e164}/attach", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "detachPhoneNumber",
-		Method:      http.MethodDelete,
-		Path:        "/v1/phone/numbers/{e164}/attach",
 		Summary:     "Stop a number taking calls, keeping it",
 		Description: "Callers stop reaching the agent. The number is kept and still charged, and it keeps " +
 			"placing calls. Attaching it again turns calls back on. Detaching a number that is not " +
@@ -1143,11 +1130,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"204": {Description: "The number no longer takes calls"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.detachPhoneNumber)
-	register(api, huma.Operation{
+	}, s.detachPhoneNumber))
+	route.Put("/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setPhoneNumberAgent",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/numbers/{e164}/agent",
 		Summary:     "Have an agent answer a number's calls",
 		Description: "Each caller gets a session of their own with the agent config, and no call is " +
 			"dispatched to a worker. Replaces the agent the number had. The number must be attached; " +
@@ -1156,11 +1141,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"200": {Description: "The agent now answers the number"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
-	}, s.setPhoneNumberAgent)
-	register(api, huma.Operation{
+	}, s.setPhoneNumberAgent))
+	route.Delete("/phone/numbers/{e164}/agent", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "removePhoneNumberAgent",
-		Method:      http.MethodDelete,
-		Path:        "/v1/phone/numbers/{e164}/agent",
 		Summary:     "Send a number's calls back to dispatch",
 		Description: "The number's calls are dispatched to a worker again. Removing the agent of a " +
 			"number that has none changes nothing.",
@@ -1169,11 +1152,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"204": {Description: "No agent answers the number"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.removePhoneNumberAgent)
-	register(api, huma.Operation{
+	}, s.removePhoneNumberAgent))
+	route.Post("/phone/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "placePhoneCall",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/calls",
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
 			"trunk the agent is already on, rather than Stream dialling out.",
@@ -1182,11 +1163,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"202": {Description: "The vendor is placing the call"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
-	}, s.placePhoneCall)
-	register(api, huma.Operation{
+	}, s.placePhoneCall))
+	route.Post("/phone/calls/transfer", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "transferPhoneCall",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/calls/transfer",
 		Summary:     "Bring a human onto a call that is already happening",
 		Description: "Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the " +
 			"vendor dials the human and the answered leg is routed into the same Stream call, after " +
@@ -1197,11 +1176,9 @@ func (s *Server) registerPhone(api huma.API) {
 			"202": {Description: "The vendor is dialling the human"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
-	}, s.transferPhoneCall)
-	register(api, huma.Operation{
+	}, s.transferPhoneCall))
+	route.Post("/phone/calls/{vendor_call_id}/digits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pressPhoneDigits",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/calls/{vendor_call_id}/digits",
 		Summary:     "Press digits on a call placed from here",
 		Description: "For getting past a menu on an outbound call. The call is named by the id its vendor " +
 			"gave when it was dialled, so only calls placed from this service can be pressed at. Not " +
@@ -1211,59 +1188,47 @@ func (s *Server) registerPhone(api huma.API) {
 			"204": {Description: "The digits were pressed"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.pressPhoneDigits)
+	}, s.pressPhoneDigits))
 	sipTrunkErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 		http.StatusNotFound, http.StatusConflict}
-	register(api, huma.Operation{
+	route.Get("/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSipTrunks",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/trunks",
 		Summary:     "The calling customer's own SIP trunks",
 		Description: "Trunks outbound calls from the customer's own numbers are dialled through. " +
 			"Passwords are never returned. Answers not_configured on a deployment with no key to seal them with.",
 		Responses: map[string]*huma.Response{"200": {Description: "The customer's trunks, newest first"}},
 		Errors:    sipTrunkErrors,
-	}, s.listSipTrunks)
-	register(api, huma.Operation{
+	}, s.listSipTrunks))
+	route.Post("/phone/trunks", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createSipTrunk",
-		Method:        http.MethodPost,
-		Path:          "/v1/phone/trunks",
 		Summary:       "Add one of the customer's own SIP trunks",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The trunk is stored, its password sealed"}},
 		Errors:        sipTrunkErrors,
-	}, s.createSipTrunk)
-	register(api, huma.Operation{
+	}, s.createSipTrunk))
+	route.Get("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getSipTrunk",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/trunks/{id}",
 		Summary:     "One of the customer's own SIP trunks",
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk"}},
 		Errors:      sipTrunkErrors,
-	}, s.getSipTrunk)
-	register(api, huma.Operation{
+	}, s.getSipTrunk))
+	route.Patch("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSipTrunk",
-		Method:      http.MethodPatch,
-		Path:        "/v1/phone/trunks/{id}",
 		Summary:     "Change a SIP trunk",
 		Description: "Fields left out keep what the trunk has. Leaving out the password keeps the stored one.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The trunk as it now is"}},
 		Errors:      sipTrunkErrors,
-	}, s.updateSipTrunk)
-	register(api, huma.Operation{
+	}, s.updateSipTrunk))
+	route.Delete("/phone/trunks/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteSipTrunk",
-		Method:        http.MethodDelete,
-		Path:          "/v1/phone/trunks/{id}",
 		Summary:       "Remove a SIP trunk with no numbers on it",
 		Description:   "Answers 409 while numbers are on the trunk. Release them first.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "The trunk was removed"}},
 		Errors:        sipTrunkErrors,
-	}, s.deleteSipTrunk)
-	register(api, huma.Operation{
+	}, s.deleteSipTrunk))
+	route.Post("/phone/trunks/{id}/numbers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addTrunkNumber",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/trunks/{id}/numbers",
 		Summary:     "Add a number that is on this SIP trunk",
 		Description: "Nothing is bought. The number is recorded with vendor sip_trunk, and calls from it " +
 			"are dialled through this trunk. Whether the number is really the customer's is for the " +
@@ -1273,7 +1238,7 @@ func (s *Server) registerPhone(api huma.API) {
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The number is on the trunk"}},
 		Errors:        sipTrunkErrors,
-	}, s.addTrunkNumber)
+	}, s.addTrunkNumber))
 }
 
 type listPhoneVendorsRequest struct{}

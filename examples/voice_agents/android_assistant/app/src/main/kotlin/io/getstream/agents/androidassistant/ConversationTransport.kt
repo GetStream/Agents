@@ -1,9 +1,7 @@
 package io.getstream.agents.androidassistant
 
 import android.content.Context
-import io.getstream.agents.android.core.AgentMessage
 import io.getstream.agents.android.core.AgentSession
-import io.getstream.agents.android.core.AgentTransport
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.chat.android.ai.compose.conversation.AIConversationFeed
 import io.getstream.chat.android.ai.compose.conversation.AIConversationRequest

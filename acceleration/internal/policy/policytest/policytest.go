@@ -89,12 +89,13 @@ func (m *Money) Owner(t testing.TB, credit int64) routing.Owner {
 	t.Helper()
 	stamp := time.Now().UnixNano()
 	app, organization := fmt.Sprintf("app-%d", stamp), fmt.Sprintf("org-%d", stamp)
-	require.NoError(t, m.Store.AppOrganizations.Upsert(t.Context(), &store.AppOrganization{AppID: app, OrganizationID: organization}))
+	require.NoError(t, m.Store.Organizations.Upsert(t.Context(), &store.Organization{ID: organization, Name: organization, Tier: usage.DefaultTier}))
+	require.NoError(t, m.Store.Apps.Upsert(t.Context(), &store.App{ID: app, OrganizationID: organization, Name: app}))
 	if credit > 0 {
 		m.Usage.Credit(t, organization, credit)
 	}
 	owner := routing.Owner{CustomerID: app, Attribution: routing.Attribution{OrganizationID: organization}}
-	m.Enforcer.Join(t.Context(), app, organization, usage.DefaultTier)
+	m.Enforcer.Join(t.Context(), app, organization)
 	// An account never read admits; once read, holding all of its credit leaves none.
 	probe := uuid.Must(uuid.NewV7())
 	require.Eventually(t, func() bool {

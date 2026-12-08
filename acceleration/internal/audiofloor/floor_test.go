@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -1385,7 +1386,7 @@ func (s *FloorSuite) TestShortBargeInStopDeferredUntilExternalSTTWritesWords() {
 	s.Eventually(func() bool {
 		s.transcriber.mu.Lock()
 		defer s.transcriber.mu.Unlock()
-		return len(s.transcriber.stopping) > 0
+		return s.transcriber.pendingStop != nil
 	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred while external STT had no words")
 	s.agent.mu.Lock()
 	s.Empty(s.agent.overheard, "must not call Overheard with empty words")
@@ -1421,7 +1422,7 @@ func (s *FloorSuite) TestDeferredStopWithoutWordsResumesPlayoutWhenUtteranceHits
 	s.Eventually(func() bool {
 		s.transcriber.mu.Lock()
 		defer s.transcriber.mu.Unlock()
-		return len(s.transcriber.stopping) > 0
+		return s.transcriber.pendingStop != nil
 	}, 2*time.Second, 10*time.Millisecond, "stop ruling was not deferred")
 
 	// Advance silence past cap (2500 ms) without writing any words.
@@ -1569,6 +1570,401 @@ func (s *FloorSuite) TestSteppingAsideCancelsPendingCutWithoutDuplicateFinal() {
 	}
 }
 
+func (s *FloorSuite) TestStandingStopRetriesWhenExternalSTTRevisesPartial() {
+	// Chorus rules Stop at a pause while streaming STT still holds a non-stop partial
+	// ("Start."). Overheard rejects "Start.", so the standing stop must stay pending and
+	// retry immediately when STT revises the partial to "Stop." — without spamming on
+	// duplicate partials or waiting out the 2.5 s policy cap.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	var attempts []string
+	var attemptsMu sync.Mutex
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool {
+		attemptsMu.Lock()
+		attempts = append(attempts, r.Words)
+		attemptsMu.Unlock()
+		return r.Words != "Stop."
+	}
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pendingStop != nil
+	}, 2*time.Second, 10*time.Millisecond, "rejected early partial must keep the standing stop retryable")
+
+	// Identical partial must not re-invoke Overheard.
+	s.writes(1, stt.ModeReplacement, "Start.")
+	attemptsMu.Lock()
+	s.Equal([]string{"Start."}, attempts)
+	attemptsMu.Unlock()
+
+	// Revised partial ("Stop.") must immediately trigger Overheard and report Acted=true once.
+	s.writes(1, stt.ModeReplacement, "Stop.")
+	s.Eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return len(s.agent.overheard) == 1
+	}, 2*time.Second, 10*time.Millisecond, "revised partial must immediately deliver the standing stop")
+
+	s.agent.mu.Lock()
+	got := s.agent.overheard[0]
+	s.agent.mu.Unlock()
+	s.Equal("Stop.", got.Words)
+	s.Equal(harness.Stop, got.Ruling.Floor)
+
+	s.transcriber.mu.Lock()
+	s.Nil(s.transcriber.pendingStop)
+	s.transcriber.mu.Unlock()
+
+	checkedMu.Lock()
+	s.Len(checked, 1, "check must be reported exactly once")
+	s.True(checked[0].Acted)
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestCutOnResumeSettlesEndedTurnBeforeNextUtteranceWordsArrive() {
+	// Streaming STT keeps one run open across a brief pause without emitting ModeFinal.
+	// When Chorus ends utterance 1 and the caller resumes speaking for resumedCutFrames
+	// (160 ms) before STT emits words of utterance 2, utterance 1 must settle immediately on
+	// its own words so giveUp cannot later steal the first words of utterance 2.
+	s.settles = false
+	s.say(300, true)
+	s.writes(1, stt.ModeReplacement, "Wait, actually make it super short.")
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond, "utterance 1 should be awaiting external STT final")
+
+	// Caller resumes speaking for 160 ms (resumedCutFrames); utterance 1 settles without
+	// waiting out finalWait (1 s).
+	start := time.Now()
+	s.say(int(resumedCutFrames*20), true)
+	first := s.final()
+	s.Equal("Wait, actually make it super short.", first.Text)
+	s.Less(time.Since(start), 500*time.Millisecond, "cut should settle on resume instead of waiting out finalWait")
+
+	// Streaming STT now emits the continued run with the next clause; utterance 2 keeps it intact.
+	s.writes(1, stt.ModeFinal, "Wait, actually make it super short. Just one sentence.")
+	s.say(260, false)
+	second := s.final()
+	s.Equal("Just one sentence.", second.Text)
+}
+
+func (s *FloorSuite) TestRejectedStandingStopIsDroppedWhenSpeechResumes() {
+	// If Overheard rejects an early partial ("Start.") and the caller then resumes speaking
+	// (resetting the pause epoch), the stale rejected stop must be dropped and reported
+	// Acted=false rather than retried against later unrelated words.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool { return r.Words == "Start." }
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(200, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pendingStop != nil
+	}, 2*time.Second, 10*time.Millisecond, "rejected early partial should park the standing stop")
+
+	// Caller resumes speaking; pause epoch advances and stale rejected stop must be cleared.
+	s.server.mu.Lock()
+	s.server.speakingDecision = `{"answer":"continue","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"ignore","floor":"continue"}}`
+	s.server.mu.Unlock()
+	s.say(100, true)
+
+	s.transcriber.mu.Lock()
+	s.Nil(s.transcriber.pendingStop, "resuming speech must drop previously rejected standing stop")
+	s.transcriber.mu.Unlock()
+
+	// Later unrelated words must not trigger the stale rejected stop ruling.
+	s.writes(1, stt.ModeReplacement, "Start. actually never mind")
+	s.agent.mu.Lock()
+	s.Empty(s.agent.overheard, "later words after resume must not be judged by a stale rejected stop")
+	s.agent.mu.Unlock()
+
+	checkedMu.Lock()
+	s.Require().Len(checked, 1)
+	s.False(checked[0].Acted, "dropped rejected stop must report Acted=false once")
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestCutOnResumeWithDelayedWordsPreservesWordsForNextUtterance() {
+	// If slow external STT has not emitted any words yet when cutOnResume settles utterance 1,
+	// utterance 1 closes empty without setting w.spent, so delayed words attach intact to
+	// utterance 2 instead of being dropped.
+	s.settles = false
+	s.say(300, true)
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Caller resumes speaking before STT has written anything.
+	s.say(int(resumedCutFrames*20), true)
+
+	// Wait until utterance 1 finishes empty and the resumed frames carry into utterance 2.
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state != pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	s.writes(1, stt.ModeFinal, "delayed words plus follow up")
+	s.say(260, false)
+	got := s.final()
+	s.Equal("delayed words plus follow up", got.Text)
+}
+
+func (s *FloorSuite) TestFailoverDuringPauseEndedAwaitingWordsFlushesSettledRuns() {
+	// If failover fires while utterance 1 is in pauseEndedAwaitingWords with a settled run and
+	// a pending open run, checked() must abort the pause without marking utterance 1 ended in
+	// t.sent or resurrecting over.words, unmute playout unconditionally, and let aside() flush
+	// the settled run rather than dropping it as "late".
+	s.settles = false
+	s.agent.mu.Lock()
+	s.agent.resumedCh = make(chan struct{}, 4)
+	s.agent.mu.Unlock()
+
+	s.say(300, true)
+	s.writes(1, stt.ModeFinal, "First sentence.")
+	s.writes(2, stt.ModeReplacement, "second part")
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pause.state == pauseEndedAwaitingWords
+	}, 2*time.Second, 10*time.Millisecond)
+
+	s.transcriber.mu.Lock()
+	s.transcriber.over.utterance = 1
+	s.transcriber.over.words = "stale over words"
+	s.transcriber.mu.Unlock()
+
+	p := stt.Participant{ID: "p"}
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+
+	select {
+	case <-s.agent.resumedCh:
+	case <-time.After(time.Second):
+		s.Require().Fail("checked() failover must resume playout even when no stopping entry is parked")
+	}
+
+	// Next ProcessAudio enters aside() and flushes the settled run as utterance 1.
+	s.say(20, false)
+	flushed := s.final()
+	s.Equal("First sentence.", flushed.Text)
+	s.Equal(int64(1), flushed.Utterance)
+}
+
+func (s *FloorSuite) TestFailoverAfterPauseDoneAdvancesUtteranceBeforeAsideFlushes() {
+	// If utterance 1 already finished (pauseDone, s.sent.final == 1) before ProcessAudio ran
+	// endedOnCheck(), and failover then moves ProcessAudio straight into aside(), aside() must
+	// consume endedOnCheck() before flushWords() so settled runs for utterance 2 are not sent
+	// with utterance 1 (<= s.sent.final) and dropped.
+	s.say(300, true)
+	s.writes(1, stt.ModeFinal, "Turn one.")
+	s.say(240, false)
+	first := s.final()
+	s.Equal("Turn one.", first.Text)
+	s.Equal(int64(1), first.Utterance)
+
+	// External STT settles a run for utterance 2 before the next ProcessAudio frame runs.
+	s.writes(2, stt.ModeFinal, "Turn two.")
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), stt.Participant{ID: "p"})
+
+	s.say(20, false)
+	second := s.final()
+	s.Equal("Turn two.", second.Text)
+	s.Equal(int64(2), second.Utterance)
+}
+
+func (s *FloorSuite) TestEmptyUtteranceAtSilenceCapSettlesImmediatelyWithoutStealingNextUtterance() {
+	// An utterance with no words written that ends past runLead (e.g. a cough hitting cap)
+	// must settle immediately instead of leaving a 1 s zombie cut that binds and finalizes the
+	// caller's next utterance mid-sentence.
+	stopped := time.Now().Add(-endAfter)
+	said, force := s.transcriber.words.end(1, stopped)
+	s.False(force)
+	select {
+	case got := <-said:
+		s.Empty(got.Text)
+	case <-time.After(100 * time.Millisecond):
+		s.Require().Fail("empty utterance past runLead must settle immediately, not wait finalWait")
+	}
+	s.transcriber.words.mu.Lock()
+	cut := s.transcriber.words.cut
+	s.transcriber.words.mu.Unlock()
+	s.Nil(cut, "no zombie cut may remain to steal the next utterance")
+}
+
+func (s *FloorSuite) TestCutOnResumeFiresWhenResumedFramesAccumulatedDuringCheck() {
+	// If >= resumedCutFrames voiced frames arrive while check() is in flight (pauseChecking),
+	// cutLocked() must settle the open cut immediately without waiting out finalWait or calling
+	// Finalize() against the new utterance.
+	s.settles = false
+	decideGate := make(chan struct{})
+	releaseDecide := sync.OnceFunc(func() { close(decideGate) })
+	s.T().Cleanup(releaseDecide)
+	s.server.mu.Lock()
+	s.server.decideGate = decideGate
+	s.server.mu.Unlock()
+
+	s.say(300, true)
+	s.writes(1, stt.ModeReplacement, "First part.")
+	s.say(240, false)
+
+	s.Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 2*time.Second, 10*time.Millisecond)
+
+	// Caller resumes speaking for resumedCutFrames + 2 frames while check() is still in flight.
+	s.say(int((resumedCutFrames+2)*20), true)
+
+	releaseDecide()
+	first := s.final()
+	s.Equal("First part.", first.Text)
+	s.Zero(s.askedForFinals(), "must not send Finalize() into the already-resumed next utterance")
+}
+
+func (s *FloorSuite) TestDuplicateModeFinalOfSettledRunDoesNotEndPendingCutEarly() {
+	// When a cut has c.run == 0 (waiting for a new run within runLead), a duplicate or
+	// reformatted ModeFinal for a run already in w.settled must not bind c.run and deliver
+	// the cut early before run 2's partial arrives.
+	synctest.Test(s.T(), func(t *testing.T) {
+		w := &spoken{logger: slog.Default(), utterance: 1}
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello"})
+		time.Sleep(500 * time.Millisecond)
+
+		// stopped is 200ms ago (after w.finalAt, within runLead), so end() opens a cut with c.run == 0.
+		said, force := w.end(1, time.Now().Add(-200*time.Millisecond))
+		s.False(force)
+
+		// Duplicate/reformatted ModeFinal for already-settled run 1 must not deliver the cut.
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 1, Text: "Hello."})
+		time.Sleep(50 * time.Millisecond)
+		synctest.Wait()
+		select {
+		case got := <-said:
+			s.Require().Failf("duplicate ModeFinal of settled run delivered cut early", "got=%q", got.Text)
+		default:
+		}
+
+		// Run 2 arrives and finalizes; both runs are delivered together.
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeReplacement, Utterance: 2, Text: "world"})
+		w.heard(stt.Transcript{Participant: stt.Participant{ID: "p"}, Mode: stt.ModeFinal, Utterance: 2, Text: "world."})
+		synctest.Wait()
+		select {
+		case got := <-said:
+			s.Equal("Hello. world.", got.Text)
+		case <-time.After(time.Second):
+			s.Require().Fail("cut did not deliver after run 2 finalized")
+		}
+	})
+}
+
+func (s *FloorSuite) TestRetryStandingStopDoesNotReinsertAfterAgentStopsOrFailover() {
+	// retryStandingStop must abandon the rejected stop if the pause left pauseStandingOverAgent
+	// (e.g. agent stopped talking or fallback) or the floor stepped aside.
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	s.transcriber.mu.Lock()
+	s.transcriber.pause = pause{epoch: 3, state: pauseWaitingNextCheck}
+	s.transcriber.mu.Unlock()
+
+	c := pauseCheck{epoch: 3, utterance: 1, participant: stt.Participant{ID: "p"}, asked: time.Now()}
+	s.transcriber.retryOrParkStop(s.agent, c.participant, c.utterance, false, c.epoch, c.asked, Ruled{Words: "Start."}, Checked{Utterance: 1}, false)
+
+	s.transcriber.mu.Lock()
+	s.Nil(s.transcriber.pendingStop, "must not park stop once pause is no longer pauseStandingOverAgent")
+	s.transcriber.mu.Unlock()
+	checkedMu.Lock()
+	s.Require().Len(checked, 1)
+	s.False(checked[0].Acted)
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestConsecutiveGiveUpAfterMidWordSplitPreservesNextWords() {
+	// Two consecutive giveUps on the same streaming run after a mid-word prefix split
+	// ("hello wh" -> "hello what time") must record rawOpen ("hello what time") as spentText
+	// so the next word ("is") is not dropped by double-counting "wh" and "what".
+	w := s.transcriber.words
+	p := stt.Participant{ID: "p"}
+
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello wh"})
+	said1, _ := w.end(1, time.Now())
+	w.cutOnResume(1)
+	s.Equal("hello wh", (<-said1).Text)
+
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello what time"})
+	said2, _ := w.end(2, time.Now())
+	w.cutOnResume(2)
+	s.Equal("what time", (<-said2).Text)
+
+	interim, show, _ := w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello what time is"})
+	s.True(show)
+	s.Equal("is", interim.Text)
+}
+
+func (s *FloorSuite) TestRetractedReplacementOnSpentRunClearsOpenPartial() {
+	// A non-final ModeReplacement on a spent run that retracts back to spentText (pastWords == "")
+	// must clear w.open so the retracted word does not leak into the next utterance.
+	w := s.transcriber.words
+	p := stt.Participant{ID: "p"}
+
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello world"})
+	said1, _ := w.end(1, time.Now())
+	w.cutOnResume(1)
+	s.Equal("hello world", (<-said1).Text)
+
+	// STT temporarily hallucinates an extra word then retracts it via ModeReplacement.
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello world noise"})
+	s.Equal("noise", w.soFar().Text)
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "hello world"})
+	s.Empty(w.soFar().Text, "retracted ModeReplacement must clear stale w.open")
+}
+
 func TestPastWords(t *testing.T) {
 	cases := []struct{ text, said, want string }{
 		{"A table for two.", "a table for two", ""},
@@ -1580,10 +1976,315 @@ func TestPastWords(t *testing.T) {
 		{"What time do you open?", "what", "time do you open?"},
 		{"by the window", "", "by the window"},
 		{"hello — world", "hello —", "world"},
+		{"hello", "hel", "hello"},
+		{"hello world", "hello wor", "world"},
+		{"I want to check.", "I wanna check", ""},
+		{"I want to check my balance.", "I wanna check", "my balance."},
+		{"I'll go home", "I will go", "home"},
+		{"cannot help you", "can not help", "you"},
+		{"two tickets to Porto", "to", "tickets to Porto"},
+		{"four five for six", "for", "five for six"},
 	}
 	for _, test := range cases {
 		if got := pastWords(test.text, test.said); got != test.want {
 			t.Errorf("pastWords(%q, %q) = %q, want %q", test.text, test.said, got, test.want)
 		}
 	}
+}
+
+func (s *FloorSuite) TestCheckOverParksStopWhenExternalSTTHasNoWordsYetAndDeliversOnFirstPartial() {
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	resumed := make(chan struct{}, 4)
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.resumedCh = resumed
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.unfinishedDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	// Continuous speech over the agent triggers checkOver before external STT emits any word.
+	s.say(400, true)
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pendingStop != nil && s.transcriber.pendingStop.fromOver
+	}, 2*time.Second, 10*time.Millisecond, "checkOver Stop without words must park instead of discarding")
+	s.Empty(resumed, "playout must stay muted while checkOver Stop waits for external STT words")
+	s.Empty(s.agent.overheardSoFar(), "must not invoke Overheard with empty words")
+
+	s.writes(1, stt.ModeReplacement, "Stop")
+	s.Eventually(func() bool { return len(s.agent.overheardSoFar()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	s.Equal("Stop", s.agent.overheardSoFar()[0].Words)
+	s.Eventually(func() bool {
+		checkedMu.Lock()
+		defer checkedMu.Unlock()
+		return len(checked) == 1 && checked[0].Acted
+	}, 2*time.Second, 10*time.Millisecond)
+}
+
+func (s *FloorSuite) TestCheckOverRetriesWhenExternalSTTRevisesEarlyRejectedPartial() {
+	var checked []Checked
+	var checkedMu sync.Mutex
+	s.agent.hearer.OnCheck(func(c Checked) {
+		checkedMu.Lock()
+		checked = append(checked, c)
+		checkedMu.Unlock()
+	})
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.rejectOverheard = func(r Ruled) bool { return r.Words != "Stop." }
+	s.agent.mu.Unlock()
+	s.server.mu.Lock()
+	s.server.unfinishedDecision = `{"answer":"stop","answer_probability":0.99,"options":[],"decide_ms":1,"ruling":{"disposition":"respond","floor":"stop"}}`
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Start.")
+	s.say(400, true)
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return s.transcriber.pendingStop != nil && s.transcriber.pendingStop.fromOver
+	}, 2*time.Second, 10*time.Millisecond, "rejected checkOver partial must stay retryable")
+
+	s.writes(1, stt.ModeReplacement, "Stop.")
+	s.Eventually(func() bool { return len(s.agent.overheardSoFar()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	s.Equal("Stop.", s.agent.overheardSoFar()[0].Words)
+	checkedMu.Lock()
+	s.Require().Len(checked, 1)
+	s.True(checked[0].Acted)
+	checkedMu.Unlock()
+}
+
+func (s *FloorSuite) TestNewFloorPreservesSpeakerAndLanguageThroughInterimsAndFinals() {
+	s.say(400, true)
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: stt.Participant{ID: "p"},
+		Mode:        stt.ModeReplacement,
+		Utterance:   1,
+		Text:        "Hola",
+		Language:    "es",
+		Speaker:     "speaker-B",
+		Provider:    "stub",
+		Model:       "stub-1",
+	}))
+	interim := next[stt.Transcript](&s.transcribing)
+	s.True(interim.Interim)
+	s.Equal("es", interim.Language)
+	s.Equal("speaker-B", interim.Speaker)
+
+	s.True(s.transcriber.Heard(stt.Transcript{
+		Participant: stt.Participant{ID: "p"},
+		Mode:        stt.ModeFinal,
+		Utterance:   1,
+		Text:        "Hola mundo",
+		Language:    "es",
+		Speaker:     "speaker-B",
+		Provider:    "stub",
+		Model:       "stub-1",
+	}))
+	s.say(240, false)
+	final := s.final()
+	s.Equal("Hola mundo", final.Text)
+	s.Equal("es", final.Language)
+	s.Equal("speaker-B", final.Speaker)
+}
+
+func (s *FloorSuite) TestNewFloorInterimsAreNotFrozenByCodeSwitchingOrContractions() {
+	s.say(400, true)
+	s.writes(1, stt.ModeReplacement, "four one five")
+	first := next[stt.Transcript](&s.transcribing)
+	s.Equal("four one five", first.Text)
+
+	s.writes(1, stt.ModeReplacement, "four one five zero")
+	second := next[stt.Transcript](&s.transcribing)
+	s.Equal("four one five zero", second.Text)
+
+	// ITN contraction has fewer words than shown; external STT interims must not freeze
+	// even when arriving back-to-back within the same microsecond.
+	s.writes(1, stt.ModeReplacement, "4150")
+	third := next[stt.Transcript](&s.transcribing)
+	s.Equal("4150", third.Text)
+
+	// Code-switching scripts on external STT must also pass through.
+	s.writes(1, stt.ModeReplacement, "4150 東京")
+	fourth := next[stt.Transcript](&s.transcribing)
+	s.Equal("4150 東京", fourth.Text)
+}
+
+func (s *FloorSuite) TestLateModeFinalOfPreemptedRunDoesNotDuplicateIntoNextUtterance() {
+	w := s.transcriber.words
+	p := stt.Participant{ID: "p"}
+
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: "first utterance"})
+	said, _ := w.end(1, time.Now())
+
+	// Run 2 starts before Run 1 finalizes, delivering Run 1 via "run".
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 2, Text: "second"})
+	s.Equal("first utterance", (<-said).Text)
+
+	// Late ModeFinal of Run 1 must be ignored instead of prepended onto Run 2.
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 1, Text: "first utterance."})
+	s.Equal("second", w.soFar().Text)
+
+	// When a preempted run is retracted without sending a final, a newer run finalizing
+	// clears deliveredRun so a reused run ID in a later turn is accepted normally.
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 2, Text: "second."})
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 3, Text: "third"})
+	said3, _ := w.end(2, time.Now())
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 4, Text: "fourth"})
+	s.Equal("second. third", (<-said3).Text)
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 4, Text: "fourth."})
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 3, Text: "reused id"})
+	s.Equal("fourth. reused id", w.soFar().Text, "reused run ID after newer run finalizes must not be dropped")
+}
+
+func (s *FloorSuite) TestUnboundCutSettledOnNewSpeechDoesNotHijackNextUtteranceRun() {
+	w := s.transcriber.words
+	p := stt.Participant{ID: "p"}
+
+	// Utterance 1 ended with nothing open and an unbound cut (c.run == 0).
+	said, force := w.end(1, time.Now())
+	s.False(force)
+
+	// New speech begins for Utterance 2 before STT emits run 2.
+	w.settleUnboundCutBefore(2)
+	s.Equal("", (<-said).Text)
+
+	// Run 2 must stay in Utterance 2 and must not trigger Finalize mid-speech.
+	interim, show, force2 := w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 2, Text: "Actually check my balance"})
+	s.True(show)
+	s.False(force2)
+	s.Equal(int64(2), interim.Utterance)
+	s.Equal("Actually check my balance", interim.Text)
+}
+
+func (s *FloorSuite) TestEmptyNonFinalDoesNotEraseSettledWords() {
+	w := s.transcriber.words
+	p := stt.Participant{ID: "p"}
+
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeFinal, Utterance: 1, Text: "keep these words"})
+	w.heard(stt.Transcript{Participant: p, Mode: stt.ModeReplacement, Utterance: 1, Text: ""})
+	s.Equal("keep these words", w.soFar().Text)
+}
+
+func (s *FloorSuite) TestStepAsideFlushesSettledRunsBeforeDisconnectedWithoutMoreAudio() {
+	advance := s.stalls()
+	for i := range failoverAfter - 1 {
+		s.say(600, true)
+		s.say(220, false)
+		s.answered()
+		s.True(s.writes(int64(i+1), stt.ModeFinal, "hello"))
+		s.say(40, false)
+		s.Equal("hello", s.final().Text)
+		advance(failoverWindow / 2)
+	}
+	s.say(600, true)
+	s.True(s.writes(3, stt.ModeFinal, "settled before disconnect"))
+	time.Sleep(300 * time.Millisecond)
+	s.say(220, false)
+	s.answered()
+	s.Require().True(s.transcriber.isSteppedAside())
+
+	// Without feeding any more audio frames, the settled final must arrive ahead of Disconnected.
+	var sawFinalFirst bool
+	for {
+		select {
+		case ev := <-s.transcriber.Events():
+			if tr, ok := ev.(stt.Transcript); ok && tr.Final() && tr.Text == "settled before disconnect" {
+				sawFinalFirst = true
+			}
+			if _, ok := ev.(stt.Disconnected); ok {
+				s.True(sawFinalFirst, "settled words must be flushed before stt.Disconnected")
+				return
+			}
+		case <-time.After(2 * time.Second):
+			s.Require().Fail("timed out waiting for flushed final and Disconnected")
+		}
+	}
+}
+
+func (s *FloorSuite) TestFloorWaitingWriterCloseTimesOutAndAllowsRetake() {
+	s.stepAside()
+	var clockMu sync.Mutex
+	now := time.Now()
+	s.transcriber.now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	s.transcriber.mu.Lock()
+	s.transcriber.floorMode = floorSteppedAsideReady
+	s.transcriber.writerOpen = true
+	s.transcriber.mu.Unlock()
+
+	// Quiet past retakeQuiet enters floorWaitingWriterClose and asks external STT to finalize.
+	s.say(int(retakeQuiet/time.Millisecond)+40, false)
+	s.Equal(1, s.askedForFinals())
+	s.True(s.transcriber.isSteppedAside())
+
+	// External STT never emits a final (e.g. retracted empty noise); advancing past finalWait unblocks retake.
+	clockMu.Lock()
+	now = now.Add(finalWait + 50*time.Millisecond)
+	clockMu.Unlock()
+	s.say(40, false)
+	s.False(s.transcriber.isSteppedAside(), "floor must retake after finalWait instead of wedging in floorWaitingWriterClose")
+}
+
+func (s *FloorSuite) TestStepAsideDuringPauseEndedAwaitingWordsDoesNotDropUtteranceOneAsLate() {
+	// Utterance 1's cut already delivered (w.utterance == 2) while finish(1) has not yet run,
+	// and Utterance 2 already settled a run. Stepping aside must not flush Utterance 2 ahead of
+	// Utterance 1 (which would cause t.send to drop Utterance 1 as "late").
+	p := stt.Participant{ID: "p"}
+	s.writes(1, stt.ModeFinal, "first utterance")
+	said, _ := s.transcriber.words.end(1, time.Time{})
+	firstWords := <-said
+	s.Require().Equal("first utterance", firstWords.Text)
+	s.writes(2, stt.ModeFinal, "second utterance")
+
+	firstText := firstWords.Text
+	s.transcriber.mu.Lock()
+	s.transcriber.pause = pause{
+		epoch:       1,
+		state:       pauseEndedAwaitingWords,
+		participant: p,
+		utterance:   1,
+		ended:       &Ruled{Check: Check{Ended: true}, Utterance: 1},
+		words:       &firstText,
+	}
+	s.transcriber.mu.Unlock()
+
+	s.transcriber.checked(ErrUnsupported, pauseDeadline(), p)
+	// Disconnected must arrive without Utterance 2's final jumping ahead of Utterance 1.
+	for {
+		select {
+		case ev := <-s.transcriber.Events():
+			if tr, ok := ev.(stt.Transcript); ok && tr.Final() {
+				s.Require().Failf("unexpected final transcript before Disconnected", "got %#v", ev)
+			}
+			if _, isDisc := ev.(stt.Disconnected); isDisc {
+				goto disconnected
+			}
+		case <-time.After(2 * time.Second):
+			s.Require().Fail("timed out waiting for Disconnected")
+		}
+	}
+disconnected:
+
+	// finish(1) still delivers Utterance 1 cleanly, followed by aside() flushing Utterance 2.
+	s.transcriber.finish(1)
+	first := s.final()
+	s.Equal(int64(1), first.Utterance)
+	s.Equal("first utterance", first.Text)
+
+	s.say(20, false)
+	second := s.final()
+	s.Equal(int64(2), second.Utterance)
+	s.Equal("second utterance", second.Text)
 }

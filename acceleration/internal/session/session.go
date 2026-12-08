@@ -245,7 +245,7 @@ type Session struct {
 	cardsFor string
 	// transcribedInto is the channel a call's transcript is written into: the conversation's,
 	// else the agent id's. Empty when it is written nowhere the call may write, a device's
-	// call under a thread channel's agent id (persistent.Barred). Set once, before the
+	// call under a thread channel's agent id (Manager.resolveThreadChannel). Set once, before the
 	// session can be reached.
 	transcribedInto string
 
@@ -322,6 +322,10 @@ type Session struct {
 	// toolSources is where each tool the session opened with came from, by name. Set before
 	// the session is served and only read after.
 	toolSources map[string]ToolSource
+	// ungroupedWorkerTools are the tools a connected worker hosted when the session opened
+	// that no tool group of its config names, sorted. Set before the session is served and
+	// only read after.
+	ungroupedWorkerTools []string
 	// otherTools are what the session offers besides its caller's own tools, which go first:
 	// the workers', the router's, the connectors' and other agents'. Set before the session
 	// is served and only read after; the caller's change (AddTools, RemoveTool). Each is
@@ -2005,6 +2009,8 @@ func turnIDOf(event Event) string {
 		return typed.TurnID
 	case agent.Interrupted:
 		return typed.TurnID
+	case agent.Blocked:
+		return typed.TurnID
 	case agent.Speaking:
 		return typed.TurnID
 	case agent.Spoke:
@@ -2351,7 +2357,7 @@ func (s *Session) write(event Event) {
 	case agent.Blocked:
 		s.blockTurn(typed.TurnID)
 		s.item(typed.TurnID, store.ItemBlocked, "", "", map[string]any{
-			"reason": typed.Reason, "probability": typed.Probability,
+			"reason": typed.Reason, "probability": typed.Probability, "kind": typed.Kind,
 		})
 	case agent.Responded:
 		// A reply followed by tools or delegated work is not the end of the turn, so the
@@ -2365,18 +2371,18 @@ func (s *Session) write(event Event) {
 		// a resumed conversation finds the tool calls behind it.
 		s.item(typed.TurnID, kind, typed.Text, "", map[string]any{"turn_id": typed.TurnID})
 		if !typed.PendingWork {
-			s.endTurn(typed.TurnID, store.ResponseCompleted, "")
+			s.endTurn(typed.TurnID, store.ResponseCompleted, "", "")
 		}
 	case agent.Said:
 		// A line said as written, such as the greeting, is a response of its own: the
 		// caller's answer to it reads as nothing without it.
 		s.openTurn(typed.TurnID, "")
 		s.item(typed.TurnID, store.ItemAnswer, typed.Text, "", nil)
-		s.endTurn(typed.TurnID, store.ResponseCompleted, "")
+		s.endTurn(typed.TurnID, store.ResponseCompleted, "", "")
 	case agent.Interrupted:
 		// What the agent had already said still counts, which is why an interrupted turn is
 		// cancelled rather than failed: the caller stopped it, nothing went wrong.
-		s.endTurn(typed.TurnID, store.ResponseCancelled, "")
+		s.endTurn(typed.TurnID, store.ResponseCancelled, "", "")
 	case agent.Error:
 		// An error names which part failed rather than which turn, because a transcriber or
 		// a voice falling over is not a property of one turn. So it fails whatever was in
@@ -2567,7 +2573,7 @@ func (s *Session) abandonTurns() {
 	s.turnsMu.Unlock()
 
 	for _, turnID := range open {
-		s.endTurn(turnID, store.ResponseCancelled, "")
+		s.endTurn(turnID, store.ResponseCancelled, "", "")
 	}
 }
 
@@ -2575,19 +2581,22 @@ func (s *Session) abandonTurns() {
 // the prompt injection screen refused, with every reply that continued it, is closed as
 // refused, so what it asked is never replayed to a model; the others failed with it.
 // Callers read the reason back, so it names the part that failed and never the cause's text,
-// which whoever reported it logged.
+// which whoever reported it logged. FailureCode gives the code, so the error frame of the same
+// failure has the same code.
 func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 	reason := "the turn failed"
 	if where != "" {
 		reason = where + " failed"
 	}
-	if errors.Is(cause, policy.ErrScreenUnchecked) {
+	switch {
+	case errors.Is(cause, policy.ErrScreenUnchecked):
 		reason = policy.ErrScreenUnchecked.Error()
-	} else if errors.Is(cause, policy.ErrScreenImages) {
+	case errors.Is(cause, policy.ErrScreenImages):
 		reason = policy.ErrScreenImages.Error()
-	} else if errors.Is(cause, policy.ErrPromptInjection) {
+	case errors.Is(cause, policy.ErrPromptInjection):
 		reason = policy.ErrPromptInjection.Error()
 	}
+	code := FailureCode(cause)
 
 	s.turnsMu.Lock()
 	refused := s.turns[refusedTurn]
@@ -2604,13 +2613,13 @@ func (s *Session) failTurns(where string, cause error, refusedTurn string) {
 
 	for _, turnID := range failing {
 		s.item(turnID, store.ItemError, reason, "", nil)
-		s.endTurn(turnID, statuses[turnID], reason)
+		s.endTurn(turnID, statuses[turnID], reason, code)
 	}
 }
 
-// endTurn closes the row and forgets the turn, so a session that runs for hours does not
-// accumulate a map entry per turn it took.
-func (s *Session) endTurn(turnID, status, failure string) {
+// endTurn closes the row and stores failureCode, the code of failure. It also removes the turn
+// from the map, so a session that runs for hours does not add a map entry for each turn.
+func (s *Session) endTurn(turnID, status, failure, failureCode string) {
 	s.turnsMu.Lock()
 	turn, open := s.turns[turnID]
 	// A continued turn is held under the id of every reply that continued it.
@@ -2624,7 +2633,7 @@ func (s *Session) endTurn(turnID, status, failure string) {
 	if !open {
 		return
 	}
-	s.records.Responded(s.spec.CustomerID, turn.id, status, failure, time.Now().UTC())
+	s.records.Responded(s.spec.CustomerID, turn.id, status, failure, failureCode, time.Now().UTC())
 }
 
 // remember keeps what was said, which is all a review needs of a call.

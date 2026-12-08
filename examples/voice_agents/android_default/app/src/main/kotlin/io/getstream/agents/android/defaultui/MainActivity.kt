@@ -27,16 +27,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.CallConnectionState
-import io.getstream.agents.android.compose.SessionScreen
-import io.getstream.agents.android.compose.StreamAITheme
-import io.getstream.agents.android.compose.VoiceCaption
-import io.getstream.agents.android.compose.VoiceState
-import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.core.SessionOptions
 import io.getstream.agents.android.core.StreamAgents
+import io.getstream.agents.android.ui.AgentSessionScreen
+import io.getstream.agents.android.ui.AgentSessionState
+import io.getstream.agents.android.ui.StreamAITheme
+import io.getstream.agents.android.ui.rememberAgentSessionState
+import io.getstream.agents.android.voice.CallConnectionState
+import io.getstream.agents.android.voice.VoiceCaption
+import io.getstream.agents.android.voice.VoiceState
+import io.getstream.agents.android.voice.rememberVoiceState
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -88,16 +89,22 @@ private fun DefaultAgentApp(
         remember {
             AgentSessionState.preview(
                 messages = emptyList(),
-                voice = VoiceState.preview(
-                    phase = CallConnectionState.Speaking,
-                    isCallJoined = true,
-                    caption = VoiceCaption(
-                        text = "Hi! I'm your Stream Agent running in offline preview mode.",
-                        isUser = false,
-                    ),
-                    audioLevel = 0.55f,
-                ),
                 reply = ::demoOfflineReply,
+            )
+        }
+    }
+    val voiceState = if (liveMode) {
+        rememberVoiceState(session = state.session, key = "default-ui-live-voice")
+    } else {
+        remember {
+            VoiceState.preview(
+                phase = CallConnectionState.Speaking,
+                isCallJoined = true,
+                caption = VoiceCaption(
+                    text = "Hi! I'm your Stream Agent running in offline preview mode.",
+                    isUser = false,
+                ),
+                audioLevel = 0.55f,
             )
         }
     }
@@ -105,13 +112,13 @@ private fun DefaultAgentApp(
 
     if (inVoice) {
         BareboneVoiceScreen(
-            voiceState = state.voice,
+            voiceState = voiceState,
             darkTheme = darkTheme,
             onToggleTheme = onToggleTheme,
             onBackToChat = { inVoice = false },
         )
     } else {
-        SessionScreen(
+        AgentSessionScreen(
             state = state,
             suggestions = listOf(
                 "What's the weather in Amsterdam?",

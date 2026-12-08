@@ -209,7 +209,7 @@ func (s *AppsSuite) TestAnOwnTrunkUnderTheAppsDataKeyIsAdoptedUnderIt() {
 	version := 1
 	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: attached.StreamAppPK, Vendor: s.vendor.vendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		return tx.SaveTrunk(store.StreamTrunk{
+		return tx.UpsertTrunk(store.StreamTrunk{
 			ID: attached.TrunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username, Own: true,
 			BridgePasswordSealed:         appkeystest.Seal(s.T(), key, []byte(bridge.Password), ownAAD),
 			BridgePasswordDataKeyVersion: &version,
@@ -241,7 +241,7 @@ func (s *AppsSuite) TestAnOwnTrunkWhosePasswordKMSCannotOpenIsNotAdopted() {
 	version := 1
 	group := store.TrunkGroup{CustomerID: s.customer, StreamAppPK: attached.StreamAppPK, Vendor: s.vendor.vendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(s.ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		return tx.SaveTrunk(store.StreamTrunk{
+		return tx.UpsertTrunk(store.StreamTrunk{
 			ID: attached.TrunkID, BridgeURI: bridge.URI, BridgeUsername: bridge.Username, Own: true,
 			BridgePasswordSealed:         appkeystest.Seal(s.T(), key, []byte(bridge.Password), ownAAD),
 			BridgePasswordDataKeyVersion: &version,

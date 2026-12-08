@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -183,8 +184,8 @@ func TestAMaxWaitIsAskedAboutOnlyWhenItChanges(t *testing.T) {
 // router as a config's is.
 func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", FloorControl: chorusASR(1400)}
-	require.Equal(t, chorusASR(1400), specOf(CreateSessionRequest{}, "acme", config).FloorControl)
-	require.True(t, specOf(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
+	require.Equal(t, chorusASR(1400), testSessionSpec(CreateSessionRequest{}, "acme", config).FloorControl)
+	require.True(t, testSessionSpec(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
 
 	failure, refused := serverAsking(nil).sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}})
 	require.True(t, refused)
@@ -206,11 +207,11 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 // Only the app's backend chooses what controls a session's floor.
 func TestADeviceMayNotChooseASessionsFloorControl(t *testing.T) {
 	sent := CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}}
-	failure, refused := refuseServerSideFields(context.Background(), sent)
+	failure, refused := serverside.Refuse(context.Background(), sent)
 	require.True(t, refused)
 	require.Equal(t, deviceRefusal("floor_control"), failure)
 	backend := reqctx.WithServerSide(context.Background(), true)
-	_, refused = refuseServerSideFields(backend, sent)
+	_, refused = serverside.Refuse(backend, sent)
 	require.False(t, refused)
 }
 

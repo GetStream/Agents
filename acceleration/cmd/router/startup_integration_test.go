@@ -68,6 +68,7 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.settings.Addr = "127.0.0.1:0"
 	// api_key, the default, wants a keyring to seal the keys it issues; a router of no
 	// customer needs none.
+	s.settings.Development = true
 	s.settings.Auth.Mode = string(auth.NoAuth)
 	// The router migrates the database itself; opening it here first is what lets the test
 	// store the rows it ages before the router starts.
@@ -75,6 +76,16 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { db.Close() })
 	s.db = db
+}
+
+func (s *RouterStartSuite) noauthToken(customer string) string {
+	tok, err := auth.UnsignedToken(auth.TokenClaims{
+		Kind:           auth.KindServer,
+		AppID:          customer,
+		OrganizationID: "org-" + customer,
+	})
+	s.Require().NoError(err)
+	return tok
 }
 
 // The prunes and the redaction run as the router starts, not a day, an hour or ten minutes later.
@@ -602,7 +613,7 @@ func (s *RouterStartSuite) holdingASession(settings config.Config, customer stri
 		strings.NewReader(`{"llm": "mock/mock-llm", "incognito": true}`))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	body, _ := io.ReadAll(response.Body)
@@ -842,7 +853,7 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 
 	request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/agents/skills", nil)
 	s.Require().NoError(err)
-	request.Header.Set("X-Customer-Id", customer)
+	request.Header.Set("Authorization", "Bearer "+s.noauthToken(customer))
 	request.Header.Set("X-Stream-Client", store.AuditSourceCLI)
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
@@ -857,26 +868,36 @@ func (s *RouterStartSuite) TestARunningRouterCountsAnAppsRequestAndWritesItWhenI
 	s.Equal(int64(1), requests)
 }
 
-// Defect: the router built without the activity key or the one being rotated out, so the job
-// holding either is refused. A call with neither key is the control: the route checks a key.
-func (s *RouterStartSuite) TestAStartingRouterTakesBothActivityKeys() {
+// Defect: the router built without all management keys in rotation, so a job holding either
+// the current or previous key is refused. A call with no token is the control.
+func (s *RouterStartSuite) TestAStartingRouterTakesBothManageKeys() {
 	settings := s.settings
 	settings.Addr = freeAddress(s.T())
-	settings.Auth.OpsKey = rand.Text()
-	settings.Auth.ActivityKey, settings.Auth.ActivityKeyPrevious = rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	currentKey, previousKey := rand.Text()+rand.Text(), rand.Text()+rand.Text()
+	settings.Auth.ManageKeys = "k2:" + currentKey + ",k1:" + previousKey
 	s.start(settings)
 	day := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	tokCurrent, err := auth.SignManageToken("k2", currentKey, auth.ManageClaims{
+		Scope: auth.ScopeActivityRead, ActorID: "job-1", IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+	})
+	s.Require().NoError(err)
+	tokPrevious, err := auth.SignManageToken("k1", previousKey, auth.ManageClaims{
+		Scope: auth.ScopeActivityRead, ActorID: "job-1", IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Minute),
+	})
+	s.Require().NoError(err)
 	for name, tc := range map[string]struct {
-		key    string
+		token  string
 		status int
 	}{
-		"current":  {settings.Auth.ActivityKey, http.StatusOK},
-		"previous": {settings.Auth.ActivityKeyPrevious, http.StatusOK},
+		"current":  {tokCurrent, http.StatusOK},
+		"previous": {tokPrevious, http.StatusOK},
 		"none":     {"", http.StatusUnauthorized},
 	} {
-		request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/ops/activity?from="+day+"&to="+day, nil)
+		request, err := http.NewRequest(http.MethodGet, "http://"+settings.Addr+"/v1/manage/activity?from="+day+"&to="+day, nil)
 		s.Require().NoError(err)
-		request.Header.Set("X-Activity-Key", tc.key)
+		if tc.token != "" {
+			request.Header.Set("Authorization", "Bearer "+tc.token)
+		}
 		response, err := http.DefaultClient.Do(request)
 		s.Require().NoError(err)
 		s.Require().NoError(response.Body.Close())

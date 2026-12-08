@@ -73,6 +73,7 @@ android {
 
 dependencies {
     implementation(libs.stream.agents.android.core)
+    implementation(libs.stream.agents.android.voice)
     implementation(libs.stream.chat.ai.compose)
     implementation(libs.stream.chat.ai.openui)
     implementation(libs.stream.chat.ai.a2ui)

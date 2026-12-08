@@ -34,6 +34,8 @@ final readonly class StatsBucket
         public ?float $latencyP95Ms = null,
         // Successes over total requests in the bucket.
         public ?float $uptime = null,
+        // The name to show in place of provider and model, for a model that the router selects for its own checks: gu...
+        public ?string $label = null,
     ) {
     }
 
@@ -58,6 +60,7 @@ final readonly class StatsBucket
             latencyP50Ms: array_key_exists('latency_p50_ms', $data) && $data['latency_p50_ms'] !== null ? Json::float($data, 'latency_p50_ms') : null,
             latencyP95Ms: array_key_exists('latency_p95_ms', $data) && $data['latency_p95_ms'] !== null ? Json::float($data, 'latency_p95_ms') : null,
             uptime: array_key_exists('uptime', $data) && $data['uptime'] !== null ? Json::float($data, 'uptime') : null,
+            label: array_key_exists('label', $data) && $data['label'] !== null ? Json::string($data, 'label') : null,
         );
     }
 
@@ -89,6 +92,9 @@ final readonly class StatsBucket
         }
         if ($this->uptime !== null) {
             $out['uptime'] = $this->uptime;
+        }
+        if ($this->label !== null) {
+            $out['label'] = $this->label;
         }
         return $out;
     }

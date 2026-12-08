@@ -158,7 +158,7 @@ runs in the same reply. A `tool_approval` with only the `tool_call_id` and `allo
 declines it, and a consent that is refused, fails or is not finished in ten minutes ends it.
 Either way the model is told, and nothing runs. A native app opens
 `url#handoff_token=<handoff_token>` in its web authentication sheet, with its own scheme as the
-session's `return_url`. On iOS that is StreamChatAI's `AIToolAuthorizationView`, which
+session's `return_url`. On iOS that is StreamAgentsUI's `AIToolAuthorizationView`, which
 `examples/voice_agents/swift_assistant` uses for Gmail and Linear. A spoken turn on a call has
 no reply to show it on, so by voice the binding answers that it is not available.
 
@@ -231,7 +231,8 @@ instead, such as «Stop updates» or «Unsubscribe from All». Any other label r
 «Cancel» may cancel an appointment, and «Help» or «Start» answers the template, so neither is
 taken as the typed keyword.
 On a line without a `waba_id` the agent does not get the tap, since a template there came from your
-own backend. The tap goes to your event destinations whose `forward` is `unhandled`.
+own backend. The tap goes to your event destinations whose `forward` is `unhandled`. A tap there whose
+label opts out still opts the person out, and the router sends them the same one confirmation a typed STOP gets.
 
 For a session your backend creates, pass the end user's connection in
 `connector_bindings: [{"name": "linear", "connection_id": "…"}]`. Leave it out and the
@@ -467,7 +468,7 @@ Check the router log first (`docker compose logs -f router` locally).
 
 | What you see | Cause | Fix |
 |---|---|---|
-| `GET /v1/agents/connections?owner_type=user` lists every user's connections instead of one user's, or the browser console says a header is not allowed | The router got no `X-Stream-User-Id`, which lists every user's. A proxy or gateway in front dropped it | Forward the header for a server-side caller |
+| `GET /v1/agents/connections?owner_type=user` lists every user's connections instead of one user's | The server JWT omitted the `user_id` claim, which lists every user's connections | Set the `user_id` claim in the backend's server JWT |
 | The consent popup finishes, the dashboard keeps waiting | `DASHBOARD_BASE_URL` is unset or another origin | Set it to the dashboard origin |
 | «no OAuth client available» on consent | No Stream client (`<ENV>_MCP_CLIENT_ID`) and no app client | Set one of them |
 | 409 «Another customer's record already names this provider app» | That Slack app is registered to another customer on this router | Use another Slack app, or remove the old record |

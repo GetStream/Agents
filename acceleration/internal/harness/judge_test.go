@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel/systemone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel/typesafe"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
 // JudgeSuite runs the flow controller on a decision model, served by a stub of the System One
@@ -245,4 +246,45 @@ func (s *JudgeSuite) TestAnUnansweredFactIsAFailure() {
 	got := s.ruling(FlowTurn{ID: "t1", Participant: "caller", Text: "Hello?"})
 
 	s.Error(got.Err)
+}
+
+func (s *JudgeSuite) TestJudgeStateStripsHarnessNotes() {
+	s.answer(map[string]float64{"addressed_to_agent": 0.95, "finished": 0.9})
+
+	got := s.ruling(FlowTurn{
+		ID:          "t1",
+		Participant: "caller",
+		Text:        "Yes, book it.",
+		Ended:       true,
+		History: []llm.Message{
+			{Role: llm.User, Content: "Check Friday at seven."},
+			{Role: llm.Assistant, Content: "Friday at seven is open."},
+			{Role: llm.User, Content: envelope(payload{Kind: "colleague_result", Skill: "think", Text: "confirmed"})},
+			{Role: llm.System, Content: noteHeader + "\nTell the caller."},
+		},
+	})
+	s.Require().NoError(got.Err)
+	conv, ok := s.states[0]["conversation"].([]any)
+	s.Require().True(ok)
+	s.Require().Len(conv, 2, "harness envelopes and notes must not crowd out the real conversation")
+	first := conv[0].(map[string]any)
+	second := conv[1].(map[string]any)
+	s.Equal("Check Friday at seven.", first["text"])
+	s.Equal("Friday at seven is open.", second["text"])
+}
+
+func (s *JudgeSuite) TestFinishedEchoOverTheAgentIsIgnoredNotAnswered() {
+	s.answer(map[string]float64{"addressed_to_agent": 0.9, "echo": 0.9, "finished": 0.9})
+
+	got := s.ruling(FlowTurn{
+		ID:          "t1",
+		Participant: "caller",
+		Text:        "Your table is booked for seven.",
+		Speaking:    true,
+		Unfinished:  false,
+		Reply:       "Your table is booked for seven.",
+	})
+	s.Require().NoError(got.Err)
+	s.Equal(Ignore, got.Disposition, "a finished echo of the agent's own words must be ignored, not queued as a turn")
+	s.Equal(Continue, got.Floor)
 }

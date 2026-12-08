@@ -67,7 +67,7 @@ func (s *StoreSuite) TestASaveAtTheStoredRevisionAdvancesIt() {
 	connection.AccountID = "acct-1"
 	connection.GrantedScopes = []string{"read"}
 	connection.Metadata = map[string]string{"instance": "https://eu.acme.example"}
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
 	s.Require().NoError(err)
@@ -88,11 +88,11 @@ func (s *StoreSuite) TestASaveAtAStaleRevisionIsRefused() {
 
 	connection.Revision = 2
 	connection.LastError = "the first writer"
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1))
 
 	stale.Revision = 2
 	stale.LastError = "a writer that read revision 1 too"
-	err := s.store.ConnectorConnections.SaveAtRevision(s.ctx, &stale, 1)
+	err := s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &stale, 1)
 	s.ErrorIs(err, ErrConnectorConnectionChanged)
 
 	stored, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", connection.ID)
@@ -104,9 +104,9 @@ func (s *StoreSuite) TestASaveIsNewCredentialsAtTheNextRevision() {
 	connection := s.connection("acme-app", nil)
 
 	connection.Revision = 1
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	connection.Revision = 3
-	s.ErrorContains(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
+	s.ErrorContains(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), "new credentials at revision 2")
 	s.Equal(1, s.storedConnection(connection.ID).Revision)
 }
 
@@ -127,7 +127,7 @@ func (s *StoreSuite) TestASaveCannotPutBackCredentialsACheckpointRetired() {
 
 	// A save from a snapshot read before it, putting the old credentials back as connected.
 	snapshot.Status = ConnectionConnected
-	s.Error(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &snapshot, 1))
+	s.Error(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &snapshot, 1))
 
 	stored := s.storedConnection(connection.ID)
 	s.Equal(ConnectionNeedsReauthorization, stored.Status)
@@ -211,7 +211,7 @@ func (s *StoreSuite) TestASaveOntoADeletedConnectionIsRefused() {
 
 	connection.Revision = 2
 	connection.CredentialsSealed = []byte("sealed after the delete")
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &connection, 1), ErrConnectorConnectionChanged)
 }
 
 func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
@@ -219,7 +219,7 @@ func (s *StoreSuite) TestASaveIsOnlyItsOwnCustomers() {
 	theirs.CustomerID = "acme-app"
 	theirs.Revision = 2
 
-	s.ErrorIs(s.store.ConnectorConnections.SaveAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
+	s.ErrorIs(s.store.ConnectorConnections.UpdateAtRevision(s.ctx, &theirs, 1), ErrConnectorConnectionChanged)
 	_, err := s.store.ConnectorConnections.Get(s.ctx, "acme-app", theirs.ID)
 	s.ErrorIs(err, ErrNoConnectorConnection)
 }

@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -81,7 +79,9 @@ func (s *AppHooksSuite) appPath(hook string) string {
 func (s *AppHooksSuite) hook(path, body, secret, apiKey string) int {
 	request := s.request(path, body, sign(body, secret))
 	if apiKey != "" {
-		request.Header.Set(auth.APIKeyHeader, apiKey)
+		q := request.URL.Query()
+		q.Set(auth.APIKeyParam, apiKey)
+		request.URL.RawQuery = q.Encode()
 	}
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
@@ -159,8 +159,7 @@ func (s *AppHooksSuite) TestAGuestsMessageReachesOnlyItsOwnSessionOfASharedAgent
 	agentID := "agent-" + s.utils.uuid()
 	alice, bob := s.data.createGuest(), s.data.createGuest()
 	open := func(guest *testClient) Session {
-		backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
-		backend.header.Set(auth.UserHeader, guest.userID)
+		backend := s.serverClient.actingFor(guest)
 		return backend.createSession(CreateSessionRequest{AgentId: &agentID, Agent: &config.Name})
 	}
 	alices, bobs := open(alice), open(bob)
