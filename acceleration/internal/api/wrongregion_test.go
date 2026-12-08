@@ -1,0 +1,205 @@
+//go:build integration
+
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
+)
+
+// The deployment of the wrong region suites: the suite's node in the US shard, and one EU shard.
+const (
+	usShard     = "us-east4"
+	euShard     = "europe-west4"
+	asiaGateway = "asia-southeast1"
+	regionURL   = "https://us.router.test"
+)
+
+var wrongRegionShards = shardmap.Map{Residency: map[string][]string{
+	shardmap.GeographyUS: {usShard},
+	shardmap.GeographyEU: {euShard},
+}}
+
+// wrongRegionHarness is a node of the US shard that serves an app's request reaching it through
+// one gateway or another. It runs no test of its own.
+type wrongRegionHarness struct {
+	routingPolicyHarness
+
+	logged *lockedLog
+}
+
+// start starts the node with shards as its shard routing and url as its region's address.
+func (s *wrongRegionHarness) start(shards shardmap.Map, url string) {
+	s.shard = usShard
+	s.shardRouting = shards
+	s.callbackURL = url
+	s.logged = &lockedLog{}
+	s.logs = s.logged
+	s.RouterSuite.SetupSuite()
+}
+
+// through is the answer to a read of the app's configs by client, made through gateway, none for
+// empty.
+func (s *wrongRegionHarness) through(client *testClient, gateway string) *http.Response {
+	return client.with(edgeRegionHeader, gateway).raw(http.MethodGet, "/v1/agents/configs", nil)
+}
+
+// servedThrough asserts that the app's backend reads its configs through gateway.
+func (s *wrongRegionHarness) servedThrough(gateway string) {
+	config := s.agent("")
+
+	answer := s.through(s.serverClient, gateway)
+
+	s.Require().Equal(http.StatusOK, answer.StatusCode)
+	var configs []AgentConfig
+	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&configs))
+	s.Require().Len(configs, 1)
+	s.Equal(config.ID, configs[0].Id)
+	s.Empty(answer.Header.Get(regionURLHeader))
+}
+
+// refusedThrough asserts that client is refused through gateway with wrong_region, and sent to
+// the suite's region.
+func (s *wrongRegionHarness) refusedThrough(client *testClient, gateway string) {
+	answer := s.through(client, gateway)
+	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
+	var refused ErrorResponse
+	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
+	s.Equal(codeWrongRegion, refused.Error.Code)
+	s.Contains(refused.Error.Message, `"`+regionURL+`"`)
+	s.Equal(regionURL, answer.Header.Get(regionURLHeader))
+}
+
+// WrongRegionSuite is the node with its region's address set.
+type WrongRegionSuite struct {
+	wrongRegionHarness
+}
+
+func TestWrongRegionSuite(t *testing.T) {
+	runSuite(t, new(WrongRegionSuite))
+}
+
+func (s *WrongRegionSuite) SetupSuite() {
+	s.start(wrongRegionShards, regionURL)
+}
+
+func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThroughAnEUGatewayIsRefusedWithThisRegionsAddress() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.refusedThrough(s.serverClient, euShard)
+}
+
+func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThroughAGatewayWithNoShardIsRefused() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.refusedThrough(s.serverClient, asiaGateway)
+}
+
+func (s *WrongRegionSuite) TestAnEndUsersRequestThroughAForeignGatewayIsRefusedToo() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.refusedThrough(s.client, euShard)
+}
+
+func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThatNamesNoGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.servedThrough("")
+}
+
+func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThroughAUSGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.servedThrough(usShard)
+}
+
+func (s *WrongRegionSuite) TestAClosestAppsRequestThroughAForeignGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyClosest)
+
+	s.servedThrough(euShard)
+}
+
+func (s *WrongRegionSuite) TestAUSEastAppsRequestThroughAForeignGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSEast)
+
+	s.servedThrough(euShard)
+}
+
+// This node is outside the EU, so naming its own address would send the caller to the wrong
+// region again.
+func (s *WrongRegionSuite) TestAnEUOnlyAppIsNotSentToARouterOutsideTheEU() {
+	s.appPolicy(shardmap.PolicyEUOnly)
+
+	s.servedThrough(asiaGateway)
+}
+
+func (s *WrongRegionSuite) TestARequestWhosePolicyCannotBeReadIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	s.failFirstQueries(`"settings"`, 1)
+
+	s.servedThrough(euShard)
+
+	s.LessOrEqual(s.failing.left.Load(), int64(0), "the routing policy was never read")
+}
+
+// Stream cannot send a hook again somewhere else, so a hook through a foreign gateway is answered.
+func (s *WrongRegionSuite) TestAHookThroughAForeignGatewayIsAnswered() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	body := arrivingMessage("chat-"+s.utils.uuid(), s.agent(""))
+	request := s.request("/v1/chat/hooks/stream", body, sign(body, suiteStreamSecret))
+	request.Header.Set(edgeRegionHeader, euShard)
+
+	response, err := s.server.Client().Do(request)
+	s.Require().NoError(err)
+	s.Require().NoError(response.Body.Close())
+
+	s.Equal(http.StatusOK, response.StatusCode)
+	s.NotContains(s.logged.String(), "could not read the routing policy")
+	select {
+	case <-s.here.Messages():
+	case <-time.After(settleFor):
+		s.Fail("the hook's message never reached the app's worker")
+	}
+}
+
+// WrongRegionWithoutAddressSuite is a node whose region has no address of its own.
+type WrongRegionWithoutAddressSuite struct {
+	wrongRegionHarness
+}
+
+func TestWrongRegionWithoutAddressSuite(t *testing.T) {
+	runSuite(t, new(WrongRegionWithoutAddressSuite))
+}
+
+func (s *WrongRegionWithoutAddressSuite) SetupSuite() {
+	s.start(wrongRegionShards, "")
+}
+
+func (s *WrongRegionWithoutAddressSuite) TestAUSOnlyAppsRequestThroughAnEUGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.servedThrough(euShard)
+}
+
+// WrongRegionUnshardedSuite is a node that routes no work by shard.
+type WrongRegionUnshardedSuite struct {
+	wrongRegionHarness
+}
+
+func TestWrongRegionUnshardedSuite(t *testing.T) {
+	runSuite(t, new(WrongRegionUnshardedSuite))
+}
+
+func (s *WrongRegionUnshardedSuite) SetupSuite() {
+	s.start(shardmap.Map{}, regionURL)
+}
+
+func (s *WrongRegionUnshardedSuite) TestAUSOnlyAppsRequestThroughAnEUGatewayIsServed() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	s.servedThrough(euShard)
+}

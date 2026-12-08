@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -55,6 +56,14 @@ var errPolicyUnread = unavailable("could not read which regions this agent's wor
 // outside. The socket is open here by then, and cannot be carried to another shard.
 var errSocketElsewhere = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
 	Message: "this agent's work is kept in another region: open the socket in that region"}
+
+// edgeRegionHeader names the region of the gateway a request reached first. Only our gateway
+// sets it, after it has carried the request to the app's own region.
+const edgeRegionHeader = "X-Stream-Edge-Region"
+
+// regionURLHeader is the address of this region's routers, sent with a wrong_region refusal so an
+// SDK can send the request again there without reading the message.
+const regionURLHeader = "Stream-Region-URL"
 
 // newWorkBodyLimit is huma's default MaxBodyBytes, which the operations newWorkInPath names keep:
 // a larger body is refused by the operation itself.
@@ -148,6 +157,37 @@ func (s *Server) inPolicyShard(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	return len(place.shards) > 0 && s.carriedToPlace(w, r, place, body)
+}
+
+// refusedAtForeignEdge answers 403 wrong_region to a request of an app whose routing policy keeps
+// its work in one geography, when the request reached a gateway outside that geography. The foreign
+// gateway has already seen the request, so the caller is told to use this region's own address next
+// time. It reports whether it answered w.
+func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bool {
+	edge := r.Header.Get(edgeRegionHeader)
+	if edge == "" || s.callbackURL == "" || s.store == nil || !s.routesByShard(r.Context()) {
+		return false
+	}
+	customer, ok := CustomerFrom(r.Context())
+	if !ok {
+		return false
+	}
+	policy, err := s.store.Apps.RoutingPolicy(r.Context(), customer, "")
+	if err != nil {
+		// We serve the request when the policy cannot be read, since it has already reached this region.
+		s.logger.Warn("could not read the routing policy of a request from a gateway", "app_id", customer, "error", err)
+		return false
+	}
+	// This router names its own address only when it is inside the geography, since otherwise the
+	// caller would land outside it again. Allowed is nil for a policy that is not strict.
+	allowed := s.shards.Allowed(policy)
+	if slices.Contains(allowed, edge) || !slices.Contains(allowed, s.directory.Shard()) {
+		return false
+	}
+	w.Header().Set(regionURLHeader, s.callbackURL)
+	s.refuseLogged(w, r, APIError{Type: ErrorTypePermission, Code: codeWrongRegion,
+		Message: fmt.Sprintf("this app takes requests only through its own region: send them to %q", s.callbackURL)})
+	return true
 }
 
 // carriedToPlace is inPolicyShard for work placed in another shard than this node's.
