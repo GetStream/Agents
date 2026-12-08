@@ -138,6 +138,10 @@ func (k *KnowledgeURL) decode(node *yaml.Node) error {
 //	      scenario: Order a turkey club, then swap it for a veggie wrap.
 //	      assertion: The final order is one veggie wrap.
 //	      variations: 3
+//
+// UserID is the end user the conversations are held for, which the agent's tool calls carry,
+// as a session a backend opens for that user. It is last and left out of the JSON when empty,
+// so a simulation without one keeps the fingerprint it had before the key existed.
 type Simulation struct {
 	Name         string            `yaml:"name" json:"name"`
 	Scenario     string            `yaml:"scenario" json:"scenario"`
@@ -151,6 +155,7 @@ type Simulation struct {
 	CallerTTS    string            `yaml:"caller_tts" json:"caller_tts"`
 	CallerVoice  string            `yaml:"caller_voice" json:"caller_voice"`
 	Tags         map[string]string `yaml:"tags" json:"tags"`
+	UserID       string            `yaml:"user_id" json:"user_id,omitempty"`
 }
 
 // Settings is what agent.yaml declares.

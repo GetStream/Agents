@@ -156,7 +156,7 @@ The structure of an agent folder is like this
 - guardrail.md
 - skills
 - knowledge (markdown files and urls)
-- simulations (`*.yaml`, each a list of simulations: `name`, `scenario`, `assertion`, and optionally `mode`, `variations`, `max_turns`, `caller_target`, `judge_target`, `caller_stt`, `caller_tts`, `caller_voice`, `tags`)
+- simulations (`*.yaml`, each a list of simulations: `name`, `scenario`, `assertion`, and optionally `mode`, `variations`, `max_turns`, `caller_target`, `judge_target`, `caller_stt`, `caller_tts`, `caller_voice`, `tags`, `user_id`)
 
 For a router a folder can also contain router.yaml
 

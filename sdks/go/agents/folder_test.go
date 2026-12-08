@@ -705,6 +705,60 @@ func TestASimulationKeyNobodyKnowsIsRefused(t *testing.T) {
 	}
 }
 
+// TestASimulationThatNamesNoUserKeepsItsFingerprint: the Python SDK and the CLI take a
+// simulation's fingerprint from its JSON as Go writes it, so one that names no user hashes as
+// it did before user_id existed, and a directory synced then is not synced again.
+func TestASimulationThatNamesNoUserKeepsItsFingerprint(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "deli")
+	write(t, root, "agent.yaml", "name: deli\n")
+	write(t, root, "simulations/lunch.yaml", "- name: change of order\n  scenario: Swap the club.\n  assertion: One wrap.\n  tags:\n    team: support\n")
+
+	folder, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hash := folder.Hash(); hash != "5c50d3396587dcc2552d8c96dd03a35a" {
+		t.Errorf("the directory hashes to %s", hash)
+	}
+
+	write(t, root, "simulations/lunch.yaml", "- name: change of order\n  scenario: Swap the club.\n  assertion: One wrap.\n  tags:\n    team: support\n  user_id: shopper-42\n")
+	named, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if named.Hash() == folder.Hash() {
+		t.Error("naming a user did not change the fingerprint, so it would never be synced")
+	}
+}
+
+func TestASimulationNamesTheUserItsConversationsAreHeldFor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "shop")
+	write(t, root, "agent.yaml", "name: shop\n")
+	write(t, root, "simulations/orders.yaml", `- name: where is my order
+  scenario: Ask where order NS-1042 is.
+  assertion: The agent says when it arrives.
+  user_id: shopper-42
+- name: opening hours
+  scenario: Ask when the shop opens.
+  assertion: The agent gives the hours.
+`)
+
+	folder, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folder.Simulations[0].UserID != "shopper-42" || folder.Simulations[1].UserID != "" {
+		t.Fatalf("the simulations are %+v", folder.Simulations)
+	}
+	declared := simulationDeclarationOf(folder.Simulations[0])
+	if declared.UserId == nil || *declared.UserId != "shopper-42" {
+		t.Errorf("a sync declares the user as %v", declared.UserId)
+	}
+	if anonymous := simulationDeclarationOf(folder.Simulations[1]); anonymous.UserId != nil {
+		t.Errorf("a simulation that names no user declares %q", *anonymous.UserId)
+	}
+}
+
 func TestAnEmptySimulationsDirectoryIsNotTheSameAsNone(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "deli")
 	write(t, root, "agent.yaml", "name: deli\n")

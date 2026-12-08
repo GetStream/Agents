@@ -768,6 +768,7 @@ func simulationDeclarationOf(simulation Simulation) acceleration.SimulationDecla
 	setString(&declared.CallerStt, simulation.CallerSTT)
 	setString(&declared.CallerTts, simulation.CallerTTS)
 	setString(&declared.CallerVoice, simulation.CallerVoice)
+	setString(&declared.UserId, simulation.UserID)
 	if len(simulation.Tags) > 0 {
 		tags := maps.Clone(simulation.Tags)
 		declared.Tags = &tags
