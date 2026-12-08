@@ -1543,8 +1543,8 @@ func (s *Server) guestUser(ctx context.Context, customerID, userID string, kind 
 		return kind == auth.KindGuest, nil
 	}
 	if s.store == nil {
-		// Without a store no row says which guests this router minted, so an id of their shape
-		// counts as a guest. Otherwise such a guest would get every permission of a signed-in user.
+		// Without a store no row says which ids this router minted, so an id shaped like a minted one counts as a guest.
+		// If it did not, that guest would get every permission of a signed-in user.
 		return mintedGuestID.MatchString(userID), nil
 	}
 	if !strings.HasPrefix(userID, guestPrefix) {
