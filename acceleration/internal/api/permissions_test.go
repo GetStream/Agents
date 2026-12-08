@@ -256,6 +256,39 @@ func (s *PermissionsSuite) TestAGuestsSessionOpensWithoutTheConfigsVideo() {
 	s.Equal("camera", users.Spec().VideoSource)
 }
 
+// The vision skill turns the camera on as a video source does. A guest's session keeps the skill for
+// images and captures nothing, and a signed-in user's session still captures.
+func (s *PermissionsSuite) TestAGuestsSessionOfAVisionConfigCapturesNoVideo() {
+	configID := s.visionConfig()
+
+	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID}).Id)
+	users := s.heldSession(s.data.createUser().createSession(CreateSessionRequest{ConfigId: &configID}).Id)
+
+	s.False(guests.CapturesVideo())
+	s.True(users.CapturesVideo())
+}
+
+// A recorded clip shows the agent what a camera saw, so it needs session.video too.
+func (s *PermissionsSuite) TestAGuestIsRefusedRecordedClips() {
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+
+	status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", clipResponse)
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Equal(`a guest cannot use "session.video": sign the user in, or send the request from your server`, message)
+}
+
+// The control: a check that refused every device's clip would refuse the signed-in user's too.
+func (s *PermissionsSuite) TestASignedInUsersRecordedClipIsNotRefused() {
+	user := s.data.createUser()
+	opened := user.createSession(CreateSessionRequest{})
+
+	status, code, _ := s.refusedWith(user, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", clipResponse)
+
+	s.NotEqual(errcode.PermissionDenied, code, status)
+}
+
 // A video source in the guest's own request is what the guest asked for, so it is refused, even
 // on a config with a video of its own: taken out, the guest would get a session without the video
 // it asked for and never learn why.
@@ -661,6 +694,18 @@ func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// In shadow a guest's recorded clip goes on as before, and is counted as the refusal enforce would make.
+func (s *ShadowPermissionsSuite) TestAGuestsRecordedClipIsOnlyCounted() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ResponseVideos)
+	before := testutil.ToFloat64(counted)
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+
+	_, code, _ := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", clipResponse)
+
+	s.NotEqual(errcode.PermissionDenied, code)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // Shadow keeps the memory the backend chose in a guest's fork, and counts it as the feature enforce
 // would take out.
 func (s *ShadowPermissionsSuite) TestShadowKeepsTheMemoryOfABackendOpenedSessionInAGuestsFork() {
@@ -784,6 +829,19 @@ func (s *RouterSuite) videoConfig() string {
 	}, &created))
 	return created.Id
 }
+
+// visionConfig is an agent config with the built-in vision skill, which captures the camera.
+func (s *RouterSuite) visionConfig() string {
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Skills: &[]string{"vision"},
+	}, &created))
+	return created.Id
+}
+
+// clipResponse asks about a recorded clip that is no video. Past the permission check, the router
+// refuses it when it reads the clip.
+var clipResponse = CreateResponseRequest{Text: "What happens here?", Videos: &[]VideoSource{{Url: "data:video/mp4;base64,AAAA"}}}
 
 // schedulingConfig is an agent config with the scheduling tools on, and search on by default.
 func (s *RouterSuite) schedulingConfig() string {
