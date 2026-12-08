@@ -119,6 +119,11 @@ public final class io/getstream/agents/android/ui/AIUIComponentKt {
 	public static final fun AIUIComponent (Lio/getstream/agents/android/ui/AIUIComponentDefinition;Lkotlin/jvm/functions/Function4;)Lio/getstream/agents/android/ui/AIUIComponent;
 }
 
+public final class io/getstream/agents/android/ui/AIUIContentKt {
+	public static final fun AIUIContent (Lio/getstream/agents/android/ui/AIUIHost;Lio/getstream/agents/android/ui/AIUIDocument;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+	public static final fun AIUIContent (Lio/getstream/agents/android/ui/AIUIHost;Lio/getstream/agents/android/ui/MessagePart$UI;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
 public final class io/getstream/agents/android/ui/AIUIDocument {
 	public static final field $stable I
 	public static final field CUSTOM_DATA_KEY Ljava/lang/String;
@@ -297,11 +302,6 @@ public final class io/getstream/agents/android/ui/AIUIToolDefinition$Companion {
 public final class io/getstream/agents/android/ui/AIUIToolException : java/lang/Exception {
 	public static final field $stable I
 	public fun <init> (Ljava/lang/String;)V
-}
-
-public final class io/getstream/agents/android/ui/AIUIViewKt {
-	public static final fun AIUIView (Lio/getstream/agents/android/ui/AIUIHost;Lio/getstream/agents/android/ui/AIUIDocument;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
-	public static final fun AIUIView (Lio/getstream/agents/android/ui/AIUIHost;Lio/getstream/agents/android/ui/MessagePart$UI;Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
 }
 
 public final class io/getstream/agents/android/ui/AgentSessionScreenKt {

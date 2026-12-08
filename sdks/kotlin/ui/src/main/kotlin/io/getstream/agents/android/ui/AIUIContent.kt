@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
  * @param modifier The modifier to apply.
  */
 @Composable
-public fun AIUIView(host: AIUIHost, document: AIUIDocument, messageId: String, modifier: Modifier = Modifier) {
+public fun AIUIContent(host: AIUIHost, document: AIUIDocument, messageId: String, modifier: Modifier = Modifier) {
     val content = host.content(document, messageId) ?: return
     AIUIEntranceStage(isStreaming = document.isStreaming, modifier = modifier.fillMaxWidth()) {
         content()
@@ -29,7 +29,7 @@ public fun AIUIView(host: AIUIHost, document: AIUIDocument, messageId: String, m
 
 /**
  * A reply's generated UI, from its [MessagePart.UI]: the first of [host]'s renderers that reads
- * the part's format shows it, as the [AIUIView] of its document does. It shows nothing when no
+ * the part's format shows it, as the [AIUIContent] of its document does. It shows nothing when no
  * renderer shows something of its own for the reply.
  *
  * @param host The conversation's host.
@@ -38,7 +38,7 @@ public fun AIUIView(host: AIUIHost, document: AIUIDocument, messageId: String, m
  * @param modifier The modifier to apply.
  */
 @Composable
-public fun AIUIView(host: AIUIHost, part: MessagePart.UI, messageId: String, modifier: Modifier = Modifier) {
+public fun AIUIContent(host: AIUIHost, part: MessagePart.UI, messageId: String, modifier: Modifier = Modifier) {
     val document = remember(part) { AIUIDocument.from(part) }
-    AIUIView(host = host, document = document, messageId = messageId, modifier = modifier)
+    AIUIContent(host = host, document = document, messageId = messageId, modifier = modifier)
 }

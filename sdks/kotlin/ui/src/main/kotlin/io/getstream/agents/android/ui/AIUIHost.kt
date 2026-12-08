@@ -217,7 +217,7 @@ public class AIUIHost(
      * changes, whether or not the reply is on screen, so a format whose later replies change an
      * earlier one's UI follows them all. It also tells them when a reply leaves the conversation,
      * or its UI does, such as when it is deleted. `MessageList` does it when it is given the host:
-     * call it with the conversation's messages when you show replies yourself with [AIUIView].
+     * call it with the conversation's messages when you show replies yourself with [AIUIContent].
      *
      * @param messages The conversation's messages, oldest first.
      */
