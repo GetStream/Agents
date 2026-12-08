@@ -60,7 +60,7 @@ func (s *AnomalySuite) SetupSuite() {
 }
 
 func (s *AnomalySuite) SetupTest() {
-	_, err := s.db.DB().ExecContext(s.ctx, "TRUNCATE requests, cost_anomaly_notices")
+	_, err := s.db.DB().ExecContext(s.ctx, "TRUNCATE requests, cost_anomaly_notices, organization_names")
 	s.Require().NoError(err)
 	s.slack = newSlackServer()
 	s.T().Cleanup(s.slack.Close)
@@ -176,6 +176,20 @@ func (s *AnomalySuite) TestOnlyTheOrganizationAtTenTimesItsBaselineIsNoticedNotS
 	s.Equal([]string{spike}, s.noticed(spike, growing))
 	s.Len(s.slack.posts(), 1)
 	s.Equal(":chart_with_upwards_trend: Organization `"+spike+"` spent $40.00 on 2026-03-10 (UTC), "+
+		"10.0x its median day of the 7 before ($4.00).", s.slack.posts()[0])
+}
+
+func (s *AnomalySuite) TestAnAnomalyMessageIncludesTheOrganizationsName() {
+	spike := organization()
+	s.Require().NoError(s.db.SetOrganizationName(s.ctx, spike, "Acme & <Co>", today))
+	s.steady(spike, 4_000_000)
+	s.spent(spike, 0, 40_000_000)
+
+	s.anomalies().Start()
+	s.checked(0)
+
+	s.Len(s.slack.posts(), 1)
+	s.Equal(":chart_with_upwards_trend: Organization `"+spike+"` (Acme &amp; &lt;Co&gt;) spent $40.00 on 2026-03-10 (UTC), "+
 		"10.0x its median day of the 7 before ($4.00).", s.slack.posts()[0])
 }
 

@@ -31,6 +31,7 @@ func (s *PolicySuite) TestARefusalAtNoCreditIsAHit() {
 	var hits limitHits
 	enforcer := s.billed(func(settings *Settings) { settings.LimitHit = hits.take })
 	enforcer.Join(s.app, s.org, openTier)
+	enforcer.SeeOrganizationName(s.org, "Acme Corp")
 	s.read(enforcer.Enforcer, s.org)
 
 	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
@@ -38,7 +39,7 @@ func (s *PolicySuite) TestARefusalAtNoCreditIsAHit() {
 	got := hits.all()
 	s.Require().NotEmpty(got)
 	s.Equal(LimitHit{
-		OrganizationID: s.org, AppID: s.app, Tier: got[0].Tier, Kind: store.LimitNoCredit, Enforced: true,
+		OrganizationID: s.org, OrganizationName: "Acme Corp", AppID: s.app, Tier: got[0].Tier, Kind: store.LimitNoCredit, Enforced: true,
 		Message: got[0].Message,
 	}, got[0])
 	s.Contains(got[0].Message, "no credit")

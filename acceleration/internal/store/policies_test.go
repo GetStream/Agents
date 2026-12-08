@@ -201,6 +201,21 @@ func (s *StoreSuite) TestATierSeenEarlierThanTheRecordedOneChangesNothing() {
 	s.Equal("tier-b", tier)
 }
 
+func (s *StoreSuite) TestAnOrganizationHasTheNameItWasLastSeenWith() {
+	organization := "org-" + uuid.NewString()
+	unknown, err := s.store.OrganizationNameOf(s.ctx, organization)
+	s.Require().NoError(err)
+	s.Empty(unknown)
+
+	s.Require().NoError(s.store.SetOrganizationName(s.ctx, organization, "Old Name", s.base))
+	s.Require().NoError(s.store.SetOrganizationName(s.ctx, organization, "New Name", s.base.Add(time.Second)))
+	s.Require().NoError(s.store.SetOrganizationName(s.ctx, organization, "Stale Name", s.base))
+
+	name, err := s.store.OrganizationNameOf(s.ctx, organization)
+	s.Require().NoError(err)
+	s.Equal("New Name", name)
+}
+
 func (s *StoreSuite) TestSpendSinceCountsOnlyTheCustomerAndTheWindow() {
 	s.spend("app-1", 1_000_000, 10)
 	s.spend("app-1", 250_000, 90)

@@ -37,6 +37,7 @@ func proxiedRequest(categories string) *http.Request {
 	r.Header.Set(AuthTypeHeader, AuthTypeJWT)
 	r.Header.Set(UserHeader, "user-1")
 	r.Header.Set(APIKeyIDHeader, "key-a")
+	r.Header.Set(OrganizationNameHeader, "Acme Corp")
 	r.Header.Set(TierHeader, "tier-a")
 	if categories != "" {
 		r.Header.Set(UsageCategoriesHeader, categories)
@@ -50,8 +51,19 @@ func TestTheProxyNamesTheKeyTierAndCategories(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, "key-a", principal.APIKey)
+	require.Equal(t, "Acme Corp", principal.OrganizationName)
 	require.Equal(t, "tier-a", principal.OrganizationTier)
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
+}
+
+func TestTheProxyDecodesAPercentEncodedOrganizationName(t *testing.T) {
+	r := proxiedRequest("")
+	r.Header.Set(OrganizationNameHeader, "%C5%81ukasz%20%26%20Co%0AInc")
+
+	principal, err := NewProxy(ProxyOptions{DeclaresKind: true}).Authenticate(context.Background(), r)
+
+	require.NoError(t, err)
+	require.Equal(t, "Łukasz & CoInc", principal.OrganizationName)
 }
 
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
@@ -67,6 +79,7 @@ func TestAKeyedRequestNamesItsKey(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, usageKey, principal.APIKey)
 	require.Empty(t, principal.OrganizationTier, "only the proxy names a tier")
+	require.Empty(t, principal.OrganizationName, "only the proxy names an organization")
 }
 
 func TestATokensCategoriesAndTeamAreRead(t *testing.T) {

@@ -24,11 +24,12 @@ type memory struct {
 	mu      sync.Mutex
 	written map[string]store.LimitNotice
 	posted  map[string]bool
+	names   map[string]string
 	fail    error
 }
 
 func newMemory() *memory {
-	return &memory{written: map[string]store.LimitNotice{}, posted: map[string]bool{}}
+	return &memory{written: map[string]store.LimitNotice{}, posted: map[string]bool{}, names: map[string]string{}}
 }
 
 func (m *memory) NoteLimit(_ context.Context, notice store.LimitNotice) (bool, error) {
@@ -54,6 +55,12 @@ func (m *memory) MarkLimitPosted(_ context.Context, organization, kind string) e
 	defer m.mu.Unlock()
 	m.posted[organization+"/"+kind] = true
 	return nil
+}
+
+func (m *memory) OrganizationNameOf(_ context.Context, organizationID string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.names[organizationID], nil
 }
 
 func (m *memory) isPosted(key string) bool {
@@ -129,6 +136,25 @@ func TestTheMessageSaysWhetherTheWorkWasRefused(t *testing.T) {
 	notice.Enforced = false
 	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice), "[STAGING] :eyes: Organization `org-1`"))
 	require.Contains(t, Message("staging", Links{}, notice), "limits are in shadow, so the work was admitted")
+
+	notice.Enforced = true
+	notice.OrganizationName = "Acme & <Friends>\nInc"
+	require.Equal(t, ":no_entry: Organization `org-1` (Acme &amp; &lt;Friends&gt; Inc) was refused for the first time at Stream's spend hard limit."+
+		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice))
+}
+
+func TestTheNotifierResolvesTheOrganizationNameFromTheStoreWhenMissingOnTheHit(t *testing.T) {
+	db, slack := newMemory(), &posts{}
+	db.names["org-1"] = "Acme Corp"
+	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
+	defer notifier.Close()
+
+	notifier.Hit(policy.LimitHit{OrganizationID: "org-1", AppID: "app-1", Kind: store.LimitNoCredit, Enforced: true, Message: "no credit"})
+
+	require.Eventually(t, func() bool { return db.isPosted("org-1/no_credit") }, 2*time.Second, 5*time.Millisecond)
+	sent := slack.all()
+	require.Len(t, sent, 1)
+	require.Contains(t, sent[0], "Organization `org-1` (Acme Corp) was refused")
 }
 
 func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
@@ -196,6 +222,10 @@ func TestTheAnomalyMessageIsTaggedAndLinksOnlyTheStaffPage(t *testing.T) {
 	}
 
 	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` spent $12.35 on 2026-03-10 (UTC), "+
+		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
+		AnomalyMessage("staging", links, anomaly))
+	anomaly.OrganizationName = "Acme & <Co>"
+	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` (Acme &amp; &lt;Co&gt;) spent $12.35 on 2026-03-10 (UTC), "+
 		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
 		AnomalyMessage("staging", links, anomaly))
 	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly), "<",

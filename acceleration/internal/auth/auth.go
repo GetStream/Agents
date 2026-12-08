@@ -13,8 +13,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 
@@ -61,11 +64,14 @@ func ParseMode(value string) (Mode, error) {
 }
 
 const (
-	// OrganizationHeader and AppHeader are what the proxy names the caller in. They are
-	// read in Proxy mode and ignored entirely in APIKey mode, where the key decides who
-	// the caller is and a header would only be a way around it.
-	OrganizationHeader = "X-Stream-Organization-Id"
-	AppHeader          = "X-Stream-App-Id"
+	// OrganizationHeader, OrganizationNameHeader and AppHeader are what the proxy names the
+	// caller in. They are read in Proxy mode and ignored entirely in APIKey mode, where the
+	// key decides who the caller is and a header would only be a way around it.
+	// OrganizationNameHeader carries the organization's display name, percent-encoded as UTF-8
+	// when it is not printable ASCII or holds a %.
+	OrganizationHeader     = "X-Stream-Organization-Id"
+	OrganizationNameHeader = "X-Stream-Organization-Name"
+	AppHeader              = "X-Stream-App-Id"
 	// ServerTokenHeader is a server token the proxy minted for the app it named, and
 	// ServerTokenKeyHeader the app's key it goes with. The router acts in the app with it
 	// when it holds none of the app's secrets.
@@ -119,6 +125,33 @@ const (
 	TierHeader            = "X-Stream-Organization-Tier"
 	UsageCategoriesHeader = "X-Stream-Usage-Categories"
 )
+
+const organizationNameLimit = 200
+
+// decodeHeaderText reads a header that may carry percent-encoded UTF-8 (as stream-accelerate's
+// headerText writes it), strips control characters, trims surrounding whitespace, and caps at
+// most bytes on a UTF-8 rune boundary.
+func decodeHeaderText(value string, most int) string {
+	if strings.Contains(value, "%") {
+		if decoded, err := url.PathUnescape(value); err == nil && utf8.ValidString(decoded) {
+			value = decoded
+		}
+	}
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, value))
+	if len(cleaned) <= most {
+		return cleaned
+	}
+	cut := most
+	for cut > 0 && !utf8.RuneStart(cleaned[cut]) {
+		cut--
+	}
+	return cleaned[:cut]
+}
 
 // NoAuthKey is the key every request in NoAuth mode is recorded under, since none is presented.
 const NoAuthKey = "noauth"
@@ -207,6 +240,9 @@ type Principal struct {
 	// OrganizationTier is the organization's tier as the proxy named it. Empty in every other
 	// mode, where the organization's last known tier applies.
 	OrganizationTier string
+	// OrganizationName is the organization's display name as the proxy named it. Empty in
+	// every other mode or when the proxy did not name one.
+	OrganizationName string
 	// UsageCategories are what the customer counts the request's usage under, sorted, each
 	// once, the user's team among them as team:<name>. Nil names none.
 	UsageCategories []string
@@ -386,6 +422,7 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	}
 	principal := Principal{
 		OrganizationID:   strings.TrimSpace(r.Header.Get(OrganizationHeader)),
+		OrganizationName: decodeHeaderText(r.Header.Get(OrganizationNameHeader), organizationNameLimit),
 		AppID:            app,
 		UserID:           named,
 		Kind:             kind,

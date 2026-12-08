@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -39,6 +40,7 @@ type Store interface {
 	NoteLimit(ctx context.Context, notice store.LimitNotice) (bool, error)
 	ClaimUnpostedLimits(ctx context.Context, stale time.Duration, limit int) ([]store.LimitNotice, error)
 	MarkLimitPosted(ctx context.Context, organization, kind string) error
+	OrganizationNameOf(ctx context.Context, organizationID string) (string, error)
 }
 
 // Poster posts one message to the channel: *Slack.
@@ -125,8 +127,14 @@ func (n *Notifier) run(ctx context.Context) {
 func (n *Notifier) note(ctx context.Context, hit policy.LimitHit) {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	orgName := hit.OrganizationName
+	if orgName == "" {
+		if stored, err := n.store.OrganizationNameOf(ctx, hit.OrganizationID); err == nil {
+			orgName = stored
+		}
+	}
 	notice := store.LimitNotice{
-		OrganizationID: hit.OrganizationID, Kind: hit.Kind, AppID: hit.AppID, Tier: hit.Tier,
+		OrganizationID: hit.OrganizationID, OrganizationName: orgName, Kind: hit.Kind, AppID: hit.AppID, Tier: hit.Tier,
 		Enforced: hit.Enforced, Message: hit.Message,
 	}
 	written, err := n.store.NoteLimit(ctx, notice)
@@ -157,6 +165,11 @@ func (n *Notifier) sweep(ctx context.Context) {
 }
 
 func (n *Notifier) post(ctx context.Context, notice store.LimitNotice) {
+	if notice.OrganizationName == "" {
+		if stored, err := n.store.OrganizationNameOf(ctx, notice.OrganizationID); err == nil {
+			notice.OrganizationName = stored
+		}
+	}
 	if err := n.poster.Post(ctx, Message(n.environment, n.links, notice)); err != nil {
 		n.logger.Error("could not post that an organization reached a money limit; it is retried",
 			"organization", notice.OrganizationID, "kind", notice.Kind, "error", err)
@@ -182,14 +195,15 @@ var limits = map[string]string{
 // production starts with its environment, such as [STAGING], so the channel can tell them apart.
 func Message(environment string, links Links, notice store.LimitNotice) string {
 	limit := cmp.Or(limits[notice.Kind], notice.Kind)
+	org := formatOrganization(notice.OrganizationID, notice.OrganizationName)
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	if notice.Enforced {
-		fmt.Fprintf(&b, ":no_entry: Organization `%s` was refused for the first time at %s.",
-			notice.OrganizationID, limit)
+		fmt.Fprintf(&b, ":no_entry: Organization %s was refused for the first time at %s.",
+			org, limit)
 	} else {
-		fmt.Fprintf(&b, ":eyes: Organization `%s` reached %s for the first time; limits are in shadow, so the work was admitted.",
-			notice.OrganizationID, limit)
+		fmt.Fprintf(&b, ":eyes: Organization %s reached %s for the first time; limits are in shadow, so the work was admitted.",
+			org, limit)
 	}
 	if notice.Tier != "" {
 		fmt.Fprintf(&b, "\nTier: %s", notice.Tier)
@@ -237,4 +251,28 @@ func EnvironmentTag(environment string) string {
 		environment = "development"
 	}
 	return "[" + strings.ToUpper(environment) + "] "
+}
+
+// formatOrganization formats an organization id with its Slack-escaped display name when known:
+// "`1571929` (Acme Corp)", or "`1571929`" when no name is available.
+func formatOrganization(id, name string) string {
+	if escaped := escapeSlack(name); escaped != "" {
+		return fmt.Sprintf("`%s` (%s)", id, escaped)
+	}
+	return fmt.Sprintf("`%s`", id)
+}
+
+// escapeSlack strips control characters and escapes Slack mrkdwn control characters so an
+// organization name cannot inject a link, mention or line break.
+func escapeSlack(text string) string {
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text))
+	if cleaned == "" {
+		return ""
+	}
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;").Replace(cleaned)
 }

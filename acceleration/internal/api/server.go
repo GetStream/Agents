@@ -1297,6 +1297,7 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(principal.AppID, principal.OrganizationID, principal.OrganizationTier)
+			s.policies.SeeOrganizationName(principal.OrganizationID, principal.OrganizationName)
 			s.recordUser(ctx, principal)
 			s.recordEmail(ctx, principal)
 			s.keepServerToken(ctx, r, principal.AppID)

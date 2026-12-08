@@ -24,15 +24,16 @@ const (
 type LimitNotice struct {
 	bun.BaseModel `bun:"table:limit_notices,alias:ln"`
 
-	OrganizationID string     `bun:"organization_id,pk"`
-	Kind           string     `bun:"kind,pk"`
-	AppID          string     `bun:"app_id,notnull"`
-	Tier           string     `bun:"tier,notnull"`
-	Enforced       bool       `bun:"enforced,notnull"`
-	Message        string     `bun:"message,notnull"`
-	CreatedAt      time.Time  `bun:"created_at,nullzero,notnull,default:current_timestamp"`
-	ClaimedAt      time.Time  `bun:"claimed_at,nullzero,notnull,default:current_timestamp"`
-	PostedAt       *time.Time `bun:"posted_at"`
+	OrganizationID   string     `bun:"organization_id,pk"`
+	OrganizationName string     `bun:"organization_name,notnull"`
+	Kind             string     `bun:"kind,pk"`
+	AppID            string     `bun:"app_id,notnull"`
+	Tier             string     `bun:"tier,notnull"`
+	Enforced         bool       `bun:"enforced,notnull"`
+	Message          string     `bun:"message,notnull"`
+	CreatedAt        time.Time  `bun:"created_at,nullzero,notnull,default:current_timestamp"`
+	ClaimedAt        time.Time  `bun:"claimed_at,nullzero,notnull,default:current_timestamp"`
+	PostedAt         *time.Time `bun:"posted_at"`
 }
 
 // NoteLimit writes the notice unless one of its organization and kind already is. written says

@@ -67,13 +67,14 @@ func (s *Store) DailySpend(ctx context.Context, from, to time.Time) ([]DaySpend,
 type CostAnomaly struct {
 	bun.BaseModel `bun:"table:cost_anomaly_notices,alias:can"`
 
-	OrganizationID string     `bun:"organization_id,pk"`
-	Day            time.Time  `bun:"day,pk,type:date"`
-	SpentMicros    int64      `bun:"spent_micros,notnull"`
-	BaselineMicros int64      `bun:"baseline_micros,notnull"`
-	CreatedAt      time.Time  `bun:"created_at,nullzero,notnull,default:current_timestamp"`
-	ClaimedAt      time.Time  `bun:"claimed_at,nullzero,notnull,default:current_timestamp"`
-	PostedAt       *time.Time `bun:"posted_at"`
+	OrganizationID   string     `bun:"organization_id,pk"`
+	OrganizationName string     `bun:"organization_name,notnull"`
+	Day              time.Time  `bun:"day,pk,type:date"`
+	SpentMicros      int64      `bun:"spent_micros,notnull"`
+	BaselineMicros   int64      `bun:"baseline_micros,notnull"`
+	CreatedAt        time.Time  `bun:"created_at,nullzero,notnull,default:current_timestamp"`
+	ClaimedAt        time.Time  `bun:"claimed_at,nullzero,notnull,default:current_timestamp"`
+	PostedAt         *time.Time `bun:"posted_at"`
 }
 
 // NoteCostAnomaly writes the anomaly unless one of its organization and day already is.

@@ -185,8 +185,14 @@ func (a *Anomalies) note(ctx context.Context, now time.Time) error {
 		if spend.CostMicros < anomalyMinSpendMicros || baseline <= 0 || spend.CostMicros < anomalyFactor*baseline {
 			continue
 		}
+		orgName, err := a.store.OrganizationNameOf(ctx, spend.OrganizationID)
+		if err != nil {
+			a.logger.Warn("could not read an organization's name for a cost anomaly notice; posting its id only",
+				"organization", spend.OrganizationID, "error", err)
+		}
 		anomaly := store.CostAnomaly{
-			OrganizationID: spend.OrganizationID, Day: today, SpentMicros: spend.CostMicros, BaselineMicros: baseline,
+			OrganizationID: spend.OrganizationID, OrganizationName: orgName,
+			Day: today, SpentMicros: spend.CostMicros, BaselineMicros: baseline,
 		}
 		written, err := a.store.NoteCostAnomaly(ctx, anomaly)
 		if err != nil {
@@ -227,6 +233,11 @@ func median(costs []int64, days int) int64 {
 }
 
 func (a *Anomalies) post(ctx context.Context, anomaly store.CostAnomaly) {
+	if anomaly.OrganizationName == "" {
+		if stored, err := a.store.OrganizationNameOf(ctx, anomaly.OrganizationID); err == nil {
+			anomaly.OrganizationName = stored
+		}
+	}
 	if err := a.poster.Post(ctx, AnomalyMessage(a.environment, a.links, anomaly)); err != nil {
 		a.logger.Error("could not post that an organization's spend jumped; it is retried",
 			"organization", anomaly.OrganizationID, "error", err)
@@ -245,8 +256,9 @@ func (a *Anomalies) post(ctx context.Context, anomaly store.CostAnomaly) {
 func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly) string {
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
-	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization `%s` spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
-		anomaly.OrganizationID, dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
+	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization %s spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
+		formatOrganization(anomaly.OrganizationID, anomaly.OrganizationName),
+		dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
 		float64(anomaly.SpentMicros)/float64(anomaly.BaselineMicros), anomalyDays, dollars(anomaly.BaselineMicros))
 	if staff := link(links.Staff, store.LimitNotice{OrganizationID: anomaly.OrganizationID}); staff != "" {
 		b.WriteString("\n<" + staff + "|Staff page>")

@@ -10,7 +10,7 @@ import (
 
 func (s *StoreSuite) limitNotice(organization string) LimitNotice {
 	return LimitNotice{
-		OrganizationID: organization, Kind: LimitNoCredit, AppID: "app-1", Tier: "free",
+		OrganizationID: organization, OrganizationName: "Acme Corp", Kind: LimitNoCredit, AppID: "app-1", Tier: "free",
 		Enforced: true, Message: "the organization has no credit left",
 	}
 }
@@ -53,6 +53,7 @@ func (s *StoreSuite) TestAnUnpostedLimitNoticeIsClaimedOnceItsClaimIsStale() {
 	s.Require().Contains(organizations(claimed), organization)
 	for _, notice := range claimed {
 		if notice.OrganizationID == organization {
+			s.Equal("Acme Corp", notice.OrganizationName)
 			s.Equal("the organization has no credit left", notice.Message)
 			s.True(notice.Enforced)
 		}
