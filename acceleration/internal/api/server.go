@@ -1401,6 +1401,7 @@ func (s *Server) permissionRefusal(ctx context.Context, set permission.Set, oper
 }
 
 // errNoPermissionsListed is the refusal for an operation that permission.Operations does not list.
+// The operations test sees only the operations in the spec, so a route served by hand can still name one.
 var errNoPermissionsListed = APIError{
 	Type: ErrorTypePermission, Code: codePermissionDenied,
 	Message: "this operation is not open to end-user devices. Call it from your server.",

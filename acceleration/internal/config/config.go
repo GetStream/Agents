@@ -223,7 +223,7 @@ const (
 	PermissionsEnforce PermissionsMode = "enforce"
 	// PermissionsShadow only logs `would refuse` and lets the request through.
 	PermissionsShadow PermissionsMode = "shadow"
-	// PermissionsOff does not check.
+	// PermissionsOff does not check, not even the apps in Permissions.EnforceApps.
 	PermissionsOff PermissionsMode = "off"
 )
 
@@ -309,8 +309,8 @@ type AsyncScheduler struct {
 type Permissions struct {
 	// Mode is enforce, shadow or off. Empty is shadow.
 	Mode PermissionsMode `koanf:"mode"`
-	// EnforceApps are the apps the router runs in enforce whatever Mode says, so enforce can be
-	// turned on one app at a time.
+	// EnforceApps are the apps the router runs in enforce when Mode is shadow, so enforce can be
+	// turned on one app at a time. Mode off checks none of them.
 	EnforceApps []string `koanf:"enforce_apps"`
 }
 
@@ -1357,6 +1357,10 @@ func (c Config) validate() error {
 		if app == "" || app != strings.TrimSpace(app) {
 			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
 				"with no spaces around them, got %q", app)
+		}
+		if strings.Contains(app, ",") {
+			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, got %q: "+
+				"write the ids as a YAML list", app)
 		}
 	}
 	if err := c.Async.validate(); err != nil {

@@ -1003,6 +1003,29 @@ func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
 	}
 }
 
+// A file is not split at commas either, so "a1,b2" would be one id that matches no app.
+func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
+	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, `permissions.enforce_apps holds one app id per item, got "app-1,app-2"`, apps)
+	}
+}
+
+// Catches the comma rule refusing a YAML list of two ids.
+func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, app-2]\n"), 0o600))
+
+	config, _, err := Load(path)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+}
+
 func (s *ConfigSuite) TestLimitsModeMustBeKnown() {
 	config, _, err := Load("")
 	s.Require().NoError(err)

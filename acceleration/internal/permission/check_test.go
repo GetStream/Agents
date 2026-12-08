@@ -105,17 +105,29 @@ func (s *CheckSuite) TestASignedInUserKeepsEveryFeature() {
 
 // Catches off still refusing, dropping or counting.
 func (s *CheckSuite) TestOffChecksNothing() {
-	before := s.counted("session", string(SessionVoice))
+	refused, dropped := s.counted(CheckSessionRefuse, string(SessionVoice)), s.counted(CheckSessionDrop, string(SessionVoice))
 
 	result := s.checker(config.PermissionsOff).Session(s.T().Context(), s.guest, s.every, s.every, nil, "app", "session")
 
 	s.Equal(SessionResult{}, result)
-	s.Equal(before, s.counted("session", string(SessionVoice)))
+	s.Equal(refused, s.counted(CheckSessionRefuse, string(SessionVoice)))
+	s.Equal(dropped, s.counted(CheckSessionDrop, string(SessionVoice)))
+}
+
+// Catches the apps in enforce_apps still refused when the mode is off: off is what an operator sets
+// to stop every refusal at once.
+func (s *CheckSuite) TestOffWinsOverTheAppsInEnforce() {
+	checker := NewChecker(config.Permissions{Mode: config.PermissionsOff, EnforceApps: []string{"listed"}},
+		slog.New(slog.DiscardHandler))
+
+	s.Equal(OperationResult{}, checker.Operation(s.T().Context(), s.guest, "search", "listed"))
+	s.Equal(SessionResult{}, checker.Session(s.T().Context(), s.guest, s.every, s.every, nil, "listed", "s1"))
 }
 
 // Catches shadow refusing or dropping, or not saying and counting what enforce would.
 func (s *CheckSuite) TestShadowRefusesAndDropsNothingButCountsIt() {
-	voice, search := s.counted("session", string(SessionVoice)), s.counted("session", string(SearchRun))
+	voice, search := s.counted(CheckSessionRefuse, string(SessionVoice)), s.counted(CheckSessionDrop, string(SearchRun))
+	voiceDropped, searchRefused := s.counted(CheckSessionDrop, string(SessionVoice)), s.counted(CheckSessionRefuse, string(SearchRun))
 
 	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{Voice: true},
 		Features{Search: true}, nil, "app", "session")
@@ -125,18 +137,20 @@ func (s *CheckSuite) TestShadowRefusesAndDropsNothingButCountsIt() {
 	s.True(result.Shadow)
 	s.Equal([]Name{SessionVoice}, result.Missing)
 	s.Equal([]Name{SearchRun}, result.Dropped)
-	s.Equal(1.0, s.counted("session", string(SessionVoice))-voice)
-	s.Equal(1.0, s.counted("session", string(SearchRun))-search)
+	s.Equal(1.0, s.counted(CheckSessionRefuse, string(SessionVoice))-voice)
+	s.Equal(1.0, s.counted(CheckSessionDrop, string(SearchRun))-search)
+	s.Equal(voiceDropped, s.counted(CheckSessionDrop, string(SessionVoice)), "the refusal is counted as a drop")
+	s.Equal(searchRefused, s.counted(CheckSessionRefuse, string(SearchRun)), "the drop is counted as a refusal")
 }
 
 // Catches shadow counting a feature the session does not have.
 func (s *CheckSuite) TestShadowCountsNoFeatureThatIsOff() {
-	search := s.counted("session", string(SearchRun))
+	search := s.counted(CheckSessionDrop, string(SearchRun))
 
 	result := s.checker(config.PermissionsShadow).Session(s.T().Context(), s.guest, Features{}, Features{}, nil, "app", "session")
 
 	s.False(result.Shadow)
-	s.Equal(search, s.counted("session", string(SearchRun)))
+	s.Equal(search, s.counted(CheckSessionDrop, string(SearchRun)))
 }
 
 // Catches Uses forgetting a dropped feature, so a carry-on would be asked for it again.
@@ -166,21 +180,21 @@ func (s *CheckSuite) TestEnforceAdmitsAnOperationTheCallerMayCall() {
 
 // Catches shadow refusing an operation, or not counting it.
 func (s *CheckSuite) TestShadowAdmitsAnOperationButCountsIt() {
-	before := s.counted("operation", "search")
+	before := s.counted(CheckOperation, "search")
 
 	result := s.checker(config.PermissionsShadow).Operation(s.T().Context(), s.guest, "search", "app")
 
 	s.False(result.Refuse)
 	s.True(result.Shadow)
-	s.Equal(1.0, s.counted("operation", "search")-before)
+	s.Equal(1.0, s.counted(CheckOperation, "search")-before)
 }
 
 // Catches off refusing or counting an operation.
 func (s *CheckSuite) TestOffRefusesNoOperation() {
-	before := s.counted("operation", "deleteAgent")
+	before := s.counted(CheckOperation, "deleteAgent")
 
 	s.Equal(OperationResult{}, s.checker(config.PermissionsOff).Operation(s.T().Context(), s.guest, "deleteAgent", "app"))
-	s.Equal(before, s.counted("operation", "deleteAgent"))
+	s.Equal(before, s.counted(CheckOperation, "deleteAgent"))
 }
 
 // Catches a router started in off or shadow without saying so, or enforce warning of nothing.
@@ -204,16 +218,41 @@ func (s *CheckSuite) TestPermissionsOffAndShadowAreWarnedOf() {
 	}
 }
 
-// Catches a list of apps in enforce that nobody is told about at start.
-func (s *CheckSuite) TestTheWarningCountsTheAppsInEnforce() {
+// Catches a list of apps in enforce that nobody is told about at start, or told about by count
+// only, so that a wrong id goes unseen.
+func (s *CheckSuite) TestTheWarningListsTheAppsInEnforce() {
 	var listed, unlisted bytes.Buffer
 
-	NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"a", "b"}},
+	NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"a1", "b2"}},
 		slog.New(slog.NewTextHandler(&listed, nil)))
 	NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&unlisted, nil)))
 
-	s.Contains(listed.String(), "apps_in_enforce=2")
-	s.NotContains(unlisted.String(), "apps_in_enforce")
+	s.Contains(listed.String(), `enforce_apps="[a1 b2]"`)
+	s.Contains(listed.String(), "in enforce for the listed apps")
+	s.NotContains(unlisted.String(), "enforce_apps")
+	s.NotContains(unlisted.String(), "listed apps")
+}
+
+// Catches off with a list saying that it refuses nothing while it refuses the listed apps, or
+// saying nothing of the list.
+func (s *CheckSuite) TestTheWarningOfOffSaysTheListedAppsAreRefusedNothingToo() {
+	var logs bytes.Buffer
+
+	NewChecker(config.Permissions{Mode: config.PermissionsOff, EnforceApps: []string{"a1"}},
+		slog.New(slog.NewTextHandler(&logs, nil)))
+
+	s.Contains(logs.String(), "refused nothing, in the listed apps too")
+	s.Contains(logs.String(), `enforce_apps=[a1]`)
+}
+
+// Catches enforce warning of a list that changes nothing in it.
+func (s *CheckSuite) TestEnforceWithAListWarnsOfNothing() {
+	var logs bytes.Buffer
+
+	NewChecker(config.Permissions{Mode: config.PermissionsEnforce, EnforceApps: []string{"a1"}},
+		slog.New(slog.NewTextHandler(&logs, nil)))
+
+	s.Empty(logs.String())
 }
 
 // Catches the list ignored, or applied to every app: in shadow, a listed app is refused and
@@ -221,7 +260,7 @@ func (s *CheckSuite) TestTheWarningCountsTheAppsInEnforce() {
 func (s *CheckSuite) TestAnAppInEnforceIsRefusedInShadow() {
 	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"listed"}},
 		slog.New(slog.DiscardHandler))
-	before := s.counted("operation", "search")
+	before := s.counted(CheckOperation, "search")
 
 	s.True(checker.Operation(s.T().Context(), s.guest, "search", "listed").Refuse)
 	s.Error(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "listed", "s1").Err())
@@ -230,7 +269,7 @@ func (s *CheckSuite) TestAnAppInEnforceIsRefusedInShadow() {
 	s.False(other.Refuse)
 	s.True(other.Shadow)
 	s.NoError(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "other", "s2").Err())
-	s.Equal(1.0, s.counted("operation", "search")-before, "only the other app is counted")
+	s.Equal(1.0, s.counted(CheckOperation, "search")-before, "only the other app is counted")
 }
 
 // Catches shadow logging every request of an app, or one app's line hiding another's.
@@ -249,4 +288,34 @@ func (s *CheckSuite) TestShadowLogsOnceAMinutePerAppAndOperation() {
 	s.Equal(3, strings.Count(logs.String(), "would refuse a device an operation"))
 	s.Equal(1, strings.Count(logs.String(), "would refuse a device a session feature"))
 	s.Contains(logs.String(), "session=s1")
+	s.NotContains(logs.String(), "session=s2")
+}
+
+// Catches the app's frequent drops taking the log slot of its rarer refusal: the refusal is the
+// line that says which apps would get a 403.
+func (s *CheckSuite) TestShadowLogsARefusalOfAnAppThatAlsoDrops() {
+	var logs bytes.Buffer
+	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logs, nil)))
+	logs.Reset()
+
+	checker.Session(s.T().Context(), s.guest, Features{}, Features{Search: true}, nil, "a", "s1")
+	checker.Session(s.T().Context(), s.guest, Features{}, Features{Search: true}, nil, "a", "s2")
+	checker.Session(s.T().Context(), s.guest, Features{Memory: true}, Features{Search: true}, nil, "a", "s3")
+
+	s.Equal(1, strings.Count(logs.String(), "would take a feature out of a device's session"))
+	s.Contains(logs.String(), "session=s1 kind=guest dropped=[search.run]")
+	s.Equal(1, strings.Count(logs.String(), "would refuse a device a session feature"))
+	s.Contains(logs.String(), "session=s3 kind=guest missing=[session.memory]")
+}
+
+// Catches a shadow line without its app: a relayed socket frame's context does not name it.
+func (s *CheckSuite) TestShadowLinesNameTheApp() {
+	var logs bytes.Buffer
+	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logs, nil)))
+	logs.Reset()
+
+	checker.Operation(s.T().Context(), s.guest, "search", "app-1")
+	checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{Search: true}, nil, "app-1", "s1")
+
+	s.Equal(3, strings.Count(logs.String(), " app_id=app-1 "), logs.String())
 }
