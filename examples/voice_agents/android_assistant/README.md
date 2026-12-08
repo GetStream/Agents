@@ -58,31 +58,27 @@ for when it opens.
 
 The chat runs on the agent's own model, as a call does: which model a session runs on is the
 backend's to choose, and the router refuses a device that names one. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
-Stream Chat is on `https://stream-io-repo.com` rather than Maven Central, which
-`settings.gradle.kts` adds. The sign-in card and `AIConversation`'s `contentPadding` need 7.17.0
-or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow` 7.23.0: `stream-chat-android-ai-compose`,
-`stream-chat-android-ai-a2ui` and `stream-chat-android-ai-openui` all take `streamChatAi` in
-`gradle/libs.versions.toml`.
+Stream's Android SDKs are on `https://stream-io-repo.com` rather than Maven Central, which
+`settings.gradle.kts` adds. The app builds against the Agents SDK in this checkout
+(`sdks/kotlin`): `stream-agents-android-core`, `-ui`, `-voice`, `-openui` and `-a2ui` are
+substituted with its projects.
 
 ## What the app shows
 
 - **Conversations** are the router's, in the drawer the menu button opens: `sessions.query()`
   lists this user's, `sessions.search` finds them by title, and the router titles each one as it
   goes. They are under Today, Yesterday, This week and then their month, by when they started.
-  Pull the list down to read it again; hold one to delete it. A new chat has no session until
-  its first message is written, and one opened but never sent is deleted again on leaving it.
+  Pull the list down to read it again; hold one to delete it. A new chat opens its session as it
+  shows, and one never sent to is deleted again on leaving it.
   One that ended carries on when it is next asked something.
-- **Chat** is Stream's AI components (`stream-chat-android-ai-compose`) over the session's
-  channel. `AIConversation` lays it out in turns: a question moves to the top and shows at once,
-  and its reply writes itself out below it, with the model's reasoning as it thinks
-  (reassembled from the live updates by `LiveReasoning`), each tool call as it runs, and the
-  answer streaming in. Older messages load as you scroll up. Under a finished reply you can
-  copy, share and rate it; ratings stay on the phone, as the router takes none yet. The composer
-  floats over the bottom of the conversation, which fades away under it.
+- **Chat** is the Agents SDK's own UI (`stream-agents-android-ui`): `AgentSessionScreen` on an
+  `AgentSessionState` over the session, with the model's reasoning as it thinks, each tool call
+  as it runs, approval and sign-in cards, photos from the composer, and the answer streaming in.
+  Older messages load as you scroll up. A `SessionComponentFactory` gives it Juno's welcome and
+  the waveform button beside the composer.
 - **Incognito chat** is the eye at the top right of a new chat. Its session is created with
   `incognito = true`, so it has no channel, isn't listed, and Juno learns nothing from it;
-  `AgentTransport` shows it from the session's `turnMessages`, reasoning, tool calls and approval
-  cards included. Leaving it, or picking another conversation, ends it for good. The photos sent
+  `AgentSessionState` shows it from the session's socket. Leaving it, or picking another conversation, ends it for good. The photos sent
   with a question go to the agent but don't show on the question once it is sent.
 - **Interactive replies**: the gear at the top right of the drawer, beside New chat, opens
   Settings, where Reply format chooses how Juno answers: in Markdown, or with interactive UI in
@@ -90,8 +86,8 @@ or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow
   swift_assistant's backend (`GET`/`PUT /reply-format`), so every app answers the same way, from
   the next new conversation on. The app reads it on opening and keeps the last choice on the
   phone. With A2UI or OpenUI, "Plan a weekend in Ohrid" answers with UI in place of the reply's
-  words, which `AIConversation` draws with `stream-chat-android-ai-a2ui`'s `A2UIRenderer` or
-  `stream-chat-android-ai-openui`'s `OpenUIRenderer`. One `AIUIHost` holds both for the screen's
+  words, which `AgentSessionScreen` draws with `stream-agents-android-a2ui`'s `A2UIRenderer` or
+  `stream-agents-android-openui`'s `OpenUIRenderer`. One `AIUIHost` holds both for the screen's
   life, whatever the format, so earlier replies keep their UI and its state when the format
   changes, Markdown included; a Markdown reply simply has no UI. Tapping in the UI or sending its form is the person's
   next question, the action's label as their words and the action as `Responses.create`'s
@@ -113,7 +109,7 @@ or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow
   from `OpenUITheme.current`.
 - **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
   as the model writes it (`ui_delta`, then `ui_completed`), apart from the words people read or
-  hear, and writes it on the reply's message in Chat later, on a slower tick. `AgentTransport`
+  hear, and writes it on the reply's message in Chat later, on a slower tick. `AgentSessionState`
   gives each change of the session's conversation to the SDK's `LiveUI` (`observe`), which reads
   each turn's UI (`Turn.ui`), and draws each reply with the custom data `overlay` answers for it,
   until the message's own `ai_ui` is complete. While OpenUI streams, a card grows a statement at
@@ -141,7 +137,7 @@ or newer, generated UI replies 7.18.0, `AIConversationState` 7.19.0, and `follow
   so the agent joins its call with the chat so far, and everything said on the call lands back in
   the chat. The chat's socket stays open and runs the tools, and a tool that asks first asks on a
   card over the call; the call is followed by a second session with none. The agent is Stream's
-  voice glow (`AIVoiceGlow`), moving with its voice in Stream's colors and with yours in red, with
+  voice glow (`VoiceGlow`, from `stream-agents-android-voice`), moving with its voice in Stream's colors and with yours in red, with
   a word for what it is doing and captions two lines at a time, as in the
   [Android demo](../android_demo/README.md#what-the-app-shows), whose `Captions.kt` and
   `VoiceMeter.kt` these are. The microphone is asked for as voice mode opens. Hang up, the close

@@ -61,10 +61,13 @@ import io.getstream.agents.android.ui.AIMessageItem
 import io.getstream.agents.android.ui.AgentSessionScreen
 import io.getstream.agents.android.ui.AgentSessionState
 import io.getstream.agents.android.ui.AssistantMessageParams
+import io.getstream.agents.android.ui.EmptyContentParams
 import io.getstream.agents.android.ui.LocalShowToolCalls
+import io.getstream.agents.android.ui.MessageComposerParams
 import io.getstream.agents.android.ui.MessagePart
 import io.getstream.agents.android.ui.ReplyActionsParams
 import io.getstream.agents.android.ui.SessionComponentFactory
+import io.getstream.agents.android.ui.TopBarParams
 import io.getstream.agents.android.ui.UserMessageParams
 
 @Immutable
@@ -109,8 +112,8 @@ private val LixStarters = listOf(
  * Implements BOTH Screen 1 (Welcome + 2x2 starter cards + Pro composer card) and Screen 3
  * (Speaking to LIX chat bubbles + playable audio note + fanned visuals + pill composer) using
  * a single [AgentSessionScreen]:
- * - `topBar = { hasMessages -> ... }` adapts automatically with zero manual flow unwrapping
- * - `LixComponentFactory` renders [LixAudioNoteBubble] for typed audio-note attachments and
+ * - `LixComponentFactory` supplies the top bar (which adapts to `hasMessages`), the welcome
+ *   content, and the composers, renders [LixAudioNoteBubble] for typed audio-note attachments, and
  *   customizes reply actions via [SessionComponentFactory.ReplyActions]
  */
 @Composable
@@ -122,47 +125,23 @@ fun LixChatScreen(
     onMenuClick: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val hasMessages by state.hasMessages.collectAsStateWithLifecycle()
     var showToolCalls by rememberSaveable { mutableStateOf(initialShowToolCalls) }
+    val componentFactory = remember(userName, showToolCalls, onOpenVoice, onMenuClick) {
+        LixComponentFactory(
+            userName = userName,
+            showToolCalls = showToolCalls,
+            onToggleToolCalls = { showToolCalls = !showToolCalls },
+            onOpenVoice = onOpenVoice,
+            onMenuClick = onMenuClick,
+        )
+    }
 
     LixGradientBackground(modifier = modifier) {
         AgentSessionScreen(
             state = state,
             containerColor = Color.Transparent,
             showToolCalls = showToolCalls,
-            componentFactory = LixComponentFactory,
-            topBar = { active ->
-                LixTopBar(
-                    title = if (active) "Speaking to LIX" else null,
-                    trailingIcon = if (active) Icons.Outlined.Description else Icons.Outlined.MoreHoriz,
-                    trailingContentDescription = if (active) "Notes" else "More",
-                    onMenuClick = onMenuClick,
-                    onTrailingClick = onOpenVoice,
-                )
-            },
-            emptyContent = {
-                LixWelcomeContent(
-                    userName = userName,
-                    onStarterClick = { state.createResponse(it.prompt) },
-                )
-            },
-            messageComposer = {
-                if (hasMessages) {
-                    LixChatPillComposer(
-                        state = state,
-                        showToolCalls = showToolCalls,
-                        onToggleToolCalls = { showToolCalls = !showToolCalls },
-                        onMicClick = onOpenVoice,
-                    )
-                } else {
-                    LixWelcomeProComposer(
-                        state = state,
-                        showToolCalls = showToolCalls,
-                        onToggleToolCalls = { showToolCalls = !showToolCalls },
-                        onMicClick = onOpenVoice,
-                    )
-                }
-            },
+            componentFactory = componentFactory,
         )
     }
 }
@@ -484,7 +463,54 @@ private fun LixSendOrStopButton(
  * - Reply actions: renders LIX's `Regenerate | 👍 | 👎` row via [SessionComponentFactory.ReplyActions]
  * - User messages: renders [LixAudioNoteBubble] for audio-note attachments, or black text pill
  */
-private object LixComponentFactory : SessionComponentFactory {
+private class LixComponentFactory(
+    private val userName: String,
+    private val showToolCalls: Boolean,
+    private val onToggleToolCalls: () -> Unit,
+    private val onOpenVoice: () -> Unit,
+    private val onMenuClick: () -> Unit,
+) : SessionComponentFactory {
+    @Composable
+    override fun TopBar(params: TopBarParams) {
+        val active = params.hasMessages
+        LixTopBar(
+            title = if (active) "Speaking to LIX" else null,
+            trailingIcon = if (active) Icons.Outlined.Description else Icons.Outlined.MoreHoriz,
+            trailingContentDescription = if (active) "Notes" else "More",
+            onMenuClick = onMenuClick,
+            onTrailingClick = onOpenVoice,
+        )
+    }
+
+    @Composable
+    override fun EmptyContent(params: EmptyContentParams) {
+        LixWelcomeContent(
+            userName = userName,
+            onStarterClick = { params.state.createResponse(it.prompt) },
+            modifier = params.modifier,
+        )
+    }
+
+    @Composable
+    override fun MessageComposer(params: MessageComposerParams) {
+        val hasMessages by params.state.hasMessages.collectAsStateWithLifecycle()
+        if (hasMessages) {
+            LixChatPillComposer(
+                state = params.state,
+                showToolCalls = showToolCalls,
+                onToggleToolCalls = onToggleToolCalls,
+                onMicClick = onOpenVoice,
+            )
+        } else {
+            LixWelcomeProComposer(
+                state = params.state,
+                showToolCalls = showToolCalls,
+                onToggleToolCalls = onToggleToolCalls,
+                onMicClick = onOpenVoice,
+            )
+        }
+    }
+
     @Composable
     override fun AssistantMessage(params: AssistantMessageParams) {
         val message = params.message

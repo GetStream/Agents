@@ -115,13 +115,15 @@ jobs:
       # PostureTest reads acceleration/api/openapi.yaml, so a spec change that opens or
       # closes an operation the SDK calls fails here. apiCheck fails when the public API
       # changed and an api/*.api dump was not regenerated
-      # (./gradlew :core:apiDump :ui:apiDump :voice:apiDump).
+      # (./gradlew :core:apiDump :ui:apiDump :voice:apiDump :openui:apiDump :a2ui:apiDump).
       - name: Test and build SDK modules
         run: >-
           ./gradlew
           :core:testDebugUnitTest :core:apiCheck :core:assembleRelease
           :ui:testDebugUnitTest :ui:apiCheck :ui:assembleRelease
           :voice:testDebugUnitTest :voice:apiCheck :voice:assembleRelease
+          :openui:testDebugUnitTest :openui:apiCheck :openui:assembleRelease
+          :a2ui:testDebugUnitTest :a2ui:apiCheck :a2ui:assembleRelease
 
       # Against the SDK modules as they are in this checkout, through an included build.
       - name: Build android_demo
