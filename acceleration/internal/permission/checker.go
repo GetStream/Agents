@@ -47,10 +47,8 @@ func (c *Checker) Operation(ctx context.Context, set Set, operation, appID strin
 	return result
 }
 
-// Session decides what a device of appID with set may have of session sessionID. asked holds the
-// features that the device's request turned on, and configured those that the agent config turned
-// on. inherited holds the permissions that the session it carries on already used. They are not
-// checked again.
+// Session decides what a device of appID with set may have of session sessionID, as decideSession
+// does. inherited holds the permissions that the session it carries on already used.
 func (c *Checker) Session(ctx context.Context, set Set, asked, configured Features, inherited []Name, appID, sessionID string) SessionResult {
 	result := decideSession(c.mode, set, asked, configured, inherited)
 	if !result.Shadow {

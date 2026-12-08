@@ -111,7 +111,7 @@ func (s Set) Missing(need []Name) []Name {
 
 // DeniedError is a refusal for permissions the caller does not have.
 type DeniedError struct {
-	// Kind is the caller's kind (Set.Line), which the message names.
+	// Kind is the token kind of the caller (Set.Line), so the message can say who may not.
 	Kind    auth.Kind
 	Missing []Name
 }
@@ -125,8 +125,8 @@ func (e *DeniedError) Error() string {
 		": sign the user in, or send the request from your server"
 }
 
-// deniedCaller names a caller of kind that a permission refuses. A signed-in user has every
-// permission, so signing the user in is the fix for each of them.
+// deniedCaller names who was refused. Signing in gives every permission, so the message can
+// always tell the caller to do that.
 func deniedCaller(kind auth.Kind) string {
 	switch kind {
 	case auth.KindGuest:
