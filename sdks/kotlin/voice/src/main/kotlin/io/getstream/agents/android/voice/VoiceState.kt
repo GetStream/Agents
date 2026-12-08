@@ -20,12 +20,15 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -209,6 +212,9 @@ public class VoiceState internal constructor(
                 },
             ) {
                 val activeSession = session.value ?: session.filterNotNull().first()
+                // A session whose socket stopped for good cannot follow the call: the agent is not
+                // put on it, and why shows as the start failing, until the chat opens another.
+                activeSession.failure.value?.let { throw it }
                 val resolvedContext = explicitContext ?: activeSession.backend.appContext
                     ?: throw IllegalStateException(
                         "VoiceState needs an Android Context: pass context = applicationContext " +
@@ -343,7 +349,12 @@ private class LiveVoiceController(
     private val audioLevel = MutableStateFlow<Float?>(null)
 
     @Volatile private var activeVoice: VoiceSession? = null
-    private var voiceJob: Job? = null
+
+    /** The start under way, until it is left. */
+    private var starting: Starting? = null
+
+    /** The leave under way, which a start waits for. */
+    private var leaving: Job? = null
 
     init {
         scope.coroutineContext[Job]?.invokeOnCompletion {
@@ -358,12 +369,20 @@ private class LiveVoiceController(
 
     fun start() {
         if (isActiveFlow.value) return
-        voiceJob?.cancel()
+        // A call that failed is left before it is joined again, and a hang-up still under way is
+        // waited for, so the agent is put on the call after it was taken off, not before.
+        val failed = activeVoice
+        activeVoice = null
+        starting?.job?.cancel()
+        val before = leaving
         setPhase(CallConnectionState.Connecting)
         errorFlow.value = null
         captionFlow.value = null
 
-        voiceJob = scope.launch {
+        val made = CompletableDeferred<VoiceSession?>()
+        val job = scope.launch {
+            if (failed != null) withContext(NonCancellable) { failed.leave() }
+            before?.join()
             val voice = try {
                 createVoiceSession()
             } catch (e: CancellationException) {
@@ -379,6 +398,9 @@ private class LiveVoiceController(
                 errorFlow.value = trouble
                 return@launch
             }
+            made.complete(voice)
+            // Hung up meanwhile: the leave leaves it.
+            ensureActive()
 
             activeVoice = voice
 
@@ -437,6 +459,10 @@ private class LiveVoiceController(
 
             voice.join()
         }
+        // Settled however the start ends, cancelled before it ran included, so a leave never
+        // waits for it forever.
+        job.invokeOnCompletion { made.complete(null) }
+        starting = Starting(job, made)
     }
 
     private suspend fun runCallLoop(voice: VoiceSession, call: Call) {
@@ -579,9 +605,10 @@ private class LiveVoiceController(
     }
 
     private fun leaveInternal(endForAll: Boolean) {
-        voiceJob?.cancel()
-        voiceJob = null
-        val voice = activeVoice
+        val pending = starting
+        starting = null
+        pending?.job?.cancel()
+        val joined = activeVoice
         activeVoice = null
         audioLevel.value = null
         setPhase(CallConnectionState.Idle)
@@ -589,11 +616,19 @@ private class LiveVoiceController(
         isCallJoinedFlow.value = false
         captionFlow.value = null
         pendingApprovalFlow.value = null
-        if (voice != null) {
-            CoroutineScope(Dispatchers.IO).launch {
-                withContext(NonCancellable) {
-                    if (endForAll) voice.end() else voice.leave()
-                    if (!endForAll) onLeave?.invoke()
+        if (joined == null && pending == null) return
+        val before = leaving
+        leaving = CoroutineScope(Dispatchers.IO).launch {
+            withContext(NonCancellable) {
+                before?.join()
+                // A call still being joined is left once its voice session is made. One never
+                // made can still have put the agent on the call.
+                val voice = joined ?: pending?.voice?.await()
+                if (endForAll) {
+                    voice?.end()
+                } else {
+                    voice?.leave()
+                    onLeave?.invoke()
                 }
             }
         }
@@ -617,6 +652,9 @@ private class LiveVoiceController(
     )
 
     private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    /** A start: its job, and the voice session it made, or null once it ended making none. */
+    private class Starting(val job: Job, val voice: Deferred<VoiceSession?>)
 
     private companion object {
         const val MIN_PHASE_MILLIS = 400L
