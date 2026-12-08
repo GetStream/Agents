@@ -52,7 +52,7 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
         // Keep retryable failed/expired sign-in prompts visible even when passive tool calls are hidden.
         // Once the reply has words, its calls that are over go, but a failure stays in its history.
         let visibleToolCalls = shouldShowToolCalls
-            ? ToolCall.shown(toolCalls, saying: params.text, keepingFailures: true)
+            ? ToolCall.shown(toolCalls, saying: params.text)
             : toolCalls.filter { $0.authorization?.canRetry == true }
         let actionRequiredCalls = toolCalls.filter { $0.status.requiresUserAction }
 

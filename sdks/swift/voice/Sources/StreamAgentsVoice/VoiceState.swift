@@ -27,7 +27,8 @@ public final class VoiceState: ObservableObject {
     /// The question a tool asks before its call runs, waiting for `decideTool`.
     @Published public private(set) var pendingApproval: ToolApproval?
     /// The tool calls of the agent's answer on the call, as the chat shows them: all of them until
-    /// the agent starts to talk, then only those still running, and none once the answer is done.
+    /// the agent starts to talk; then only those running, waiting on the person, or failed; none
+    /// once the answer is done.
     @Published public private(set) var toolCalls: [ToolCall] = []
     /// What went wrong, for a person to read, or nil. A failure of the agent's speech
     /// recognition, model or voice shows here while the call stays up.

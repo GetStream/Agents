@@ -219,6 +219,14 @@ import Testing
         try await server.send(#"{"type":"response_delta","turn_id":"t2","text":"It ships today."}"#)
         #expect(await until { session.turns.contains { $0.id == "t2" && !$0.text.isEmpty } })
         #expect(state.toolCalls.isEmpty)
+
+        // A failure stays once the agent talks: it says what went wrong, and a call has no reply
+        // to show it on later.
+        try await server.send(call("c3", "t2", "in_progress"))
+        try await server.send(call("c3", "t2", "failed", ms: 90))
+        #expect(
+            await until { state.toolCalls.map(\.id) == ["c3"] && state.toolCalls.first?.status == .failed },
+            "the failed call stays while the agent talks")
         await state.close()
         await session.close()
     }

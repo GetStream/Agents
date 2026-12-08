@@ -562,9 +562,9 @@ extension ToolCall {
     }
 
     /// The calls of the agent's latest answer in `conversation`, every turn of it since the person
-    /// last spoke, while the agent works on them: all of them until it starts to talk, then those
-    /// `shown(_:saying:)` keeps, and none once the answer is done. What the chat and the voice
-    /// screen show. The turns in `earlier` are left out, such as those said before a call. A call
+    /// last spoke: all of them until the agent starts to talk; then only those running, waiting on
+    /// the person, or failed (`shown(_:saying:)`); none once the answer is done. What the chat and
+    /// the voice screen show. The turns in `earlier` are left out, such as those said before a call. A call
     /// first seen here is taken to have begun as long ago as it has run, on this device's clock,
     /// which is kept in `startedAt`: pass the same one each time.
     public static func latestAnswer(
@@ -579,14 +579,12 @@ extension ToolCall {
     }
 
     /// The calls in `calls` that still show once the agent has said `text`: all of them while it
-    /// has said nothing, then only those running or waiting on the person, and sign-ins they can
-    /// retry, and with `keepingFailures` those that failed, which say what went wrong. The agent
-    /// has moved on from the rest once it talks.
-    public static func shown(_ calls: [ToolCall], saying text: String, keepingFailures: Bool = false) -> [ToolCall] {
+    /// has said nothing; then only those running, waiting on the person, or failed, and a reply's
+    /// sign-ins they can retry. The agent has moved on from the rest once it talks; a failure says
+    /// what went wrong, and a call has no reply to show it on later.
+    public static func shown(_ calls: [ToolCall], saying text: String) -> [ToolCall] {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return calls }
-        return calls.filter {
-            $0.isRunning || $0.authorization?.canRetry == true || (keepingFailures && $0.status == .failed)
-        }
+        return calls.filter { $0.isRunning || $0.status == .failed || $0.authorization?.canRetry == true }
     }
 }
 

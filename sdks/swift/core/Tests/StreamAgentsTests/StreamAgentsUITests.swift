@@ -19,8 +19,8 @@ import Testing
         #expect(formatToolCallDuration(125.8, isRunning: true) == "2m 05s")
     }
 
-    /// A reply's calls show until it has words, then only those running, waiting on the person, or
-    /// a sign-in they can retry, and on a reply's own rows those that failed.
+    /// A reply's calls show until it has words, then only those running, waiting on the person or
+    /// failed, and a sign-in they can retry.
     @Test func aReplysToolCallsGoOnceItHasWordsButThoseStillUnderWay() {
         let done = ToolCall(id: "tc-1", name: "web_search", status: .completed)
         let running = ToolCall(id: "tc-2", name: "calendar_lookup", status: .running)
@@ -36,10 +36,16 @@ import Testing
 
         #expect(ToolCall.shown(calls, saying: "").map(\.id) == ["tc-1", "tc-2", "tc-3", "tc-4", "tc-5"])
         #expect(ToolCall.shown(calls, saying: " \n").count == 5, "no words yet")
-        #expect(ToolCall.shown(calls, saying: "Sunny").map(\.id) == ["tc-2", "tc-3", "tc-4"])
+        let expired = ToolCall(
+            id: "tc-6",
+            name: "github_auth",
+            status: .cancelled,
+            authorization: ToolAuthorization(id: "tc-6", title: "Connect GitHub", canRetry: true)
+        )
+        let cancelled = ToolCall(id: "tc-7", name: "web_search", status: .cancelled)
         #expect(
-            ToolCall.shown(calls, saying: "Sunny", keepingFailures: true).map(\.id) == ["tc-2", "tc-3", "tc-4", "tc-5"],
-            "a reply keeps what failed in its history")
+            ToolCall.shown(calls + [expired, cancelled], saying: "Sunny").map(\.id) == ["tc-2", "tc-3", "tc-4", "tc-5", "tc-6"],
+            "what failed says what went wrong; a sign-in to retry asks the person")
     }
 
     @Test func voiceVisualHasExtensibleClassPresets() {
