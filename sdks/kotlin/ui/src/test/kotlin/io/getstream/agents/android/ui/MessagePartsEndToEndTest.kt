@@ -512,7 +512,7 @@ class MessagePartsEndToEndTest {
     }
 }
 
-private data class RecordedRequest(
+internal data class RecordedRequest(
     val method: String,
     val path: String,
     val body: String,
@@ -523,7 +523,7 @@ private data class RecordedRequest(
  * end-to-end tests exercise real HTTP requests, real WebSocket frames, [StreamAgents],
  * and [AgentSessionState].
  */
-private class LocalAgentServer : AutoCloseable {
+internal class LocalAgentServer : AutoCloseable {
     private val port: Int = ServerSocket(0).use { it.localPort }
     val url: String = "http://127.0.0.1:$port"
     val socketReady: CompletableDeferred<Unit> = CompletableDeferred()
@@ -560,7 +560,7 @@ private class LocalAgentServer : AutoCloseable {
                 try {
                     for (frame in incoming) {
                         if (frame is Frame.Text) {
-                            frame.readText()
+                            requests += RecordedRequest("SOCKET", call.request.path(), frame.readText())
                         }
                     }
                 } finally {
