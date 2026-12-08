@@ -152,24 +152,25 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		return APIError{}, false, err
 	}
 	effective := shardmap.Effective(string(app), config.RoutingPolicy)
-	if app.Strict() && effective != app {
-		return bodyFieldRefusal("routing_policy", fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
-			"leave routing_policy out or set it to %s", app, app), config.RoutingPolicy), true, nil
-	}
-
-	named, fix := "routing_policy "+string(effective), "choose another routing_policy"
 	var sent any
 	if config.RoutingPolicy != "" {
 		sent = config.RoutingPolicy
-	} else {
+	}
+	refuse := func(message string) APIError { return bodyFieldRefusal("routing_policy", message, sent) }
+	if app.Strict() && effective != app {
+		return refuse(fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
+			"leave routing_policy out or set it to %s", app, app)), true, nil
+	}
+
+	named, fix := "routing_policy "+string(effective), "choose another routing_policy"
+	if sent == nil {
 		named = "this app's " + named
 	}
 	if app.Strict() {
 		fix = "change the app's routing_policy first"
 	}
 	if effective == shardmap.PolicyCanadaOnly {
-		return bodyFieldRefusal("routing_policy", fmt.Sprintf("%s keeps work in Canada, and no model runs there yet: %s",
-			named, fix), sent), true, nil
+		return refuse(fmt.Sprintf("%s keeps work in Canada, and no model runs there yet: %s", named, fix)), true, nil
 	}
 	if !effective.Strict() {
 		return APIError{}, false, nil
@@ -177,8 +178,8 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	geography := effective.Residency()
 	if allowed := s.shards.Allowed(effective); allowed != nil && s.directory != nil && s.directory.Shard() != "" &&
 		!slices.Contains(allowed, s.directory.Shard()) {
-		return bodyFieldRefusal("routing_policy", fmt.Sprintf("%s keeps this agent's work in %s, and this app is served "+
-			"from a region outside it: %s", named, geography, fix), sent), true, nil
+		return refuse(fmt.Sprintf("%s keeps this agent's work in %s, and this app is served from a region outside it: %s",
+			named, geography, fix)), true, nil
 	}
 	// An agent's region is named as the geography it lies in, us or eu.
 	if region := cmp.Or(config.Region, pricing.DefaultRegion); region != geography {
