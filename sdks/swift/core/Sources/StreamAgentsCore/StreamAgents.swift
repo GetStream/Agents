@@ -281,7 +281,9 @@ public struct StreamAgents: Sendable {
             startVoice: options.startVoice ? true : nil,
             timezone: options.timezone,
             title: options.title,
-            toolTimeoutMs: options.toolTimeout?.wholeMilliseconds,
+            // The router counts it in nanoseconds, where the longest an Int holds overflows into its
+            // default, so a longer time is the longest an Int32 holds, as Kotlin sends.
+            toolTimeoutMs: options.toolTimeout.map { Int(Int32(clamping: $0.wholeMilliseconds)) },
             tools: options.tools.map(\.schema),
             ui: options.ui)
 

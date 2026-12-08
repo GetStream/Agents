@@ -271,7 +271,9 @@ import os
         #expect(declared.first?["timeout_ms"] == nil)
     }
 
-    @Test func aTimeoutTooLongForAnIntIsSentAsTheLongestThereIsForTheRouterToJudge() async throws {
+    /// The router multiplies the session's into nanoseconds, so an `Int.max` there would come out
+    /// negative and be read as its 30 seconds.
+    @Test func anEndlessToolTimeoutIsTheLongestTheRouterCanCountRatherThanACrash() async throws {
         let server = try SessionServer(answer: .session(status: 201, callID: ""))
         defer { server.listener.cancel() }
         let agents = StreamAgents(url: try await server.url(), customerID: "acme")
@@ -280,7 +282,7 @@ import os
 
         _ = try await agents.createSession(options)
 
-        #expect(try await server.request().body["tool_timeout_ms"] == .number(Double(Int.max)))
+        #expect(try await server.request().body["tool_timeout_ms"] == .number(Double(Int32.max)))
     }
 
     @Test func aForkNamesTheAgentAndWhatItChanges() async throws {
