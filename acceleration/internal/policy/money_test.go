@@ -949,8 +949,12 @@ func (s *PolicySuite) TestCountersThatFailAreReadThroughTheService() {
 	before := windows.Load()
 	s.Require().Zero(before, "the service was not asked while the counters answered")
 
+	// A pass that fails on the counters reads the service once, and that read must see the spend:
+	// the service holds its answers from the cut until the spend is in.
+	front.stalled.Store(true)
 	redis.sever()
 	service.Spend(s.T(), s.org, 500_000, func(event *usage.Event) { event.AppID = s.app })
+	front.stalled.Store(false)
 
 	s.spendRefused(enforcer, s.app, ErrBudgetSpent)
 	s.Greater(windows.Load(), before, "the service was asked for the counters")
