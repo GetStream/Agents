@@ -163,9 +163,11 @@ public fun AIMessageItem(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools) {
+    val said = text.isNotBlank()
+    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools, said) {
         if (showToolCalls) {
-            partitioned.passiveTools
+            // Once the reply has words, its calls that are over go, but a failure stays in its history.
+            shownToolCalls(partitioned.passiveTools, text, keepFailures = true)
         } else {
             partitioned.passiveTools.filter { it.authorization?.canRetry == true }
         }

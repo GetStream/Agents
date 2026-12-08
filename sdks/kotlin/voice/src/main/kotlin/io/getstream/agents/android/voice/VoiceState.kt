@@ -125,7 +125,8 @@ public sealed interface VoiceTrouble {
 
 /**
  * `@Stable` state holder owning a [VoiceSession], 10ms PCM WebRTC audio metering, debounced
- * voice phase transitions, synchronized captions, and voice tool approvals.
+ * voice phase transitions, synchronized captions, the tools the agent calls, and voice tool
+ * approvals.
  *
  * Designed to live inside **your own** `ViewModel` via [VoiceState.create] or
  * [VoiceState.forSession] (using `viewModelScope`), or retained automatically across configuration
@@ -139,6 +140,11 @@ public class VoiceState internal constructor(
     public val isCallJoined: StateFlow<Boolean>,
     public val caption: StateFlow<VoiceCaption?>,
     public val pendingApproval: StateFlow<VoiceToolApproval?>,
+    /**
+     * The tool calls of the agent's answer on the call, as the chat shows them: all of them until
+     * the agent starts to talk, then only those still running, and none once the answer is done.
+     */
+    public val toolCalls: StateFlow<List<VoiceToolCall>>,
     public val error: StateFlow<VoiceTrouble?>,
     public val audioLevel: StateFlow<Float?>,
     private val startAction: () -> Unit,
@@ -245,6 +251,7 @@ public class VoiceState internal constructor(
                 null
             },
             pendingApproval: VoiceToolApproval? = null,
+            toolCalls: List<VoiceToolCall> = emptyList(),
             error: VoiceTrouble? = null,
             audioLevel: Float? = 0.55f,
             onStart: () -> Unit = {},
@@ -257,6 +264,7 @@ public class VoiceState internal constructor(
             val isCallJoinedFlow = MutableStateFlow(isCallJoined)
             val captionFlow = MutableStateFlow(caption)
             val pendingApprovalFlow = MutableStateFlow(pendingApproval)
+            val toolCallsFlow = MutableStateFlow(toolCalls)
             val errorFlow = MutableStateFlow(error)
             val audioLevelFlow = MutableStateFlow(audioLevel)
             return VoiceState(
@@ -266,6 +274,7 @@ public class VoiceState internal constructor(
                 isCallJoined = isCallJoinedFlow.asStateFlow(),
                 caption = captionFlow.asStateFlow(),
                 pendingApproval = pendingApprovalFlow.asStateFlow(),
+                toolCalls = toolCallsFlow.asStateFlow(),
                 error = errorFlow.asStateFlow(),
                 audioLevel = audioLevelFlow.asStateFlow(),
                 startAction = {
@@ -339,6 +348,7 @@ private class LiveVoiceController(
     private val isCallJoinedFlow = MutableStateFlow(false)
     private val captionFlow = MutableStateFlow<VoiceCaption?>(null)
     private val pendingApprovalFlow = MutableStateFlow<VoiceToolApproval?>(null)
+    private val toolCallsFlow = MutableStateFlow<List<VoiceToolCall>>(emptyList())
     private val errorFlow = MutableStateFlow<VoiceTrouble?>(null)
     private val audioLevel = MutableStateFlow<Float?>(null)
 
@@ -362,6 +372,7 @@ private class LiveVoiceController(
         setPhase(CallConnectionState.Connecting)
         errorFlow.value = null
         captionFlow.value = null
+        toolCallsFlow.value = emptyList()
 
         voiceJob = scope.launch {
             val voice = try {
@@ -381,6 +392,16 @@ private class LiveVoiceController(
             }
 
             activeVoice = voice
+
+            // The tools the agent calls on the call. Those of what was said before it, in writing,
+            // are the chat's.
+            val earlier = voice.session.conversation.value.turns.mapTo(HashSet()) { it.id }
+            launch {
+                val startedAt = HashMap<String, Long>()
+                voice.session.conversation.collect { conversation ->
+                    toolCallsFlow.value = VoiceToolCall.latestAnswer(conversation, startedAt, earlier)
+                }
+            }
 
             // Observe mute state, failures, and pending tool approvals
             launch {
@@ -589,6 +610,7 @@ private class LiveVoiceController(
         isCallJoinedFlow.value = false
         captionFlow.value = null
         pendingApprovalFlow.value = null
+        toolCallsFlow.value = emptyList()
         if (voice != null) {
             CoroutineScope(Dispatchers.IO).launch {
                 withContext(NonCancellable) {
@@ -606,6 +628,7 @@ private class LiveVoiceController(
         isCallJoined = isCallJoinedFlow.asStateFlow(),
         caption = captionFlow.asStateFlow(),
         pendingApproval = pendingApprovalFlow.asStateFlow(),
+        toolCalls = toolCallsFlow.asStateFlow(),
         error = errorFlow.asStateFlow(),
         audioLevel = audioLevel.asStateFlow(),
         startAction = ::start,

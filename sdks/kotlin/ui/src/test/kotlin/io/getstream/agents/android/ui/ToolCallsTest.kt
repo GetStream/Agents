@@ -117,6 +117,34 @@ class ToolCallsTest {
 
         val done = extractActiveExchangeToolCalls(turns, isActive = false, observedStarts = starts, nowMillis = 25_000L)
         assertTrue(done.isEmpty())
+
+        val writing = turns.dropLast(1) + turns.last().copy(text = "Sunny today.")
+        val whileWriting = extractActiveExchangeToolCalls(writing, isActive = true, observedStarts = starts, nowMillis = 21_000L)
+        assertTrue(whileWriting.isEmpty(), "the done call goes once the agent writes")
+    }
+
+    @Test
+    fun aReplysToolCallsGoOnceTheAgentHasWordsButThoseStillUnderWay() {
+        val done = ToolCall(id = "c1", name = "web_search", status = ToolCallStatus.Completed)
+        val running = ToolCall(id = "c2", name = "calendar_lookup", status = ToolCallStatus.Running)
+        val asking = ToolCall(id = "c3", name = "send_email", status = ToolCallStatus.AwaitingApproval)
+        val retry = ToolCall(
+            id = "c4",
+            name = "github_auth",
+            status = ToolCallStatus.Failed,
+            authorization = ToolAuthorization(id = "c4", canRetry = true),
+        )
+        val failed = ToolCall(id = "c5", name = "web_search", status = ToolCallStatus.Failed)
+        val calls = listOf(done, running, asking, retry, failed)
+
+        assertEquals(calls, shownToolCalls(calls, ""))
+        assertEquals(calls, shownToolCalls(calls, " \n"), "no words yet")
+        assertEquals(listOf("c2", "c3", "c4"), shownToolCalls(calls, "Sunny").map { it.id })
+        assertEquals(
+            listOf("c2", "c3", "c4", "c5"),
+            shownToolCalls(calls, "Sunny", keepFailures = true).map { it.id },
+            "a reply keeps what failed in its history",
+        )
     }
 
     @Test

@@ -522,6 +522,7 @@ internal fun AgentEvent.ToolCallState.toToolCall(observedStartMillis: Long): Too
 /**
  * Collects tool calls across all consecutive agent turns in the latest response (after the last
  * person turn), anchoring start times to the local device clock to avoid server/device clock skew.
+ * Once the agent starts to write, only those [shownToolCalls] keeps.
  */
 internal fun extractActiveExchangeToolCalls(
     turns: List<Turn>,
@@ -557,8 +558,24 @@ internal fun extractActiveExchangeToolCalls(
             }
         }
     }
-    return result
+    return shownToolCalls(result, turns.subList(firstAgentIdx, turns.size).joinToString("") { it.text })
 }
+
+/**
+ * The calls in [calls] that still show once the agent has said [text]: all of them while it has
+ * said nothing, then only those not finished and sign-ins the person can retry, and with
+ * [keepFailures] those that failed, which say what went wrong. The agent has moved on from the rest
+ * once it talks.
+ */
+internal fun shownToolCalls(calls: List<ToolCall>, text: String, keepFailures: Boolean = false): List<ToolCall> =
+    if (text.isBlank()) {
+        calls
+    } else {
+        calls.filter {
+            !it.status.isFinished || it.authorization?.canRetry == true ||
+                (keepFailures && it.status == ToolCallStatus.Failed)
+        }
+    }
 
 private val CAMEL_CASE_REGEX = Regex("([a-z0-9])([A-Z])")
 private val WHITESPACE_REGEX = Regex("\\s+")

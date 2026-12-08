@@ -68,10 +68,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [VoiceGlow] /
- * [VoiceWave], synchronized two-line [VoiceCaptions], inline [VoiceToolApprovalCard], automatic
- * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
+ * [VoiceWave], synchronized two-line [VoiceCaptions], the tools the agent calls
+ * ([VoiceToolCalls]), inline [VoiceToolApprovalCard], automatic `RECORD_AUDIO` permission
+ * handling, and circular [VoiceControls].
  *
- * The top bar, indicator, captions, controls, and tool approval prompt come from
+ * The top bar, indicator, captions, controls, tool calls, and tool approval prompt come from
  * [componentFactory], or [LocalVoiceComponentFactory] when it is `null`; override the
  * [VoiceComponentFactory] methods you want to replace. [visual], [indicatorColors], and
  * [listeningColors] reach the indicator through [VoiceIndicatorParams].
@@ -209,6 +210,7 @@ internal fun VoiceFeedbackSlot(
     factory: VoiceComponentFactory,
 ) {
     val error by state.error.collectAsStateWithLifecycle()
+    val toolCalls by state.toolCalls.collectAsStateWithLifecycle()
     val pendingApproval by state.pendingApproval.collectAsStateWithLifecycle()
 
     error?.let { trouble ->
@@ -220,6 +222,11 @@ internal fun VoiceFeedbackSlot(
             textAlign = TextAlign.Center,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
+    }
+
+    if (toolCalls.isNotEmpty()) {
+        Spacer(Modifier.height(16.dp))
+        factory.ToolCalls(VoiceToolCallsParams(toolCalls = toolCalls, modifier = Modifier.fillMaxWidth()))
     }
 
     pendingApproval?.let { approval ->

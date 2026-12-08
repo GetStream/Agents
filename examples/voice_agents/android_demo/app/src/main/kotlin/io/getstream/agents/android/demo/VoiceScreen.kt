@@ -70,6 +70,8 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.ToolApprovalRequest
 import io.getstream.agents.android.voice.VoiceSession
+import io.getstream.agents.android.voice.VoiceToolCall
+import io.getstream.agents.android.voice.VoiceToolCalls
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -77,6 +79,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -85,8 +88,9 @@ import kotlinx.coroutines.launch
  * underneath.
  *
  * The glow shows what the agent is doing: connecting while the call is joined, thinking while it
- * answers, and moving with whoever is talking. A tool that asks first asks here, over the call,
- * and the agent waits for the answer.
+ * answers, and moving with whoever is talking. The tools the agent calls for its answer show
+ * under it, as the chat shows them, until it starts to talk. A tool that asks first asks here,
+ * over the call, and the agent waits for the answer.
  */
 @Composable
 fun VoiceScreen(visual: VoiceVisual, modifier: Modifier = Modifier, viewModel: VoiceViewModel = viewModel()) {
@@ -99,6 +103,14 @@ fun VoiceScreen(visual: VoiceVisual, modifier: Modifier = Modifier, viewModel: V
 
         val current = voice
         if (current != null) {
+            // The call's own session, so nothing was said on it before the call.
+            val toolCalls by remember(current) {
+                val startedAt = HashMap<String, Long>()
+                current.session.conversation.map { VoiceToolCall.latestAnswer(it, startedAt) }.distinctUntilChanged()
+            }.collectAsStateWithLifecycle(emptyList())
+            if (toolCalls.isNotEmpty()) {
+                VoiceToolCalls(toolCalls, Modifier.padding(horizontal = 16.dp))
+            }
             val approvals by current.session.approvals.collectAsStateWithLifecycle()
             approvals.firstOrNull()?.let { request ->
                 // Keyed by the call, so a second question starts with no answer sending.
