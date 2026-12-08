@@ -50,6 +50,15 @@
   text-align: center;
 }
 
+/* A few rows' room at most, scrolling past that, so the visual and the captions stay put. */
+.str-agents__voice__tool-calls {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: min(480px, 100%);
+  max-height: 120px;
+  overflow-y: auto;
+}
+
 .str-agents__voice-tool-approval {
   width: min(480px, 100%);
 }

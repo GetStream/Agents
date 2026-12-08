@@ -4,6 +4,7 @@ import { type ComponentType, useEffect, useMemo, useRef } from "react";
 
 import { cx } from "../internal/utils.js";
 import { type AgentStrings, useAgentStrings } from "../strings.js";
+import { ToolCallsPanel, type ToolCallsPanelProps } from "../tools/ToolCallsPanel.js";
 import { CallAudio } from "./CallAudio.js";
 import { phaseLabel, troubleText, visualizationState } from "./presence.js";
 import { VoiceCaptions, type VoiceCaptionsProps } from "./VoiceCaptions.js";
@@ -18,6 +19,8 @@ import { VoiceToolApprovalCard, type VoiceToolApprovalCardProps } from "./VoiceT
 export type VoiceViewFactory = {
   readonly TopBar: ComponentType;
   readonly Indicator: ComponentType<VoiceIndicatorProps>;
+  /** The tools the agent calls in its latest answer, as the chat shows them. */
+  readonly ToolCalls: ComponentType<ToolCallsPanelProps>;
   readonly ToolApproval: ComponentType<VoiceToolApprovalCardProps>;
   readonly Captions: ComponentType<VoiceCaptionsProps>;
   readonly Controls: ComponentType<VoiceControlsProps>;
@@ -27,6 +30,7 @@ export type VoiceViewFactory = {
 export const DefaultVoiceViewFactory: VoiceViewFactory = Object.freeze({
   TopBar: () => null,
   Indicator: (props: VoiceIndicatorProps) => <VoiceIndicator {...props} />,
+  ToolCalls: (props: ToolCallsPanelProps) => <ToolCallsPanel {...props} />,
   ToolApproval: (props: VoiceToolApprovalCardProps) => <VoiceToolApprovalCard {...props} />,
   Captions: (props: VoiceCaptionsProps) => <VoiceCaptions {...props} />,
   Controls: (props: VoiceControlsProps) => <VoiceControls {...props} />,
@@ -69,6 +73,7 @@ const shownOf = ({
   isMuted,
   pendingApproval,
   phase,
+  toolCalls,
 }: VoiceStateValue) => ({
   call,
   canStart,
@@ -79,12 +84,13 @@ const shownOf = ({
   isMuted,
   pendingApproval,
   phase,
+  toolCalls,
 });
 
 /**
  * A spoken conversation with an agent: its glow or wave, moving with whoever talks, what it is
- * doing, the captions, a tool's question, and the buttons to start, mute and hang up. It plays
- * the agent too. The counterpart of iOS's `VoiceView`.
+ * doing, the tools it calls, the captions, a tool's question, and the buttons to start, mute and
+ * hang up. It plays the agent too. The counterpart of iOS's `VoiceView`.
  *
  * ```tsx
  * <VoiceView voice={VoiceState.forSession(state)} onHangUp={() => setVoiceShown(false)} />
@@ -102,7 +108,7 @@ export const VoiceView = ({
 }: VoiceViewProps) => {
   const strings = useAgentStrings();
   const factory = useMemo(() => (viewFactory ? { ...DefaultVoiceViewFactory, ...viewFactory } : DefaultVoiceViewFactory), [viewFactory]);
-  const { call, canStart, caption, error, isActive, isCallJoined, isMuted, pendingApproval, phase } = useStateStore(
+  const { call, canStart, caption, error, isActive, isCallJoined, isMuted, pendingApproval, phase, toolCalls } = useStateStore(
     voice.state,
     shownOf,
   );
@@ -137,6 +143,7 @@ export const VoiceView = ({
           {reason}
         </p>
       )}
+      {toolCalls.length > 0 && <factory.ToolCalls className="str-agents__voice__tool-calls" toolCalls={toolCalls} />}
       {pendingApproval && (
         <factory.ToolApproval
           approval={pendingApproval}
