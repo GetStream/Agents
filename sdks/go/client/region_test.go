@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -124,6 +125,9 @@ type followSuite struct {
 	suite.Suite
 	httpClient *http.Client
 
+	// app is the API key of the test's app.
+	app string
+
 	mu       sync.Mutex
 	requests []seen
 	hosts    map[string]http.HandlerFunc
@@ -137,8 +141,7 @@ func (s *followSuite) SetupTest() {
 	s.T().Setenv(stream.URLEnv, "")
 	s.T().Setenv(stream.RegionEnv, "")
 	s.T().Setenv(stream.CustomerEnv, "")
-	// A region is kept for the life of the process, per app, so each test is an app of its own.
-	s.T().Setenv(stream.APIKeyEnv, s.T().Name())
+	s.newApp()
 	s.T().Setenv(stream.APISecretEnv, "test-secret")
 	s.requests = nil
 	s.hosts = map[string]http.HandlerFunc{}
@@ -166,7 +169,14 @@ func (s *followSuite) SetupTest() {
 }
 
 func (s *followSuite) SetupSubTest() {
-	s.T().Setenv(stream.APIKeyEnv, s.T().Name())
+	s.newApp()
+}
+
+// newApp makes the test an app of its own, since a region is kept per app for the life of the
+// process, runs with -count included.
+func (s *followSuite) newApp() {
+	s.app = s.T().Name() + "-" + rand.Text()
+	s.T().Setenv(stream.APIKeyEnv, s.app)
 }
 
 func (s *followSuite) hostsSeen() []string {
@@ -584,7 +594,7 @@ func (s *followSuite) TestABodyIsSentAgainOnlyWhenItCanBeRead() {
 	s.Require().NoError(err)
 	s.Equal(http.StatusOK, retried.StatusCode)
 	_ = retried.Body.Close()
-	kept, err := s.doer(stream.Backend{APIKey: "another-app", APISecret: "test-secret"}).Do(broken)
+	kept, err := s.doer(stream.Backend{APIKey: s.app + "-another", APISecret: "test-secret"}).Do(broken)
 	s.Require().NoError(err)
 	s.Equal(http.StatusForbidden, kept.StatusCode)
 	_ = kept.Body.Close()
@@ -614,9 +624,8 @@ func (s *followSuite) TestABackendThatIsNeverResolvedKeepsTheRegion() {
 }
 
 func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
-	first := s.T().Name()
 	s.hosts[homeHost] = func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(stream.APIKeyHeader) == first {
+		if r.Header.Get(stream.APIKeyHeader) == s.app {
 			refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
 			return
 		}
@@ -629,7 +638,7 @@ func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
 	s.Require().NoError(err)
 
 	anotherApp := api.Backend()
-	anotherApp.APIKey = "another-app"
+	anotherApp.APIKey = s.app + "-another"
 	_, err = s.client(anotherApp).Settings().App(s.T().Context())
 	s.Require().NoError(err)
 	anotherRouter := api.Backend()
