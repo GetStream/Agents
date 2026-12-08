@@ -40,7 +40,9 @@ type decisionRecorder struct {
 	owner  routing.Owner
 	logger *slog.Logger
 
-	queue chan store.CallEvent
+	// Per-call queue of pointers so an idle 1024-slot ring does not hold ~213 KB of empty
+	// structs and scan thousands of nil pointers on every GC cycle.
+	queue chan *store.CallEvent
 	done  chan struct{}
 
 	// send stores one batch; it is Redis unless a test says otherwise.
@@ -72,7 +74,7 @@ func buildDecisionRecorder(events *store.CallEvents, owner routing.Owner, logger
 	r := &decisionRecorder{
 		owner:  owner,
 		logger: logger,
-		queue:  make(chan store.CallEvent, decisionQueueSize),
+		queue:  make(chan *store.CallEvent, decisionQueueSize),
 		done:   make(chan struct{}),
 
 		drainTimeout: decisionDrainTimeout,
@@ -118,7 +120,7 @@ func (r *decisionRecorder) enqueue(row store.CallEvent) {
 		return
 	}
 	select {
-	case r.queue <- row:
+	case r.queue <- &row:
 	default:
 		r.dropped.Add(1)
 	}
@@ -169,25 +171,34 @@ func (r *decisionRecorder) run() {
 	ticker := time.NewTicker(decisionFlushEvery)
 	defer ticker.Stop()
 
-	batch := make([]store.CallEvent, 0, decisionBatchSize)
+	var batch []store.CallEvent
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		r.write(batch)
+		if cap(batch) > 8 {
+			// Release oversized burst backing arrays so idle calls do not pin ~13 KB each.
+			batch = nil
+		} else {
+			clear(batch)
+			batch = batch[:0]
+		}
+	}
 	for {
 		select {
 		case row, open := <-r.queue:
 			if !open {
-				r.write(batch)
+				flush()
 				return
 			}
-			batch = append(batch, row)
+			batch = append(batch, *row)
 			if len(batch) >= decisionBatchSize {
-				r.write(batch)
-				batch = batch[:0]
+				flush()
 			}
 
 		case <-ticker.C:
-			if len(batch) > 0 {
-				r.write(batch)
-				batch = batch[:0]
-			}
+			flush()
 		}
 	}
 }
