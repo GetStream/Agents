@@ -1072,28 +1072,3 @@ public final class io/getstream/agents/android/ui/UserMessageParams {
 	public fun toString ()Ljava/lang/String;
 }
 
-public final class io/getstream/agents/android/ui/internal/AIImageLoader {
-	public static final field $stable I
-	public static final field INSTANCE Lio/getstream/agents/android/ui/internal/AIImageLoader;
-	public static final field MaxDecodedPixels J
-	public static final field MaxDownloadBytes I
-	public final fun cached (Ljava/lang/String;I)Landroid/graphics/Bitmap;
-	public final fun isLoadable (Ljava/lang/String;)Z
-	public final fun load (Ljava/lang/String;IILkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun load$default (Lio/getstream/agents/android/ui/internal/AIImageLoader;Ljava/lang/String;IILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
-}
-
-public final class io/getstream/agents/android/ui/internal/AIImageLoaderKt {
-	public static final fun rememberAIImage (Ljava/lang/String;IILandroidx/compose/runtime/Composer;II)Landroidx/compose/ui/graphics/ImageBitmap;
-}
-
-public final class io/getstream/agents/android/ui/internal/AIMarkdownKt {
-	public static final fun AIMarkdown (Ljava/lang/String;Landroidx/compose/ui/Modifier;Lcom/mikepenz/markdown/model/MarkdownColors;Lcom/mikepenz/markdown/model/MarkdownTypography;Lcom/mikepenz/markdown/compose/components/MarkdownComponents;Landroidx/compose/runtime/Composer;II)V
-}
-
-public final class io/getstream/agents/android/ui/internal/ComposableSingletons$AIMarkdownKt {
-	public static final field INSTANCE Lio/getstream/agents/android/ui/internal/ComposableSingletons$AIMarkdownKt;
-	public fun <init> ()V
-	public final fun getLambda$1407352670$ui ()Lkotlin/jvm/functions/Function3;
-}
-

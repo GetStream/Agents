@@ -85,6 +85,9 @@ internal class QueryManager(
     private val state = MutableStateFlow(Snapshot())
     private var snapshotJson = ""
     private var disposed = false
+
+    // Whether the refresh timers are stopped while the reply is off screen.
+    private var refreshesPaused = false
     private var generation = 0
 
     /** Results, loading and errors, rebuilt after every change. */
@@ -306,17 +309,19 @@ internal class QueryManager(
         if (interval == query.refreshInterval) return
         query.timer?.cancel()
         query.timer = null
-        if (interval > 0) {
-            val wait = refreshDelay(interval, toolProvider?.minimumRefreshInterval ?: DEFAULT_MINIMUM_REFRESH)
-            query.timer = scope.launch {
-                while (isActive) {
-                    delay(wait)
-                    if (disposed || toolProvider == null) continue
-                    if (cache[query.cacheKey]?.inFlight != true) executeFetch(query.cacheKey, node.statementId)
-                }
+        if (interval > 0 && !refreshesPaused) query.timer = refreshTimer(query, node.statementId, interval)
+        query.refreshInterval = interval
+    }
+
+    private fun refreshTimer(query: QueryEntry, statementId: String, interval: Double): Job {
+        val wait = refreshDelay(interval, toolProvider?.minimumRefreshInterval ?: DEFAULT_MINIMUM_REFRESH)
+        return scope.launch {
+            while (isActive) {
+                delay(wait)
+                if (disposed || toolProvider == null) continue
+                if (cache[query.cacheKey]?.inFlight != true) executeFetch(query.cacheKey, statementId)
             }
         }
-        query.refreshInterval = interval
     }
 
     /**
@@ -435,6 +440,26 @@ internal class QueryManager(
     private fun status(value: String) = OpenUIValue.obj("status" to OpenUIValue.Str(value))
 
     // Lifecycle --------------------------------------------------------------------------------
+
+    /** Stops the refresh timers while their reply is off screen, keeping the queries and their data. */
+    fun pauseRefreshes() {
+        refreshesPaused = true
+        for (query in queries.values) {
+            query.timer?.cancel()
+            query.timer = null
+        }
+    }
+
+    /** Restarts the refresh timers [pauseRefreshes] stopped. */
+    fun resumeRefreshes() {
+        if (!refreshesPaused) return
+        refreshesPaused = false
+        for ((statementId, query) in queries) {
+            if (query.refreshInterval > 0 && query.timer == null) {
+                query.timer = refreshTimer(query, statementId, query.refreshInterval)
+            }
+        }
+    }
 
     /** Resumes after [dispose]. */
     fun activate() {
