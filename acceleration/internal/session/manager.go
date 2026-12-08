@@ -3091,7 +3091,7 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
 	asked, configured := spec.features()
-	// A deployment that routes no search offers no search tool, so there is none to take out.
+	// The agent config can turn search on only when this deployment routes search.
 	configured.Search = m.searching(*spec)
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	spec.drop(result.Drop())
