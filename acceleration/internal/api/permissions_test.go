@@ -420,8 +420,8 @@ func (s *PermissionsSuite) TestAGuestsSecondCarryOnOfABackendOpenedSessionKeepsI
 }
 
 // The session does not keep the permissions a carry-on inherited. If it kept them, a guest's fork
-// of a backend's session that the guest carried on would skip the memory check.
-func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionIsCheckedInFull() {
+// of a backend's session that the guest carried on would keep the memory the backend chose.
+func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionDropsItsMemory() {
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
 		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
@@ -430,11 +430,9 @@ func (s *PermissionsSuite) TestAGuestsForkOfACarriedOnBackendSessionIsCheckedInF
 	status, payload := guest.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
 	s.Require().Equal(http.StatusOK, status, string(payload))
 
-	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{})
 
-	s.Equal(http.StatusForbidden, status)
-	s.Equal(errcode.PermissionDenied, code)
-	s.Contains(message, `"session.memory"`)
+	s.Empty(s.heldSession(forked.Id).Spec().Memory.UserID)
 }
 
 // The backend's own carry-on leaves no inherited tools behind. If it did, a guest that resumes
