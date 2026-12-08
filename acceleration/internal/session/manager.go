@@ -192,7 +192,8 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
-	// Permissions decides the features of a session a device opened (Spec.OpenedByRequest).
+	// Permissions decides the features of a session a device opened (Spec.OpenedByRequest), and of
+	// one a scheduled run opened for a device's task.
 	Permissions *permission.Checker
 }
 
@@ -3087,10 +3088,16 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	inherited := spec.inherited()
 	asked, configured := spec.features()
 	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
-	if !spec.OpenedByRequest || !endUserKind(*spec) {
+	caller, run := spec.Caller, spec.runForDevice()
+	if !run && (!spec.OpenedByRequest || !endUserKind(*spec)) {
 		return nil
 	}
-	set := permission.For(spec.CallerKind, spec.Caller)
+	if run {
+		// The run answers the task as the router, so it is refused nothing. The task's device can
+		// send turns into the session, so the session goes without what that device may not use.
+		caller.ServerSide, asked = false, permission.Features{}
+	}
+	set := permission.For(spec.CallerKind, caller)
 	// The agent config can turn search on only when this deployment routes search.
 	configured.Search = m.searching(*spec)
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
@@ -3102,6 +3109,12 @@ func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 // a scheduled task run.
 func endUserKind(spec Spec) bool {
 	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
+}
+
+// runForDevice reports whether a scheduled task's run opened or carried on the session for a task of
+// an end user's device. No other caller is server-side and keeps a device's kind.
+func (s Spec) runForDevice() bool {
+	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
 }
 
 // DeviceKind reports whether kind belongs to an end user. Spec.BackendOpened uses it, since the row
