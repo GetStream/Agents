@@ -1015,6 +1015,18 @@ func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
 	}
 }
 
+// Catches an id rule that refuses a real app id: ids are digits, and may hold '.', '_', '~' and '-'.
+func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOnly() {
+	for _, apps := range []string{`["123456"]`, `["App_1.x~y-z"]`, `[1234, "654321"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().NoError(err, apps)
+	}
+}
+
 // Catches the comma rule refusing a YAML list of two ids.
 func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
