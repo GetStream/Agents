@@ -369,11 +369,12 @@ func (s *WriterSuite) TestRecordNeverWaitsOnTheDatabase() {
 		}
 	}()
 	// The writer's store has no lock timeout, so a Record that waits on Postgres stays stuck until
-	// the test lets go of the lock.
+	// the test lets go of the lock. A second is over 200 times what the thousand take on a loaded
+	// runner, and a Record that waits even 3 ms each time takes longer.
 	select {
 	case <-recorded:
-	case <-time.After(10 * time.Second):
-		s.FailNow("a thousand stats were not queued while Postgres is stuck, so Record waits on it")
+	case <-time.After(time.Second):
+		s.FailNow("a thousand stats were not queued within a second while Postgres is stuck, so Record waits on it")
 	}
 
 	s.EqualValues(1001, writer.pending(), "every stat is held in memory, none written")
