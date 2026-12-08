@@ -17,7 +17,7 @@ set -euo pipefail
 version=${1:?usage: quickstart-smoke.sh X.Y.Z [find-links dir]}
 links=${2:-}
 if [ -n "$links" ]; then
-  links=$(cd "$links" && pwd)
+  links=$(cd -- "$links" >/dev/null && pwd)
 fi
 
 # Why: setup-uv exports UV_PYTHON (3.13.9 in CI), which wins over `uv init --python`, so the
@@ -39,13 +39,17 @@ if [ -n "$links" ]; then
 fi
 
 # Why: PyPI's index can lag an upload by a few minutes, and release.yml runs this right after
-# the upload, so a miss is retried before it counts as a failure.
-for attempt in 1 2 3 4 5 6; do
+# the upload, so a miss is retried before it counts as a failure. Local files cannot lag.
+attempts=6
+if [ -n "$links" ]; then
+  attempts=1
+fi
+for attempt in $(seq "$attempts"); do
   if "${add[@]}"; then
     break
   fi
-  if [ "$attempt" = 6 ]; then
-    echo "::error::vision-agents[stream]==$version does not install into an empty project"
+  if [ "$attempt" = "$attempts" ]; then
+    printf "\n::error::vision-agents[stream]==%s does not install into an empty project\n" "$version"
     exit 1
   fi
   sleep 30

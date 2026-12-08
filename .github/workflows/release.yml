@@ -93,7 +93,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      # No sync: the smoke builds its own project, and `uv sync --frozen` with UV_NO_SOURCES
+      # is refused by uv, which failed this job at setup.
       - uses: ./.github/actions/python-uv-setup
+        with:
+          sync: "false"
 
       # The quickstart's install, `vision-agents[stream]` into an empty project, and its worker.
       # It replaces a core-only install, which stayed green while the quickstart failed (AI-4911).
