@@ -1,24 +1,23 @@
 # Input validation
 
-All input validation inside router API must follow this patterns and rules
+All input validation inside router API must follow these patterns and rules
 
-- Request input should a struct and validation should be done as much as possible with field tags annotations
+- Request input should be a struct and validation should be done as much as possible with field tag annotations
 - Error checking should be done automatically and not require hand-written checks inside controllers
-- Avoid manual input validation as much as possible, rely on struct fields annotations instead
+- Avoid manual input validation as much as possible, rely on struct field annotations instead
 - A rule on one value that Huma has no tag for is a `validate:"..."` tag: `validate:"notblank"` refuses a text of only spaces ("HTTP API" in `AGENTS.md`)
 - For a rule across fields, or a value that must be parsed, give the request type a `Validate(ctx context.Context) error` method
 - `Validate` returns `field.Errors` for a 400 `validation_failed`, or an `apierr.APIError` when the refusal needs its own status or code
-- Input fields must be pointer types for optional fields and value type for required fields (eg. body)
-- Support server-side only field via struct-tag and return an error when they are provided by on a client-side request
-- Do not use `UnmarshalJSON` to perform input validation
+- Use value types for required fields (`Body`, path params), pointer types for optional JSON fields, and `schema.OptionalParam[T]` for optional query params
+- Mark server-side only fields with `serverside:"true"` so client-side requests sending them are refused with `403 server_side_only`
 
 
-```golang
-// Operation envelope: required path param and required Body are value types
-// (never *CreateWidgetRequest with required:"true").
-type createWidgetRequest struct {
-	ProjectID string `path:"project_id" pattern:"^[a-z0-9_-]{1,64}$"`
-	DryRun    *bool  `query:"dry_run"`
+```go
+// Operation input in package payload: required path param and required Body are value types
+// (never *CreateWidgetRequest with required:"true"); optional query params use schema.OptionalParam[T].
+type CreateWidgetInput struct {
+	ProjectID string                    `path:"project_id" pattern:"^[a-z0-9_-]{1,64}$"`
+	DryRun    schema.OptionalParam[bool] `query:"dry_run"`
 	Body      CreateWidgetRequest
 }
 
@@ -40,13 +39,13 @@ type CreateWidgetRequest struct {
 	// --- Slice & map validation ---
 	// minItems / maxItems / uniqueItems constrain the slice itself;
 	// minLength / maxLength / pattern on []string apply to each element.
-	Scopes  []string          `json:"scopes" minItems:"1" maxItems:"16" uniqueItems:"true" minLength:"1" maxLength:"64"`
-	Targets *[]WidgetTarget   `json:"targets,omitempty" maxItems:"8"`
+	Scopes  []string           `json:"scopes" minItems:"1" maxItems:"16" uniqueItems:"true" minLength:"1" maxLength:"64"`
+	Targets *[]WidgetTarget    `json:"targets,omitempty" maxItems:"8"`
 	Labels  *map[string]string `json:"labels,omitempty" minProperties:"1" maxProperties:"32" maxLength:"128"`
 
 	// --- Server-side only fields ---
 	// Must be a pointer, slice, map, or interface so nil unambiguously means "not sent".
-	// register() refuses client-side requests that send any of these with 403 server_side_only:
+	// serverside.Refuse runs before every controller and refuses devices with 403 server_side_only:
 	//   "field model can only be sent using server-side authentication"
 	Model     *string            `json:"model,omitempty" serverside:"true"`
 	CostTags  *map[string]string `json:"cost_tags,omitempty" maxProperties:"16" serverside:"true"`
@@ -61,7 +60,7 @@ type WidgetOverrides struct {
 }
 
 // --- Custom validation with Validate ---
-// Runs after Huma checks struct tags, before the handler. Keep it free of DB/store
+// Runs after Huma checks struct tags, before Handle. Keep it free of DB/store
 // lookups; return field.Errors for a 400 validation_failed, or an apierr.APIError when
 // a custom status/code is needed.
 func (r *CreateWidgetRequest) Validate(_ context.Context) error {
@@ -89,18 +88,17 @@ func (r *CreateWidgetRequest) Validate(_ context.Context) error {
 	return field.List(windowErr, labelErr).Err()
 }
 
-// New operations are controllers registered on *routing.Router.
-// See .claude/skills/go/routes.md and acceleration/internal/api/AGENTS.md.
+// New operations are controllers mounted on *routing.Router without the /v1 prefix
+// (routes.All adds /v1). See .claude/skills/go/routes.md and acceleration/internal/api/AGENTS.md.
 func Register(route *routing.Router, d deps.Container) {
-	route.Post("/v1/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
+	route.Post("/projects/{project_id}/widgets", controller.CreateWidget{Deps: d})
 }
 ```
 
 ## Descriptions
 
-The `doc:` tag of a field, the description of a type (`TransformSchema`), the values of an enum (`namedEnum`) and the summary and description of an operation go into `openapi.yaml`, into each SDK and into the API reference.
+The `doc:` tag of a field, the description of a type (`TransformSchema`), the values of an enum (`schema.NamedEnum`) and the summary and description of an operation go into `openapi.yaml`, into each SDK and into the API reference.
 
-- Write one or two sentences in ASD-STE100. Try to use 200 characters or less.
 - For a field, give the data that applies: what the value is, its unit or format, and what the router does if the caller does not send the field. `The maximum duration of the call, in seconds. If you do not send it, the call has no limit.` For a required ID, the first part is sufficient: `The ID of the voice.`
 - For an optional field, the last sentence tells what occurs if the caller does not send it.
 - Do not tell what the router does not do yet.
@@ -111,4 +109,4 @@ The `doc:` tag of a field, the description of a type (`TransformSchema`), the va
 - Do not give internal details: no Go package, table, Redis key, or how the router calculates the value.
 - A type: one sentence about what the object is. An enum value: one short phrase.
 - An operation: the summary is a verb and an object (`Create a voice`). The description tells, in one to three sentences, what the operation does, whether a client device can call it, and what it changes.
-- One exception: the description of the `code` field of `APIError` keeps its list of codes until a docs page holds that list. Until then, it is the only list that a client has. When you add a code, add it to this list.
+- One exception: the description of the `code` field of `apierr.ErrorDetail` keeps its list of codes until a docs page holds that list. Until then, it is the only list that a client has. When you add a code, add it to this list.

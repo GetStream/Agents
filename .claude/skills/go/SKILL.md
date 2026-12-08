@@ -35,6 +35,33 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 - Return a nil slice for "none". A JSON response is the exception: it sends `[]`, not `null`.
 - Query Postgres through bun's builders (`NewSelect`, `NewInsert ... On("CONFLICT ...")`, `NewUpdate`, `NewDelete`) on a model, not `NewRaw` or `ExecContext` with a SQL string. A table without a model gets a small unexported one. An insert lists `.Column(...)` so database defaults still apply. Keep SQL raw only where the builder cannot write it or would change what it does: advisory locks, `SET LOCAL`, DDL and catalog reads, `INSERT ... SELECT`, `WITH RECURSIVE`, window and `GROUPING SETS` queries, a statement whose SQL text a test matches, and jsonb that must refuse `\u0000` (bun stores it as text).
 - Defensive code (a retry, a fallback, a second check) gets a comment that names the concrete threat: concurrent writers, a network failure the caller retries, malformed input. If you cannot name one, do not add it (see "Code style" in AGENTS.md).
+- Do not use `ctx` values for flow-control as much as possible, `WithValue()` must be used only when really necessary and idiomatic (eg. add a requestID to a ctx)
+  - OK: cross-cutting, request-scoped metadata that traverses layers without changing business logic (request ID, trace/span, authenticated principal, logger attributes). 
+  - Not OK: domain parameters, feature/policy flags, or authorization tokens between caller and callee (like BarThread was). If dropping ctx = ... would silently change behavior while still compiling, it belongs in a function argument or struct field. Prefer zero-value defaults over an option constructor. In Go, Options{} with defaults filled inside New(...) is cleaner than requiring callers to call DefaultOptions() (which is easy to forget). Only add DefaultOptions() when zero values are genuinely ambiguous (e.g. a bool defaulting to true, or 0 meaning "disabled" vs "use default").
+- Avoid side effects in constructors (eg. if you need a ctx, that's usually design smell)
+
+## Naming conventions
+
+State methods
+  - `Get` -> Read one by primary key
+  - `GetBy<Field>` -> Read one by another key
+  - `Select` -> Read many / filtered
+  - `Insert` -> Create one
+  - `InsertMany` -> Create batch
+  - `Update` -> Modify existing
+  - `Upsert` -> Create or replace
+  - `Delete` -> Delete one
+
+Controller names should be
+  - `Get`
+  - `List`
+  - `Query`
+  - `Create`
+  - `Update`
+  - `Upsert`
+  - `Delete`
+
+Use `NewXXX` for constructors (both `router.New` and `NewRouter` are acceptable)
 
 ## Goroutines and async work
 
