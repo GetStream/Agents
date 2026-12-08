@@ -311,16 +311,27 @@ export class AudioLevel {
     if (!stream || !Context || !stream.getAudioTracks().length) {
       return;
     }
-    this.context = new Context();
-    this.source = this.context.createMediaStreamSource(stream);
-    this.analyser = this.context.createAnalyser();
-    // About 43 ms at 48 kHz: a few pitch periods of a voice, so the level holds steady on a vowel
-    // instead of jittering with each period, as a shorter window would.
-    this.analyser.fftSize = 2048;
-    this.source.connect(this.analyser);
-    this.samples = new Uint8Array(this.analyser.fftSize);
+    // A browser can refuse another context, or a track it may not read: the level is then
+    // unknown, as without Web Audio, rather than an error thrown at whoever followed the call.
+    let context: AudioContext | undefined;
+    try {
+      context = new Context();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      // About 43 ms at 48 kHz: a few pitch periods of a voice, so the level holds steady on a
+      // vowel instead of jittering with each period, as a shorter window would.
+      analyser.fftSize = 2048;
+      source.connect(analyser);
+      this.context = context;
+      this.source = source;
+      this.analyser = analyser;
+      this.samples = new Uint8Array(analyser.fftSize);
+    } catch {
+      context?.close().catch(() => undefined);
+      return;
+    }
     // A context made outside a user gesture can start suspended.
-    if (this.context.state === "suspended") this.context.resume?.().catch(() => undefined);
+    if (context.state === "suspended") context.resume?.().catch(() => undefined);
   }
 
   read(): number | null {

@@ -235,9 +235,14 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
     const voice = VoiceState.forSession(this.state);
     voice.start();
     this.update({ isVoiceShown: true, voice, turnsBeforeCall: undefined });
+    // Talked to is used, as asked is: counted once the session is open, which is before the agent
+    // is put on its call, so a hang-up however early does not leave it to be deleted as unused.
+    void this.use().catch(() => undefined);
     let joined = false;
     let stop: () => void = () => undefined;
+    let done: () => void = () => undefined;
     const settled = new Promise<void>((resolve) => {
+      done = resolve;
       stop = voice.state.subscribeWithSelector(voiceShown, ({ isActive, isCallJoined, phase }) => {
         if (isCallJoined && !joined) {
           joined = true;
@@ -259,11 +264,12 @@ export class ChatScreen extends Store<ChatScreenSnapshot> {
         resolve();
       });
     });
-    this.stopVoice = () => stop();
+    // Voice mode closed before the call settled, as by an early hang-up, is over too.
+    this.stopVoice = () => {
+      stop();
+      done();
+    };
     await settled;
-    // Talked to is used, as asked is.
-    const { session } = this.state.state.getLatestValue();
-    if (session) this.used(session.id);
   }
 
   /**

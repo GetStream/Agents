@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import type { Turn } from "../src/index.js";
-import { VoiceCaptionTracker, VoiceMeter, VoicePresence, levelFromRms, rootMeanSquare, sentenceIn } from "../src/video.js";
+import {
+  AudioLevel,
+  VoiceCaptionTracker,
+  VoiceMeter,
+  VoicePresence,
+  levelFromRms,
+  rootMeanSquare,
+  sentenceIn,
+} from "../src/video.js";
 
 const idle = { agentAudible: false, personSpeaking: false, state: "idle" as const, skills: [], turn: undefined };
 const agent = (text: string, id = "t1"): Turn => ({ id, speaker: "agent", text, at: 0 }) as Turn;
@@ -123,5 +131,31 @@ describe("the level of a voice", () => {
     assert.equal(levelFromRms(0.005), 0);
     assert.ok(Math.abs(levelFromRms(0.11) - 0.5) < 1e-5);
     assert.equal(levelFromRms(1), 1);
+  });
+});
+
+describe("AudioLevel", () => {
+  it("reads no level, and throws nothing, where the browser refuses to hear the stream", () => {
+    const closed: string[] = [];
+    class Refusing {
+      state = "running";
+      createMediaStreamSource(): never {
+        throw new Error("NotSupportedError");
+      }
+      async close() {
+        closed.push("closed");
+      }
+    }
+    const scope = globalThis as { window?: unknown };
+    scope.window = { AudioContext: Refusing };
+    try {
+      const level = new AudioLevel({ getAudioTracks: () => [{}] } as unknown as MediaStream);
+
+      assert.equal(level.read(), null);
+      level.stop();
+      assert.deepEqual(closed, ["closed"], "the refused context is let go of");
+    } finally {
+      delete scope.window;
+    }
   });
 });

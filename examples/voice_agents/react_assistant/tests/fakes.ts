@@ -192,9 +192,12 @@ export const voiceCall = {
   id: "call",
   joins: 0,
   leaves: 0,
+  /** What a join waits for before it is on the call, when a test holds it. */
+  held: undefined as Promise<void> | undefined,
   camera: device(),
   microphone: device(),
   async join() {
+    await this.held;
     this.joins += 1;
   },
   async leave() {

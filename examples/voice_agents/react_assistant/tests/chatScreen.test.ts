@@ -19,6 +19,7 @@ afterEach(() => {
   voiceCall.state.remoteParticipants$.next([]);
   voiceCall.joins = 0;
   voiceCall.leaves = 0;
+  voiceCall.held = undefined;
 });
 
 /** The screen `useChatScreen` makes in a mounted component, as the app's conversation pane does. */
@@ -191,6 +192,24 @@ describe("ChatScreen", () => {
     expect(started).toEqual(["new-1"]);
     expect(sessions[0]?.deleted).toBe(0);
     expect(sessions[0]?.voiceStarted).toBe(false);
+  });
+
+  it("keeps a new conversation talked to that was hung up before the call was joined", async () => {
+    const { deps, sessions, open } = router();
+    const started: string[] = [];
+    const screen = screenOf(undefined, deps, (id) => started.push(id));
+    voiceCall.held = new Promise<void>(() => undefined);
+    open();
+
+    const talking = screen.talk();
+    await until(() => sessions[0]?.voiceStarted === true);
+    screen.hangUp();
+    await talking;
+
+    screen.leave();
+    await until(() => sessions[0]!.detached > 0);
+    expect(started).toEqual(["new-1"]);
+    expect(sessions[0]?.deleted).toBe(0);
   });
 
   it("says why voice mode could not start", async () => {

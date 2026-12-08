@@ -5,6 +5,7 @@ import type { AgentSessionState } from "./agent-session-state.js";
 import { callFailure, type StreamAgentsError } from "./errors/index.js";
 import { publishChanged } from "./publish.js";
 import type { ToolApprovalRequest } from "./session.js";
+import { isLive } from "./session-state.js";
 import type { AgentFailure, SessionState } from "./state-types.js";
 import {
   AudioLevel,
@@ -46,6 +47,11 @@ export type VoiceStateValue = {
   readonly phase: VoicePhase;
   /** Whether the call is being joined or is on: the phase is neither `idle` nor `failed`. */
   readonly isActive: boolean;
+  /**
+   * Whether `start()` can join a call: false once this voice is closed, and for an
+   * `AgentSessionState`'s voice once `end()` ended its session.
+   */
+  readonly canStart: boolean;
   /** Whether this device's microphone is off. */
   readonly isMuted: boolean;
   /** Whether this device is on the call. */
@@ -65,6 +71,7 @@ export type VoiceStateValue = {
 /** What a `VoiceState.preview` shows, and what it tells of what the person did. */
 export type VoiceStatePreviewOptions = {
   readonly phase?: VoicePhase | undefined;
+  readonly canStart?: boolean | undefined;
   readonly isMuted?: boolean | undefined;
   readonly isCallJoined?: boolean | undefined;
   readonly caption?: VoiceCaption | undefined;
@@ -91,6 +98,8 @@ type Mode =
       readonly kind: "live";
       readonly create: () => Promise<VoiceSession>;
       readonly onLeave: (() => Promise<void>) | undefined;
+      /** Whether every call is on one session, which `end()` ends for good. */
+      readonly oneSession: boolean;
     }
   | {
       readonly kind: "preview";
@@ -129,6 +138,7 @@ export class VoiceState {
     Object.freeze({
       phase: IDLE,
       isActive: false,
+      canStart: true,
       isMuted: false,
       isCallJoined: false,
       isCameraEnabled: false,
@@ -169,7 +179,7 @@ export class VoiceState {
    * makes, such as with `VoiceSession.start` or `VoiceSession.attach`.
    */
   static create(createVoiceSession: () => Promise<VoiceSession>): VoiceState {
-    return new VoiceState({ kind: "live", create: createVoiceSession, onLeave: undefined });
+    return new VoiceState({ kind: "live", create: createVoiceSession, onLeave: undefined, oneSession: false });
   }
 
   /**
@@ -188,6 +198,7 @@ export class VoiceState {
           kind: "live",
           create: async () => VoiceSession.of(await state.sessionOnCall()),
           onLeave: () => state.callLeft(),
+          oneSession: true,
         });
     state.voiceSlot = { voice, close: () => voice.close() };
     return voice;
@@ -210,6 +221,7 @@ export class VoiceState {
       Object.freeze({
         phase,
         isActive: isActive(phase),
+        canStart: options.canStart ?? true,
         isMuted: options.isMuted ?? false,
         isCallJoined: options.isCallJoined ?? isActive(phase),
         isCameraEnabled: false,
@@ -227,7 +239,8 @@ export class VoiceState {
    * asked for. A call being joined or on is left as it is; one that failed is joined again.
    */
   start(): void {
-    if (this.state.getLatestValue().isActive) {
+    const { isActive: active, canStart } = this.state.getLatestValue();
+    if (active || !canStart) {
       return;
     }
     const mode = this.mode;
@@ -327,6 +340,12 @@ export class VoiceState {
     if (!session) {
       return;
     }
+    // A call not waiting on this socket, as while one that came back catches up, would take
+    // the answer without sending it: the person answers again once it waits.
+    if (!session.asks(toolCallId)) {
+      this.marked(toolCallId, { isSending: false, failed: true });
+      return;
+    }
     this.marked(toolCallId, { isSending: true, failed: false });
     try {
       session.decide(toolCallId, { allowed });
@@ -355,6 +374,7 @@ export class VoiceState {
       return;
     }
     this.leave(false);
+    this.change({ canStart: false });
     await this.leaving;
   }
 
@@ -375,6 +395,7 @@ export class VoiceState {
     this.agentTrouble = undefined;
     this.change({
       phase: IDLE,
+      ...(endingSession && mode.oneSession ? { canStart: false } : {}),
       isMuted: false,
       isCallJoined: false,
       isCameraEnabled: false,
@@ -435,11 +456,13 @@ export class VoiceState {
       },
     );
     let wasOnCall = voice.session.state.getLatestValue().isOnCall;
-    const session = voice.session.state.subscribeWithSelector(sessionShown, ({ approvals, failure, isOnCall }) => {
+    const session = voice.session.state.subscribeWithSelector(sessionShown, ({ approvals, failure, isOnCall, connection }) => {
       this.asked(approvals[0]);
       this.agentTrouble = failure && failure.at >= since ? failure : undefined;
       this.change({});
-      if (wasOnCall && !isOnCall) {
+      // A session that stopped being live under the call is the voice session's to show, as
+      // the failure it leaves with: hanging up here would clear it.
+      if (wasOnCall && !isOnCall && isLive({ connection })) {
         // Voice was stopped, here or on another device: the conversation goes on in writing.
         this.later(voice, () => this.hangUp());
       }
@@ -484,6 +507,7 @@ export class VoiceState {
     let remoteSpeaking = false;
     let personSpeaking = false;
     let agentSeen = false;
+    let agentHere = false;
 
     const remote = call.state.remoteParticipants$.subscribe((participants: StreamVideoParticipant[]) => {
       // The agent's track can change when the call resubscribes, so the level follows whichever
@@ -498,10 +522,17 @@ export class VoiceState {
       // The agent is the participant the session names as `user_id`, who the router joins the
       // call as. Only the agent having been on the call and no longer being on it says it left.
       const agent = voice.session.state.getLatestValue().session.user_id;
-      if (participants.some((each) => each.userId === agent)) {
+      agentHere = participants.some((each) => each.userId === agent);
+      if (agentHere) {
         agentSeen = true;
-      } else if (agentSeen) {
-        this.later(voice, () => this.hangUp());
+      } else if (agentSeen && joinedNow(call)) {
+        // Only on a call that is up: one reconnecting or migrating empties its participants
+        // until it is back, and the agent with them.
+        this.later(voice, () => {
+          if (!agentHere && joinedNow(call)) {
+            this.hangUp();
+          }
+        });
       }
     });
     const local = call.state.localParticipant$.subscribe((participant) => {
@@ -603,7 +634,12 @@ export class VoiceState {
 }
 
 /** What the voice state reads of its session's state. */
-const sessionShown = ({ approvals, failure, isOnCall }: SessionState) => ({ approvals, failure, isOnCall });
+const sessionShown = ({ approvals, failure, isOnCall, connection }: SessionState) => ({
+  approvals,
+  failure,
+  isOnCall,
+  connection,
+});
 
 /** `shown` when it already says `failure`, so an unchanged trouble is the same object. */
 function sameTrouble(shown: VoiceTrouble | undefined, kind: "call", failure: StreamAgentsError): VoiceTrouble;
@@ -614,3 +650,12 @@ function sameTrouble(shown: VoiceTrouble | undefined, kind: VoiceTrouble["kind"]
   }
   return Object.freeze({ kind, failure }) as VoiceTrouble;
 }
+
+/**
+ * Whether `call` is up, rather than joining, reconnecting or migrating. A call without a calling
+ * state to read is taken as up.
+ */
+const joinedNow = (call: Call): boolean => {
+  const callingState: unknown = call.state.callingState;
+  return callingState === undefined || callingState === "joined";
+};

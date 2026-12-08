@@ -59,8 +59,19 @@ export type VoiceViewProps = {
   readonly className?: string | undefined;
 };
 
-const shownOf = ({ call, caption, error, isActive, isCallJoined, isMuted, pendingApproval, phase }: VoiceStateValue) => ({
+const shownOf = ({
   call,
+  canStart,
+  caption,
+  error,
+  isActive,
+  isCallJoined,
+  isMuted,
+  pendingApproval,
+  phase,
+}: VoiceStateValue) => ({
+  call,
+  canStart,
   caption,
   error,
   isActive,
@@ -91,7 +102,10 @@ export const VoiceView = ({
 }: VoiceViewProps) => {
   const strings = useAgentStrings();
   const factory = useMemo(() => (viewFactory ? { ...DefaultVoiceViewFactory, ...viewFactory } : DefaultVoiceViewFactory), [viewFactory]);
-  const { call, caption, error, isActive, isCallJoined, isMuted, pendingApproval, phase } = useStateStore(voice.state, shownOf);
+  const { call, canStart, caption, error, isActive, isCallJoined, isMuted, pendingApproval, phase } = useStateStore(
+    voice.state,
+    shownOf,
+  );
   const audioLevel = useMemo(() => () => voice.audioLevel(), [voice]);
 
   const started = useRef(false);
@@ -133,6 +147,7 @@ export const VoiceView = ({
       <factory.Captions caption={isCallJoined ? caption : undefined} />
       <factory.Controls
         canMute={isCallJoined}
+        canStart={canStart}
         failed={phase.kind === "failed"}
         isActive={isActive}
         isMuted={isMuted}

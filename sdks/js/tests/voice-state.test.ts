@@ -70,6 +70,7 @@ function fakeCall(log: string[]) {
     join: async () => void log.push("join"),
     leave: async () => void log.push("leave"),
     state: {
+      callingState: "joined",
       remoteParticipants$: new Subject<Participant[]>([]),
       localParticipant$: new Subject<{ isSpeaking: boolean } | undefined>(undefined),
     },
@@ -214,6 +215,63 @@ describe("VoiceState", () => {
 
     await until(() => value().phase.kind === "idle", "the call was never hung up");
     await until(() => router.requestsTo("DELETE", VOICE).length === 1, "the agent was never taken off the call");
+  });
+
+  it("stays on a call whose participants go while it reconnects", async () => {
+    const { voice, value, connection } = await opened();
+    await onCall(voice, value, connection);
+
+    calls[0]!.state.callingState = "reconnecting";
+    calls[0]!.state.remoteParticipants$.next([]);
+    await new Promise((resolve) => setImmediate(resolve));
+    calls[0]!.state.callingState = "joined";
+    calls[0]!.state.remoteParticipants$.next([{ userId: "agent_user", isSpeaking: false }]);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(value().isCallJoined, true);
+    assert.equal(router.requestsTo("DELETE", VOICE).length, 0);
+  });
+
+  it("shows the session ending under the call, rather than hanging up to idle", async () => {
+    const { voice, value, connection } = await opened();
+    await onCall(voice, value, connection);
+
+    // The router ended the session, the agent off its call with it, and the socket drops.
+    router.serve("GET", "/v1/agents/sessions/sess_1", { body: { ...WRITTEN, state: "ended" } });
+    connection.socket.terminate();
+
+    await until(() => value().phase.kind === "failed", "the session ending never showed");
+    assert.equal(value().error?.kind, "call");
+  });
+
+  it("says a tool's answer was not sent when the call no longer waits on this socket", async () => {
+    const { voice, value, connection, state } = await opened(refunds());
+    await onCall(voice, value, connection);
+    connection.send({ type: "tool_call", id: "call_1", name: "refund", arguments: "{}" });
+    await until(() => value().pendingApproval !== undefined, "the question never showed");
+    const session = state.state.getLatestValue().session!;
+    session.asks = () => false;
+
+    voice.decideTool("call_1", true);
+
+    assert.deepEqual(
+      [value().pendingApproval?.isSending, value().pendingApproval?.failed],
+      [false, true],
+      "the person can answer again",
+    );
+  });
+
+  it("starts nothing once closed, nor once its session was ended", async () => {
+    const { state, voice, value } = await opened();
+    voice.start();
+    await until(() => value().isCallJoined, "this device never joined the call");
+    voice.end();
+    assert.equal(value().canStart, false);
+    voice.start();
+    assert.equal(value().phase.kind, "idle", "an ended session's voice starts no call");
+
+    await state.close();
+    assert.equal(value().canStart, false);
   });
 
   it("does not hang up for somebody else coming or going before the agent arrives", async () => {

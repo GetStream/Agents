@@ -266,6 +266,13 @@ describe("VoiceView", () => {
     expect(told).toEqual(["start", "hang up", "call-1 true"]);
   });
 
+  it("offers no call to start once its voice can start none", () => {
+    const voice = VoiceState.preview({ phase: { kind: "idle" }, canStart: false });
+    const { container } = render(<VoiceView voice={voice} />);
+
+    expect((byLabel(container, "Start voice call") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("offers to retry once the call failed", () => {
     const voice = VoiceState.preview({ phase: { kind: "failed" } });
     const { container } = render(<VoiceView voice={voice} />);
