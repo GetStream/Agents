@@ -84,4 +84,6 @@ public extension VoiceViewFactory {
 @available(iOS 15.0, macOS 12.0, *)
 public final class DefaultVoiceViewFactory: VoiceViewFactory {
     public static let shared = DefaultVoiceViewFactory()
+
+    public init() {}
 }

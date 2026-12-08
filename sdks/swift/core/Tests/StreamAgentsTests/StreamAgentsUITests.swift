@@ -97,6 +97,7 @@ import Testing
         #expect(DefaultAgentSessionComponentFactory.shared === DefaultAgentSessionComponentFactory.shared)
         #expect(DefaultMessageComposerFactory.shared === DefaultMessageComposerFactory.shared)
         #expect(DefaultVoiceViewFactory.shared === DefaultVoiceViewFactory.shared)
+        #expect(DefaultVoiceViewFactory() !== DefaultVoiceViewFactory.shared)
     }
 
     @Test func appearanceColorsDeriveLazilyFromDesignSystemTokens() {

@@ -191,6 +191,72 @@ import Testing
         #expect(!state.isActive)
         #expect(state.phase == .idle)
     }
+
+    /// Releasing a `VoiceState` without calling `hangUp()` or `close()` still leaves its voice
+    /// session and runs `onLeave` once.
+    @Test func deinitLeavesActiveVoiceSessionWithoutCallingClose() async {
+        let made = Made()
+        let left = Count()
+        var state: VoiceState? = VoiceState(
+            createVoiceSession: {
+                let voice = Self.voice()
+                made.voices.append(voice)
+                return voice
+            },
+            onLeave: { left.count += 1 })
+        state?.start()
+        #expect(await until { made.voices.count == 1 && state?.phase == .failed })
+
+        state = nil
+        #expect(await until { made.voices[0].session.conversation.state == .ended && left.count == 1 })
+    }
+
+    /// Releasing a `VoiceState` while `start()` is still in flight cancels the join and leaves the
+    /// session once created.
+    @Test func deinitWhileStartingLeavesOnceCreated() async {
+        let gate = Turnstile()
+        let made = Made()
+        let left = Count()
+        var state: VoiceState? = VoiceState(
+            createVoiceSession: {
+                await gate.pass()
+                let voice = Self.voice()
+                made.voices.append(voice)
+                return voice
+            },
+            onLeave: { left.count += 1 })
+        state?.start()
+        #expect(await until { gate.arrived == 1 })
+
+        state = nil
+        gate.open()
+        #expect(await until { made.voices.count == 1 && made.voices[0].session.conversation.state == .ended && left.count == 1 })
+    }
+
+    /// Releasing a `VoiceState` after `close()` does not invoke `onLeave` a second time, and
+    /// releasing one whose `start()` threw never invokes `onLeave`.
+    @Test func deinitAfterCloseOrFailedCreateDoesNotLeaveAgain() async {
+        let left = Count()
+        var closed: VoiceState? = VoiceState(
+            createVoiceSession: { Self.voice() },
+            onLeave: { left.count += 1 })
+        closed?.start()
+        #expect(await until { closed?.phase == .failed })
+        await closed?.close()
+        #expect(left.count == 1)
+
+        closed = nil
+        #expect(await !until(1) { left.count > 1 })
+
+        let failedLeft = Count()
+        var failed: VoiceState? = VoiceState(
+            createVoiceSession: { throw AgentsError.configuration("no call") },
+            onLeave: { failedLeft.count += 1 })
+        failed?.start()
+        #expect(await until { failed?.phase == .failed })
+        failed = nil
+        #expect(await !until(1) { failedLeft.count > 0 })
+    }
 }
 
 /// Holds whoever passes until the test opens it, counting them.

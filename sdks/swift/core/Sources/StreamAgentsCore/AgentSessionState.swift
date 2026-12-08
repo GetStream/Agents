@@ -46,10 +46,17 @@ public final class AgentSessionState: ObservableObject {
     @Published public fileprivate(set) var session: AgentSession?
     /// The conversation's voice once `StreamAgentsVoice` made it, and how `close()` leaves its
     /// call. The call itself is Stream Video's, which only that product links.
-    package var voiceSlot: (voice: AnyObject, close: @MainActor () async -> Void)?
+    package var voiceSlot: (voice: AnyObject, close: @MainActor () async -> Void)? {
+        didSet { teardown.attach(closeVoice: voiceSlot?.close) }
+    }
 
     /// What answers the actions: the session, or for a preview, a script.
-    fileprivate var driver: (any Driver)?
+    fileprivate var driver: (any Driver)? {
+        didSet { teardown.attach(driver: driver) }
+    }
+
+    /// Cleans up the driver and voice slot if the state is deallocated without `close()`.
+    private let teardown = Teardown()
 
     fileprivate init() { /* Made by `connect`, `fromSession` and `preview`. */ }
 
@@ -237,6 +244,30 @@ public final class AgentSessionState: ObservableObject {
     }
 }
 
+/// Runs `AgentSessionState`'s cleanup when the state is deallocated without an explicit `close()`.
+private final class Teardown: @unchecked Sendable {
+    private var driver: (any Driver)?
+    private var closeVoice: (@MainActor () async -> Void)?
+
+    @MainActor func attach(driver: (any Driver)?) {
+        self.driver = driver
+    }
+
+    @MainActor func attach(closeVoice: (@MainActor () async -> Void)?) {
+        self.closeVoice = closeVoice
+    }
+
+    deinit {
+        let driver = driver
+        let closeVoice = closeVoice
+        guard driver != nil || closeVoice != nil else { return }
+        Task { @MainActor in
+            await closeVoice?()
+            await driver?.close()
+        }
+    }
+}
+
 /// What answers an `AgentSessionState`'s actions.
 @MainActor
 fileprivate protocol Driver: AnyObject {
@@ -269,6 +300,8 @@ private final class LiveChat: Driver {
         didSet { show() }
     }
     private var feed: MessageFeed?
+    /// Retained independently of `weak var state` so `deinit` teardown can close or detach it.
+    private var activeSession: AgentSession?
     /// When each tool call began, on this device's clock, by its id.
     private var startedAt: [String: Date] = [:]
     private var sessionFailure: AgentsError?
@@ -428,8 +461,10 @@ private final class LiveChat: Driver {
         internet = nil
         feed = nil
         await state?.voiceSlot?.close()
-        guard let session = state?.session else { return }
+        let session = state?.session ?? activeSession
         state?.session = nil
+        activeSession = nil
+        guard let session else { return }
         await release(session)
     }
 
@@ -469,7 +504,7 @@ private final class LiveChat: Driver {
     private func openSession(_ attempt: Int) async {
         do {
             let session: AgentSession
-            if let current = state?.session, current.failure == nil {
+            if let current = state?.session ?? activeSession, current.failure == nil {
                 session = current
             } else {
                 let made = try await createSession()
@@ -479,15 +514,16 @@ private final class LiveChat: Driver {
                 }
                 guard attempt == self.attempt else {
                     // The session in use stays: `fromSession` makes the same one each time.
-                    if made !== state?.session {
+                    if made !== (state?.session ?? activeSession) {
                         await made.detach()
                     }
                     return
                 }
-                let stopped = state?.session
+                let stopped = state?.session ?? activeSession
                 feed = nil
                 following = []
                 sessionFailure = nil
+                activeSession = made
                 state?.session = made
                 session = made
                 if let stopped, stopped !== made {

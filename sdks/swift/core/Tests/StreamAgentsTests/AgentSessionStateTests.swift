@@ -620,6 +620,47 @@ import StreamAgentsVoice
         #expect(details.isOffline)
         #expect(SessionConnectionState.ready.failedDetails == nil)
     }
+
+    /// Releasing an `AgentSessionState` without calling `close()` still tears down its session:
+    /// `closeOnDispose: true` sends the close frame and ends the session, while `closeOnDispose: false`
+    /// detaches the local socket without sending `close`.
+    @Test func deinitReleasesSessionAccordingToCloseOnDispose() async throws {
+        let closingServer = try RouterServer()
+        defer { closingServer.listener.cancel() }
+        let closingAgents = StreamAgents(url: try await closingServer.url(), customerID: "acme")
+        closingAgents.setUser(User(id: "jlahey"), token: "unused")
+
+        let closingSession = try await closingAgents.agent("myagent").sessions.create(SessionOptions())
+        var closingState: AgentSessionState? = AgentSessionState.fromSession(closingSession, closeOnDispose: true)
+        #expect(await until { closingState?.session === closingSession })
+        closingState = nil
+
+        #expect(await until { closingSession.conversation.state == .ended })
+        var closingCloses = closingServer.closes.makeAsyncIterator()
+        let closingFrames = try #require(try await closingCloses.next())
+        #expect(
+            closingFrames.contains { frame in
+                (try? JSONSerialization.jsonObject(with: frame) as? [String: Any])?["type"] as? String == "close"
+            }, "closeOnDispose: true sends a close frame on deinit")
+
+        let detachingServer = try RouterServer()
+        defer { detachingServer.listener.cancel() }
+        let detachingAgents = StreamAgents(url: try await detachingServer.url(), customerID: "acme")
+        detachingAgents.setUser(User(id: "jlahey"), token: "unused")
+
+        let detachingSession = try await detachingAgents.agent("myagent").sessions.create(SessionOptions())
+        var detachingState: AgentSessionState? = AgentSessionState.fromSession(detachingSession, closeOnDispose: false)
+        #expect(await until { detachingState?.session === detachingSession })
+        detachingState = nil
+
+        #expect(await until { detachingSession.conversation.state == .ended })
+        var detachingCloses = detachingServer.closes.makeAsyncIterator()
+        let detachingFrames = try #require(try await detachingCloses.next())
+        #expect(
+            !detachingFrames.contains { frame in
+                (try? JSONSerialization.jsonObject(with: frame) as? [String: Any])?["type"] as? String == "close"
+            }, "closeOnDispose: false detaches without sending a close frame on deinit")
+    }
 }
 
 @MainActor

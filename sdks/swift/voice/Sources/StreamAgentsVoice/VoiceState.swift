@@ -36,15 +36,72 @@ public final class VoiceState: ObservableObject {
     public var isActive: Bool { phase.isActive }
 
     private let mode: Mode
-    private var voice: VoiceSession?
+    private let cleanup = Cleanup()
+    private var voice: VoiceSession? {
+        get { cleanup.voice }
+        set { cleanup.voice = newValue }
+    }
     /// Joining the call, which hands over the voice session it made once `leave` cancelled it:
     /// the agent may be on the call by then.
-    private var starting: Task<VoiceSession?, Never>?
-    private var metering: Task<Void, Never>?
-    private var ticking: Task<Void, Never>?
-    private var leaving: Task<Void, Never>?
+    private var starting: Task<VoiceSession?, Never>? {
+        get { cleanup.starting }
+        set { cleanup.starting = newValue }
+    }
+    private var metering: Task<Void, Never>? {
+        get { cleanup.metering }
+        set { cleanup.metering = newValue }
+    }
+    private var ticking: Task<Void, Never>? {
+        get { cleanup.ticking }
+        set { cleanup.ticking = newValue }
+    }
+    private var leaving: Task<Void, Never>? {
+        get { cleanup.leaving }
+        set { cleanup.leaving = newValue }
+    }
     private var following: Set<AnyCancellable> = []
-    private let requests = Requests()
+    private var requests: Requests { cleanup.requests }
+
+    /// Leaves any active or in-flight call if `VoiceState` is deallocated without `hangUp()` / `close()`.
+    private final class Cleanup: @unchecked Sendable {
+        var voice: VoiceSession?
+        var starting: Task<VoiceSession?, Never>?
+        var metering: Task<Void, Never>?
+        var ticking: Task<Void, Never>?
+        var leaving: Task<Void, Never>?
+        let requests: Requests
+        var onLeave: (@MainActor () async -> Void)?
+
+        @MainActor init() {
+            requests = Requests()
+        }
+
+        deinit {
+            let voice = voice
+            let starting = starting
+            let metering = metering
+            let ticking = ticking
+            let leaving = leaving
+            let requests = requests
+            let onLeave = onLeave
+            starting?.cancel()
+            metering?.cancel()
+            ticking?.cancel()
+            Task { @MainActor in
+                requests.cancelAll()
+                guard voice != nil || starting != nil else { return }
+                await leaving?.value
+                var joined = voice
+                if joined == nil {
+                    joined = await starting?.value
+                }
+                if let joined {
+                    await joined.leave()
+                }
+                await onLeave?()
+            }
+        }
+    }
 
     private enum Mode {
         case live(create: @MainActor () async throws -> VoiceSession, onLeave: (@MainActor () async -> Void)?)
@@ -62,6 +119,7 @@ public final class VoiceState: ObservableObject {
         onLeave: (@MainActor () async -> Void)? = nil
     ) {
         mode = .live(create: createVoiceSession, onLeave: onLeave)
+        cleanup.onLeave = onLeave
     }
 
     private init(preview: Preview) {
@@ -140,8 +198,12 @@ public final class VoiceState: ObservableObject {
                     self.voice = voice
                     self.follow(voice)
                     await voice.join()
+                    if !Task.isCancelled {
+                        self.starting = nil
+                    }
                 } catch {
                     guard let self, let failure = AgentsError(reporting: error) else { return nil }
+                    self.starting = nil
                     self.phase = .failed
                     self.isCallJoined = false
                     self.error =
