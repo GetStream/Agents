@@ -892,6 +892,13 @@ func (s *PolicySuite) cuttableRedis() (*cuttable, rueidis.Client) {
 				continue
 			}
 			c.mu.Lock()
+			if c.cut.Load() {
+				// sever may have run while this connection was dialed, and it closes only the ones it sees.
+				c.mu.Unlock()
+				_ = conn.Close()
+				_ = upstream.Close()
+				continue
+			}
 			c.conns = append(c.conns, conn, upstream)
 			c.mu.Unlock()
 			go func() { _, _ = io.Copy(upstream, conn); _ = upstream.Close() }()
@@ -934,12 +941,16 @@ func (s *PolicySuite) TestCountersThatFailAreReadThroughTheService() {
 	})
 	s.limit(store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app, LimitMicros: 1_000_000})
 	service.Credit(s.T(), s.org, 10_000_000)
+	// The app spends before its first read so its counter exists. A missing counter is read
+	// through the service too, and such a read could land after the spend below.
+	service.Spend(s.T(), s.org, 500_000, func(event *usage.Event) { event.AppID = s.app })
 	s.joinTier(enforcer, s.app, s.org, openTier)
 	s.Require().NoError(s.admit(enforcer, s.app).Spend, "read from the counters")
 	before := windows.Load()
+	s.Require().Zero(before, "the service was not asked while the counters answered")
 
 	redis.sever()
-	service.Spend(s.T(), s.org, 1_000_000, func(event *usage.Event) { event.AppID = s.app })
+	service.Spend(s.T(), s.org, 500_000, func(event *usage.Event) { event.AppID = s.app })
 
 	s.spendRefused(enforcer, s.app, ErrBudgetSpent)
 	s.Greater(windows.Load(), before, "the service was asked for the counters")
