@@ -966,7 +966,8 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 // refusedLine is what HandBack tells the model of a run whose output suggests the sandbox's
 // proxy refused a connection (sandbox.Result.Refused). The person the model talks to may be the
 // customer's end user, and the code may have fetched a page written to make it ask, so it names
-// no host, no setting and no command: those go to the developer's agent log row.
+// no host, no setting and no command. The main agent's run_code puts those in the developer's
+// agent log row (agent.ToolRan.Refused); a skill's run_code emits no ToolRan, so it has no row.
 const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
 	"is not one this agent's code may reach. Use another way, or answer without it."
 

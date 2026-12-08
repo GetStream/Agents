@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 )
@@ -189,7 +190,8 @@ func (p logPublisher) Publish(event Event) {
 			row.Severity = "warn"
 			row.Message = e.Tool + " completed, but its output suggests the sandbox refused a connection"
 			row.Details["egress_refused"] = true
-			row.Details["reachable_hosts"] = e.Refused.Reachable
+			// Stored as text (safeLogDetails), so joined here rather than printed as [a b].
+			row.Details["reachable_hosts"] = strings.Join(e.Refused.Reachable, ", ")
 			row.Details["hint"] = refusalHint(*e.Refused)
 		}
 		row.Details["tool_call_id"] = e.ID

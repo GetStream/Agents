@@ -51,7 +51,7 @@ func (s *SessionSuite) TestARunWhoseConnectionDaytonaRefusedWarnsWithTheHostsItR
 	s.Equal("tool_finished", row.EventType)
 	s.Equal("warn", row.Severity, "a filter for warnings finds it")
 	s.Equal(true, row.Details["egress_refused"])
-	s.Equal([]string{"example.com"}, row.Details["reachable_hosts"])
+	s.Equal("example.com", row.Details["reachable_hosts"])
 	s.Equal("Code in this sandbox reaches only the hosts in sandbox_options.allowed_domains and its connectors' hosts. To allow a host, add it to "+
 		"sandbox_options.allowed_domains and run `getstream agents sync`.", row.Details["hint"])
 }
