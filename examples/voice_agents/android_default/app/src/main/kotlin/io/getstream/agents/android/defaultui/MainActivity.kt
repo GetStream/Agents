@@ -22,13 +22,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import io.getstream.agents.android.compose.AgentSessionScreen
 import io.getstream.agents.android.compose.AgentSessionState
-import io.getstream.agents.android.compose.SessionScreen
+import io.getstream.agents.android.compose.AgentVoiceScreen
+import io.getstream.agents.android.compose.CallConnectionState
 import io.getstream.agents.android.compose.StreamAITheme
 import io.getstream.agents.android.compose.VoiceCaption
 import io.getstream.agents.android.compose.VoiceControls
-import io.getstream.agents.android.compose.CallConnectionState
-import io.getstream.agents.android.compose.VoiceScreen
 import io.getstream.agents.android.compose.VoiceState
 import io.getstream.agents.android.compose.rememberAgentSessionState
 import io.getstream.agents.android.core.AgentTool
@@ -107,7 +107,7 @@ private fun DefaultAgentApp(
 
     if (inVoice) {
         BackHandler(onBack = leaveVoice)
-        VoiceScreen(
+        AgentVoiceScreen(
             state = state.voice,
             autoStart = true,
             topBar = {
@@ -135,7 +135,7 @@ private fun DefaultAgentApp(
             },
         )
     } else {
-        SessionScreen(
+        AgentSessionScreen(
             state = state,
             suggestions = listOf(
                 "What's the weather in Amsterdam?",

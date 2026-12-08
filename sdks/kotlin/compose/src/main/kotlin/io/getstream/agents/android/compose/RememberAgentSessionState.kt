@@ -18,7 +18,7 @@ import io.getstream.agents.android.core.AgentSession
  * val state = rememberAgentSessionState {
  *     agents.agent("my-agent").sessions.create()
  * }
- * SessionScreen(state)
+ * AgentSessionScreen(state)
  * ```
  *
  * Internally uses a private `ViewModel` purely as a retention bucket so standalone screens need

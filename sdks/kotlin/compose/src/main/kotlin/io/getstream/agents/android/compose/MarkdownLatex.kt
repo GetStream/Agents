@@ -77,7 +77,7 @@ import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.rememberMarkdownState
 
-/** Precomputed chat markdown typography shared by [SessionScreen] / [MessageList] across bubbles. */
+/** Precomputed chat markdown typography shared by [AgentSessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
 
 /**
@@ -91,7 +91,7 @@ internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?>
  *   code fences, inline code spans, and currency amounts (`$5`, `$19.99`) untouched
  */
 @Composable
-public fun MarkdownMessage(
+public fun AIMessageItem(
     params: AssistantMessageParams,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,

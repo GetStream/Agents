@@ -273,7 +273,7 @@ public fun OfflineBanner(
 }
 
 /**
- * Full-screen connection failure card used by [SessionScreen] when opening the agent session
+ * Full-screen connection failure card used by [AgentSessionScreen] when opening the agent session
  * fails, with dedicated offline copy and a prominent **Retry** button.
  */
 @Composable

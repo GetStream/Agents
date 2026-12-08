@@ -2,8 +2,8 @@
 
 A minimal Android sample app showcasing the out-of-the-box UI components in the 100% self-contained `io.getstream:stream-agents-android-compose` SDK (zero `stream-chat-android-ai-compose` dependencies):
 
-- **`SessionScreen`** — default message list, streaming Markdown + LaTeX + tables, starter suggestion chips, tool call activity cards, and chat composer.
-- **`VoiceScreen` + `VoiceControls`** — real-time voice mode with audio-reactive indicator, live captions, mute, and hang-up controls.
+- **`AgentSessionScreen`** — default message list, streaming Markdown + LaTeX + tables, starter suggestion chips, tool call activity cards, and chat composer.
+- **`AgentVoiceScreen` + `VoiceControls`** — real-time voice mode with audio-reactive indicator, live captions, mute, and hang-up controls.
 - **`StreamAITheme`** — built-in light and dark theme toggle.
 
 ## Running

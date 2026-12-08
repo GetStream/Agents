@@ -57,14 +57,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.getstream.agents.android.compose.AIMessageItem
+import io.getstream.agents.android.compose.AgentSessionScreen
 import io.getstream.agents.android.compose.AgentSessionState
 import io.getstream.agents.android.compose.AssistantMessageParams
 import io.getstream.agents.android.compose.LocalShowToolCalls
-import io.getstream.agents.android.compose.MarkdownMessage
 import io.getstream.agents.android.compose.MessagePart
 import io.getstream.agents.android.compose.ReplyActionsParams
 import io.getstream.agents.android.compose.SessionComponentFactory
-import io.getstream.agents.android.compose.SessionScreen
 import io.getstream.agents.android.compose.UserMessageParams
 
 @Immutable
@@ -108,7 +108,7 @@ private val LixStarters = listOf(
 /**
  * Implements BOTH Screen 1 (Welcome + 2x2 starter cards + Pro composer card) and Screen 3
  * (Speaking to LIX chat bubbles + playable audio note + fanned visuals + pill composer) using
- * a single [SessionScreen]:
+ * a single [AgentSessionScreen]:
  * - `topBar = { hasMessages -> ... }` adapts automatically with zero manual flow unwrapping
  * - `LixComponentFactory` renders [LixAudioNoteBubble] for typed audio-note attachments and
  *   customizes reply actions via [SessionComponentFactory.ReplyActions]
@@ -126,7 +126,7 @@ fun LixChatScreen(
     var showToolCalls by rememberSaveable { mutableStateOf(initialShowToolCalls) }
 
     LixGradientBackground(modifier = modifier) {
-        SessionScreen(
+        AgentSessionScreen(
             state = state,
             containerColor = Color.Transparent,
             showToolCalls = showToolCalls,
@@ -479,7 +479,7 @@ private fun LixSendOrStopButton(
 }
 
 /**
- * Customizes [SessionScreen]'s message bubbles and reply actions to match Screen 3 of LIX:
+ * Customizes [AgentSessionScreen]'s message bubbles and reply actions to match Screen 3 of LIX:
  * - Assistant messages: small purple-pink orb avatar + white rounded card + fanned visual deck
  * - Reply actions: renders LIX's `Regenerate | 👍 | 👎` row via [SessionComponentFactory.ReplyActions]
  * - User messages: renders [LixAudioNoteBubble] for audio-note attachments, or black text pill
@@ -518,7 +518,7 @@ private object LixComponentFactory : SessionComponentFactory {
                     border = LixBubbleBorder,
                     shadowElevation = 1.dp,
                 ) {
-                    MarkdownMessage(
+                    AIMessageItem(
                         params = params,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                         showToolCalls = showToolCalls,

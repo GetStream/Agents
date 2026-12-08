@@ -40,7 +40,7 @@ public data class ReplyActionsParams(
 )
 
 /**
- * Slot-override factory for customizing individual pieces of [SessionScreen] and [MessageList]
+ * Slot-override factory for customizing individual pieces of [AgentSessionScreen] and [MessageList]
  * (user bubbles, assistant bubbles, attachments, and reply action rows) without rebuilding the
  * scrollable message list.
  *
@@ -56,7 +56,7 @@ public interface SessionComponentFactory {
 
     @Composable
     public fun AssistantMessage(params: AssistantMessageParams) {
-        MarkdownMessage(params = params, modifier = params.modifier)
+        AIMessageItem(params = params, modifier = params.modifier)
     }
 
     @Composable

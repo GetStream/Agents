@@ -64,7 +64,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
  */
 @Composable
-public fun VoiceScreen(
+public fun AgentVoiceScreen(
     state: VoiceState,
     modifier: Modifier = Modifier,
     visual: VoiceVisual = VoiceVisual.Glow,

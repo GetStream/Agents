@@ -44,22 +44,12 @@ import kotlinx.coroutines.flow.map
  * composer slot.
  */
 @Composable
-public fun SessionScreen(
+public fun AgentSessionScreen(
     state: AgentSessionState,
     modifier: Modifier = Modifier,
-    contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
-    containerColor: Color = MaterialTheme.colorScheme.background,
-    suggestions: List<String> = emptyList(),
     showToolCalls: Boolean = true,
-    componentFactory: SessionComponentFactory? = null,
-    topBar: @Composable (hasMessages: Boolean) -> Unit = {},
     emptyContent: @Composable () -> Unit = { DefaultSessionEmptyState() },
-    connectingContent: @Composable () -> Unit = { DefaultSessionConnectingState() },
-    connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
-        { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
     footer: (@Composable () -> Unit)? = null,
-    suggestionsContent: @Composable (suggestions: List<String>, onSuggestionClick: (String) -> Unit) -> Unit =
-        { items, onClick -> Suggestions(suggestions = items, onSuggestionClick = onClick) },
     messageList: @Composable (Modifier) -> Unit = { listModifier ->
         MessageList(
             state = state,
@@ -81,6 +71,16 @@ public fun SessionScreen(
     messageComposer: @Composable () -> Unit = {
         MessageComposer(state = state)
     },
+    suggestions: List<String> = emptyList(),
+    suggestionsContent: @Composable (suggestions: List<String>, onSuggestionClick: (String) -> Unit) -> Unit =
+        { items, onClick -> Suggestions(suggestions = items, onSuggestionClick = onClick) },
+    topBar: @Composable (hasMessages: Boolean) -> Unit = {},
+    connectingContent: @Composable () -> Unit = { DefaultSessionConnectingState() },
+    connectionFailedContent: @Composable (SessionConnectionState.Failed, onRetry: () -> Unit) -> Unit =
+        { failed, onRetry -> DefaultSessionFailedState(failed, onRetry) },
+    componentFactory: SessionComponentFactory? = null,
+    contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
+    containerColor: Color = MaterialTheme.colorScheme.background,
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
     val hasMessages by state.hasMessages.collectAsStateWithLifecycle()

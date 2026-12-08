@@ -1,0 +1,872 @@
+public final class io/getstream/agents/android/compose/AIMessage {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Lio/getstream/agents/android/compose/MessageRole;Ljava/lang/String;ZLjava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Lio/getstream/agents/android/compose/MessageRole;Ljava/lang/String;ZLjava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lio/getstream/agents/android/compose/MessageRole;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Z
+	public final fun component5 ()Ljava/util/List;
+	public final fun component6 ()Ljava/util/List;
+	public final fun copy (Ljava/lang/String;Lio/getstream/agents/android/compose/MessageRole;Ljava/lang/String;ZLjava/util/List;Ljava/util/List;)Lio/getstream/agents/android/compose/AIMessage;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/AIMessage;Ljava/lang/String;Lio/getstream/agents/android/compose/MessageRole;Ljava/lang/String;ZLjava/util/List;Ljava/util/List;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AIMessage;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttachments ()Ljava/util/List;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getParts ()Ljava/util/List;
+	public final fun getRole ()Lio/getstream/agents/android/compose/MessageRole;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isGenerating ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/AgentSessionScreenKt {
+	public static final fun AgentSessionScreen-ImXVKpI (Lio/getstream/agents/android/compose/AgentSessionState;Landroidx/compose/ui/Modifier;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Ljava/util/List;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function4;Lio/getstream/agents/android/compose/SessionComponentFactory;Landroidx/compose/foundation/layout/WindowInsets;JLandroidx/compose/runtime/Composer;III)V
+}
+
+public final class io/getstream/agents/android/compose/AgentSessionState {
+	public static final field $stable I
+	public static final field Companion Lio/getstream/agents/android/compose/AgentSessionState$Companion;
+	public final fun clearError ()V
+	public final fun close ()V
+	public final fun connectTool (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun createResponse (Ljava/lang/String;Ljava/util/List;)V
+	public static synthetic fun createResponse$default (Lio/getstream/agents/android/compose/AgentSessionState;Ljava/lang/String;Ljava/util/List;ILjava/lang/Object;)V
+	public final fun decideTool (Ljava/lang/String;Z)V
+	public final fun declineToolAuthorization (Ljava/lang/String;)V
+	public final fun getActiveToolCalls ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getConnection ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getHasMessages ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getHasOlderMessages ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getMessages ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getSession ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getStatus ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getVoice ()Lio/getstream/agents/android/compose/VoiceState;
+	public final fun interrupt ()V
+	public final fun isOffline ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun loadOlderMessages ()V
+	public final fun retry ()V
+}
+
+public final class io/getstream/agents/android/compose/AgentSessionState$Companion {
+	public final fun connect (Lkotlinx/coroutines/CoroutineScope;Landroid/content/Context;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;)Lio/getstream/agents/android/compose/AgentSessionState;
+	public static synthetic fun connect$default (Lio/getstream/agents/android/compose/AgentSessionState$Companion;Lkotlinx/coroutines/CoroutineScope;Landroid/content/Context;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AgentSessionState;
+	public final fun fromSession (Lio/getstream/agents/android/core/AgentSession;Lkotlinx/coroutines/CoroutineScope;Landroid/content/Context;ZLkotlin/jvm/functions/Function2;)Lio/getstream/agents/android/compose/AgentSessionState;
+	public static synthetic fun fromSession$default (Lio/getstream/agents/android/compose/AgentSessionState$Companion;Lio/getstream/agents/android/core/AgentSession;Lkotlinx/coroutines/CoroutineScope;Landroid/content/Context;ZLkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AgentSessionState;
+	public final fun preview (Ljava/util/List;Lio/getstream/agents/android/compose/ThinkingStatus;Ljava/util/List;Lio/getstream/agents/android/compose/SessionConnectionState;ZLio/getstream/agents/android/compose/VoiceState;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)Lio/getstream/agents/android/compose/AgentSessionState;
+	public static synthetic fun preview$default (Lio/getstream/agents/android/compose/AgentSessionState$Companion;Ljava/util/List;Lio/getstream/agents/android/compose/ThinkingStatus;Ljava/util/List;Lio/getstream/agents/android/compose/SessionConnectionState;ZLio/getstream/agents/android/compose/VoiceState;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AgentSessionState;
+}
+
+public final class io/getstream/agents/android/compose/AgentVoiceScreenKt {
+	public static final fun AgentVoiceScreen-VkC8ne4 (Lio/getstream/agents/android/compose/VoiceState;Landroidx/compose/ui/Modifier;Lio/getstream/agents/android/compose/VoiceVisual;ZLandroidx/compose/foundation/layout/WindowInsets;JLjava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function4;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function4;Landroidx/compose/runtime/Composer;III)V
+	public static final fun VoiceControls (Lio/getstream/agents/android/compose/VoiceState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
+	public static final fun VoiceIndicator (Lio/getstream/agents/android/compose/CallConnectionState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lio/getstream/agents/android/compose/VoiceVisual;Ljava/util/List;Ljava/util/List;ZLandroidx/compose/runtime/Composer;II)V
+}
+
+public final class io/getstream/agents/android/compose/AssistantMessageParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/compose/AIMessage;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/compose/AIMessage;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun component2 ()Lkotlin/jvm/functions/Function2;
+	public final fun component3 ()Lkotlin/jvm/functions/Function2;
+	public final fun component4 ()Lkotlin/jvm/functions/Function1;
+	public final fun component5 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/compose/AIMessage;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/compose/AssistantMessageParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/AssistantMessageParams;Lio/getstream/agents/android/compose/AIMessage;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AssistantMessageParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public final fun getOnConnectTool ()Lkotlin/jvm/functions/Function2;
+	public final fun getOnDecideTool ()Lkotlin/jvm/functions/Function2;
+	public final fun getOnDeclineAuthorization ()Lkotlin/jvm/functions/Function1;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/AttachmentParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/compose/MessageAttachment;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/compose/MessageAttachment;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/MessageAttachment;
+	public final fun component2 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/compose/MessageAttachment;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/compose/AttachmentParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/AttachmentParams;Lio/getstream/agents/android/compose/MessageAttachment;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/compose/AttachmentParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAttachment ()Lio/getstream/agents/android/compose/MessageAttachment;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/getstream/agents/android/compose/CallConnectionState {
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Connecting : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Connecting;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$DefaultImpls {
+	public static fun isActive (Lio/getstream/agents/android/compose/CallConnectionState;)Z
+	public static fun statusLabel (Lio/getstream/agents/android/compose/CallConnectionState;Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Failed : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Failed;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Idle : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Idle;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Listening : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Listening;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Ready : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Ready;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Speaking : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Speaking;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Thinking : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/CallConnectionState$Thinking;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/CallConnectionState$Working : io/getstream/agents/android/compose/CallConnectionState {
+	public static final field $stable I
+	public fun <init> (Ljava/util/List;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;)Lio/getstream/agents/android/compose/CallConnectionState$Working;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/CallConnectionState$Working;Ljava/util/List;ILjava/lang/Object;)Lio/getstream/agents/android/compose/CallConnectionState$Working;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getSkills ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun isActive ()Z
+	public fun statusLabel (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$AgentSessionScreenKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$AgentSessionScreenKt;
+	public fun <init> ()V
+	public final fun getLambda$-1123012655$compose ()Lkotlin/jvm/functions/Function4;
+	public final fun getLambda$-413423134$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$1350237003$compose ()Lkotlin/jvm/functions/Function4;
+	public final fun getLambda$1361658301$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$1468039334$compose ()Lkotlin/jvm/functions/Function3;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$AgentVoiceScreenKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$AgentVoiceScreenKt;
+	public fun <init> ()V
+	public final fun getLambda$-163045184$compose ()Lkotlin/jvm/functions/Function3;
+	public final fun getLambda$-448840899$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$1632008061$compose ()Lkotlin/jvm/functions/Function3;
+	public final fun getLambda$2133007976$compose ()Lkotlin/jvm/functions/Function4;
+	public final fun getLambda$385854368$compose ()Lkotlin/jvm/functions/Function4;
+	public final fun getLambda$786037942$compose ()Lkotlin/jvm/functions/Function2;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$MessageComposerKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$MessageComposerKt;
+	public fun <init> ()V
+	public final fun getLambda$-1495196003$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$-2110839692$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$1078364953$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$513180989$compose ()Lkotlin/jvm/functions/Function2;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$MessageListKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$MessageListKt;
+	public fun <init> ()V
+	public final fun getLambda$-1213902820$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$-1608057639$compose ()Lkotlin/jvm/functions/Function2;
+	public final fun getLambda$-642462645$compose ()Lkotlin/jvm/functions/Function3;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$OfflineStateKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$OfflineStateKt;
+	public fun <init> ()V
+	public final fun getLambda$1926408651$compose ()Lkotlin/jvm/functions/Function3;
+}
+
+public final class io/getstream/agents/android/compose/ComposableSingletons$SuggestionsKt {
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ComposableSingletons$SuggestionsKt;
+	public fun <init> ()V
+	public final fun getLambda$1560906596$compose ()Lkotlin/jvm/functions/Function4;
+}
+
+public final class io/getstream/agents/android/compose/MarkdownLatexKt {
+	public static final fun AIMessageItem (Lio/getstream/agents/android/compose/AssistantMessageParams;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V
+	public static final fun LatexBlock-aDBTMWw (Ljava/lang/String;Landroidx/compose/ui/Modifier;JJJLandroidx/compose/runtime/Composer;II)V
+}
+
+public final class io/getstream/agents/android/compose/MessageAttachment {
+	public static final field $stable I
+	public static final field Companion Lio/getstream/agents/android/compose/MessageAttachment$Companion;
+	public fun <init> (Lio/getstream/agents/android/compose/MessageAttachment$Kind;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/compose/MessageAttachment$Kind;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public final fun component2 ()Landroid/net/Uri;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/util/Map;
+	public final fun copy (Lio/getstream/agents/android/compose/MessageAttachment$Kind;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;)Lio/getstream/agents/android/compose/MessageAttachment;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessageAttachment;Lio/getstream/agents/android/compose/MessageAttachment$Kind;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessageAttachment;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getExtraData ()Ljava/util/Map;
+	public final fun getKind ()Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public final fun getMimeType ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getSize ()Ljava/lang/Long;
+	public final fun getUri ()Landroid/net/Uri;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessageAttachment$Companion {
+	public final fun file (Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;)Lio/getstream/agents/android/compose/MessageAttachment;
+	public static synthetic fun file$default (Lio/getstream/agents/android/compose/MessageAttachment$Companion;Landroid/net/Uri;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessageAttachment;
+	public final fun image (Landroid/net/Uri;Ljava/lang/String;)Lio/getstream/agents/android/compose/MessageAttachment;
+	public static synthetic fun image$default (Lio/getstream/agents/android/compose/MessageAttachment$Companion;Landroid/net/Uri;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessageAttachment;
+}
+
+public final class io/getstream/agents/android/compose/MessageAttachment$Kind : java/lang/Enum {
+	public static final field Audio Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public static final field File Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public static final field Image Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public static final field Video Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+	public static fun values ()[Lio/getstream/agents/android/compose/MessageAttachment$Kind;
+}
+
+public final class io/getstream/agents/android/compose/MessageComposerKt {
+	public static final fun MessageComposer (Lio/getstream/agents/android/compose/AgentSessionState;Landroidx/compose/ui/Modifier;Ljava/lang/String;ZZLkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function3;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class io/getstream/agents/android/compose/MessageListKt {
+	public static final fun MessageList (Lio/getstream/agents/android/compose/AgentSessionState;Landroidx/compose/ui/Modifier;ZLio/getstream/agents/android/compose/SessionComponentFactory;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;II)V
+}
+
+public abstract interface class io/getstream/agents/android/compose/MessagePart {
+}
+
+public final class io/getstream/agents/android/compose/MessagePart$Reasoning : io/getstream/agents/android/compose/MessagePart {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Long;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Long;)Lio/getstream/agents/android/compose/MessagePart$Reasoning;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessagePart$Reasoning;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Long;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessagePart$Reasoning;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDurationMs ()Ljava/lang/Long;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isStreaming ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessagePart$Source : io/getstream/agents/android/compose/MessagePart {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lio/getstream/agents/android/compose/MessagePart$Source;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessagePart$Source;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessagePart$Source;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCitation ()Ljava/lang/String;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessagePart$Text : io/getstream/agents/android/compose/MessagePart {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/getstream/agents/android/compose/MessagePart$Text;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessagePart$Text;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessagePart$Text;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessagePart$Tool : io/getstream/agents/android/compose/MessagePart {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/compose/ToolCall;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/ToolCall;
+	public final fun copy (Lio/getstream/agents/android/compose/ToolCall;)Lio/getstream/agents/android/compose/MessagePart$Tool;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessagePart$Tool;Lio/getstream/agents/android/compose/ToolCall;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessagePart$Tool;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCall ()Lio/getstream/agents/android/compose/ToolCall;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessagePart$UI : io/getstream/agents/android/compose/MessagePart {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)Lio/getstream/agents/android/compose/MessagePart$UI;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/MessagePart$UI;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/MessagePart$UI;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getContent ()Ljava/lang/String;
+	public final fun getFormat ()Ljava/lang/String;
+	public final fun getVersion ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isStreaming ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/MessageRole : java/lang/Enum {
+	public static final field Assistant Lio/getstream/agents/android/compose/MessageRole;
+	public static final field User Lio/getstream/agents/android/compose/MessageRole;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/compose/MessageRole;
+	public static fun values ()[Lio/getstream/agents/android/compose/MessageRole;
+}
+
+public final class io/getstream/agents/android/compose/OfflineStateKt {
+	public static final fun OfflineBanner (Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Landroidx/compose/runtime/Composer;II)V
+	public static final fun SessionErrorState (Lio/getstream/agents/android/compose/SessionConnectionState$Failed;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V
+	public static final fun isOfflineError (Ljava/lang/Throwable;)Z
+}
+
+public final class io/getstream/agents/android/compose/RememberAgentSessionStateKt {
+	public static final fun rememberAgentSessionState (Ljava/lang/String;ZLkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)Lio/getstream/agents/android/compose/AgentSessionState;
+}
+
+public final class io/getstream/agents/android/compose/RememberVoiceStateKt {
+	public static final fun rememberVoiceState (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)Lio/getstream/agents/android/compose/VoiceState;
+}
+
+public final class io/getstream/agents/android/compose/ReplyActionsParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/compose/AIMessage;ZLandroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/compose/AIMessage;ZLandroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun component2 ()Z
+	public final fun component3 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/compose/AIMessage;ZLandroidx/compose/ui/Modifier;)Lio/getstream/agents/android/compose/ReplyActionsParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ReplyActionsParams;Lio/getstream/agents/android/compose/AIMessage;ZLandroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/compose/ReplyActionsParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public fun hashCode ()I
+	public final fun isLatestReply ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class io/getstream/agents/android/compose/SessionComponentFactory {
+	public static final field Companion Lio/getstream/agents/android/compose/SessionComponentFactory$Companion;
+	public fun AssistantMessage (Lio/getstream/agents/android/compose/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Attachment (Lio/getstream/agents/android/compose/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ReplyActions (Lio/getstream/agents/android/compose/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
+	public fun UserMessage (Lio/getstream/agents/android/compose/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/compose/SessionComponentFactory$Companion {
+	public final fun getDefault ()Lio/getstream/agents/android/compose/SessionComponentFactory;
+}
+
+public final class io/getstream/agents/android/compose/SessionComponentFactory$DefaultImpls {
+	public static fun AssistantMessage (Lio/getstream/agents/android/compose/SessionComponentFactory;Lio/getstream/agents/android/compose/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Attachment (Lio/getstream/agents/android/compose/SessionComponentFactory;Lio/getstream/agents/android/compose/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ReplyActions (Lio/getstream/agents/android/compose/SessionComponentFactory;Lio/getstream/agents/android/compose/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun UserMessage (Lio/getstream/agents/android/compose/SessionComponentFactory;Lio/getstream/agents/android/compose/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/compose/SessionComponentFactoryKt {
+	public static final fun getLocalSessionComponentFactory ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
+public abstract interface class io/getstream/agents/android/compose/SessionConnectionState {
+}
+
+public final class io/getstream/agents/android/compose/SessionConnectionState$Connecting : io/getstream/agents/android/compose/SessionConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/SessionConnectionState$Connecting;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/SessionConnectionState$Failed : io/getstream/agents/android/compose/SessionConnectionState {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/Throwable;
+	public final fun component3 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/Throwable;Z)Lio/getstream/agents/android/compose/SessionConnectionState$Failed;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/SessionConnectionState$Failed;Ljava/lang/String;Ljava/lang/Throwable;ZILjava/lang/Object;)Lio/getstream/agents/android/compose/SessionConnectionState$Failed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCause ()Ljava/lang/Throwable;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isOffline ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/SessionConnectionState$Ready : io/getstream/agents/android/compose/SessionConnectionState {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/SessionConnectionState$Ready;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/StreamAIShapes {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;)V
+	public synthetic fun <init> (Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component10 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component11 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component12 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component13 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component14 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component2 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component3 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component4 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component5 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component6 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component7 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component8 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun component9 ()Landroidx/compose/ui/graphics/Shape;
+	public final fun copy (Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;)Lio/getstream/agents/android/compose/StreamAIShapes;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/StreamAIShapes;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;Landroidx/compose/ui/graphics/Shape;ILjava/lang/Object;)Lio/getstream/agents/android/compose/StreamAIShapes;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBanner ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getCaptionBand ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getComposer ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getErrorCard ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getFileChip ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getImageAttachment ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getLatexBlock ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getQueuedAttachment ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getReasoningCard ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getSourceChip ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getSuggestionChip ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getToolActionCard ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getToolCallCard ()Landroidx/compose/ui/graphics/Shape;
+	public final fun getUserBubble ()Landroidx/compose/ui/graphics/Shape;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/StreamAIThemeDefaults {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/StreamAIThemeDefaults;
+	public final fun darkColorScheme ()Landroidx/compose/material3/ColorScheme;
+	public final fun lightColorScheme ()Landroidx/compose/material3/ColorScheme;
+	public final fun shapes ()Lio/getstream/agents/android/compose/StreamAIShapes;
+}
+
+public final class io/getstream/agents/android/compose/StreamAIThemeKt {
+	public static final fun StreamAITheme (ZLandroidx/compose/material3/ColorScheme;Landroidx/compose/material3/Typography;Lio/getstream/agents/android/compose/StreamAIShapes;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;II)V
+	public static final fun getLocalStreamAIShapes ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
+public final class io/getstream/agents/android/compose/SuggestionsKt {
+	public static final fun Suggestions (Ljava/util/List;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function4;Landroidx/compose/runtime/Composer;II)V
+}
+
+public abstract interface class io/getstream/agents/android/compose/ThinkingStatus {
+	public fun isBusy ()Z
+}
+
+public final class io/getstream/agents/android/compose/ThinkingStatus$DefaultImpls {
+	public static fun isBusy (Lio/getstream/agents/android/compose/ThinkingStatus;)Z
+}
+
+public final class io/getstream/agents/android/compose/ThinkingStatus$Error : io/getstream/agents/android/compose/ThinkingStatus {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/Throwable;
+	public final fun component3 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/Throwable;Z)Lio/getstream/agents/android/compose/ThinkingStatus$Error;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ThinkingStatus$Error;Ljava/lang/String;Ljava/lang/Throwable;ZILjava/lang/Object;)Lio/getstream/agents/android/compose/ThinkingStatus$Error;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCanRetry ()Z
+	public final fun getCause ()Ljava/lang/Throwable;
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun isBusy ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ThinkingStatus$Idle : io/getstream/agents/android/compose/ThinkingStatus {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ThinkingStatus$Idle;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isBusy ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ThinkingStatus$Streaming : io/getstream/agents/android/compose/ThinkingStatus {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/ThinkingStatus$Streaming;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun isBusy ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ThinkingStatus$Thinking : io/getstream/agents/android/compose/ThinkingStatus {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/util/List;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/util/List;Z)Lio/getstream/agents/android/compose/ThinkingStatus$Thinking;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ThinkingStatus$Thinking;Ljava/lang/String;Ljava/util/List;ZILjava/lang/Object;)Lio/getstream/agents/android/compose/ThinkingStatus$Thinking;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getSkills ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun isBusy ()Z
+	public final fun isWorking ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ToolApproval {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Z
+	public final fun component8 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZ)Lio/getstream/agents/android/compose/ToolApproval;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ToolApproval;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZILjava/lang/Object;)Lio/getstream/agents/android/compose/ToolApproval;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAllowTitle ()Ljava/lang/String;
+	public final fun getDeclineTitle ()Ljava/lang/String;
+	public final fun getFailed ()Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMessage ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getTitle ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isSending ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ToolAuthorization {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Z
+	public final fun component8 ()Z
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;)Lio/getstream/agents/android/compose/ToolAuthorization;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ToolAuthorization;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/ToolAuthorization;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getConnectTitle ()Ljava/lang/String;
+	public final fun getDeclineTitle ()Ljava/lang/String;
+	public final fun getFailed ()Z
+	public final fun getId ()Ljava/lang/String;
+	public final fun getMessage ()Ljava/lang/String;
+	public final fun getProviderName ()Ljava/lang/String;
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getUrl ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isSending ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ToolCall {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/compose/ToolCallStatus;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/Long;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/ToolAuthorization;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/compose/ToolCallStatus;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/Long;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/ToolAuthorization;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Lio/getstream/agents/android/compose/ToolCallStatus;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun component7 ()Ljava/lang/Long;
+	public final fun component8 ()Lio/getstream/agents/android/compose/ToolApproval;
+	public final fun component9 ()Lio/getstream/agents/android/compose/ToolAuthorization;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/compose/ToolCallStatus;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/Long;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/ToolAuthorization;)Lio/getstream/agents/android/compose/ToolCall;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/ToolCall;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lio/getstream/agents/android/compose/ToolCallStatus;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/Long;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/ToolAuthorization;ILjava/lang/Object;)Lio/getstream/agents/android/compose/ToolCall;
+	public final fun elapsedMs (J)J
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getApproval ()Lio/getstream/agents/android/compose/ToolApproval;
+	public final fun getAuthorization ()Lio/getstream/agents/android/compose/ToolAuthorization;
+	public final fun getDetail ()Ljava/lang/String;
+	public final fun getDurationMs ()Ljava/lang/Long;
+	public final fun getId ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public final fun getStartedAtMillis ()Ljava/lang/Long;
+	public final fun getStatus ()Lio/getstream/agents/android/compose/ToolCallStatus;
+	public final fun getTitle ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isRunning ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/ToolCallStatus : java/lang/Enum {
+	public static final field AwaitingApproval Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static final field AwaitingAuthorization Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static final field Cancelled Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static final field Completed Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static final field Failed Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static final field Running Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getRequiresUserAction ()Z
+	public final fun isFinished ()Z
+	public final fun isRunning ()Z
+	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/compose/ToolCallStatus;
+	public static fun values ()[Lio/getstream/agents/android/compose/ToolCallStatus;
+}
+
+public final class io/getstream/agents/android/compose/ToolCallsKt {
+	public static final fun ToolApprovalCard (Lio/getstream/agents/android/compose/ToolApproval;Lkotlin/jvm/functions/Function1;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+	public static final fun ToolAuthorizationCard (Lio/getstream/agents/android/compose/ToolAuthorization;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+	public static final fun ToolCallsPanel-jA1GFJw (Ljava/util/List;Landroidx/compose/ui/Modifier;ZJJLandroidx/compose/runtime/Composer;II)V
+	public static final fun formatToolCallDuration (JZ)Ljava/lang/String;
+	public static synthetic fun formatToolCallDuration$default (JZILjava/lang/Object;)Ljava/lang/String;
+	public static final fun getLocalShowToolCalls ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
+public final class io/getstream/agents/android/compose/UserMessageParams {
+	public static final field $stable I
+	public fun <init> (Lio/getstream/agents/android/compose/AIMessage;Landroidx/compose/ui/Modifier;)V
+	public synthetic fun <init> (Lio/getstream/agents/android/compose/AIMessage;Landroidx/compose/ui/Modifier;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun component2 ()Landroidx/compose/ui/Modifier;
+	public final fun copy (Lio/getstream/agents/android/compose/AIMessage;Landroidx/compose/ui/Modifier;)Lio/getstream/agents/android/compose/UserMessageParams;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/UserMessageParams;Lio/getstream/agents/android/compose/AIMessage;Landroidx/compose/ui/Modifier;ILjava/lang/Object;)Lio/getstream/agents/android/compose/UserMessageParams;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Lio/getstream/agents/android/compose/AIMessage;
+	public final fun getModifier ()Landroidx/compose/ui/Modifier;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceCaption {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;ZZ)V
+	public synthetic fun <init> (Ljava/lang/String;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun copy (Ljava/lang/String;ZZ)Lio/getstream/agents/android/compose/VoiceCaption;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/VoiceCaption;Ljava/lang/String;ZZILjava/lang/Object;)Lio/getstream/agents/android/compose/VoiceCaption;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getText ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isUser ()Z
+	public final fun isVisible ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceCaptionsKt {
+	public static final fun VoiceCaptions (Lio/getstream/agents/android/compose/VoiceCaption;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class io/getstream/agents/android/compose/VoiceState {
+	public static final field $stable I
+	public static final field Companion Lio/getstream/agents/android/compose/VoiceState$Companion;
+	public final fun close ()V
+	public final fun decideTool (Ljava/lang/String;Z)V
+	public final fun end ()V
+	public final fun getAudioLevel ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getCaption ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getError ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getPendingApproval ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getPhase ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun hangUp ()V
+	public final fun isActive ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun isCallJoined ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun isMuted ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun setMuted (Z)V
+	public final fun start ()V
+	public final fun toggleMute ()V
+}
+
+public final class io/getstream/agents/android/compose/VoiceState$Companion {
+	public final fun create (Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function1;)Lio/getstream/agents/android/compose/VoiceState;
+	public final fun preview (Lio/getstream/agents/android/compose/CallConnectionState;ZZLio/getstream/agents/android/compose/VoiceCaption;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/VoiceTrouble;Ljava/lang/Float;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;)Lio/getstream/agents/android/compose/VoiceState;
+	public static synthetic fun preview$default (Lio/getstream/agents/android/compose/VoiceState$Companion;Lio/getstream/agents/android/compose/CallConnectionState;ZZLio/getstream/agents/android/compose/VoiceCaption;Lio/getstream/agents/android/compose/ToolApproval;Lio/getstream/agents/android/compose/VoiceTrouble;Ljava/lang/Float;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Lio/getstream/agents/android/compose/VoiceState;
+}
+
+public abstract interface class io/getstream/agents/android/compose/VoiceTrouble {
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$Agent : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$Agent;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$Custom : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lio/getstream/agents/android/compose/VoiceTrouble$Custom;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/compose/VoiceTrouble$Custom;Ljava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/compose/VoiceTrouble$Custom;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDetail ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$DefaultImpls {
+	public static fun message (Lio/getstream/agents/android/compose/VoiceTrouble;Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$Model : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$Model;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$Offline : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$Offline;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$SpeechRecognition : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$SpeechRecognition;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$StartFailed : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$StartFailed;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceTrouble$VoiceSynthesis : io/getstream/agents/android/compose/VoiceTrouble {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceTrouble$VoiceSynthesis;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun message (Landroidx/compose/runtime/Composer;I)Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/compose/VoiceVisual : java/lang/Enum {
+	public static final field Glow Lio/getstream/agents/android/compose/VoiceVisual;
+	public static final field Wave Lio/getstream/agents/android/compose/VoiceVisual;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lio/getstream/agents/android/compose/VoiceVisual;
+	public static fun values ()[Lio/getstream/agents/android/compose/VoiceVisual;
+}
+
+public final class io/getstream/agents/android/compose/VoiceVisualizationDefaults {
+	public static final field $stable I
+	public static final field INSTANCE Lio/getstream/agents/android/compose/VoiceVisualizationDefaults;
+	public final fun colors (Landroidx/compose/runtime/Composer;I)Ljava/util/List;
+}
+
+public final class io/getstream/agents/android/compose/VoiceVisualizationsKt {
+	public static final fun VoiceGlow (Lio/getstream/agents/android/compose/CallConnectionState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Ljava/util/List;Landroidx/compose/runtime/Composer;II)V
+	public static final fun VoiceWave (Lio/getstream/agents/android/compose/CallConnectionState;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Ljava/util/List;Landroidx/compose/runtime/Composer;II)V
+}
+

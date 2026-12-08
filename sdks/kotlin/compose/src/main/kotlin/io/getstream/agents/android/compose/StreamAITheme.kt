@@ -48,7 +48,7 @@ public val LocalStreamAIShapes: ProvidableCompositionLocal<StreamAIShapes> =
 /**
  * Curated Light and Dark Material 3 color schemes and [StreamAIShapes] for Stream AI components.
  *
- * Stream's AI UI components ([SessionScreen], [MessageList], [MessageComposer], [Suggestions],
+ * Stream's AI UI components ([AgentSessionScreen], [MessageList], [MessageComposer], [Suggestions],
  * [VoiceGlow], [VoiceWave], [ToolApprovalCard]) read colors from `MaterialTheme.colorScheme` and
  * shapes from [LocalStreamAIShapes], so wrapping a screen in [StreamAITheme] gives every component
  * Stream's neutral AI palette automatically instead of default Material baseline purple.

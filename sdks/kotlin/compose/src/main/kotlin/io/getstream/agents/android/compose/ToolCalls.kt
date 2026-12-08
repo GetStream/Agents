@@ -56,7 +56,7 @@ import kotlinx.coroutines.delay
  * Controls whether tool call status and running durations are shown in thinking states and
  * assistant messages.
  *
- * Defaults to `true`. Set via `SessionScreen(showToolCalls = false)`,
+ * Defaults to `true`. Set via `AgentSessionScreen(showToolCalls = false)`,
  * `MessageList(showToolCalls = false)`, or `CompositionLocalProvider(LocalShowToolCalls provides false)`.
  */
 public val LocalShowToolCalls: ProvidableCompositionLocal<Boolean> = staticCompositionLocalOf { true }

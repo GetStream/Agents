@@ -16,7 +16,7 @@ import io.getstream.agents.android.core.VoiceSession
  * val voiceState = rememberVoiceState {
  *     VoiceSession.start(context, agents, SessionOptions(agent = "my-agent"))
  * }
- * VoiceScreen(voiceState)
+ * AgentVoiceScreen(voiceState)
  * ```
  *
  * Internally backed by a private `ViewModel` so standalone voice screens need zero `ViewModel`
