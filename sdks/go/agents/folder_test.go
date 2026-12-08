@@ -734,9 +734,9 @@ func TestASimulationThatNamesNoUserKeepsItsFingerprint(t *testing.T) {
 func TestASimulationNamesTheUserItsConversationsAreHeldFor(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "shop")
 	write(t, root, "agent.yaml", "name: shop\n")
-	write(t, root, "simulations/orders.yaml", `- name: where is my order
-  scenario: Ask where order NS-1042 is.
-  assertion: The agent says when it arrives.
+	write(t, root, "simulations/points.yaml", `- name: points balance
+  scenario: Ask how many loyalty points you have.
+  assertion: The agent gives the balance.
   user_id: shopper-42
 - name: opening hours
   scenario: Ask when the shop opens.

@@ -410,7 +410,7 @@ func (s *TextSuite) TestAToolFromAnEarlierTurnIsNotCreditedToTheNextOne() {
 // A Dispatch worker's tool that reads the signed-in user's data can only answer in a
 // simulation when the call says whose data it is.
 func (s *TextSuite) TestAWorkersToolCallInASimulationIsForTheUserItNames() {
-	desk := &orderDesk{}
+	desk := &pointsDesk{}
 	s.manager.HostTools(desk)
 	runner := &Runner{sessions: s.manager, logger: slog.New(slog.DiscardHandler)}
 	spec := runner.spec(
@@ -425,42 +425,42 @@ func (s *TextSuite) TestAWorkersToolCallInASimulationIsForTheUserItNames() {
 	held := over.(*written)
 	held.within = 2 * time.Second
 
-	s.model.says(answer{call: llm.ToolCall{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"NS-1042"}`}})
-	s.model.says(answer{text: "It arrives tomorrow."})
-	reply, err := held.Say(s.ctx, "Where is my order NS-1042?")
+	s.model.says(answer{call: llm.ToolCall{ID: "call-1", Name: "loyalty_points", Arguments: `{}`}})
+	s.model.says(answer{text: "You have 120 points."})
+	reply, err := held.Say(s.ctx, "How many points do I have?")
 
 	s.Require().NoError(err)
 	s.Equal([]*dispatch.User{{ID: "shopper-42"}}, desk.asked())
 	s.Require().Len(reply.Tools, 1)
-	s.Equal("NS-1042 arrives tomorrow for shopper-42", reply.Tools[0].Result)
+	s.Equal("120 points for shopper-42", reply.Tools[0].Result)
 }
 
-// orderDesk is a Dispatch worker hosting lookup_order, which answers only for a signed-in user,
+// pointsDesk is a Dispatch worker hosting loyalty_points, which answers only for a signed-in user,
 // as a worker's per-customer tool does.
-type orderDesk struct {
+type pointsDesk struct {
 	mu    sync.Mutex
 	users []*dispatch.User
 }
 
-func (d *orderDesk) HostedTools(string, string) ([]dispatch.Tool, time.Duration) {
+func (d *pointsDesk) HostedTools(string, string) ([]dispatch.Tool, time.Duration) {
 	return []dispatch.Tool{{
-		Name: "lookup_order", Description: "Look up one of the signed-in customer's orders.",
-		Parameters: map[string]any{"type": "object", "properties": map[string]any{"order": map[string]any{"type": "string"}}},
+		Name: "loyalty_points", Description: "Read the signed-in customer's loyalty points.",
+		Parameters: map[string]any{"type": "object", "properties": map[string]any{}},
 	}}, time.Minute
 }
 
-func (d *orderDesk) RunHosted(_ context.Context, _, _ string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
+func (d *pointsDesk) RunHosted(_ context.Context, _, _ string, call dispatch.ToolCall) ([]llm.ContentPart, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.users = append(d.users, call.User)
 	if call.User == nil {
 		return nil, errors.New("no signed-in customer")
 	}
-	return llm.TextParts("NS-1042 arrives tomorrow for " + call.User.ID), nil
+	return llm.TextParts("120 points for " + call.User.ID), nil
 }
 
 // asked is who each call was made for, in the order they came.
-func (d *orderDesk) asked() []*dispatch.User {
+func (d *pointsDesk) asked() []*dispatch.User {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return append([]*dispatch.User(nil), d.users...)
