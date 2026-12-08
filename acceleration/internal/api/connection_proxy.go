@@ -180,6 +180,8 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header()[name] = values
 	}
+	// Only the router names its region's address: an SDK sends the next request to it.
+	w.Header().Del(regionURLHeader)
 	// A link under api_base goes to this connection's proxy instead (proxiedLinks).
 	w.Header().Del("Link")
 	if links := proxiedLinks(response.Header.Values("Link"), base, s.connectionProxyURL(connection.ID)); len(links) > 0 {
