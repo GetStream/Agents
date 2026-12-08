@@ -574,12 +574,7 @@ func (s *Server) runRelayedCommands(ctx context.Context, found *session.Session,
 		// The other node holds the socket's address, so only its user is counted here.
 		sender := routing.Caller{UserID: proxy.owner.UserID, ServerSide: proxy.owner.Kind == auth.KindServer,
 			Verified: proxy.owner.UserID != "" && proxy.owner.Kind.Verified(), Guest: proxy.guest}
-		if command.Type == "close" {
-			if s.closesSession(found, proxy.seat.Owner) {
-				proxy.closing.Store(true)
-			}
-		}
-		s.applyCommand(ctx, found, proxy.seat, sender, command)
+		s.applyCommand(ctx, found, proxy.seat, sender, command, &proxy.closing)
 	}
 }
 

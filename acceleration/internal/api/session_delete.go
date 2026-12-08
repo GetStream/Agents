@@ -25,7 +25,7 @@ func (s *Server) registerSessionDelete(route *apirouting.Router) {
 			"session is kept, stopped: deleting it again later deletes the rest.\n\n" +
 			"To end a call and keep the conversation, stop the session instead.",
 		Responses:  map[string]*huma.Response{"204": {Description: "The session is deleted"}},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusServiceUnavailable},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.deleteSession))
 }
