@@ -187,7 +187,7 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New("session: " + message)))
 	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
-		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
+		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger, permissions: m.options.Permissions,
 		approvals: approvals{wait: m.options.Connectors.ApprovalWait, poll: m.options.Connectors.LoginPoll}}
 	// Opened on the context a call runs on (dispatcher.correlated): a refresh while the tools
 	// are listed is audited as one during a call is, with no request or session id for an

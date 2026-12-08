@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -84,6 +85,26 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	unavailable := fmt.Sprintf("%s runs only once the user allows it, and nobody can be "+
 		"asked here, so it was not run. Tell the user it needs their approval in a chat of their own.", call.Name)
 	return d.approvals.hold(ctx, d.spec, title, unavailable, call)
+}
+
+// mayApprove reports whether the session's caller may answer approvals. A caller that may not
+// would wait out the whole approvalWait for an answer it cannot give. In shadow it counts what
+// enforce would have refused and says yes, as check 2 does when the session opens.
+func (d *dispatcher) mayApprove(ctx context.Context) bool {
+	if d.permissions == nil || !endUserKind(d.spec) {
+		return true
+	}
+	set := permission.For(d.spec.CallerKind, d.spec.Caller)
+	result := d.permissions.Session(ctx, set, nil, permission.Features{permission.ToolApprove}, nil, d.spec.CustomerID, d.spec.ID)
+	return len(result.Drop()) == 0
+}
+
+// cannotApprove is what the model reads, and how the call is recorded, when the caller may not
+// answer approvals.
+func (d *dispatcher) cannotApprove(call llm.ToolCall) ([]llm.ContentPart, failure) {
+	return approvalText("unavailable", fmt.Sprintf("%s runs only once the user allows it, and this user may not allow "+
+			"it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat.", call.Name)),
+		failure{kind: store.InvocationDenied, message: "declined: the caller may not approve"}
 }
 
 // hold waits until spec's user, or the writer of the message the reply answers in a channel of
