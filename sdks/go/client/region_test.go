@@ -418,34 +418,39 @@ func (s *followSuite) TestASecondWrongRegionWithoutAnotherRegionKeepsNothing() {
 	}
 }
 
-func (s *followSuite) TestABackendSetToARegionOrAURLIsNotMoved() {
+// refusedTwiceOnRegion calls a backend that is set to a region twice. The regional host refuses
+// the app, and both calls must reach it and get the 403 back, not follow it.
+func (s *followSuite) refusedTwiceOnRegion(backend stream.Backend) {
+	s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = serveSettings
+	api := s.client(backend)
+
+	for range 2 {
+		_, err := api.Settings().App(s.T().Context())
+		var refused *stream.RouterError
+		s.Require().ErrorAs(err, &refused)
+		s.Equal(stream.WrongRegionCode, refused.Code)
+	}
+
+	s.Equal([]string{regional, regional}, s.hostsSeen())
+	s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
+}
+
+func (s *followSuite) TestABackendSetToARegionIsNotMoved() {
+	s.refusedTwiceOnRegion(stream.Backend{Region: "us-east4"})
+}
+
+func (s *followSuite) TestABackendSetToARegionURLIsNotMoved() {
 	regionURL, err := stream.RegionURL("us-east4")
 	s.Require().NoError(err)
-	for name, backend := range map[string]stream.Backend{
-		"a region":            {Region: "us-east4"},
-		"a region's URL":      {URL: regionURL},
-		"a region in the env": {},
-	} {
-		s.Run(name, func() {
-			s.requests = nil
-			if name == "a region in the env" {
-				s.T().Setenv(stream.RegionEnv, "us-east4")
-			}
-			s.hosts[regional] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
-			s.hosts[otherHost] = serveSettings
-			api := s.client(backend)
 
-			for range 2 {
-				_, err := api.Settings().App(s.T().Context())
-				var refused *stream.RouterError
-				s.Require().ErrorAs(err, &refused)
-				s.Equal(stream.WrongRegionCode, refused.Code)
-			}
+	s.refusedTwiceOnRegion(stream.Backend{URL: regionURL})
+}
 
-			s.Equal([]string{regional, regional}, s.hostsSeen())
-			s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
-		})
-	}
+func (s *followSuite) TestABackendWhoseRegionIsInTheEnvironmentIsNotMoved() {
+	s.T().Setenv(stream.RegionEnv, "us-east4")
+
+	s.refusedTwiceOnRegion(stream.Backend{})
 }
 
 func (s *followSuite) TestAFailureOfTheRetryIsTheFailureReturned() {
@@ -492,23 +497,28 @@ func (s *followSuite) TestAHostThatIsNotARouterOfTheHostedDomainIsNotFollowed() 
 	s.Equal([]string{"router.example.com"}, s.hostsSeen())
 }
 
-func (s *followSuite) TestACustomHostIsNotMoved() {
-	for _, named := range []string{"https://accelerate-europe-west4.example.com", "https://" + otherHost} {
-		s.Run(named, func() {
-			s.requests = nil
-			s.hosts["accelerate.example.com"] = refuseWith(stream.WrongRegionCode, named)
-			s.hosts["accelerate-europe-west4.example.com"] = serveSettings
-			s.hosts[otherHost] = serveSettings
-			api := s.client(stream.Backend{URL: "https://accelerate.example.com"})
+// refusedOnCustomHost calls a custom host that refuses the app and names region as its regional
+// URL. The call must stop at the custom host and get the 403 back.
+func (s *followSuite) refusedOnCustomHost(region string) {
+	s.hosts["accelerate.example.com"] = refuseWith(stream.WrongRegionCode, region)
+	s.hosts["accelerate-europe-west4.example.com"] = serveSettings
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{URL: "https://accelerate.example.com"})
 
-			_, err := api.Settings().App(s.T().Context())
+	_, err := api.Settings().App(s.T().Context())
 
-			var refused *stream.RouterError
-			s.Require().ErrorAs(err, &refused)
-			s.Equal(stream.WrongRegionCode, refused.Code)
-			s.Equal([]string{"accelerate.example.com"}, s.hostsSeen())
-		})
-	}
+	var refused *stream.RouterError
+	s.Require().ErrorAs(err, &refused)
+	s.Equal(stream.WrongRegionCode, refused.Code)
+	s.Equal([]string{"accelerate.example.com"}, s.hostsSeen())
+}
+
+func (s *followSuite) TestACustomHostNamingARegionOfTheHostedDomainIsNotMoved() {
+	s.refusedOnCustomHost("https://" + otherHost)
+}
+
+func (s *followSuite) TestACustomHostNamingARegionOnItsOwnDomainIsNotMoved() {
+	s.refusedOnCustomHost("https://accelerate-europe-west4.example.com")
 }
 
 // The default host over plain http is not DefaultURL, so its token is never sent on, over
