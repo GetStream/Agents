@@ -15,16 +15,16 @@ import (
 
 // Listener gives each connection it accepts a send timeout. A write fails once a whole timeout passes in which the
 // kernel took none of its bytes into the connection's send buffer, and the server then closes the connection. A write
-// that got some bytes in before its deadline gets a fresh timeout for the rest. What sets how long a write waits is the server's send queue, not the
-// client's receive buffer: Linux wakes a writer blocked on a full send buffer only once about a third of the queue has
-// drained. So a client that stops reading for timeout is cut, and so is one that reads less than about a third of the
-// server's send buffer per timeout, even though it keeps reading. That threshold is an estimate that depends on how
-// large the send buffer has grown. On loopback it grows to about 4 MB, and a client reading 3.2 MB/s left writes
-// waiting 450-500 ms, which puts the cut near 25 KB/s at 60 s. On a real network the send buffer usually stays at tens
-// to hundreds of KB, so the cut is lower, around 1-5 KB/s (not measured), except for a client that read fast first and
-// slowed down later, which keeps the larger buffer. See sendTimeout in cmd/router. A connection with nothing to write,
-// such as an SSE stream between events or an idle WebSocket, is never cut. The timer keeps running after a handler
-// hijacks the connection.
+// that got some bytes in before its deadline gets a fresh timeout for the rest. What sets how long a write waits is the
+// server's send queue, not the client's receive buffer: Linux wakes a writer blocked on a full send buffer only once
+// about a third of the queue has drained. So a client that stops reading for timeout is cut, and so is one that reads
+// less than about a third of the server's send buffer per timeout, even though it keeps reading. That threshold is an
+// estimate that depends on how large the send buffer has grown. On loopback it grows to about 4 MB, and a client
+// reading 3.2 MB/s left writes waiting 450-500 ms, which puts the cut near 25 KB/s at 60 s. On a real network the send
+// buffer usually stays at tens to hundreds of KB, so the cut is lower, around 1-5 KB/s (not measured), except for a
+// client that read fast first and slowed down later, which keeps the larger buffer. See sendTimeout in cmd/router. A
+// connection with nothing to write, such as an SSE stream between events or an idle WebSocket, is never cut. The timer
+// keeps running after a handler hijacks the connection.
 func Listener(listener net.Listener, timeout time.Duration) net.Listener {
 	return timedListener{Listener: listener, timeout: timeout}
 }
