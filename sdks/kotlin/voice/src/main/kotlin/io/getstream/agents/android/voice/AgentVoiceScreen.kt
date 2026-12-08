@@ -69,6 +69,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
  * Drop-in, edge-to-edge voice session screen backed by Stream's audio-reactive [VoiceGlow] /
  * [VoiceWave], synchronized two-line [VoiceCaptions], inline [VoiceToolApprovalCard], automatic
  * `RECORD_AUDIO` permission handling, and circular [VoiceControls].
+ *
+ * The top bar, indicator, captions, and controls come from [LocalVoiceComponentFactory]; override
+ * the [VoiceComponentFactory] methods you want to replace. [visual], [indicatorColors], and
+ * [listeningColors] reach the indicator through [VoiceIndicatorParams].
  */
 @Composable
 public fun AgentVoiceScreen(
@@ -80,25 +84,6 @@ public fun AgentVoiceScreen(
     containerColor: Color = MaterialTheme.colorScheme.background,
     indicatorColors: List<Color> = VoiceVisualizationDefaults.colors(),
     listeningColors: List<Color> = UserSpeakingColors,
-    topBar: @Composable () -> Unit = {},
-    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit = { phase, level ->
-        VoiceIndicator(
-            phase = phase,
-            audioLevel = level,
-            visual = visual,
-            colors = indicatorColors,
-            listeningColors = listeningColors,
-        )
-    },
-    captions: @Composable (VoiceCaption?) -> Unit = { caption ->
-        VoiceCaptions(caption = caption)
-    },
-    controls: @Composable (VoiceState, onStart: () -> Unit) -> Unit = { voiceState, onStart ->
-        VoiceControls(
-            state = voiceState,
-            onStart = onStart,
-        )
-    },
 ) {
     val readAudioLevel: () -> Float? = remember(state) { { state.audioLevel.value } }
     val context = LocalContext.current
@@ -133,13 +118,14 @@ public fun AgentVoiceScreen(
         }
     }
 
+    val factory = LocalVoiceComponentFactory.current
     Scaffold(
         modifier = modifier,
         containerColor = containerColor,
         contentWindowInsets = contentWindowInsets,
-        topBar = topBar,
+        topBar = { factory.TopBar(VoiceTopBarParams(state = state)) },
         bottomBar = {
-            controls(state, startWithPermission)
+            factory.Controls(VoiceControlsParams(state = state, onStart = startWithPermission))
         },
     ) { innerPadding ->
         Column(
@@ -154,7 +140,10 @@ public fun AgentVoiceScreen(
             VoiceIndicatorSlot(
                 state = state,
                 readAudioLevel = readAudioLevel,
-                indicator = indicator,
+                factory = factory,
+                visual = visual,
+                colors = indicatorColors,
+                listeningColors = listeningColors,
             )
 
             if (permissionDenied) {
@@ -171,7 +160,7 @@ public fun AgentVoiceScreen(
             VoiceFeedbackSlot(state = state)
 
             Spacer(Modifier.weight(1f))
-            VoiceCaptionsSlot(state = state, captions = captions)
+            VoiceCaptionsSlot(state = state, factory = factory)
         }
     }
 }
@@ -180,10 +169,21 @@ public fun AgentVoiceScreen(
 private fun VoiceIndicatorSlot(
     state: VoiceState,
     readAudioLevel: () -> Float?,
-    indicator: @Composable (CallConnectionState, () -> Float?) -> Unit,
+    factory: VoiceComponentFactory,
+    visual: VoiceVisual,
+    colors: List<Color>,
+    listeningColors: List<Color>,
 ) {
     val phase by state.phase.collectAsStateWithLifecycle()
-    indicator(phase, readAudioLevel)
+    factory.Indicator(
+        VoiceIndicatorParams(
+            phase = phase,
+            audioLevel = readAudioLevel,
+            visual = visual,
+            colors = colors,
+            listeningColors = listeningColors,
+        ),
+    )
 }
 
 @Composable
@@ -215,10 +215,10 @@ private fun VoiceFeedbackSlot(state: VoiceState) {
 @Composable
 private fun VoiceCaptionsSlot(
     state: VoiceState,
-    captions: @Composable (VoiceCaption?) -> Unit,
+    factory: VoiceComponentFactory,
 ) {
     val caption by state.caption.collectAsStateWithLifecycle()
-    captions(caption)
+    factory.Captions(VoiceCaptionsParams(caption = caption))
 }
 
 /** Inline Material 3 approval prompt for a tool call raised during a voice session. */
