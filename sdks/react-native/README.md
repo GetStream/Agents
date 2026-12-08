@@ -226,7 +226,9 @@ dictation module out of the iOS build.
 **Bare React Native**: autolinking finds the package; run `pod install`. For dictation on iOS,
 put `$StreamAgentsEnableDictation = true` above `use_native_modules!` in the Podfile and add
 `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` to `Info.plist`; on
-Android, add `RECORD_AUDIO` to the manifest.
+Android, add `RECORD_AUDIO` to the manifest. With `react-native-image-picker` installed the
+composer has a Camera row, which needs `NSCameraUsageDescription` in `Info.plist` (iOS ends the
+app without it) and `CAMERA` in the manifest.
 
 ## Names on iOS and Android
 
