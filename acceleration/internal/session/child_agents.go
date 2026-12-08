@@ -144,7 +144,9 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	spec := FromConfig(config)
 	spec.CustomerID = r.spec.CustomerID
-	spec.Caller, spec.CallerKind = r.spec.Caller, r.spec.CallerKind
+	// The child's session is checked as its parent's was, so a device gets no feature through the
+	// child that its own session went without.
+	spec.Caller, spec.CallerKind, spec.OpenedByRequest = r.spec.Caller, r.spec.CallerKind, r.spec.OpenedByRequest
 	// What the parent's conversation is, as the router opened it, goes on to the child: a child of a
 	// thread everyone writes in, or of a conversation open to its members, is as shared as its
 	// parent, so it attaches no one person's connection. Dispatched and HandedOutBy only mark the

@@ -7,11 +7,13 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -114,20 +116,27 @@ func TestChildConversationSuite(t *testing.T) {
 
 func (s *ChildConversationSuite) SetupTest() {
 	s.connectorFixture.SetupTest()
-	logger := slog.New(slog.DiscardHandler)
+	s.model = &childProbeLLM{}
+	s.useManager(config.PermissionsEnforce, slog.New(slog.DiscardHandler))
+
+	// The child is a text agent that binds the connector as the caller's own.
+	s.useChild(s.chosen("crm", "whoami"))
+}
+
+// useManager runs the test's sessions on a manager whose permissions are in mode, logging to logger.
+func (s *ChildConversationSuite) useManager(mode config.PermissionsMode, logger *slog.Logger) {
 	transports, err := core.NewTransports(core.TransportsConfig{Resolver: s.resolver, Timeout: fixtureRequestTimeout,
 		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
 			return &http.Client{Transport: wrap(s.provider.Client().Transport), Timeout: timeout}
 		}})
 	s.Require().NoError(err)
-	s.model = &childProbeLLM{}
 	reasoning := llmrouter.NewRegistry()
 	reasoning.Register("stub", func(routing.Spec) (llmrouter.Provider, error) { return s.model, nil })
 	reasoner, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: logger})
 	s.Require().NoError(err)
 	s.T().Cleanup(reasoner.Close)
 	manager, err := NewManager(ManagerOptions{
-		LLM: reasoner, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, logger),
+		LLM: reasoner, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: mode}, logger),
 		Connectors: Connectors{Registry: s.registry, Transports: transports},
 		Sandboxes:  metered.NewSandboxes(metered.SandboxesOptions{Logger: logger}),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
@@ -137,10 +146,12 @@ func (s *ChildConversationSuite) SetupTest() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(manager.Shutdown()) })
 	s.manager, s.model.manager = manager, manager
+}
 
-	// The child is a text agent that binds the connector as the caller's own.
+// useChild makes the child a text agent of its own with bindings.
+func (s *ChildConversationSuite) useChild(bindings ...store.ConnectorBinding) {
 	s.child = store.AgentConfig{CustomerID: s.customerID, Name: "kid-" + uuid.NewString(), Mode: store.AgentModeText,
-		Models: store.AgentModels{LLM: "en-low-latency"}, Connectors: []store.ConnectorBinding{s.chosen("crm", "whoami")}}
+		Models: store.AgentModels{LLM: "en-low-latency"}, Connectors: bindings}
 	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
 	s.model.childID = s.child.ID
 }
@@ -177,21 +188,90 @@ func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
 	return asked
 }
 
-// TestARouterOpenedSessionForAGuestIsNotChecked: a child's run is a session the router opens for
-// the guest whose session handed it work. It is incognito, which a guest may not ask for, and it is
-// not refused: the app's config chose it, and no device asked for it.
-func (s *ChildConversationSuite) TestARouterOpenedSessionForAGuestIsNotChecked() {
-	s.child = store.AgentConfig{CustomerID: s.customerID, Name: "kid-" + uuid.NewString(), Mode: store.AgentModeText,
-		Models: store.AgentModels{LLM: "en-low-latency"}}
-	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
-	s.model.childID = s.child.ID
+// TestAGuestsChildIsIncognitoAndNotRefused: a child's run is incognito, which a guest may not ask
+// for. The run is not refused: the router made it incognito, and no device asked for it.
+func (s *ChildConversationSuite) TestAGuestsChildIsIncognitoAndNotRefused() {
+	s.useChild()
 
-	asked := s.handsOff(func(spec *Spec) {
-		spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1"}, auth.KindGuest, true
-	})
+	asked := s.handsOff(asGuest)
 
 	s.Equal(auth.KindGuest, asked.child.CallerKind)
 	s.True(asked.child.Incognito)
+}
+
+// TestAGuestsChildGoesWithoutTheConnectorItsConfigBinds: a guest has no session.connectors, so its
+// own session goes without the connectors of its config. The child's session goes without them too,
+// or the guest could use the app's connection through the child.
+func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfigBinds() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+
+	asked := s.handsOff(asGuest)
+
+	s.NotContains(asked.tools, "crm__whoami", "the guest's child was offered the app's connector")
+	s.Empty(asked.child.ConnectorBindings)
+}
+
+// TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every
+// permission, so a check that dropped the child's connector for every device would fail it.
+func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConfigBinds() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+
+	asked := s.handsOff(func(spec *Spec) { spec.OpenedByRequest = true })
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
+// TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector is the control for the backend: it opens
+// a session for a guest as a server-side caller, which is not checked.
+func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+
+	asked := s.handsOff(func(spec *Spec) {
+		spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1", ServerSide: true}, auth.KindServer, true
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
+// TestAChildOfAGuestsScheduledRunKeepsItsConnector is the control for a scheduled run: the router
+// opens it for the guest as a server-side caller, and no request opened it.
+func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnector() {
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+
+	asked := s.handsOff(func(spec *Spec) {
+		spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+}
+
+// TestShadowKeepsAGuestsChildsConnectorAndCountsIt: in shadow the child keeps the connector, and
+// the drop that enforce would make is counted and logged for the child's session, as for any
+// session of a guest.
+func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsIt() {
+	logged := &syncBuffer{}
+	s.useManager(config.PermissionsShadow, slog.New(slog.NewTextHandler(logged, nil)))
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionConnectors))
+	before := testutil.ToFloat64(counted)
+
+	// The parent turns search off, so its own line does not hold back the child's for a minute.
+	asked := s.handsOff(func(spec *Spec) {
+		asGuest(spec)
+		spec.SearchTarget = noSearch
+	})
+
+	s.Contains(asked.tools, "crm__whoami")
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+	var refusals []string
+	for line := range strings.SplitSeq(logged.String(), "\n") {
+		if strings.Contains(line, "would refuse a device a session feature") {
+			refusals = append(refusals, line)
+		}
+	}
+	s.Require().Len(refusals, 1)
+	s.Contains(refusals[0], "session="+asked.child.ID)
+	s.Contains(refusals[0], string(permission.SessionConnectors))
 }
 
 // TestAChildOfABackendOpenedThreadUsesNoOnesConnection: a backend opens a thread for one of its
@@ -208,11 +288,7 @@ func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConne
 // TestAThreadChildKeepsTheAppsOwnConnection: sharing takes away a person's connection, not the app's
 // own, so a child bound to the app's connection keeps it in a thread.
 func (s *ChildConversationSuite) TestAThreadChildKeepsTheAppsOwnConnection() {
-	app := s.connection("", "primary")
-	s.child = store.AgentConfig{CustomerID: s.customerID, Name: "kid-" + uuid.NewString(), Mode: store.AgentModeText,
-		Models: store.AgentModels{LLM: "en-low-latency"}, Connectors: []store.ConnectorBinding{s.fixed("crm", app, "whoami")}}
-	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
-	s.model.childID = s.child.ID
+	s.useChild(s.fixed("crm", s.connection("", "primary"), "whoami"))
 
 	asked := s.handsOff(func(spec *Spec) { spec.Thread, spec.CallerKind = true, auth.KindServer })
 
@@ -266,4 +342,9 @@ func (s *ChildConversationSuite) TestAChildOfAHandedOutMessageIsMarkedAsTheSameH
 	s.True(asked.child.Dispatched)
 	s.Equal("writer-1", asked.child.HandedOutBy)
 	s.False(asked.child.Thread, "a hand-out is no thread")
+}
+
+// asGuest makes the parent's session one that a guest's device opened.
+func asGuest(spec *Spec) {
+	spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1"}, auth.KindGuest, true
 }
