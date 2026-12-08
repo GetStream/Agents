@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -229,6 +230,57 @@ func (s *PermissionsSuite) TestASignedInUsersToolApprovalOnTheEventsSocketIsAnsw
 	s.Require().NoError(events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
 
 	s.Equal("call-1", s.await(events, "tool_approval_ignored")["tool_call_id"])
+}
+
+// The socket opens with session.read alone. Without a check of each frame, a caller that may read a
+// session but not write to it would start a turn through the socket.
+func (s *PermissionsSuite) TestARespondFrameNeedsThePermissionsOfCreateResponse() {
+	opened := s.client.createSession(CreateSessionRequest{})
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "respond", Text: "hello"})
+
+	refused := s.await(events, "error")
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Equal("llm", refused["context"], "a client stops waiting for the reply")
+	s.Contains(refused["error"], `"turn.create"`)
+}
+
+// Without a check of each frame, a caller that may read a session but not stop it would stop it
+// through the socket.
+func (s *PermissionsSuite) TestACloseFrameNeedsThePermissionsOfStopSession() {
+	opened := s.client.createSession(CreateSessionRequest{})
+	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "close"})
+
+	refused := s.await(events, "error")
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(refused["error"], `"session.stop"`)
+}
+
+// The control: a guest has turn.create, so a check that refused every frame but tool_approval
+// would refuse its reply. Its backend opens a session off the record, which answers without Chat.
+func (s *PermissionsSuite) TestAGuestsRespondFrameIsAnswered() {
+	opened := s.serverClient.actingFor(s.guestClient).createSession(offTheRecord())
+	events := s.guestClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "hello"}))
+
+	s.NotEmpty(s.await(events, "responded"))
+}
+
+// The control: a guest has session.stop, so its close frame still ends the session.
+func (s *PermissionsSuite) TestAGuestsCloseFrameEndsTheSession() {
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+	events := s.guestClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "close"}))
+
+	s.Eventually(func() bool {
+		_, held := s.manager.Get(opened.Id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
+		return !held
+	}, settleFor, 10*time.Millisecond, "the guest's close did not end the session")
 }
 
 // A guest has no session.voice: without the session check it would open a voice session, whose
@@ -613,6 +665,34 @@ func (s *ShadowPermissionsSuite) TestAGuestsToolApprovalOnTheEventsSocketIsOnlyC
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// A guest's voice socket is refused once in enforce, before the upgrade. If the session check
+// counted session.voice again, the metric would show two refusals for each socket.
+func (s *ShadowPermissionsSuite) TestAGuestsVoiceSocketIsCountedOnce() {
+	operation := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.OpenSocketSession)
+	feature := permission.WouldRefuse.WithLabelValues(permission.CheckSessionRefuse, string(auth.KindGuest), string(permission.SessionVoice))
+	operations, features := testutil.ToFloat64(operation), testutil.ToFloat64(feature)
+	connection := s.guestClient.opens("/v1/agents/socket")
+
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{}}))
+
+	s.NotEmpty(s.await(connection, "session"), "shadow opens the guest's socket session")
+	s.Equal(1.0, testutil.ToFloat64(operation)-operations)
+	s.Equal(0.0, testutil.ToFloat64(feature)-features)
+}
+
+// In shadow a frame that enforce would refuse is applied, and counted once.
+func (s *ShadowPermissionsSuite) TestARespondFrameIsOnlyCounted() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, "", permission.CreateResponse)
+	before := testutil.ToFloat64(counted)
+	opened := s.serverClient.createSession(offTheRecord())
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "respond", Text: "hello"})
+
+	s.NotEmpty(s.await(events, "responded"))
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // A guest the router minted holds a token of kind authenticated; counted under that kind it would
 // hide among signed-in users.
 func (s *ShadowPermissionsSuite) TestARouterMintedGuestIsCountedAsAGuest() {
@@ -809,6 +889,23 @@ func (s *RouterSuite) backendSessionWithATool(guest *testClient) backendOpened {
 	opened := acting.createSession(CreateSessionRequest{Tools: &[]SessionTool{backendTool}})
 	s.endHere(opened.Id)
 	return backendOpened{id: opened.Id, guest: guest}
+}
+
+// offTheRecord is a session in writing that keeps no conversation, so its turns are answered without Chat.
+func offTheRecord() CreateSessionRequest {
+	return CreateSessionRequest{Incognito: pointerTo(true), Llm: pointerTo("llm-flow")}
+}
+
+// readerKind is a caller kind with no permissions. No kind may read a session and not write to it yet,
+// so it stands in for one in the tests of the frames that write.
+const readerKind auth.Kind = "reader"
+
+// applyAsAReader applies command to the session id as the frame of a reader's socket would be.
+func (s *RouterSuite) applyAsAReader(id string, command watcherCommand) {
+	owner := session.Owner{CustomerID: s.customerID(), UserID: s.utils.uuid(), Kind: readerKind}
+	var closing atomic.Bool
+	s.router.applyCommand(s.T().Context(), s.heldSession(id), session.Seat{Owner: owner},
+		routing.Caller{UserID: owner.UserID}, command, &closing)
 }
 
 // heldSession is the session the suite's router holds under id.
