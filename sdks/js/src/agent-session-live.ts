@@ -23,7 +23,7 @@ import type {
   ThinkingStatus,
 } from "./agent-session-state.js";
 import { ConfigurationError, RouterError } from "./errors/index.js";
-import { publishChanged } from "./publish.js";
+import { publishChanged, sameItems } from "./publish.js";
 import { followNetwork } from "./reconnect.js";
 import type { AudioSource, ImageSource } from "./responses.js";
 import type { Session } from "./session.js";
@@ -1255,10 +1255,6 @@ function sameStatus(a: ThinkingStatus, b: ThinkingStatus): boolean {
     return a.message === b.message && a.cause === b.cause && a.canRetry === b.canRetry;
   }
   return true;
-}
-
-function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
-  return a === b || (a.length === b.length && a.every((item, index) => item === b[index]));
 }
 
 function failureOf(error: unknown): Failure {

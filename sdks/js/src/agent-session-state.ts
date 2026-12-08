@@ -268,7 +268,8 @@ export type AgentSessionStateValue = {
   readonly isOffline: boolean;
   /**
    * The tool calls of the answer the agent is working on, every one since the person last
-   * spoke, before they show on its reply. Empty once the agent is done.
+   * spoke, before they show on its reply: all of them until it starts to write, then only those
+   * not finished. Empty once the agent is done.
    */
   readonly activeToolCalls: readonly AIToolCall[];
   /** The session, once it is open. */

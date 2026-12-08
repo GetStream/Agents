@@ -190,9 +190,10 @@ export function humanized(name: string): string {
 
 /**
  * The calls of the agent's latest answer, every turn of it since the person last spoke, while the
- * agent is still on it, and none once it is done. A call first seen here is taken to have begun as
- * long ago as it has run, on this device's clock, which is kept in `startedAt`; `made` keeps each
- * call as last made, so one that did not change is the same object.
+ * agent works on them: all of them until it starts to talk, when the answer has words, then only
+ * those not finished and sign-ins to retry, and none once the answer is done. A call first seen here is taken to have
+ * begun as long ago as it has run, on this device's clock, which is kept in `startedAt`; `made`
+ * keeps each call as last made, so one that did not change is the same object.
  */
 export function activeToolCalls(
   state: Pick<SessionState, "turns" | "toolCalls" | "activity">,
@@ -224,7 +225,7 @@ export function activeToolCalls(
   if (!active) {
     return [];
   }
-  return answer.map((from) => {
+  const calls = answer.map((from) => {
     const known = made.get(from.tool_call_id);
     if (known?.from === from) {
       return known.call;
@@ -233,6 +234,8 @@ export function activeToolCalls(
     made.set(from.tool_call_id, { from, call });
     return call;
   });
+  const talking = turns.some((turn) => turn.text.trim() !== "");
+  return talking ? calls.filter((call) => !isFinished(call.status) || call.authorization?.canRetry === true) : calls;
 }
 
 /** A call as the session's socket last reported it, titled by what it is doing. */
