@@ -6,6 +6,7 @@ import io.getstream.agents.android.a2ui.core.A2UIProtocol
 import io.getstream.agents.android.a2ui.core.Catalog
 import io.getstream.agents.android.a2ui.core.ComponentDefinition
 import io.getstream.agents.android.ui.AIUIComponent
+import io.getstream.agents.android.ui.AIUIComponentDefinition
 import java.util.Locale
 
 /**
@@ -52,6 +53,33 @@ internal object PortableComponents {
         return components.mapNotNull { component ->
             val definition = definition(component) ?: return@mapNotNull null
             if (taken.add(definition.name)) component to definition else null
+        }
+    }
+
+    /**
+     * Whether [arguments] fit the parameters of [definition]: each required one is there, and each
+     * one there has its parameter's type. While they don't, such as while they are still streaming
+     * in, the component shows nothing.
+     */
+    fun fits(arguments: Map<String, Any?>, definition: AIUIComponentDefinition): Boolean =
+        fitsObject(arguments, definition.parametersSchema)
+
+    // Whether [value] has the JSON Schema type of [schema]. A type it doesn't know fits anything.
+    private fun fits(value: Any?, schema: Map<*, *>): Boolean = when (schema["type"]) {
+        "string" -> value is String && (schema["enum"] as? List<*>)?.any { it == value } != false
+        "number" -> value is Number && value.toDouble().isFinite()
+        "integer" -> value is Number && value.toDouble().let { it.isFinite() && it % 1.0 == 0.0 }
+        "boolean" -> value is Boolean
+        "array" -> value is List<*> && value.all { item -> fits(item, A2UIJson.map(schema["items"]).orEmpty()) }
+        "object" -> value is Map<*, *> && fitsObject(value, schema)
+        else -> true
+    }
+
+    private fun fitsObject(value: Map<*, *>, schema: Map<*, *>): Boolean {
+        val required = A2UIJson.list(schema["required"]).orEmpty().filterIsInstance<String>().toSet()
+        return A2UIJson.map(schema["properties"]).orEmpty().all { (name, property) ->
+            val item = value[name] ?: return@all name !in required
+            fits(item, A2UIJson.map(property).orEmpty())
         }
     }
 
