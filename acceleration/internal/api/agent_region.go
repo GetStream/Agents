@@ -141,11 +141,8 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
 }
 
-// routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept: an
-// agent policy that loosens the app's strict one, canada_only, a strict policy whose geography
-// leaves out the shard serving this request, or a strict policy with the agent's region outside
-// it. Every save asks, an unchanged one too, since an agent kept as it is would still run its
-// work outside the geography.
+// routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept. It runs
+// on every save, an unchanged one too, because a kept agent would still run outside the geography.
 func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
 	app, err := s.store.Apps.RoutingPolicy(ctx, config.CustomerID, "")
 	if err != nil {
@@ -181,7 +178,7 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		return refuse(fmt.Sprintf("%s keeps this agent's work in %s, and this app is served from a region outside it: %s",
 			named, geography, fix)), true, nil
 	}
-	// An agent's region is named as the geography it lies in, us or eu.
+	// The region and the geography are both us or eu, so they compare directly.
 	if region := cmp.Or(config.Region, pricing.DefaultRegion); region != geography {
 		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: "+
 			"set region to %s", named, geography, geography), region), true, nil
