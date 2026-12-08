@@ -34,8 +34,8 @@ const (
 	SearchRun         Name = "search.run"
 )
 
-// All is every permission, in the order they are declared. The signed-in kinds get every
-// permission without this list, so a name missing here takes nothing from them.
+// All lists every permission, in the order they are declared. Signed-in kinds do not read it,
+// so a name missing here does not affect them.
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,

@@ -145,8 +145,8 @@ type Spec struct {
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
 	BackendOpened bool
-	// inheritedPermissions holds the permissions that the carried-on session already used. Create
-	// clears it after the check.
+	// inheritedPermissions are the permissions the ended session used, which a carry-on does not
+	// check again.
 	inheritedPermissions []permission.Name
 	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
 	// caller is of the same kind, and inherited() compares them with the current tools.
@@ -1018,11 +1018,11 @@ func (s Spec) duplex() agent.DuplexOptions {
 // one more row of guardedFeatures.
 type guardedFeature struct {
 	name permission.Name
-	// asked reports whether the device asked for the feature. A device can leave it out, so the
-	// check refuses it. Nil means a device cannot ask for it.
+	// asked reports whether the device asked for the feature. The check refuses the request when
+	// the device lacks the permission. Nil means a device cannot ask for it.
 	asked func(Spec) bool
-	// configured reports whether the agent config turned the feature on. The device cannot change
-	// the config, so the check drops the feature with drop. Nil means the config cannot turn it on.
+	// configured reports whether the agent config turned the feature on. The device did not choose
+	// it, so the check drops it and does not refuse the request. Nil means the config cannot turn it on.
 	configured func(Spec) bool
 	// drop takes the feature out. A feature the config or a fork can turn on needs one.
 	drop func(*Spec)
@@ -1031,8 +1031,7 @@ type guardedFeature struct {
 	forkCopies bool
 }
 
-// guardedFeatures holds every guarded feature, in the order a refusal names them. The incognito
-// that Manager.Run sets is not asked for. Search also counts on a spec that is not normalized yet.
+// guardedFeatures lists every guarded feature, in the order a refusal names them.
 var guardedFeatures = []guardedFeature{
 	{name: permission.SessionVoice, asked: func(s Spec) bool { return !s.Text }},
 	{
@@ -1042,6 +1041,7 @@ var guardedFeatures = []guardedFeature{
 		drop:       func(s *Spec) { s.VideoSource = "" },
 		forkCopies: true,
 	},
+	// Manager.Run sets runIncognito itself, so only a device's request counts.
 	{name: permission.SessionIncognito, asked: func(s Spec) bool { return s.Incognito && !s.runIncognito }},
 	{name: permission.SessionNavigate, asked: func(s Spec) bool { return s.Navigating }},
 	{
@@ -1059,6 +1059,7 @@ var guardedFeatures = []guardedFeature{
 		forkCopies: true,
 	},
 	{
+		// An empty SearchTarget means the default search, so it counts as on.
 		name:       permission.SearchRun,
 		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
 		drop:       func(s *Spec) { s.SearchTarget = noSearch },
@@ -1093,8 +1094,8 @@ func (s Spec) features() (asked, configured permission.Features) {
 	return asked, configured
 }
 
-// drop takes features out of the session, by the permission each needs. It fails on a name
-// that no row can drop, so a feature the check dropped cannot stay on.
+// drop turns off each feature by the name of its permission. It returns an error for a name with
+// no drop, because that feature would stay on.
 func (s *Spec) drop(names []permission.Name) error {
 	for _, name := range names {
 		i := slices.IndexFunc(guardedFeatures, func(feature guardedFeature) bool { return feature.name == name })
@@ -1127,10 +1128,7 @@ func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	s.Caller, s.CallerKind = caller, kind
 }
 
-// inherited returns the inheritedPermissions that the carry-on did not change. Tools are the only
-// feature a carry-on can change: a resume replaces them, and a caller of another kind answers them
-// in place of the one that declared them. Then they count as tools this caller adds, so
-// session.tools is checked again.
+// inherited returns inheritedPermissions without session.tools when the carry-on changed the tools, so the new tools are checked.
 func (s Spec) inherited() []permission.Name {
 	if reflect.DeepEqual(s.Tools, s.inheritedTools) {
 		return s.inheritedPermissions
