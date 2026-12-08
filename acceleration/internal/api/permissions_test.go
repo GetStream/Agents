@@ -524,6 +524,22 @@ func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// Shadow keeps the memory the backend chose in a guest's fork, and counts it as the feature enforce
+// would take out.
+func (s *ShadowPermissionsSuite) TestShadowKeepsTheMemoryOfABackendOpenedSessionInAGuestsFork() {
+	counted := permission.WouldRefuse.WithLabelValues("session", string(auth.KindGuest), string(permission.SessionMemory))
+	guest := s.data.createGuest()
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{
+		Memory: &SessionMemory{Enabled: true, UserId: &guest.userID},
+	})
+	before := testutil.ToFloat64(counted)
+
+	forked := s.heldSession(guest.forkSession(opened.Id, ForkSessionRequest{}).Id)
+
+	s.Equal(guest.userID, forked.Spec().Memory.UserID)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // A feature the agent config never turned on is not one enforce would take out: counted anyway,
 // shadow would show every guest session losing scheduling.
 func (s *ShadowPermissionsSuite) TestShadowCountsOnlyFeaturesTheSessionHas() {

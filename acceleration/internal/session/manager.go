@@ -3083,14 +3083,14 @@ func threadShaped(folded string) bool {
 // mode it only logs.
 func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
 	// The permissions that the carried-on session already used are not checked again. They are not
-	// stored, so a fork of this session is checked in full.
+	// stored, so a fork of this session is checked again, and drops what the backend chose (Forked).
 	inherited := spec.inherited()
-	spec.Inherited, spec.inheritedTools = nil, nil
+	asked, configured := spec.features()
+	spec.Inherited, spec.inheritedTools, spec.backendChose = nil, nil, false
 	if !spec.OpenedByRequest || !endUserKind(*spec) {
 		return nil
 	}
 	set := permission.For(spec.CallerKind, spec.Caller)
-	asked, configured := spec.features()
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	spec.drop(result.Drop())
 	return stack.Wrap(result.Err())
