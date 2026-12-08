@@ -181,6 +181,10 @@ specificity (`:where(:root)`). Override the ones to change, anywhere:
 }
 ```
 
+`--str-agents__composer-control-size` (2rem, a round button) is how tall the composer's controls
+are. Set it to the height of a bigger view put in `LeadingComposerView` or
+`TrailingComposerView`, so the text and the buttons line up with it.
+
 The dark theme is the class `str-agents__theme-dark` on any ancestor of the views. Every class
 starts with `str-agents__`, so a rule of the app's own can reach any part. The voice glow takes
 its color from `--str-agents__accent-primary` while the agent talks or works, unless `VoiceView`'s

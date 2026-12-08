@@ -439,6 +439,8 @@ button {
 .composer-bar > * {
   position: relative;
   pointer-events: auto;
+  /* As tall as the talk button, so the text and the composer's buttons line up with it. */
+  --str-agents__composer-control-size: 40px;
 }
 
 /* The conversation fades out under the composer, in the column it is in. */

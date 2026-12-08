@@ -395,7 +395,9 @@ export const MessageComposer = ({
         placeholder={placeholder ?? strings.composerPlaceholder}
         trailing={enableVoiceDictation ? <ComposerInputTrailingView composer={composer} disabled={disabled} /> : null}
       />
-      <TrailingComposerView composer={composer} />
+      <div className="str-agents__message-composer__trailing">
+        <TrailingComposerView composer={composer} />
+      </div>
     </form>
   );
 };
