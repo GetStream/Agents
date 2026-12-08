@@ -331,3 +331,18 @@ func (s *ChildAgentsSuite) TestAChildOutsideItsStrictParentsGeographyIsAFailedTo
 
 	s.Equal(len(fanned), strings.Count(run.FinalText, "tool: That did not work: the tool failed"), run.FinalText)
 }
+
+// An agent whose knowledge base is kept outside its app's geography cannot move there, since a
+// knowledge base is never moved: the refusal says to create a new agent, not to set its region.
+func (s *RegionsSuite) TestAnAgentWhoseKnowledgeBaseIsKeptOutsideItsAppsGeographyIsToldToCreateANewOne() {
+	documents := []map[string]string{{"source": "refunds.md", "text": "Refunds take thirty days."}}
+	status, agent, refusal := s.synced(map[string]any{"llm": haiku, "knowledge": documents})
+	s.Require().Equal(http.StatusOK, status, refusal)
+	s.setAppPolicy(shardmap.PolicyEUOnly)
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+agent.Id, map[string]any{"instructions": "Be brief."})
+	message := s.refusedAt("region", writeAnswer{write: "patch", status: status, body: body})
+
+	s.Contains(message, "its knowledge base is kept in us and never moves, so create a new agent with region eu")
+	s.NotContains(message, "set region to eu")
+}

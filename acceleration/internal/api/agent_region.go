@@ -180,8 +180,20 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	}
 	// The region and the geography are both us or eu, so they compare directly.
 	if region := cmp.Or(config.Region, pricing.DefaultRegion); region != geography {
-		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: "+
-			"set region to %s", named, geography, geography), region), true, nil
+		fix := "set region to " + geography
+		// A knowledge base is never moved, so an agent whose base is kept elsewhere cannot change region.
+		if namespace := strings.TrimSpace(config.KnowledgeNamespace); s.knowledge != nil && namespace != "" {
+			place, kept, err := s.knowledge.Place(ctx, config.CustomerID, namespace)
+			if err != nil {
+				return APIError{}, false, err
+			}
+			if kept && place.Region != geography {
+				fix = fmt.Sprintf("its knowledge base is kept in %s and never moves, so create a new agent with region %s",
+					place.Region, geography)
+			}
+		}
+		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: %s",
+			named, geography, fix), region), true, nil
 	}
 	// A child runs its models in its own region, inside this agent's conversation.
 	for i, child := range config.Agents {
