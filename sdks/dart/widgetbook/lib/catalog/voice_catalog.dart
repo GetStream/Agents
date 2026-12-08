@@ -251,18 +251,19 @@ WidgetbookComponent _buildCaptionViewComponent() => WidgetbookComponent(
   name: 'VoiceCaptions',
   useCases: [
     WidgetbookUseCase(
-      name: 'Interactive Captions (Pill & Fading)',
+      name: 'Interactive Captions',
       builder: (context) {
-        final style = context.knobs.object.segmented<VoiceCaptionStyle>(
-          label: 'Caption Style',
-          options: VoiceCaptionStyle.values,
-          initialOption: VoiceCaptionStyle.pill,
-          labelBuilder: (value) => value.name,
-        );
         final isUser = context.knobs.boolean(label: 'User Speaking (Italic)');
         final showSpeaker = context.knobs.boolean(label: 'Show Speaker Label', initialValue: true);
         final isVisible = context.knobs.boolean(label: 'Visible', initialValue: true);
         final longText = context.knobs.boolean(label: 'Long Tail-Fit Transcript');
+        final maxLines = context.knobs.int.slider(
+          label: 'Max Lines',
+          min: 1,
+          max: 4,
+          initialValue: 2,
+          divisions: 3,
+        );
         final text = longText
             ? 'I ordered two ceramic mugs last Tuesday and one of them arrived cracked in the box, '
                   'could you check whether a replacement can ship out tomorrow morning before noon?'
@@ -272,7 +273,7 @@ WidgetbookComponent _buildCaptionViewComponent() => WidgetbookComponent(
           maxWidth: 360,
           child: VoiceCaptions(
             caption: VoiceCaption(text: text, isUser: isUser, isVisible: isVisible),
-            style: style,
+            maxLines: maxLines,
             showSpeaker: showSpeaker,
           ),
         );

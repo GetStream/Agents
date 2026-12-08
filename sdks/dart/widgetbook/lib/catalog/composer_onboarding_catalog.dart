@@ -8,11 +8,7 @@ import '../support/preview_host.dart';
 
 WidgetbookFolder buildComposerOnboardingFolder() => WidgetbookFolder(
   name: '02 · Composer & Onboarding',
-  children: [
-    _buildChatComposerComponent(),
-    _buildStarterGridComponent(),
-    _buildSuggestionsViewComponent(),
-  ],
+  children: [_buildChatComposerComponent(), _buildSuggestionsViewComponent()],
 );
 
 WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
@@ -112,32 +108,6 @@ WidgetbookComponent _buildChatComposerComponent() => WidgetbookComponent(
           ),
         ),
       ),
-    ),
-  ],
-);
-
-WidgetbookComponent _buildStarterGridComponent() => WidgetbookComponent(
-  name: 'AIStarterGrid',
-  useCases: [
-    WidgetbookUseCase(
-      name: 'Default Grid',
-      builder: (context) {
-        final columns = context.knobs.int.slider(
-          label: 'Columns',
-          min: 1,
-          max: 3,
-          initialValue: 2,
-          divisions: 2,
-        );
-        return WidgetbookSurface(
-          maxWidth: 640,
-          child: AIStarterGrid(
-            starters: previewStarters,
-            crossAxisCount: columns,
-            onSelected: (starter) => showPreviewAction(context, 'Selected: ${starter.title}'),
-          ),
-        );
-      },
     ),
   ],
 );

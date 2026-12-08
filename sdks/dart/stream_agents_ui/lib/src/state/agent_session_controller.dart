@@ -9,7 +9,6 @@ import 'package:stream_agents_core/stream_agents_core.dart';
 
 import 'message_composer_controller.dart';
 import 'offline_error.dart';
-import 'tool_call_state.dart';
 
 typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback? onDispose});
 
@@ -75,7 +74,7 @@ final class AgentSessionController extends ChangeNotifier {
     AgentsException? error,
     AIAgentActivity? activity,
     AIConversationStatus status = AIConversationStatus.ready,
-    List<AIToolCallUIState> activeToolCalls = const [],
+    List<AIToolCallPart> activeToolCalls = const [],
     List<ToolApprovalRequest> pendingApprovals = const [],
     MessageComposerController? composer,
     this._onSignIn,
@@ -107,7 +106,7 @@ final class AgentSessionController extends ChangeNotifier {
     _error.value = error;
     _isOffline.value = isOffline || isOfflineError(error);
     _pendingApprovals.value = List<ToolApprovalRequest>.unmodifiable(pendingApprovals);
-    _activeToolCalls.value = List<AIToolCallUIState>.unmodifiable(activeToolCalls);
+    _activeToolCalls.value = List<AIToolCallPart>.unmodifiable(activeToolCalls);
     for (final call in activeToolCalls) {
       if (call.startedAt case final startedAt?) {
         _startTimesByCallId[call.id] = startedAt;
@@ -149,7 +148,7 @@ final class AgentSessionController extends ChangeNotifier {
   final _isOffline = ValueNotifier<bool>(false);
   final _error = ValueNotifier<AgentsException?>(null);
   final _pendingApprovals = ValueNotifier<List<ToolApprovalRequest>>(const []);
-  final _activeToolCalls = ValueNotifier<List<AIToolCallUIState>>(const []);
+  final _activeToolCalls = ValueNotifier<List<AIToolCallPart>>(const []);
   final _toolCallStartTimes = ValueNotifier<Map<String, DateTime>>(const {});
 
   final _sessionSubscriptions = <StreamSubscription<Object?>>[];
@@ -243,8 +242,8 @@ final class AgentSessionController extends ChangeNotifier {
   /// Pending client tool approval requests waiting on the session.
   ValueListenable<List<ToolApprovalRequest>> get pendingApprovals => _pendingApprovals;
 
-  /// Live UI states for tool calls in the latest agent turn.
-  ValueListenable<List<AIToolCallUIState>> get activeToolCalls => _activeToolCalls;
+  /// Live tool calls in the latest agent turn.
+  ValueListenable<List<AIToolCallPart>> get activeToolCalls => _activeToolCalls;
 
   /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
   ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
@@ -874,7 +873,7 @@ final class AgentSessionController extends ChangeNotifier {
 
     final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
     final pendingApprovalIds = {for (final request in activeApprovals) request.id};
-    final nextCalls = <AIToolCallUIState>[];
+    final nextCalls = <AIToolCallPart>[];
     if (hasToolSteps) {
       for (var i = startIndex; i < turns.length; i++) {
         for (final step in turns[i].steps) {
@@ -889,20 +888,20 @@ final class AgentSessionController extends ChangeNotifier {
               : call.progress.isNotEmpty
               ? call.progress
               : null;
-          final duration = call.duration > Duration.zero
-              ? call.duration
+          final durationMs = call.duration > Duration.zero
+              ? call.duration.inMilliseconds
               : call.status.isFinished
-              ? Duration.zero
+              ? 0
               : null;
           nextCalls.add(
-            AIToolCallUIState(
+            AIToolCallPart(
               id: call.id,
               name: call.tool,
-              title: call.displayTitle.isNotEmpty ? call.displayTitle : null,
+              displayTitle: call.displayTitle.isNotEmpty ? call.displayTitle : null,
               status: status,
-              detail: detail,
+              summary: detail,
               startedAt: _startTimesByCallId[call.id],
-              duration: duration,
+              durationMs: durationMs,
             ),
           );
         }
@@ -913,7 +912,7 @@ final class AgentSessionController extends ChangeNotifier {
       var changed = false;
       if (_setList(
         _activeToolCalls,
-        nextCalls.isEmpty ? const [] : List<AIToolCallUIState>.unmodifiable(nextCalls),
+        nextCalls.isEmpty ? const [] : List<AIToolCallPart>.unmodifiable(nextCalls),
       )) {
         changed = true;
       }
@@ -1101,7 +1100,7 @@ final class AgentSessionController extends ChangeNotifier {
         if (_set(_pendingMessage, null)) changed = true;
         if (_set(_status, AIConversationStatus.ready)) changed = true;
         if (_setList(_pendingApprovals, const <ToolApprovalRequest>[])) changed = true;
-        if (_setList(_activeToolCalls, const <AIToolCallUIState>[])) changed = true;
+        if (_setList(_activeToolCalls, const <AIToolCallPart>[])) changed = true;
         return changed;
       });
     }
@@ -1206,22 +1205,20 @@ extension AgentSessionControllerInternal on AgentSessionController {
   }
 }
 
-AIToolCallUIStatus _mapToolCallStatus(
-  ToolCallState call, {
-  required Set<String> pendingApprovalIds,
-}) {
+AIToolCallStatus _mapToolCallStatus(ToolCallState call, {required Set<String> pendingApprovalIds}) {
   if (!call.status.isFinished && pendingApprovalIds.contains(call.id)) {
-    return AIToolCallUIStatus.awaitingApproval;
+    return AIToolCallStatus.awaitingApproval;
   }
   return switch (call.status) {
-    ToolCallStatus.inProgress => AIToolCallUIStatus.running,
-    ToolCallStatus.waiting => AIToolCallUIStatus.awaitingApproval,
-    ToolCallStatus.success => AIToolCallUIStatus.completed,
-    ToolCallStatus.failed => AIToolCallUIStatus.failed,
-    ToolCallStatus.cancelled => AIToolCallUIStatus.cancelled,
-    final raw when raw == 'awaiting_approval' => AIToolCallUIStatus.awaitingApproval,
+    ToolCallStatus.inProgress => AIToolCallStatus.running,
+    ToolCallStatus.waiting => AIToolCallStatus.awaitingApproval,
+    ToolCallStatus.success => AIToolCallStatus.completed,
+    ToolCallStatus.failed => AIToolCallStatus.failed,
+    ToolCallStatus.cancelled => AIToolCallStatus.cancelled,
+    final raw when raw == 'awaiting_approval' => AIToolCallStatus.awaitingApproval,
     final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
-      AIToolCallUIStatus.awaitingAuthorization,
-    _ => AIToolCallUIStatus.running,
+      AIToolCallStatus.awaitingAuthorization,
+    final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
+    _ => AIToolCallStatus.running,
   };
 }

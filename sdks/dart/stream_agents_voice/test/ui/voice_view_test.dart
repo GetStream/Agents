@@ -202,7 +202,6 @@ void main() {
               voice: voice,
               autoStart: true,
               backgroundColor: Colors.transparent,
-              captionStyle: VoiceCaptionStyle.fading,
               topBarBuilder: (_, snapshot) => Text('VoiceTop:${snapshot.isJoined}'),
               onRequestPermission: () async {
                 permissionChecks++;
@@ -375,7 +374,7 @@ void main() {
       },
     );
 
-    testWidgets('VoiceCaptions handles speaker/visibility/controller/fading/fitTail rendering', (
+    testWidgets('VoiceCaptions handles speaker/visibility/controller/fitTail rendering', (
       tester,
     ) async {
       // Runtime (non-const) constructor + null and whitespace captions render SizedBox.shrink.
@@ -453,7 +452,7 @@ void main() {
       await tester.pump();
       expect(find.byType(Text), findsNothing);
 
-      // Tail-fitting in pill layout, direct fitTail helper, and fading ShaderMask style.
+      // Tail-fitting in canonical layout and direct fitTail helper.
       const longCaption =
           'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november';
       await tester.pumpWidget(
@@ -487,6 +486,7 @@ void main() {
       expect(fitted, endsWith('fourteen'));
       expect(fitted.length, lessThan(longText.length));
 
+      // Custom maxLines and styling overrides work cleanly.
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -495,21 +495,20 @@ void main() {
                 width: 240,
                 child: VoiceCaptions(
                   caption: VoiceCaption(text: longCaption, isUser: false),
-                  style: VoiceCaptionStyle.fading,
+                  maxLines: 4,
                   showSpeaker: false,
+                  backgroundColor: Colors.transparent,
                 ),
               ),
             ),
           ),
         ),
       );
-      final fadingWidget = tester.widget<VoiceCaptions>(find.byType(VoiceCaptions));
-      expect(fadingWidget.maxLines, 4);
-      expect(find.byType(ShaderMask), findsOneWidget);
-      expect(find.byWidgetPredicate((w) => w is Container && w.decoration != null), findsNothing);
-      final fadingText = tester.widget<Text>(find.byType(Text));
-      expect(fadingText.textAlign, TextAlign.center);
-      expect(fadingText.maxLines, 4);
+      final customCaptions = tester.widget<VoiceCaptions>(find.byType(VoiceCaptions));
+      expect(customCaptions.maxLines, 4);
+      final customText = tester.widget<Text>(find.byType(Text));
+      expect(customText.textAlign, TextAlign.center);
+      expect(customText.maxLines, 4);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -591,7 +590,7 @@ void main() {
         await voiceB.setMuted(false);
         expect(builds.length, countAfterUnmount);
 
-        // VoiceTheme defaults, overrides, lerp, and StreamAgentsThemeData brand derivation.
+        // VoiceTheme defaults, overrides, lerp, and AITheme brand derivation.
         late VoiceTheme resolved;
         VoiceTheme? maybe;
         await tester.pumpWidget(
@@ -609,6 +608,22 @@ void main() {
         expect(resolved.agentColors, VoiceTheme.defaultAgentColors);
         expect(resolved.userColors, VoiceTheme.defaultUserColors);
         expect(resolved.controlSpacing, 24);
+
+        // Dark-mode fallback in plain MaterialApp(theme: ThemeData.dark()).
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Builder(
+              builder: (context) {
+                resolved = VoiceTheme.of(context);
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(resolved.agentColors, VoiceTheme.defaultDarkAgentColors);
+        expect(resolved.userColors, VoiceTheme.defaultDarkUserColors);
 
         const override = VoiceTheme(agentColors: [Color(0xFF112233)], controlSpacing: 12);
         await tester.pumpWidget(
@@ -653,15 +668,11 @@ void main() {
           a.agentColors,
         );
 
-        final brand = StreamAgentsThemeData.brand(
-          primary: const Color(0xFF6C5CE7),
-          secondary: const Color(0xFF00CEC9),
-          brightness: Brightness.dark,
-        );
+        final brand = AITheme.brand(primary: const Color(0xFF6C5CE7), brightness: Brightness.dark);
         late VoiceTheme derived;
         await tester.pumpWidget(
           MaterialApp(
-            theme: brand.toThemeData(),
+            theme: brand.toThemeData(secondary: const Color(0xFF00CEC9)),
             home: Builder(
               builder: (context) {
                 derived = VoiceTheme.of(context);
@@ -674,7 +685,15 @@ void main() {
         expect(derived.agentColors, const [Color(0xFF6C5CE7), Color(0xFF00CEC9)]);
         expect(derived.activeControlBackgroundColor, const Color(0xFF6C5CE7));
 
-        final explicit = brand.toVoiceThemeData(userColors: const [Color(0xFFFF7675)]);
+        final explicit = brand.toThemeData(
+          secondary: const Color(0xFF00CEC9),
+          extensions: const [
+            VoiceTheme(
+              agentColors: [Color(0xFF6C5CE7), Color(0xFF00CEC9)],
+              userColors: [Color(0xFFFF7675)],
+            ),
+          ],
+        );
         expect(explicit.extension<VoiceTheme>()?.agentColors, const [
           Color(0xFF6C5CE7),
           Color(0xFF00CEC9),

@@ -174,17 +174,17 @@ void main() {
       },
     );
 
-    testWidgets('supports preview slots, cited sources, audio note bubbles, SourcesRow, and '
+    testWidgets('supports preview slots, cited sources, audio attachments, SourcesRow, and '
         'AgentSessionBuilder swaps', (tester) async {
       final preview = AgentSessionController.preview(
         onSend: (text) async => 'Reply:$text',
-        activeToolCalls: [
-          AIToolCallUIState(
+        activeToolCalls: const [
+          AIToolCallPart(
             id: 'tc-1',
             name: 'search_orders',
-            title: 'Searching orders',
-            status: AIToolCallUIStatus.completed,
-            duration: const Duration(milliseconds: 420),
+            displayTitle: 'Searching orders',
+            status: AIToolCallStatus.completed,
+            durationMs: 420,
           ),
         ],
       );
@@ -195,14 +195,7 @@ void main() {
         name: 'Voice reply',
         url: Uri.parse('https://cdn.example.com/reply.m4a'),
         mimeType: 'audio/mp4',
-        extraData: const {
-          'duration': 5,
-          'waveform': [0.3, 0.7, 0.5],
-        },
       );
-      final parsedNote = AIAudioNote.tryFromAttachment(voiceAttachment);
-      expect(parsedNote?.duration, const Duration(seconds: 5));
-      expect(parsedNote?.waveform, const [0.3, 0.7, 0.5]);
 
       final citedController = AgentSessionController.preview(
         messages: [
@@ -236,22 +229,13 @@ void main() {
         citedController.dispose();
       });
 
-      const starters = [
-        AIStarter(
-          title: 'Track package',
-          subtitle: 'Check live delivery status',
-          prompt: 'Where is order A-1042?',
-          icon: Icons.local_shipping_outlined,
-        ),
-      ];
-
       Widget buildChat({bool showToolCalls = true}) => MaterialApp(
         home: Scaffold(
           body: AgentSessionView(
             controller: preview,
             backgroundColor: Colors.transparent,
             topBarBuilder: (_, snapshot) => Text('TopBar:${snapshot.hasMessages}'),
-            starterCards: starters,
+            suggestions: const ['Where is order A-1042?'],
             showToolCalls: showToolCalls,
           ),
         ),
@@ -261,8 +245,8 @@ void main() {
       await tester.pump();
 
       expect(find.text('TopBar:false'), findsOneWidget);
-      expect(find.byType(AIStarterGrid), findsOneWidget);
-      expect(find.text('Track package'), findsOneWidget);
+      expect(find.byType(SuggestionsView), findsOneWidget);
+      expect(find.text('Where is order A-1042?'), findsOneWidget);
       expect(find.text('Searching orders'), findsOneWidget);
 
       // Toggle showToolCalls: false hides ToolCallsPanel.
@@ -270,8 +254,8 @@ void main() {
       await tester.pump();
       expect(find.text('Searching orders'), findsNothing);
 
-      // Tapping a starter card sends starter.prompt and flips snapshot.hasMessages to true.
-      await tester.tap(find.text('Track package'));
+      // Tapping a suggestion chip sends the prompt and flips snapshot.hasMessages to true.
+      await tester.tap(find.text('Where is order A-1042?'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
 
@@ -348,8 +332,9 @@ void main() {
       expect(voiceTapped, isTrue);
       expect(find.text('Reply:Explain Dart patterns'), findsOneWidget);
 
-      // Cited sources + audio note bubbles in AgentSessionView & MessageList + custom builder.
+      // Cited sources + audio attachments in AgentSessionView & MessageList + custom builder.
       final opened = <String>[];
+      final tappedAttachments = <MessageAttachment>[];
       void captureLink(String _, String? href, String _) {
         if (href != null) opened.add(href);
       }
@@ -357,13 +342,22 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
-            body: AgentSessionView(controller: citedController, onTapLink: captureLink),
+            body: AgentSessionView(
+              controller: citedController,
+              onTapLink: captureLink,
+              onAttachmentTap: tappedAttachments.add,
+            ),
           ),
         ),
       );
       await tester.pump();
 
-      expect(find.byType(AIAudioNoteBubble), findsNWidgets(2));
+      expect(find.byIcon(Icons.audiotrack_outlined), findsNWidgets(2));
+      expect(find.text('Voice reply'), findsNWidgets(2));
+      await tester.tap(find.text('Voice reply').first);
+      await tester.pump();
+      expect(tappedAttachments, hasLength(1));
+      expect(tappedAttachments.single.kind, MessageAttachmentKind.audio);
       expect(find.byType(SourcesRow), findsOneWidget);
       await tester.tap(find.text('Stream Agents'));
       await tester.tap(find.text('Flutter Docs'));

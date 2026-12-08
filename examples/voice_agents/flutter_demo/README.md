@@ -51,7 +51,7 @@ backend's to choose, and the router refuses a device that names one.
   - Each tool call shows as it runs (`AIToolCallView`).
   - What the agent is working on before it answers shows as `AITypingIndicatorView`.
   - `MessageComposer` asks and stops a reply, and `SuggestionsView` starts a conversation.
-- The app is styled with Material 3 and `StreamAgentsThemeData` (`AITheme` + `VoiceTheme`) in
+- The app is styled with Material 3 and `AITheme` + `VoiceTheme` in
   light and dark mode.
 - **Voice** starts a session, which puts the agent on a call, and joins it over Stream Video as
   the same user, with the token `backend` signed. On Android the app asks for the microphone

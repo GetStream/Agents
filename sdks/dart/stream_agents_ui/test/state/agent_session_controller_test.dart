@@ -313,12 +313,21 @@ void main() {
       expect(userFacingErrorMessage(StateError('raw trace details')), fallbackCopy);
       expect(userFacingErrorMessage(null), fallbackCopy);
 
-      // Tool name humanization, duration formatting, and AIToolCallUIState.
-      expect(humanizeToolName('get_weather'), 'Get weather');
-      expect(humanizeToolName('searchPortfolio'), 'Search portfolio');
-      expect(humanizeToolName('fetch-user-profile'), 'Fetch user profile');
-      expect(humanizeToolName('getHTTPResponse'), 'Get http response');
-      expect(humanizeToolName(''), '');
+      // Tool name humanization, duration formatting, and AIToolCallPart.
+      expect(const AIToolCallPart(id: '1', name: 'get_weather').displayName, 'Get weather');
+      expect(
+        const AIToolCallPart(id: '2', name: 'searchPortfolio').displayName,
+        'Search portfolio',
+      );
+      expect(
+        const AIToolCallPart(id: '3', name: 'fetch-user-profile').displayName,
+        'Fetch user profile',
+      );
+      expect(
+        const AIToolCallPart(id: '4', name: 'getHTTPResponse').displayName,
+        'Get http response',
+      );
+      expect(const AIToolCallPart(id: '5', name: '').displayName, '');
 
       expect(formatToolCallDuration(const Duration(milliseconds: 42), isRunning: true), '0.0s');
       expect(formatToolCallDuration(const Duration(milliseconds: 400), isRunning: true), '0.4s');
@@ -334,13 +343,13 @@ void main() {
       expect(formatToolCallDuration(const Duration(milliseconds: -5)), '0ms');
 
       final startedAt = DateTime.utc(2026, 1, 1, 12);
-      final running = AIToolCallUIState(
+      final running = AIToolCallPart(
         id: 'tc-1',
         name: 'get_weather',
         startedAt: startedAt,
-        duration: const Duration(milliseconds: 500),
+        durationMs: 500,
       );
-      expect(running.title, 'Get weather');
+      expect(running.displayName, 'Get weather');
       expect(running.isRunning, isTrue);
       expect(
         running.elapsedAt(startedAt.add(const Duration(milliseconds: 200))),
@@ -351,50 +360,58 @@ void main() {
         const Duration(milliseconds: 1400),
       );
       expect(
-        AIToolCallUIState(
+        const AIToolCallPart(
           id: 'tc-1',
           name: 'get_weather',
-          status: AIToolCallUIStatus.awaitingApproval,
+          status: AIToolCallStatus.awaitingApproval,
         ).isRunning,
         isTrue,
       );
       expect(
-        AIToolCallUIState(
+        const AIToolCallPart(
           id: 'tc-1',
           name: 'get_weather',
-          status: AIToolCallUIStatus.awaitingAuthorization,
+          status: AIToolCallStatus.awaitingAuthorization,
         ).isRunning,
         isTrue,
       );
-      final completed = AIToolCallUIState(
+      expect(
+        const AIToolCallPart(
+          id: 'tc-1',
+          name: 'get_weather',
+          status: AIToolCallStatus.awaitingClient,
+        ).isRunning,
+        isTrue,
+      );
+      final completed = AIToolCallPart(
         id: 'tc-1',
         name: 'get_weather',
-        title: 'Checking forecast',
-        status: AIToolCallUIStatus.completed,
-        detail: 'Sunny, 22C',
+        displayTitle: 'Checking forecast',
+        status: AIToolCallStatus.completed,
+        summary: 'Sunny, 22C',
         startedAt: startedAt,
-        duration: const Duration(milliseconds: 650),
+        durationMs: 650,
       );
-      expect(completed.title, 'Checking forecast');
+      expect(completed.displayName, 'Checking forecast');
       expect(completed.isRunning, isFalse);
       expect(
         completed.elapsedAt(startedAt.add(const Duration(seconds: 30))),
         const Duration(milliseconds: 650),
       );
-      final completedCopy = AIToolCallUIState(
+      final completedCopy = AIToolCallPart(
         id: 'tc-1',
         name: 'get_weather',
-        title: 'Checking forecast',
-        status: AIToolCallUIStatus.completed,
-        detail: 'Sunny, 22C',
+        displayTitle: 'Checking forecast',
+        status: AIToolCallStatus.completed,
+        summary: 'Sunny, 22C',
         startedAt: startedAt,
-        duration: const Duration(milliseconds: 650),
+        durationMs: 650,
       );
       expect(completed, equals(completedCopy));
       expect(completed.hashCode, equals(completedCopy.hashCode));
 
       // Preview mode: seeded messages, retryOpen, onSend, sendUIAction, close.
-      final previewTool = AIToolCallUIState(
+      final previewTool = AIToolCallPart(
         id: 'preview-tc-1',
         name: 'search_docs',
         startedAt: startedAt,
@@ -466,8 +483,8 @@ void main() {
       await waitUntil(() => live.activeToolCalls.value.length == 1);
       final startedCall = live.activeToolCalls.value.single;
       expect(startedCall.id, 'tc-live-1');
-      expect(startedCall.title, 'Get weather');
-      expect(startedCall.status, AIToolCallUIStatus.running);
+      expect(startedCall.displayName, 'Get weather');
+      expect(startedCall.status, AIToolCallStatus.running);
       final firstSeenStart = live.toolCallStartTimes.value['tc-live-1'];
       expect(firstSeenStart, DateTime.utc(2026, 1, 1, 12));
 
@@ -479,7 +496,7 @@ void main() {
         'status': 'in_progress',
         'progress': 'Fetching forecast...',
       });
-      await waitUntil(() => live.activeToolCalls.value.single.detail == 'Fetching forecast...');
+      await waitUntil(() => live.activeToolCalls.value.single.summary == 'Fetching forecast...');
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
 
       router.latestSocket.send({
@@ -490,9 +507,7 @@ void main() {
         'status': 'success',
         'duration_ms': 420,
       });
-      await waitUntil(
-        () => live.activeToolCalls.value.single.status == AIToolCallUIStatus.completed,
-      );
+      await waitUntil(() => live.activeToolCalls.value.single.status == AIToolCallStatus.completed);
       final finishedCall = live.activeToolCalls.value.single;
       expect(finishedCall.duration, const Duration(milliseconds: 420));
       expect(finishedCall.startedAt, firstSeenStart);

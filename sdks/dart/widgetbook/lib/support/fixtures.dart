@@ -59,33 +59,6 @@ final Uint8List previewSamplePngBytes = base64Decode(
   'kSuQmCC',
 );
 
-const List<AIStarter> previewStarters = [
-  AIStarter(
-    title: 'Track an order',
-    subtitle: 'Live courier updates',
-    prompt: 'Where is my order A-1042?',
-    icon: Icons.local_shipping_outlined,
-  ),
-  AIStarter(
-    title: 'Start a return',
-    subtitle: 'Instant return label',
-    prompt: 'I would like to return an item from my last order.',
-    icon: Icons.assignment_return_outlined,
-  ),
-  AIStarter(
-    title: 'Compare plans',
-    subtitle: 'Pricing & features',
-    prompt: 'Compare the Starter and Pro plans.',
-    icon: Icons.compare_arrows_rounded,
-  ),
-  AIStarter(
-    title: 'Talk to support',
-    subtitle: 'Billing or account help',
-    prompt: 'I need help updating my billing address.',
-    icon: Icons.support_agent_rounded,
-  ),
-];
-
 const List<String> previewSuggestionChips = [
   'Where is my order A-1042?',
   'Summarize my recent invoices',
@@ -126,19 +99,18 @@ const List<AISource> previewSources = [
   ),
 ];
 
-const AIAudioNote previewAudioNote = AIAudioNote(
-  duration: Duration(seconds: 24),
-  title: 'Voice note.m4a',
-  mimeType: 'audio/mp4',
-);
-
 final List<MessageAttachment> previewAttachments = [
   MessageAttachment.image(
     bytes: previewSamplePngBytes,
     name: 'damaged-parcel.png',
     mimeType: 'image/png',
   ),
-  previewAudioNote.toAttachment(),
+  MessageAttachment(
+    kind: MessageAttachmentKind.audio,
+    url: Uri.parse('https://example.com/files/voice-note.m4a'),
+    name: 'Voice note.m4a',
+    mimeType: 'audio/mp4',
+  ),
   MessageAttachment.file(
     Uri.parse('https://example.com/files/invoice-1042.pdf'),
     name: 'invoice-1042.pdf',
@@ -152,29 +124,29 @@ final List<MessageAttachment> previewAttachments = [
   ),
 ];
 
-final List<AIToolCallUIState> previewActiveToolCalls = [
-  AIToolCallUIState(
+final List<AIToolCallPart> previewActiveToolCalls = [
+  const AIToolCallPart(
     id: 'tc-lookup',
     name: 'lookup_order',
-    title: 'Looking up order A-1042',
-    status: AIToolCallUIStatus.completed,
-    duration: const Duration(milliseconds: 340),
+    displayTitle: 'Looking up order A-1042',
+    status: AIToolCallStatus.completed,
+    durationMs: 340,
   ),
-  AIToolCallUIState(
+  AIToolCallPart(
     id: 'tc-carrier',
     name: 'query_courier_eta',
-    title: 'Checking courier live ETA',
-    status: AIToolCallUIStatus.running,
-    detail: 'Polling regional hub #4',
+    displayTitle: 'Checking courier live ETA',
+    status: AIToolCallStatus.running,
+    summary: 'Polling regional hub #4',
     startedAt: DateTime.now().subtract(const Duration(seconds: 2)),
   ),
-  AIToolCallUIState(
+  const AIToolCallPart(
     id: 'tc-warehouse',
     name: 'check_replacement_stock',
-    title: 'Checking warehouse inventory',
-    status: AIToolCallUIStatus.failed,
-    detail: 'Inventory service timed out',
-    duration: const Duration(seconds: 3),
+    displayTitle: 'Checking warehouse inventory',
+    status: AIToolCallStatus.failed,
+    summary: 'Inventory service timed out',
+    durationMs: 3000,
   ),
 ];
 
@@ -282,8 +254,8 @@ More details in the [Fulfillment SLA](https://getstream.io/agents/docs/sessions)
 const String previewCodeDart = '''
 
 Widget buildSupportChat(AgentSessionController session) {
-  return StreamAgentsTheme(
-    data: StreamAgentsThemeData.light(),
+  return Theme(
+    data: AITheme.light().toThemeData(),
     child: AgentSessionView(
       controller: session,
       suggestions: const ['Track my order', 'Start a return'],

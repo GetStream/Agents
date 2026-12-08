@@ -22,17 +22,14 @@ class _MarkerExtension extends ThemeExtension<_MarkerExtension> {
 
 void main() {
   testWidgets(
-    'StreamAgentsTheme propagates light, dark, and brand themes while preserving extensions',
+    'AITheme propagates light, dark, and brand themes via toThemeData while preserving extensions',
     (tester) async {
-      // toThemeData preserves unrelated extensions.
+      // toThemeData preserves unrelated extensions and attaches extra extensions.
       const marker = _MarkerExtension('keep-me');
-      final brand = StreamAgentsThemeData.brand(
-        primary: const Color(0xFF6C5CE7),
-        secondary: const Color(0xFF00CEC9),
-        brightness: Brightness.dark,
-      );
+      final brand = AITheme.brand(primary: const Color(0xFF6C5CE7), brightness: Brightness.dark);
       final merged = brand.toThemeData(
         base: ThemeData(brightness: Brightness.dark, extensions: const [marker]),
+        secondary: const Color(0xFF00CEC9),
       );
       expect(merged.extension<_MarkerExtension>()?.tag, 'keep-me');
       expect(merged.extension<AITheme>()?.primaryColor, const Color(0xFF6C5CE7));
@@ -41,37 +38,35 @@ void main() {
       expect(merged.brightness, Brightness.dark);
 
       // light and dark factories expose Stream Monochrome + Blue Spark defaults cleanly.
-      final light = StreamAgentsThemeData.light();
-      final dark = StreamAgentsThemeData.dark();
-      expect(light.extensions.length, 1);
-      expect(light.resolvedAiTheme.primaryColor, const Color(0xFF005FFF));
-      expect(light.resolvedAiTheme.userBubbleColor, const Color(0xFFF6F8FA));
-      expect(dark.resolvedAiTheme.primaryColor, const Color(0xFF4586FF));
-      expect(dark.resolvedAiTheme.backgroundColor, const Color(0xFF000000));
-      expect(dark.resolvedAiTheme.userBubbleColor, const Color(0xFF1C1C1C));
+      final light = AITheme.light();
+      final dark = AITheme.dark();
+      expect(light.primaryColor, const Color(0xFF005FFF));
+      expect(light.userBubbleColor, const Color(0xFFF6F8FA));
+      expect(dark.primaryColor, const Color(0xFF4586FF));
+      expect(dark.backgroundColor, const Color(0xFF000000));
+      expect(dark.userBubbleColor, const Color(0xFF1C1C1C));
+      expect(light.toThemeData().brightness, Brightness.light);
+      expect(dark.toThemeData().brightness, Brightness.dark);
 
-      // StreamAgentsTheme widget merges onto ambient Theme without wiping unrelated extensions.
+      // Theme with AITheme.toThemeData propagates AITheme and extra extensions cleanly.
       late AITheme readAiTheme;
       late Color readPrimary;
 
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(extensions: const [marker]),
-          home: StreamAgentsTheme(
-            data: brand,
-            child: Builder(
-              builder: (context) {
-                readAiTheme = AITheme.of(context);
-                readPrimary = Theme.of(context).colorScheme.primary;
-                expect(Theme.of(context).extension<_MarkerExtension>()?.tag, 'keep-me');
-                return const SizedBox.shrink();
-              },
-            ),
+          theme: brand.toThemeData(secondary: const Color(0xFF00CEC9), extensions: const [marker]),
+          home: Builder(
+            builder: (context) {
+              readAiTheme = AITheme.of(context);
+              readPrimary = Theme.of(context).colorScheme.primary;
+              expect(Theme.of(context).extension<_MarkerExtension>()?.tag, 'keep-me');
+              return const SizedBox.shrink();
+            },
           ),
         ),
       );
 
-      expect(readAiTheme, brand.resolvedAiTheme);
+      expect(readAiTheme, brand);
       expect(readPrimary, const Color(0xFF6C5CE7));
     },
   );
@@ -131,25 +126,32 @@ void main() {
     tester,
   ) async {
     var now = DateTime(2026, 1, 1, 12);
-    final runningCall = AIToolCallUIState(
+    final runningCall = AIToolCallPart(
       id: '1',
       name: 'search_docs',
-      detail: 'Querying index',
+      summary: 'Querying index',
       startedAt: now,
     );
-    final completedCall = AIToolCallUIState(
+    const completedCall = AIToolCallPart(
       id: '2',
       name: 'fetch_profile',
-      status: AIToolCallUIStatus.completed,
-      duration: const Duration(milliseconds: 250),
+      status: AIToolCallStatus.completed,
+      durationMs: 250,
     );
-    final failedCall = AIToolCallUIState(
+    final failedCall = AIToolCallPart(
       id: '3',
       name: 'send_webhook',
-      detail: 'HTTP 500',
-      status: AIToolCallUIStatus.failed,
-      duration: const Duration(milliseconds: 42),
+      summary: 'HTTP 500',
+      status: AIToolCallStatus.failed,
+      durationMs: 42,
+      authorization: AIToolAuthorization(
+        provider: 'gmail',
+        title: 'Connect Gmail',
+        url: Uri.parse('https://example.com/oauth'),
+        status: AIToolAuthorizationStatus.expired,
+      ),
     );
+    AIToolCallPart? retriedCall;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -157,6 +159,7 @@ void main() {
           body: ToolCallsPanel(
             toolCalls: [runningCall, completedCall, failedCall],
             clock: () => now,
+            onRetryAuthorization: (call) => retriedCall = call,
           ),
         ),
       ),
@@ -173,6 +176,11 @@ void main() {
     expect(find.text('0.0s'), findsOneWidget);
     expect(find.text('0.3s'), findsOneWidget);
     expect(find.text('42ms'), findsOneWidget);
+
+    // Expired authorization surfaces "Try again" action.
+    await tester.tap(find.text('Try again'));
+    await tester.pump();
+    expect(retriedCall, failedCall);
 
     // Advance deterministic clock and pump 100ms ticker.
     now = now.add(const Duration(milliseconds: 500));
@@ -193,128 +201,6 @@ void main() {
     expect(find.text('Search docs'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
   });
-
-  testWidgets('AIAudioNote round-trips attachments and AIAudioNoteBubble handles playback', (
-    tester,
-  ) async {
-    const note = AIAudioNote(
-      duration: Duration(minutes: 1, seconds: 24),
-      waveform: [0.2, 0.6, 1.0, 0.5, 0.8],
-      url: 'https://cdn.example.com/note.m4a',
-      mimeType: 'audio/mp4',
-      title: 'Voice memo',
-    );
-
-    expect(AIAudioNote.formatDuration(const Duration(seconds: 5)), '0:05');
-    expect(AIAudioNote.formatDuration(note.duration), '1:24');
-
-    final attachment = note.toAttachment();
-    expect(attachment.kind, MessageAttachmentKind.audio);
-    expect(AIAudioNote.tryFromAttachment(attachment), note);
-    expect(
-      AIAudioNote.tryFromAttachment(
-        MessageAttachment.image(url: Uri.parse('https://example.com/pic.png')),
-      ),
-      isNull,
-    );
-
-    var playing = false;
-    var toggles = 0;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: StatefulBuilder(
-            builder: (context, setState) => AIAudioNoteBubble(
-              note: note,
-              isPlaying: playing,
-              progress: playing ? 0.5 : 0.0,
-              onPlayToggle: () => setState(() {
-                toggles++;
-                playing = !playing;
-              }),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    expect(find.text('1:24'), findsOneWidget);
-    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
-    expect(find.byType(CustomPaint), findsWidgets);
-
-    await tester.tap(find.byIcon(Icons.play_arrow_rounded));
-    await tester.pump();
-    expect(toggles, 1);
-    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
-  });
-
-  testWidgets(
-    'AIStarterGrid renders 2x2 starter cards, invokes onSelected, and supports itemBuilder',
-    (tester) async {
-      const starters = [
-        AIStarter(
-          title: 'Summarize',
-          subtitle: 'TL;DR in 3 bullets',
-          prompt: 'Summarize this thread',
-          icon: Icons.summarize_rounded,
-        ),
-        AIStarter(
-          title: 'Analyze chart',
-          subtitle: 'Spot key trends',
-          prompt: 'Analyze the revenue chart',
-          icon: Icons.show_chart_rounded,
-        ),
-        AIStarter(
-          title: 'Draft reply',
-          prompt: 'Draft a concise follow-up',
-          icon: Icons.edit_note_rounded,
-        ),
-        AIStarter(
-          title: 'Brainstorm',
-          subtitle: 'Explore options',
-          prompt: 'Brainstorm 5 ideas',
-          icon: Icons.lightbulb_outline_rounded,
-        ),
-      ];
-
-      AIStarter? selected;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AIStarterGrid(starters: starters, onSelected: (s) => selected = s),
-          ),
-        ),
-      );
-
-      expect(find.text('Summarize'), findsOneWidget);
-      expect(find.text('TL;DR in 3 bullets'), findsOneWidget);
-      expect(find.byIcon(Icons.show_chart_rounded), findsOneWidget);
-      expect(find.text('Brainstorm'), findsOneWidget);
-
-      await tester.tap(find.text('Analyze chart'));
-      expect(selected, starters[1]);
-
-      // Custom itemBuilder replaces default card while wiring onTap.
-      selected = null;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: AIStarterGrid(
-              starters: starters.take(2).toList(),
-              onSelected: (s) => selected = s,
-              itemBuilder: (context, starter, onTap) =>
-                  TextButton(onPressed: onTap, child: Text('Custom: ${starter.title}')),
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.text('Custom: Summarize'));
-      expect(selected, starters.first);
-    },
-  );
 
   testWidgets(
     'AIMathView, AIMarkdownBody (math + code + fenceBuilder), StreamingReasoningView, and MessageComposer',
@@ -737,4 +623,129 @@ void main() {
     await tester.pump();
     expect(find.text('Connection did not finish. Please try again.'), findsOneWidget);
   });
+
+  testWidgets(
+    'AIToolCallPart elapsedAt, started_at parsing, authorization retry targeting, AITheme.toThemeData brightness, and trailing-slash attachments',
+    (tester) async {
+      final startedAt = DateTime.utc(2026, 12, 8, 12);
+      final later = startedAt.add(const Duration(seconds: 5));
+
+      // Parsing started_at + copyWith + finished call without durationMs must not grow with clock.
+      final parsed = AIToolCallPart.fromJson({
+        'name': 'check_calendar',
+        'status': 'completed',
+        'started_at': startedAt.toIso8601String(),
+      }, id: 'tc-started');
+      expect(parsed.startedAt, startedAt);
+      expect(parsed.isRunning, isFalse);
+      expect(parsed.elapsedAt(later), Duration.zero);
+
+      final copied = parsed.copyWith(status: AIToolCallStatus.running, durationMs: 250);
+      expect(copied.isRunning, isTrue);
+      expect(copied.elapsedAt(later), const Duration(seconds: 5));
+
+      // Finished call without durationMs hides duration text in ToolCallsPanel.
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ToolCallsPanel(toolCalls: [parsed], clock: () => later),
+          ),
+        ),
+      );
+      expect(find.text('Check calendar'), findsOneWidget);
+      expect(find.text('0ms'), findsNothing);
+      expect(find.text('5.0s'), findsNothing);
+
+      // AIToolAuthorization.canRetry across all statuses.
+      AIToolAuthorization authWith(AIToolAuthorizationStatus? status) => AIToolAuthorization(
+        provider: 'gmail',
+        title: 'Connect Gmail',
+        url: Uri.parse('https://example.com/oauth'),
+        status: status,
+      );
+      expect(authWith(AIToolAuthorizationStatus.expired).canRetry, isTrue);
+      expect(authWith(AIToolAuthorizationStatus.failed).canRetry, isTrue);
+      expect(authWith(null).canRetry, isFalse);
+      expect(authWith(AIToolAuthorizationStatus.connected).canRetry, isFalse);
+      expect(authWith(AIToolAuthorizationStatus.declined).canRetry, isFalse);
+
+      // AIToolCallPart.canRetryAuthorization enforces targetUserId, and AIMessagePartsView wires retry.
+      final targetedRetryCall = AIToolCallPart(
+        id: 'tc-auth-retry',
+        name: 'send_email',
+        status: AIToolCallStatus.failed,
+        targetUserId: 'user-a',
+        authorization: authWith(AIToolAuthorizationStatus.expired),
+      );
+      expect(targetedRetryCall.canRetryAuthorization(userId: 'user-b'), isFalse);
+      expect(targetedRetryCall.canRetryAuthorization(userId: 'user-a'), isTrue);
+      expect(targetedRetryCall.canRetryAuthorization(), isTrue);
+
+      final retryPart = MessagePart(
+        id: 'tc-auth-retry',
+        kind: MessagePartKind.toolCall,
+        payload: const {
+          'id': 'tc-auth-retry',
+          'name': 'send_email',
+          'status': 'failed',
+          'authorization': {
+            'provider': 'gmail',
+            'title': 'Connect Gmail',
+            'url': 'https://example.com/oauth',
+            'status': 'expired',
+          },
+        },
+      );
+      AIToolCallPart? retriedFromParts;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AIMessagePartsView(
+              parts: [retryPart],
+              onAuthorizeTool: (c) => retriedFromParts = c,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Try again'));
+      await tester.pump();
+      expect(retriedFromParts?.id, 'tc-auth-retry');
+
+      // AITheme.dark().toThemeData preserves dark brightness even with default-light base ThemeData.
+      final darkWithBase = AITheme.dark(
+        background: const Color(0xFF101014),
+        surface: const Color(0xFF1A1A22),
+        error: const Color(0xFFFF4D4F),
+      ).toThemeData(base: ThemeData(fontFamily: 'Inter'));
+      expect(darkWithBase.brightness, Brightness.dark);
+      expect(darkWithBase.colorScheme.brightness, Brightness.dark);
+      expect(darkWithBase.scaffoldBackgroundColor, const Color(0xFF101014));
+      expect(darkWithBase.colorScheme.error, const Color(0xFFFF4D4F));
+
+      // Explicit brightness override wins.
+      final forcedLight = AITheme.dark().toThemeData(brightness: Brightness.light);
+      expect(forcedLight.brightness, Brightness.light);
+
+      // Trailing-slash URL attachment falls back to 'Attachment' instead of empty string.
+      MessageAttachment? tappedAttachment;
+      final trailingSlashAudio = MessageAttachment(
+        kind: MessageAttachmentKind.audio,
+        url: Uri.parse('https://example.com/'),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MessageAttachmentsView(
+              attachments: [trailingSlashAudio],
+              onAttachmentTap: (a) => tappedAttachment = a,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Attachment'), findsOneWidget);
+      await tester.tap(find.text('Attachment'));
+      await tester.pump();
+      expect(tappedAttachment, trailingSlashAudio);
+    },
+  );
 }
