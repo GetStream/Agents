@@ -27,6 +27,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
@@ -135,8 +137,15 @@ func (s *ChildConversationSuite) useManager(mode config.PermissionsMode, logger 
 	reasoner, err := llmrouter.New(llmrouter.Options{Config: stubConfig(), Registry: reasoning, Logger: logger})
 	s.Require().NoError(err)
 	s.T().Cleanup(reasoner.Close)
+	// search-fast is the search every session gets when its config names none.
+	searching := searchrouter.NewRegistry()
+	searching.Register("stub", func(routing.Spec) (search.Provider, error) { return stubSearch{}, nil })
+	routes := stubConfig()
+	routes.Aliases[defaultSearchTarget] = routing.Alias{Languages: []string{"en"}}
+	finder, err := searchrouter.New(searchrouter.Options{Config: routes, Registry: searching, Logger: logger})
+	s.Require().NoError(err)
 	manager, err := NewManager(ManagerOptions{
-		LLM: reasoner, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: mode}, logger),
+		LLM: reasoner, Search: finder, Store: s.store, Logger: logger, Permissions: permission.NewChecker(config.Permissions{Mode: mode}, logger),
 		Connectors: Connectors{Registry: s.registry, Transports: transports},
 		Sandboxes:  metered.NewSandboxes(metered.SandboxesOptions{Logger: logger}),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
@@ -209,6 +218,41 @@ func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfi
 
 	s.NotContains(asked.tools, "crm__whoami", "the guest's child was offered the app's connector")
 	s.Empty(asked.child.ConnectorBindings)
+}
+
+// TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn: whichever kind of device the parent
+// belongs to, the child's connector, scheduling, search and video go, as they would from the
+// device's own session.
+func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn() {
+	parents := map[string]func(*Spec){
+		"guest": asGuest,
+		"anonymous device": func(spec *Spec) {
+			spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "anon-1"}, auth.KindAnonymous, true
+		},
+		"minted guest": func(spec *Spec) {
+			spec.Caller, spec.CallerKind, spec.OpenedByRequest = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated, true
+		},
+	}
+	for name, shape := range parents {
+		s.Run(name, func() {
+			s.child = store.AgentConfig{CustomerID: s.customerID, Name: "kid-" + uuid.NewString(), Mode: store.AgentModeText,
+				Models:     store.AgentModels{LLM: "en-low-latency"},
+				Connectors: []store.ConnectorBinding{s.fixed("crm", s.connection("", "primary"), "whoami")},
+				Scheduling: store.AgentScheduling{Enabled: true},
+				Video:      store.AgentVideo{Source: "camera"},
+			}
+			s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
+			s.model.childID = s.child.ID
+
+			asked := s.handsOff(shape)
+
+			s.NotContains(asked.tools, "crm__whoami")
+			s.Empty(asked.child.ConnectorBindings, "connectors")
+			s.False(asked.child.Scheduling.Enabled, "scheduling")
+			s.Equal(noSearch, asked.child.SearchTarget, "search")
+			s.Empty(asked.child.VideoSource, "video")
+		})
+	}
 }
 
 // TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every
