@@ -45,7 +45,7 @@ type SessionResult struct {
 	// Shadow is true when shadow mode let a session through that enforce would have refused or
 	// stripped of features.
 	Shadow bool
-	// kind is the token kind of the caller (Set.CallerKind), so the refusal can say who may not.
+	// kind is the caller kind (Set.CallerKind), so the refusal can say who may not.
 	kind auth.Kind
 }
 

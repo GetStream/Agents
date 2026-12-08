@@ -54,7 +54,8 @@ func of(names ...Name) permissions {
 
 var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
 
-// permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here gets nothing.
+// permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
+// gets nothing.
 var permissionsByCallerKind = map[auth.Kind]permissions{
 	auth.KindServer:        of(All...),
 	auth.KindAuthenticated: of(All...),
@@ -86,8 +87,8 @@ func For(kind auth.Kind, caller routing.Caller) Set {
 	return Set{callerKind: callerKind, permissions: granted}
 }
 
-// CallerKind is the caller kind whose permissions the Set holds, or empty for an unknown kind. Metrics label a
-// caller with it, so a minted guest counts as a guest.
+// CallerKind is the caller kind whose permissions the Set holds, or empty for an unknown kind.
+// Metrics label a caller with it, so a minted guest counts as a guest.
 func (s Set) CallerKind() auth.Kind {
 	return s.callerKind
 }
@@ -110,7 +111,7 @@ func (s Set) Missing(need []Name) []Name {
 
 // DeniedError is a refusal for permissions the caller does not have.
 type DeniedError struct {
-	// Kind is the token kind of the caller (Set.CallerKind), so the message can say who may not.
+	// Kind is the caller kind (Set.CallerKind), so the message can say who may not.
 	Kind    auth.Kind
 	Missing []Name
 }
