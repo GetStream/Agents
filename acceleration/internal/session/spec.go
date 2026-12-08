@@ -1013,10 +1013,10 @@ func (s Spec) duplex() agent.DuplexOptions {
 	}
 }
 
-// features lists what the session has that a permission guards. asked holds what the device's
-// request turned on, and configured what the agent config turned on. Connector bindings come only
-// from the config, and the connector_bindings of a request only choose their connections. Search
-// also counts on a spec that is not normalized yet.
+// features lists what the session has that a permission guards. configured is what the agent
+// config turned on: its video source, connector bindings, search and scheduling. asked is every
+// other feature, whoever set it: the request, a fork's parent, the row of a resumed chat or a login.
+// Search also counts on a spec that is not normalized yet.
 func (s Spec) features() (asked, configured permission.Features) {
 	video := s.VideoSource != ""
 	asked = permission.Features{
