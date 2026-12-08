@@ -205,7 +205,8 @@ func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefus
 		map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": "us_only"})
 
 	s.Equal(http.StatusBadRequest, status, string(body))
-	s.Contains(string(body), "shard_routing.residency")
+	s.Contains(string(body), "choose another routing_policy")
+	s.NotContains(string(body), "shard_routing")
 }
 
 // storedPolicy checks the routing policy the agent config holds.

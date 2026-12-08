@@ -3130,7 +3130,8 @@ func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEve
 			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
 		s.Equal(http.StatusBadRequest, status, "%s: %s", write.method, body)
 		s.Contains(string(body), `"code":"invalid_request"`, write.method)
-		s.Contains(string(body), "shard_routing.residency", write.method)
+		s.Contains(string(body), "choose another routing_policy", write.method)
+		s.NotContains(string(body), "shard_routing", write.method)
 	}
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
