@@ -405,9 +405,19 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if len(files) > 0 && (s.knowledge == nil || s.knowledgeFiles == nil) {
 		return nil, errNoKnowledgeFiles
 	}
+	// A sync that sends no knowledge keeps the base that holds the agent's uploads: it is what
+	// they are looked up in, and the region it is kept in still binds the agent.
+	keepsUploads := false
+	if !knows && body.KnowledgeFiles == nil && found && existing.KnowledgeNamespace == name && s.knowledge != nil {
+		held, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: name})
+		if err != nil {
+			return nil, err
+		}
+		keepsUploads = slices.ContainsFunc(held, uploadedDocument)
+	}
 	regional := config
 	regional.KnowledgeNamespace = ""
-	if knows {
+	if knows || keepsUploads {
 		regional.KnowledgeNamespace = name
 	}
 	if message, ok, err := s.regionComplaint(ctx, regional, prior); err != nil {
@@ -538,16 +548,8 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		}
 		changes = append(changes, forgotten...)
 	}
-	// A base whose uploads a sync that does not declare files kept stays the agent's: it is
-	// what the uploads are looked up in.
-	if namespace == "" && existing.KnowledgeNamespace == name && s.knowledge != nil {
-		held, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: name})
-		if err != nil {
-			return nil, err
-		}
-		if len(held) > 0 {
-			namespace = name
-		}
+	if keepsUploads {
+		namespace = name
 	}
 	var toUpload *[]string
 	if body.KnowledgeFiles != nil {

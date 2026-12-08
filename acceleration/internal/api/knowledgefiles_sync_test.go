@@ -173,9 +173,9 @@ func (s *KnowledgeFilesSuite) TestAFileThatFailedToBeReadIsAskedForAgain() {
 func (s *KnowledgeFilesSuite) TestASyncWithNoKnowledgeKeepsAHandUploadAndItsBase() {
 	manual := extractFixture(s.T(), "manual.pdf")
 	s.syncFiles("v1", s.declared("manual.pdf", manual))
+	// Uploaded after the sync: an unsynced change the checked sync below must not refuse.
 	_, sent, _ := s.upload("manual.pdf", manual, "")
 	s.settled(sent.Id)
-	s.syncFiles("v1", s.declared("manual.pdf", manual))
 
 	status, answer := s.serverClient.call(http.MethodPost, "/v1/agents/sync", map[string]any{
 		"name": s.namespace, "hash": "v2", "check_changes": true, "instructions": "Be brief.",
