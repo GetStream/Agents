@@ -290,7 +290,7 @@ func (s *ResponseBranchesSuite) TestABranchWhoseCopiesWereDeletedIsGone() {
 	s.asks(s.client, opened, "Is it raining?")
 	second := s.asks(s.client, opened, "And tomorrow?")
 	s.replaces(s.client, opened, second, "")
-	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete,
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodDelete,
 		"/v1/agents/users/"+s.client.userID+"/memories", nil, nil))
 
 	s.Equal(http.StatusGone, s.client.do(http.MethodGet, responsePath(opened, second)+"/branch", nil, nil))

@@ -7065,6 +7065,28 @@ components:
         - name
         - created_at
       type: object
+    MemoriesDeleted:
+      properties:
+        deleted:
+          description: How many memories were deleted. 0 when nothing was remembered.
+          type: integer
+      required:
+        - deleted
+      type: object
+    MemoryPage:
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: '#/components/schemas/UserMemory'
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     MessageContent:
       oneOf:
         - type: string
@@ -12854,6 +12876,38 @@ components:
         - approved
         - vendor_rejected
       type: string
+    UserMemory:
+      properties:
+        agent_id:
+          description: The agent config that learned it, or the agent id of a session that named no config.
+          type: string
+        created_at:
+          description: When it was learned.
+          format: date-time
+          type: string
+        id:
+          description: The memory store's id for it.
+          type: string
+        session_id:
+          description: The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+          type: string
+        text:
+          description: The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+          type: string
+        updated_at:
+          description: When the memory store last rewrote it, as it does when a later conversation corrects it.
+          format: date-time
+          type: string
+        user_id:
+          description: 'Who it is about: the memory user id of the session that learned it.'
+          type: string
+      required:
+        - id
+        - text
+        - user_id
+        - created_at
+        - updated_at
+      type: object
     UserPolicy:
       description: 'One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.'
       properties:
@@ -20053,8 +20107,12 @@ paths:
             description: The session whose memories to delete.
             type: string
       responses:
-        "204":
-          description: The memories are deleted
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoriesDeleted'
+          description: The memories are deleted, and how many
           headers:
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
@@ -20079,6 +20137,64 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Delete what one session remembered
+    get:
+      description: Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+      operationId: listSessionMemories
+      parameters:
+        - description: The session whose memories to list.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The session whose memories to list.
+            type: string
+        - description: Up to 200. Omitted is 50.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 200. Omitted is 50.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page. Omitted is the first page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page. Omitted is the first page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryPage'
+          description: A page of memories
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: What one session taught the memory store
+      x-client-accessible: true
   /v1/agents/sessions/{id}/respond:
     post:
       description: |-
@@ -22042,8 +22158,12 @@ paths:
             minLength: 1
             type: string
       responses:
-        "204":
-          description: The memories are deleted
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoriesDeleted'
+          description: The memories are deleted, and how many
           headers:
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
@@ -22066,6 +22186,66 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Delete everything remembered about one user
+    get:
+      description: |-
+        Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+
+        A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+      operationId: listUserMemories
+      parameters:
+        - description: The memory user id sessions were opened with, memory.user_id on a session.
+          in: path
+          name: user_id
+          required: true
+          schema:
+            description: The memory user id sessions were opened with, memory.user_id on a session.
+            minLength: 1
+            type: string
+        - description: Up to 200. Omitted is 50.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 200. Omitted is 50.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page. Omitted is the first page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page. Omitted is the first page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryPage'
+          description: A page of memories
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: What is remembered about one user
+      x-client-accessible: true
   /v1/agents/voices:
     get:
       operationId: listVoices
