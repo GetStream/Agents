@@ -72,8 +72,20 @@ internal fun AIUIDocument.Companion.from(part: MessagePart.UI): AIUIDocument = A
 private fun jsonOrText(content: String): Any? {
     val start = content.trimStart().firstOrNull()
     if (start != '{' && start != '[') return content
-    return Json.parseOrNull(content) ?: content
+    // The message list reads every reply's document each time it changes, so a reply's JSON is
+    // read once rather than at each of the stream's deltas.
+    return synchronized(readContents) {
+        readContents.getOrPut(content) { Json.parseOrNull(content) ?: content }
+    }
 }
+
+// The documents' JSON read most recently, by their text.
+private val readContents = object : LinkedHashMap<String, Any>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Any>?): Boolean = size > ReadContentsKept
+}
+
+// How many documents' JSON stays read: more than a conversation's replies with UI usually show.
+private const val ReadContentsKept = 64
 
 /** The UI a message shows, from its last [MessagePart.UI], or `null` when it carries none. */
 internal val AIMessage.uiDocument: AIUIDocument?
