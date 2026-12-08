@@ -35,7 +35,7 @@ func (s *CheckSuite) SetupTest() {
 }
 
 func (s *CheckSuite) checker(mode config.PermissionsMode) *Checker {
-	return NewChecker(mode, slog.New(slog.DiscardHandler))
+	return NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
 }
 
 func (s *CheckSuite) counted(check string, name string) float64 {
@@ -188,7 +188,7 @@ func (s *CheckSuite) TestPermissionsOffAndShadowAreWarnedOf() {
 	} {
 		var logs bytes.Buffer
 
-		NewChecker(mode, slog.New(slog.NewTextHandler(&logs, nil)))
+		NewChecker(config.Permissions{Mode: mode}, slog.New(slog.NewTextHandler(&logs, nil)))
 
 		if warned == "" {
 			s.Empty(logs.String(), mode)
@@ -200,10 +200,39 @@ func (s *CheckSuite) TestPermissionsOffAndShadowAreWarnedOf() {
 	}
 }
 
+// Catches a list of apps in enforce that nobody is told about at start.
+func (s *CheckSuite) TestTheWarningCountsTheAppsInEnforce() {
+	var listed, unlisted bytes.Buffer
+
+	NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"a", "b"}},
+		slog.New(slog.NewTextHandler(&listed, nil)))
+	NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&unlisted, nil)))
+
+	s.Contains(listed.String(), "apps_in_enforce=2")
+	s.NotContains(unlisted.String(), "apps_in_enforce")
+}
+
+// Catches the list ignored, or applied to every app: in shadow, a listed app is refused and
+// another is only counted.
+func (s *CheckSuite) TestAnAppInEnforceIsRefusedInShadow() {
+	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"listed"}},
+		slog.New(slog.DiscardHandler))
+	before := s.counted("operation", "search")
+
+	s.True(checker.Operation(s.T().Context(), s.guest, "search", "listed").Refuse)
+	s.Error(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "listed", "s1").Err())
+	other := checker.Operation(s.T().Context(), s.guest, "search", "other")
+
+	s.False(other.Refuse)
+	s.True(other.Shadow)
+	s.NoError(checker.Session(s.T().Context(), s.guest, Features{Voice: true}, Features{}, nil, "other", "s2").Err())
+	s.Equal(1.0, s.counted("operation", "search")-before, "only the other app is counted")
+}
+
 // Catches shadow logging every request of an app, or one app's line hiding another's.
 func (s *CheckSuite) TestShadowLogsOnceAMinutePerAppAndOperation() {
 	var logs bytes.Buffer
-	checker := NewChecker(config.PermissionsShadow, slog.New(slog.NewTextHandler(&logs, nil)))
+	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logs, nil)))
 	logs.Reset()
 
 	checker.Operation(s.T().Context(), s.guest, "search", "a")

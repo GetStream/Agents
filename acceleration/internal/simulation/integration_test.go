@@ -175,7 +175,8 @@ func (s *IntegrationSuite) SetupSuite() {
 	s.T().Cleanup(speaker.Close)
 
 	sessions, err := session.NewManager(session.ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Logger: logger,
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return nil, errors.New("there is no call to join")
 		},

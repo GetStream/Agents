@@ -951,8 +951,9 @@ func TestAnEmptyListIsNotReady(t *testing.T) {
 		Logger: slog.New(slog.DiscardHandler),
 	})
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:   pgStore, Prices: active, Logger: slog.New(slog.DiscardHandler),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       pgStore, Prices: active, Logger: slog.New(slog.DiscardHandler),
 	})
 	require.NoError(t, err)
 	listener := httptest.NewServer(server.Handler())

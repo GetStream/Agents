@@ -834,7 +834,7 @@ func (s *RouterSuite) SetupSuite() {
 	// Every text, call and number asks the same admission as a model, as in cmd/router.
 	s.gate = dlc.NewGate(pgStore, liveClient.Redis(), s.sandbox, logger).Charging(policies).Limiting(s.limitsMode)
 	s.phoneRecorder = s.telephonyRecorder(logger)
-	s.permissions = permission.NewChecker(cmp.Or(s.permissionsMode, config.PermissionsEnforce), logger)
+	s.permissions = permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions := s.sessionManager(streams, directory, session.Connectors{Registry: s.connectors, Transports: transports,
 		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
@@ -2182,7 +2182,7 @@ func (s *RouterSuite) otherRouterSealedBy(workers *dispatch.Pool, keyring *auth.
 func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sealer, logger *slog.Logger, adjust ...func(*Options)) (*httptest.Server, *Server, *session.Manager) {
 	other := s.unstartedNode()
 	directory := s.nodeDirectory(other, s.otherShard, logger)
-	permissions := permission.NewChecker(cmp.Or(s.permissionsMode, config.PermissionsEnforce), logger)
+	permissions := permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions, err := session.NewManager(session.ManagerOptions{
 		LLM:           s.streams.LLM,
 		STT:           s.streams.STT,

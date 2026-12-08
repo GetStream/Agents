@@ -85,7 +85,7 @@ func TestADeviceStillLabelsAndShapesItsOwnSession(t *testing.T) {
 // through register.
 func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 	router := chi.NewRouter()
-	(&Server{permissions: permission.NewChecker(config.PermissionsEnforce, slog.New(slog.DiscardHandler))}).newAPI(router)
+	(&Server{permissions: testPermissions}).newAPI(router)
 
 	for body, refusal := range map[string]struct {
 		status int
@@ -112,7 +112,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 func sessionCreatedAs(t *testing.T, ctx context.Context, body string) (int, ErrorResponse) {
 	t.Helper()
 	router := chi.NewRouter()
-	(&Server{permissions: permission.NewChecker(config.PermissionsEnforce, slog.New(slog.DiscardHandler))}).newAPI(router)
+	(&Server{permissions: testPermissions}).newAPI(router)
 	request := httptest.NewRequestWithContext(reqctx.WithCustomer(ctx, "acme"), http.MethodPost, "/v1/agents/sessions",
 		strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -314,4 +314,14 @@ func TestCreateSessionValidatesFloorControlAndEndOfTurnBeforeHandle(t *testing.T
 	status, answered = sessionCreatedAs(t, backend, `{"floor_control":{"model":"stream/chorus-asr","max_wait_ms":1100}}`)
 	require.Equal(t, apierr.ErrNoSessions.GetStatus(), status, "valid floor_control reaches deployment checks")
 	require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code)
+}
+
+// testPermissions is the Checker of a Server or Manager a test builds, in enforce as the tests run.
+var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
+
+// Without a Checker the first request of a device would panic, so the router refuses to start.
+func TestAServerNeedsAPermissionChecker(t *testing.T) {
+	_, err := NewServer(Options{})
+
+	require.ErrorContains(t, err, "api: a permission checker is required")
 }

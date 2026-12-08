@@ -133,6 +133,18 @@ func (s *PermissionsSuite) TestAGuestIsRefusedAToolApprovalOnTheEventsSocket() {
 	s.Contains(refused["error"], `"tool.approve"`)
 }
 
+// An anonymous device has the guest permissions, so its tool_approval frame is refused too.
+// Catches applyCommand reading the permissions from anything but the caller's own kind.
+func (s *PermissionsSuite) TestAnAnonymousDevicesToolApprovalOnTheEventsSocketIsRefused() {
+	events := s.anonymousClient.opens("/v1/agents/sessions/" + s.anonymousClient.createSession(CreateSessionRequest{}).Id + "/events")
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+
+	refused := s.await(events, "error")
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(refused["error"], `"tool.approve"`)
+}
+
 // The control: a check that refused every frame would refuse the signed-in user's answer too.
 func (s *PermissionsSuite) TestASignedInUsersToolApprovalOnTheEventsSocketIsAnswered() {
 	events := s.client.opens("/v1/agents/sessions/" + s.client.createSession(CreateSessionRequest{}).Id + "/events")

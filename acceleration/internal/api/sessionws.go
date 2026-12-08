@@ -594,9 +594,9 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 			found.Report(invalidRequest("tool_approval needs allowed"), "tool")
 			return true
 		}
-		// The frame answers what answerConversationToolApproval answers, and the socket was let
-		// in with session.read alone. Its owner says the kind and its sender says a guest, on a
-		// relayed socket too, whose request is on the other node.
+		// The socket was opened with session.read only, so each tool_approval frame is checked on
+		// its own. It answers the same approvals as answerConversationToolApproval, so it needs the
+		// same permission.
 		set := permission.For(owner.Kind, sender)
 		if refusal, refused := s.permissionRefusal(ctx, set, "answerConversationToolApproval", owner.CustomerID); refused {
 			found.Report(refusal, "tool")

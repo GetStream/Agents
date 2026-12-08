@@ -39,8 +39,8 @@ type AppAuth struct {
 	// RefuseClientSide writes a 403 server_side_only error and returns true when the request
 	// is authenticated as a non-server-side caller.
 	RefuseClientSide func(w http.ResponseWriter, r *http.Request) bool
-	// RefuseWithoutPermission writes a 403 permission_denied error and returns true when the
-	// request is an end-user device without the permissions of operation, an operation id.
+	// RefuseWithoutPermission refuses an end-user device that lacks the permissions of operation.
+	// It writes a 403 permission_denied and returns true.
 	RefuseWithoutPermission func(w http.ResponseWriter, r *http.Request, operation string) bool
 }
 

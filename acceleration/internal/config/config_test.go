@@ -970,6 +970,28 @@ func (s *ConfigSuite) TestPermissionsModeMustBeKnown() {
 	}
 }
 
+func (s *ConfigSuite) TestTheAppsInEnforceAreACommaSeparatedListAndExported() {
+	s.T().Setenv("ROUTER_PERMISSIONS_ENFORCE_APPS", " app-1, app-2,,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+	s.Equal("app-1,app-2", os.Getenv("ROUTER_PERMISSIONS_ENFORCE_APPS"))
+}
+
+// A file is not split like a variable, so an id with spaces or an empty one would never match an app.
+func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
+	for _, apps := range []string{`[" app-1"]`, `["app-1", ""]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS)", apps)
+	}
+}
+
 func (s *ConfigSuite) TestLimitsModeMustBeKnown() {
 	config, _, err := Load("")
 	s.Require().NoError(err)

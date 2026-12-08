@@ -50,7 +50,8 @@ func (s *RecordingCallbackSuite) SetupTest() {
 	s.T().Cleanup(s.receiver.Close)
 	s.logged = &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, nil
 		}),

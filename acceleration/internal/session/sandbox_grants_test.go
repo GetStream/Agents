@@ -696,7 +696,7 @@ func (s *SandboxGrantsSuite) proxiedBox(config store.AgentConfig, options sandbo
 // TestAManagerWithTheProxyBrokerNeedsItsStore: the router does not start without it, rather
 // than refuse every sandbox session.
 func (s *SandboxGrantsSuite) TestAManagerWithTheProxyBrokerNeedsItsStore() {
-	_, err := NewManager(ManagerOptions{SandboxBroker: egress.BrokerName,
+	_, err := NewManager(ManagerOptions{Permissions: testPermissions, SandboxBroker: egress.BrokerName,
 		SandboxProxy: egress.BrokerOptions{URL: "http://203.0.113.7:8091", CACert: []byte(proxyCA)}})
 
 	s.ErrorContains(err, "the proxy sandbox broker needs the store")

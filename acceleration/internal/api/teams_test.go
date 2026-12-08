@@ -107,7 +107,7 @@ func (s *AgentTeamsSuite) TestAUsersTeamsAreAskedOfStreamOnceForAsLongAsTheyAreH
 // A production router is given no resolver, so the one it makes must read teams from its own store
 // and Stream: one without them would refuse every end user.
 func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAndStream() {
-	router, err := NewServer(Options{Routers: s.modalities, Store: s.store, Stream: s.stream})
+	router, err := NewServer(Options{Permissions: testPermissions, Routers: s.modalities, Store: s.store, Stream: s.stream})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(router.Close(context.WithoutCancel(s.T().Context()))) })
 	anya := routing.Caller{UserID: s.inTeams("red").userID, Verified: true}
@@ -128,7 +128,8 @@ func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAnd
 func (s *AgentTeamsSuite) TestANodeMadeWithItsOwnResolverKeepsIt() {
 	own := userteams.NewResolver(s.store, s.stream, slog.Default())
 
-	node := s.newNode(s.shard, slog.Default(), Options{Routers: s.modalities, Store: s.store, Stream: s.stream, UserTeams: own})
+	node := s.newNode(s.shard, slog.Default(), Options{Routers: s.modalities, Store: s.store, Stream: s.stream, UserTeams: own,
+		Permissions: testPermissions})
 
 	s.Same(own, node.userTeams)
 	s.NotContains(s.teamClocks, node)

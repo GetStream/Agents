@@ -143,7 +143,8 @@ func (s *TransferSuite) manages() *Manager {
 	s.T().Cleanup(speaker.Close)
 
 	managing := ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Phone: telephony, Logger: logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			s.edge = newQuietEdge(caller)
 			return attendedEdge{s.edge}, nil
