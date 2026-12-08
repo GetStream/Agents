@@ -68,6 +68,38 @@ func (s *StoreSuite) TestAnAddsNoteIsWrittenUnderEachOfWhatItIsOfInOneRoundTripA
 	}
 }
 
+// AI-4866: an add settled under its session is not read again under its user, nor the other way
+// round, and its note is dropped and hidden in one round trip.
+func (s *StoreSuite) TestANoteSettledUnderOneOfWhatItIsOfIsHiddenUnderTheOthers() {
+	of := []string{"run:session-1", "user:alice"}
+	for _, event := range []string{"event-1", "event-2", "event-3"} {
+		s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "acme", of, "adding:"+event))
+		s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "acme", of, "adding:"+event, event))
+	}
+	s.Require().NoError(s.store.MemoryExtractions.Adding(s.ctx, "globex", of, "adding:other"))
+	s.Require().NoError(s.store.MemoryExtractions.Queued(s.ctx, "globex", of, "adding:other", "event-1"))
+
+	s.Equal(1, s.countRedis(func() {
+		s.Require().NoError(s.store.MemoryExtractions.Settled(s.ctx, "acme", "run:session-1", []string{"event-1"}))
+	}), "dropping and hiding are one pipeline")
+	s.Require().NoError(s.store.MemoryExtractions.Settled(s.ctx, "acme", "user:alice", []string{"event-2"}))
+
+	for _, under := range of {
+		notes, err := s.store.MemoryExtractions.Of(s.ctx, "acme", under)
+		s.Require().NoError(err)
+		s.Equal([]string{"event-3"}, slices.Collect(maps.Keys(notes)), under)
+		s.WithinDuration(time.Now(), notes["event-3"], 5*time.Second, under)
+	}
+	notes, err := s.store.MemoryExtractions.Of(s.ctx, "globex", "user:alice")
+	s.Require().NoError(err)
+	s.Equal([]string{"event-1"}, slices.Collect(maps.Keys(notes)), "another app's notes are its own")
+
+	redis := s.store.sharedRedis()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(memoryExtractionsKey("acme", settledNotes))).Build()).AsInt64()
+	s.Require().NoError(err)
+	s.InDelta(pendingExtractionFor.Milliseconds(), ttl, float64(time.Minute.Milliseconds()), "the settled set expires")
+}
+
 func (s *StoreSuite) TestASessionWithNoNotedAddsHasNone() {
 	notes, err := s.store.MemoryExtractions.Of(s.ctx, "acme", "never-remembered")
 

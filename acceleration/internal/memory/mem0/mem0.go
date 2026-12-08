@@ -113,7 +113,9 @@ type Pending interface {
 	Queued(ctx context.Context, appID string, of []string, marker, eventID string) error
 	// Of are the notes under of, events and markers, with when each was written.
 	Of(ctx context.Context, appID, of string) (map[string]time.Time, error)
-	// Settled drops notes under of: events mem0 finished, and markers of adds that never answered.
+	// Settled drops notes under of, and under what else their adds are of: events mem0 finished,
+	// and markers of adds that never answered. A note is settled once, by the wait that found it
+	// so, and not read again under the add's run or its user.
 	Settled(ctx context.Context, appID, of string, notes []string) error
 }
 
@@ -387,7 +389,7 @@ func (s *Store) ForgetRun(ctx context.Context, appID, runID string) (memory.Bill
 }
 
 // settle waits until mem0 has finished every add Pending notes under of, and drops the notes of
-// those it finished. It waits settleWithin at most, less on a ctx whose deadline must
+// those it finished, under its run and its user both, so no later deletion reads them again. It waits settleWithin at most, less on a ctx whose deadline must
 // leave forgetReserve for the deletion. Every settlePoll it reads the notes again, so an add sent
 // meanwhile is waited for too, and the event of each, settleReads at a time. An event that
 // succeeded, failed or that mem0 no longer knows (404) writes nothing more, nor does an add whose
@@ -414,6 +416,9 @@ func (s *Store) settle(ctx context.Context, who memory.Scope, of string) (memory
 	poll := time.NewTicker(s.settlePoll)
 	defer poll.Stop()
 	var unanswered error
+	// Why: notes whose drop failed are read again at the next poll, and an event found finished
+	// is not read, and billed, again for it.
+	finished := map[string]bool{}
 	for {
 		notes, err := s.notesUnder(ctx, who, of)
 		if err != nil && ctx.Err() != nil {
@@ -432,6 +437,8 @@ func (s *Store) settle(ctx context.Context, who memory.Scope, of string) (memory
 		var events []string
 		for note, at := range notes {
 			switch {
+			case finished[note]:
+				settled = append(settled, note)
 			case !strings.HasPrefix(note, addingPrefix):
 				events = append(events, note)
 			case time.Since(at) < addingFor:
@@ -443,6 +450,9 @@ func (s *Store) settle(ctx context.Context, who memory.Scope, of string) (memory
 		read := s.readEvents(reading, who, events)
 		billed.Requests += read.answered
 		settled = append(settled, read.finished...)
+		for _, event := range read.finished {
+			finished[event] = true
+		}
 		waiting += len(events) - len(read.finished)
 		if read.unanswered != nil {
 			unanswered = read.unanswered

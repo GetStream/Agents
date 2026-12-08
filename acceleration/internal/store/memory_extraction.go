@@ -22,8 +22,10 @@ const pendingExtractionFor = 15 * time.Minute
 // session or of its user, which waits for them, may reach another. An add is noted under each
 // of what mem0.Pending names, a session and a user, in one sorted set each. Each note is scored
 // by when it was written and kept pendingExtractionFor: a long session's notes do not pile up,
-// since each write trims the older ones and a read skips them. Without Redis none are kept, and
-// a session or a user is forgotten without waiting.
+// since each write trims the older ones and a read skips them. A note settled under one of what
+// it is of is hidden under the others too, by the app's settled set, so the add is not read
+// again under them. Without Redis none are kept, and a session or a user is forgotten without
+// waiting.
 type MemoryExtractions struct {
 	store *Store
 }
@@ -75,39 +77,61 @@ func (r *MemoryExtractions) write(ctx context.Context, appID string, of []string
 	return nil
 }
 
-// Of are the notes under of written within pendingExtractionFor, with when each was written.
+// Of are the notes under of written within pendingExtractionFor and not settled, with when each
+// was written.
 func (r *MemoryExtractions) Of(ctx context.Context, appID, of string) (map[string]time.Time, error) {
 	client := r.store.sharedRedis()
 	if client == nil {
 		return nil, nil
 	}
-	since := strconv.FormatInt(time.Now().Add(-pendingExtractionFor).UnixMilli(), 10)
-	scored, err := client.Do(ctx, client.B().Zrange().Key(r.store.redisKey(memoryExtractionsKey(appID, of))).
-		Min(since).Max("+inf").Byscore().Withscores().Build()).AsZScores()
+	scored, err := client.Do(ctx, client.B().Zdiff().Numkeys(2).
+		Key(r.store.redisKey(memoryExtractionsKey(appID, of)), r.store.redisKey(memoryExtractionsKey(appID, settledNotes))).
+		Withscores().Build()).AsZScores()
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("store: memory adds' notes: %w", err))
 	}
+	since := time.Now().Add(-pendingExtractionFor).UnixMilli()
 	notes := make(map[string]time.Time, len(scored))
 	for _, note := range scored {
-		notes[note.Member] = time.UnixMilli(int64(note.Score))
+		if int64(note.Score) >= since {
+			notes[note.Member] = time.UnixMilli(int64(note.Score))
+		}
 	}
 	return notes, nil
 }
 
-// Settled drops notes under of.
+// Settled drops notes under of and adds them to the app's settled set, which hides them under
+// what else their adds are of, in one round trip. The settled set keeps each pendingExtractionFor
+// from when it settled, longer than any note of it is kept.
 func (r *MemoryExtractions) Settled(ctx context.Context, appID, of string, notes []string) error {
 	client := r.store.sharedRedis()
 	if client == nil || len(notes) == 0 {
 		return nil
 	}
-	err := client.Do(ctx, client.B().Zrem().Key(r.store.redisKey(memoryExtractionsKey(appID, of))).Member(notes...).Build()).Error()
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: drop memory adds' notes: %w", err))
+	now := time.Now()
+	settled := r.store.redisKey(memoryExtractionsKey(appID, settledNotes))
+	adding := client.B().Zadd().Key(settled).ScoreMember()
+	for _, note := range notes {
+		adding = adding.ScoreMember(float64(now.UnixMilli()), note)
+	}
+	for _, response := range client.DoMulti(ctx,
+		client.B().Zrem().Key(r.store.redisKey(memoryExtractionsKey(appID, of))).Member(notes...).Build(),
+		client.B().Zremrangebyscore().Key(settled).Min("-inf").Max("("+strconv.FormatInt(now.Add(-pendingExtractionFor).UnixMilli(), 10)).Build(),
+		adding.Build(),
+		client.B().Pexpire().Key(settled).Milliseconds(pendingExtractionFor.Milliseconds()).Build(),
+	) {
+		if err := response.Error(); err != nil {
+			return stack.Wrap(fmt.Errorf("store: drop memory adds' notes: %w", err))
+		}
 	}
 	return nil
 }
 
-// memoryExtractionsKey hashes on the app, so the keys one write touches share a slot.
+// settledNotes names the app's settled set among the keys of what notes are of, which mem0.Pending
+// prefixes with what they name ("run:", "user:").
+const settledNotes = "settled"
+
+// memoryExtractionsKey hashes on the app, so the keys one write or read touches share a slot.
 func memoryExtractionsKey(appID, of string) string {
 	return "memory_extractions:{" + appID + "}:" + of
 }

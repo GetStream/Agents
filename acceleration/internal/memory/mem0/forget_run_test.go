@@ -32,6 +32,8 @@ type extracting struct {
 	events   map[string]queuedAdd
 	memories map[string]extracted
 	polls    int
+	// reads are the polls of each event.
+	reads map[string]int
 	// lost are events it answers 404 for, as for an event mem0 no longer keeps.
 	lost map[string]bool
 	// addTakes and readTakes are how long an add and a read of an event take to be answered.
@@ -57,7 +59,7 @@ func (held extracted) lists(filters map[string]any) bool {
 }
 
 func newExtracting(extractFor time.Duration) *extracting {
-	e := &extracting{extractFor: extractFor, events: map[string]queuedAdd{}, memories: map[string]extracted{}, lost: map[string]bool{}}
+	e := &extracting{extractFor: extractFor, events: map[string]queuedAdd{}, memories: map[string]extracted{}, lost: map[string]bool{}, reads: map[string]int{}}
 	e.server = httptest.NewServer(http.HandlerFunc(e.serve))
 	return e
 }
@@ -91,6 +93,7 @@ func (e *extracting) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/event/"):
 		e.polls++
 		id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/event/"), "/")
+		e.reads[id]++
 		event, found := e.events[id]
 		if !found || e.lost[id] {
 			w.WriteHeader(http.StatusNotFound)
@@ -160,6 +163,8 @@ type queued struct {
 	// failing is what every call answers with, and slow makes every call wait for its context.
 	failing error
 	slow    bool
+	// settling is what Settled answers with.
+	settling error
 }
 
 func (q *queued) answer(ctx context.Context) error {
@@ -215,14 +220,22 @@ func (q *queued) Of(ctx context.Context, appID, of string) (map[string]time.Time
 	return maps.Clone(q.notes[appID+"/"+of]), nil
 }
 
+// Settled drops the notes under every key of the app, as the store hides them by its settled set.
 func (q *queued) Settled(ctx context.Context, appID, of string, notes []string) error {
 	if err := q.answer(ctx); err != nil {
 		return err
 	}
+	if q.settling != nil {
+		return q.settling
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for _, note := range notes {
-		delete(q.notes[appID+"/"+of], note)
+	for key, under := range q.notes {
+		if strings.HasPrefix(key, appID+"/") {
+			for _, note := range notes {
+				delete(under, note)
+			}
+		}
 	}
 	return nil
 }
@@ -576,4 +589,26 @@ func (s *ForgetRunSuite) TestADeletionOutOfTimeDoesNotForgetAtOnce() {
 
 	s.Require().ErrorIs(err, context.Canceled)
 	s.NotContains(logged.String(), "forgetting at once")
+}
+
+// AI-4866: an event found finished while the wait goes on for another is read once, even when its
+// note cannot be dropped, rather than at every poll, each read billed.
+func (s *ForgetRunSuite) TestAFinishedEventIsReadOnceWhileTheWaitGoesOn() {
+	s.remember()
+	time.Sleep(s.platform.extractFor)
+	// The second add's request writes the first's memory before the extraction slows down.
+	s.remember()
+	s.platform.mu.Lock()
+	s.platform.extractFor = 5 * time.Second
+	s.platform.mu.Unlock()
+	s.pending.settling = errors.New("redis: connection reset")
+	s.store.settleWithin = 300 * time.Millisecond
+
+	_, err := s.store.ForgetRun(s.ctx, "acme", "session-1")
+
+	s.Require().ErrorIs(err, ErrStillExtracting)
+	s.platform.mu.Lock()
+	defer s.platform.mu.Unlock()
+	s.Equal(1, s.platform.reads["event-1"], "the finished event")
+	s.Greater(s.platform.reads["event-2"], 1, "the pending one is read at each poll")
 }
