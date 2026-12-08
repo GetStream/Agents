@@ -56,8 +56,8 @@ export const agents = new Client({
 });
 
 /**
- * Stream Chat, connected as the same user, which Stream's components and every conversation's
- * channel use. Handed to the SDK, so it opens no second one.
+ * Stream Chat, connected as the same user, which every conversation's channel uses. Handed to
+ * the SDK, so it opens no second one.
  */
 export const chatClient = new StreamChat(Assistant.streamApiKey || "missing-key");
 

@@ -234,7 +234,7 @@ It is part of the repository's Yarn workspace, and builds against `sdks/js/dist`
 
 ```bash
 yarn install                 # at the repository root
-yarn sdk:build               # build @stream-io/stream-agents first
+yarn sdk:build               # build @stream-io/stream-agents, then this package
 cd sdks/react
 yarn typecheck
 yarn test                    # vitest and happy-dom

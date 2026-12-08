@@ -65,11 +65,13 @@ export function storedTheme(): Theme | undefined {
 }
 
 /**
- * Puts the page in `theme`: styles.css reads it from the root element, over the system's. Done
- * before the first draw for a stored choice, so a dark page does not flash light.
+ * Puts the page in `theme`: styles.css reads it from the root element, over the system's, and
+ * Stream's views from their dark class there. Done before the first draw for a stored choice, so
+ * a dark page does not flash light.
  */
 export function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = theme;
+  document.documentElement.classList.toggle("str-agents__theme-dark", theme === "dark");
 }
 
 /** The page's appearance: the system's until the person picks one, which is kept for next time. */
