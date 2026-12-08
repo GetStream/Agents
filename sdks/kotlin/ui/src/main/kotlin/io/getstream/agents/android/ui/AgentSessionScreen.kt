@@ -43,6 +43,11 @@ import kotlinx.coroutines.flow.map
  * and connection-failed states, offline banner, footer, suggestions, message list, composer, and
  * each message) comes from [componentFactory], or [LocalSessionComponentFactory] when it is `null`;
  * override the [SessionComponentFactory] methods you want to replace.
+ *
+ * With [ui], a reply shows the UI the agent wrote for it in place of its text, drawn by the
+ * host's renderers, and grows as the agent writes it: the screen gives the host every message.
+ * The factory's [MessageList] uses it too. Keep one host for as long as the conversation shows,
+ * and send what the person does in it with `state.createResponse(action.label, uiAction = action.json)`.
  */
 @Composable
 public fun AgentSessionScreen(
@@ -53,6 +58,7 @@ public fun AgentSessionScreen(
     componentFactory: SessionComponentFactory? = null,
     contentWindowInsets: WindowInsets = WindowInsets.safeDrawing,
     containerColor: Color = MaterialTheme.colorScheme.background,
+    ui: AIUIHost? = null,
 ) {
     val connection by state.connection.collectAsStateWithLifecycle()
     val hasMessages by state.hasMessages.collectAsStateWithLifecycle()
@@ -61,7 +67,7 @@ public fun AgentSessionScreen(
     val isOffline = sessionOffline || deviceOffline
     val onRetry = remember(state) { state::retry }
 
-    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls) {
+    CompositionLocalProvider(LocalShowToolCalls provides showToolCalls, LocalAIUIHost provides ui) {
         WithSessionComponentFactory(componentFactory) {
             val factory = LocalSessionComponentFactory.current
             Scaffold(

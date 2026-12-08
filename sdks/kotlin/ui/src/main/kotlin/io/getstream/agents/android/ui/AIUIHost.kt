@@ -2,8 +2,10 @@ package io.getstream.agents.android.ui
 
 import android.content.ActivityNotFoundException
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.UriHandler
 import io.getstream.agents.android.core.AgentTool
 import io.getstream.agents.android.ui.internal.DefaultLinkSchemes
@@ -284,3 +286,6 @@ private fun argumentsObject(arguments: Map<String, Any?>): JsonObject =
 
 // A JSON object as plain Kotlin values.
 private fun plainObject(json: JsonObject): Map<String, Any?> = Json.parseObject(json.toString())
+
+/** The host [AIMessageItem] draws a reply's UI with, which [AgentSessionScreen] and [MessageList] provide. */
+internal val LocalAIUIHost: ProvidableCompositionLocal<AIUIHost?> = staticCompositionLocalOf { null }

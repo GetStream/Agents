@@ -118,6 +118,26 @@ class MessagePartsTest {
     }
 
     @Test
+    fun keepsTheUiPayloadAsItCameWithItsVersionField() {
+        val payload = mapOf(
+            "v" to 2,
+            "format" to "a2ui",
+            "version" to "1.0",
+            "status" to "complete",
+            "content" to "[{\"createSurface\":{}}]",
+            "layout" to mapOf("inline" to true),
+        )
+        val parts = parseMessageParts(
+            rawSteps = emptyList(),
+            text = "Here is your order.",
+            customData = mapOf("ai_ui" to payload),
+        )
+
+        val ui = assertIs<MessagePart.UI>(parts.single { it is MessagePart.UI })
+        assertEquals(payload, ui.raw)
+    }
+
+    @Test
     fun deduplicatesSourcesAcrossStepsAndSupportMessageAndSkipsInvalidEntries() {
         val parts = parseMessageParts(
             rawSteps = listOf(

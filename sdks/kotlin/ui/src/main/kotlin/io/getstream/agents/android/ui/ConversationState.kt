@@ -77,7 +77,7 @@ internal class ChatEngine(
     val messages: StateFlow<List<AIMessage>>,
     val status: StateFlow<ThinkingStatus>,
     val hasOlderMessages: StateFlow<Boolean>,
-    val send: (String, List<Uri>) -> Unit,
+    val send: (String, List<Uri>, Map<String, Any?>?) -> Unit,
     val stop: () -> Unit,
     val retry: () -> Unit,
     val clearError: () -> Unit,
@@ -90,6 +90,7 @@ internal class ChatEngine(
 private data class PendingAttempt(
     val text: String,
     val attachments: List<Uri> = emptyList(),
+    val uiAction: Map<String, Any?>? = null,
 )
 
 private data class ToolDecisionState(
@@ -373,11 +374,11 @@ internal suspend fun connectChatEngine(
         )
     }.distinctUntilChanged().stateIn(scope, SharingStarted.Eagerly, ThinkingStatus.Idle)
 
-    fun doSend(text: String, attachments: List<Uri>) {
+    fun doSend(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && attachments.isEmpty()) return
 
-        val attempt = PendingAttempt(text = trimmed, attachments = attachments)
+        val attempt = PendingAttempt(text = trimmed, attachments = attachments, uiAction = uiAction)
         lastAttempt = attempt
         pendingAnchor = baseMessagesFlow.value.lastOrNull()?.id
         sendErrorFlow.value = null
@@ -392,7 +393,7 @@ internal suspend fun connectChatEngine(
         sendJob = scope.launch {
             try {
                 if (attachments.isEmpty()) {
-                    session.responses.create(text = trimmed)
+                    session.responses.create(text = trimmed, uiAction = uiAction)
                 } else {
                     val attachmentContext = checkNotNull(app) {
                         "StreamAgents needs an Android Context to send photo or audio attachments."
@@ -400,7 +401,7 @@ internal suspend fun connectChatEngine(
                     val (audioUris, imageUris) = attachments.partition { AudioNotes.isAudioUri(attachmentContext, it) }
                     val images = encodeImageSources(attachmentContext, imageUris)
                     val audio = audioUris.firstOrNull()?.let { AudioNotes.source(attachmentContext, it) }
-                    session.responses.create(text = trimmed, images = images, audio = audio)
+                    session.responses.create(text = trimmed, images = images, audio = audio, uiAction = uiAction)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -454,7 +455,7 @@ internal suspend fun connectChatEngine(
         }
         val attempt = lastAttempt ?: pendingAttemptFlow.value
         if (attempt != null) {
-            doSend(attempt.text, attempt.attachments)
+            doSend(attempt.text, attempt.attachments, attempt.uiAction)
         } else {
             doClearError()
         }
@@ -659,7 +660,7 @@ internal fun createPreviewChatEngine(
         messages = messagesFlow.asStateFlow(),
         status = statusFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
-        send = ::doSend,
+        send = { text, attachments, _ -> doSend(text, attachments) },
         stop = ::doStop,
         retry = ::doRetry,
         clearError = ::doClearError,
@@ -875,6 +876,7 @@ private fun parseUIPart(raw: Any?): MessagePart.UI? {
         content = content,
         isStreaming = status == "streaming",
         version = version,
+        raw = map.entries.associate { (key, value) -> key.toString() to value },
     )
 }
 

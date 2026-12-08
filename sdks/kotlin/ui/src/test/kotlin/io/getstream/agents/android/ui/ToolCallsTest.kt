@@ -255,7 +255,7 @@ class ToolCallsTest {
             isOffline = kotlinx.coroutines.flow.MutableStateFlow(false),
             activeToolCalls = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
             session = kotlinx.coroutines.flow.MutableStateFlow(null),
-            sendAction = { text, _ -> sent += text },
+            sendAction = { text, _, _ -> sent += text },
             interruptAction = {},
             retryAction = {},
             clearErrorAction = {},
