@@ -231,6 +231,32 @@ func (s *SessionToolsSuite) TestAToolGivenToARunningSessionIsCalledOverItsSocket
 	s.Equal(`{"order":"12"}`, asked["arguments"])
 }
 
+// A device's tool that asks first, called while answering a response its install asked for,
+// waits for that person on that install, whose client asks the question: the step says so live
+// and in the channel, where an app opened later reads it.
+func (s *SessionToolsSuite) TestAClientToolThatAsksFirstIsAskedOnTheInstallTheResponseCameFrom() {
+	install := "ios-" + s.utils.uuid()
+
+	opened, step := s.askedOnADevice(&install)
+
+	s.Equal("awaiting_approval", step["status"])
+	s.Equal(install, step["target_client_id"])
+	s.Equal(s.client.userID, step["target_user_id"])
+	stored := s.storedLookupStep(opened)
+	s.Equal("awaiting_approval", stored["status"])
+	s.Equal(install, stored["target_client_id"])
+}
+
+// With no install named, the device's tool runs nowhere the router can address, so nobody is
+// asked and the call waits for its timeout.
+func (s *SessionToolsSuite) TestAClientToolThatAsksFirstIsAskedOfNobodyWhenTheResponseNamesNoInstall() {
+	_, step := s.askedOnADevice(nil)
+
+	s.Equal("running", step["status"])
+	s.NotContains(step, "target_client_id")
+	s.NotContains(step, "approval")
+}
+
 func (s *SessionToolsSuite) TestWithdrawingAToolWaitsForItsCallInFlight() {
 	request := CreateSessionRequest{Llm: pointerTo("tooling/tool-model"), Incognito: pointerTo(true)}
 	request.Tools = &[]SessionTool{s.lookupOrder()}
@@ -529,6 +555,49 @@ func (s *SessionToolsSuite) lookupOrder() SessionTool {
 		Parameters: &map[string]any{"type": "object"}}
 }
 
+// askedOnADevice opens a conversation kept in Stream Chat on the suite's device, with
+// lookup_order as its own tool that asks first, watches it as the SDKs do and asks a question as
+// install, whose reply calls the tool. It is the conversation and the call's step as the device
+// is first shown it.
+func (s *SessionToolsSuite) askedOnADevice(install *string) (Session, map[string]any) {
+	tool, executor := s.lookupOrder(), SessionToolExecutorClient
+	tool.Executor = &executor
+	tool.Approval = &SessionToolApproval{Title: "Look up order {order}?"}
+	opened := s.client.createSession(CreateSessionRequest{
+		ConfigId: pointerTo(s.orderConfig(s.serverClient)), Tools: &[]SessionTool{tool},
+	})
+	watching := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.T().Cleanup(func() { _ = watching.Close() })
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses",
+		CreateResponseRequest{RequestId: pointerTo(s.utils.uuid()), ClientId: install, Text: "where is my order"})
+	s.Require().Equal(http.StatusAccepted, status, string(body))
+	for {
+		updated := s.await(watching, "conversation_updated")
+		message, _ := updated["message"].(map[string]any)
+		parts, _ := message["parts"].([]any)
+		if step := lookupStepOf(parts); step != nil {
+			return opened, step
+		}
+	}
+}
+
+// storedLookupStep is the step of lookup_order on the reply in the conversation opened, once
+// the channel holds it.
+func (s *SessionToolsSuite) storedLookupStep(opened Session) map[string]any {
+	channel := strings.TrimPrefix(value(opened.ConversationId), "agent:")
+	var step map[string]any
+	s.Require().Eventually(func() bool {
+		for _, stored := range s.chat.Stored(channel) {
+			attachments, _ := stored["attachments"].([]any)
+			if step = lookupStepOf(attachments); step != nil {
+				return true
+			}
+		}
+		return false
+	}, settleFor, 20*time.Millisecond, "the channel never held the step of lookup_order")
+	return step
+}
+
 // toolSources is where each tool a session is offered came from, by name.
 func (s *SessionToolsSuite) toolSources(sessionID string) map[string]string {
 	return s.toolSourcesAs(s.serverClient, sessionID)
@@ -567,4 +636,14 @@ func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfListsWhatItWasOffered() 
 func (s *SessionToolsSuite) TestASessionTheRouterDoesNotHoldHasNoToolsToList() {
 	s.Equal(http.StatusNotFound,
 		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid()+"/tools", nil, nil))
+}
+
+// lookupStepOf is the step of lookup_order among a reply's parts or a message's attachments.
+func lookupStepOf(steps []any) map[string]any {
+	for _, step := range steps {
+		if found, _ := step.(map[string]any); found["type"] == "ai_tool_call" && found["name"] == lookupOrder {
+			return found
+		}
+	}
+	return nil
 }

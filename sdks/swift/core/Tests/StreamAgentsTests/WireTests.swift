@@ -120,7 +120,7 @@ import Testing
         #expect(tuned["max_output_tokens"] == .number(512))
         #expect(tuned["reasoning_effort"] == .string("high"))
         #expect(tuned["request_id"] != nil)
-        #expect(Set(plain.keys) == ["request_id", "text"])
+        #expect(Set(plain.keys) == ["client_id", "request_id", "text"])
     }
 
     @Test func whatThePersonDidInAReplysUIGoesWithTheirWords() throws {

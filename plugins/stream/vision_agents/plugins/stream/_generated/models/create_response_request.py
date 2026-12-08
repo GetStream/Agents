@@ -60,6 +60,8 @@ class CreateResponseRequest:
         replaces (str | Unset): An earlier response of a conversation kept in Stream Chat to regenerate or edit. With
             text sent empty, as "", its question is answered again: text is required, so it is sent even then. With text,
             the text is asked in its place. Requires request_id, and takes no images, audio, videos, files or ui_action.
+        client_id (str | Unset): The install the command came from. It is written on the person's message as client_id,
+            and a client tool called while answering is addressed to it.
     """
 
     text: str
@@ -72,6 +74,7 @@ class CreateResponseRequest:
     videos: list[VideoSource] | Unset = UNSET
     files: list[FileSource] | Unset = UNSET
     replaces: str | Unset = UNSET
+    client_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -114,6 +117,8 @@ class CreateResponseRequest:
 
         replaces = self.replaces
 
+        client_id = self.client_id
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -139,6 +144,8 @@ class CreateResponseRequest:
             field_dict["files"] = files
         if replaces is not UNSET:
             field_dict["replaces"] = replaces
+        if client_id is not UNSET:
+            field_dict["client_id"] = client_id
 
         return field_dict
 
@@ -204,6 +211,8 @@ class CreateResponseRequest:
 
         replaces = d.pop("replaces", UNSET)
 
+        client_id = d.pop("client_id", UNSET)
+
         create_response_request = cls(
             text=text,
             audio=audio,
@@ -215,6 +224,7 @@ class CreateResponseRequest:
             videos=videos,
             files=files,
             replaces=replaces,
+            client_id=client_id,
         )
 
         create_response_request.additional_properties = d

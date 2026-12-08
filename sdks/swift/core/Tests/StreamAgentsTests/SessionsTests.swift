@@ -798,6 +798,47 @@ import os
         status: 400, headers: ["Content-Type": "application/json"],
         body: #"{"error":{"type":"invalid_request","code":"validation_failed","message":"text is too long"}}"#)
 
+    /// Each question names this install, so the router addresses a device tool's question on the
+    /// reply to the client that asks it.
+    @MainActor
+    @Test func aQuestionNamesThisInstall() async throws {
+        let server = try SessionServer(answer: Self.asked)
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "acme"), session: Self.s1, tools: [],
+            watched: false)
+
+        _ = try await session.responses.create("Where is order 1042?")
+
+        #expect(try await server.request().body["client_id"] == .string(Responses.installID()))
+    }
+
+    /// The install is named as Stream's AI components name it, so the question they ask on the
+    /// device is the one addressed to it: the id they made, or one made here where they read it,
+    /// the same on every question.
+    @Test func theInstallIsTheOneStreamsAIComponentsKnow() throws {
+        let key = "io.getstream.ai.client-id"
+        let suites = (made: UUID().uuidString, theirs: UUID().uuidString)
+        let made = try #require(UserDefaults(suiteName: suites.made))
+        let theirs = try #require(UserDefaults(suiteName: suites.theirs))
+        defer {
+            made.removePersistentDomain(forName: suites.made)
+            theirs.removePersistentDomain(forName: suites.theirs)
+        }
+        theirs.set("ios-made-by-the-ai-components", forKey: key)
+
+        let first = Responses.installID(in: made)
+
+        #expect(first.hasPrefix("ios-"))
+        #expect(made.string(forKey: key) == first)
+        #expect(Responses.installID(in: made) == first)
+        #expect(Responses.installID(in: theirs) == "ios-made-by-the-ai-components")
+    }
+
+    private static let asked = SessionServer.Answer(
+        status: 202, headers: ["Content-Type": "application/json"],
+        body: #"{"id":"r1","session_id":"s1","status":"running","created_at":"2026-10-02T17:00:00Z"}"#)
+
     /// Following a conversation somebody else holds fails as opening one does when its socket is
     /// refused, and leaves the session running for them.
     @MainActor
@@ -1189,6 +1230,8 @@ import os
             let again = try #require(try await requests.next())
             #expect(again.path == "/v1/agents/sessions/s1/responses")
             #expect(again.body["text"]?.stringValue == "Where is order 1042?")
+            #expect(again.body["client_id"] == asked.body["client_id"], "asked again from the same install")
+            #expect(again.body["client_id"] != nil)
             waitedOn = try #require(again.body["request_id"]?.stringValue)
             #expect(waitedOn != first)
         }

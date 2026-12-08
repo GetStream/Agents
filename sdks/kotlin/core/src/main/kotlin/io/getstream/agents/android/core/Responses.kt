@@ -86,6 +86,7 @@ public class Responses internal constructor(
         val question = {
             CreateResponseRequest(
                 text = text,
+                clientId = backend.installId,
                 audio = audio?.schema,
                 images = images.ifEmpty { null }?.map { it.schema },
                 maxOutputTokens = maxOutputTokens,

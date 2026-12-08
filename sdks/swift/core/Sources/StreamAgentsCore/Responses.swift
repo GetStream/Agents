@@ -102,8 +102,24 @@ public struct Responses: Sendable {
         reasoningEffort: String? = nil, uiAction: [String: RawJSON]? = nil
     ) -> CreateResponseRequest {
         .init(
-            audio: audio?.schema, images: images.isEmpty ? nil : images.map(\.schema), maxOutputTokens: maxOutputTokens,
-            reasoningEffort: reasoningEffort, requestId: UUID().uuidString, text: text, uiAction: uiAction)
+            audio: audio?.schema, clientId: install, images: images.isEmpty ? nil : images.map(\.schema),
+            maxOutputTokens: maxOutputTokens, reasoningEffort: reasoningEffort, requestId: UUID().uuidString,
+            text: text, uiAction: uiAction)
+    }
+
+    /// This install, which each question names, so a device tool's call on the reply is
+    /// addressed to the client that asks about it. Read once, so questions asked at once on first
+    /// launch cannot each make one.
+    private static let install = installID()
+
+    /// This install, as Stream's AI components name it (`AIClientIdentity.installID`), read from
+    /// where they keep it or made there.
+    static func installID(in defaults: UserDefaults = .standard) -> String {
+        let key = "io.getstream.ai.client-id"
+        if let saved = defaults.string(forKey: key) { return saved }
+        let created = "ios-" + UUID().uuidString
+        defaults.set(created, forKey: key)
+        return created
     }
 
     /// One page of the turns so far, oldest first.

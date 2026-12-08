@@ -39,6 +39,7 @@ extension StringCodingKey {
     static let callOutcome: StringCodingKey = "call_outcome"
     static let callType: StringCodingKey = "call_type"
     static let category: StringCodingKey = "category"
+    static let clientId: StringCodingKey = "client_id"
     static let closedAt: StringCodingKey = "closed_at"
     static let configId: StringCodingKey = "config_id"
     static let connectionId: StringCodingKey = "connection_id"

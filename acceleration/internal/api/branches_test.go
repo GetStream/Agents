@@ -66,6 +66,25 @@ func (s *ResponseBranchesSuite) TestADeviceEditsAQuestionAndTheQuestionIsHiddenW
 	s.Equal("And on Sunday?", shown[2].text)
 }
 
+// An edited question names the install it came from, as a new one does: a device's tool its
+// reply calls is addressed to it.
+func (s *ResponseBranchesSuite) TestAnEditedQuestionNamesTheInstallItCameFrom() {
+	opened := s.opens(s.client)
+	s.asks(s.client, opened, "Is it raining?")
+	second := s.asks(s.client, opened, "And tomorrow?")
+	request, install := s.utils.uuid(), "android-"+s.utils.uuid()
+
+	var edited AgentResponse
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, responsesPath(opened),
+		CreateResponseRequest{RequestId: &request, ClientId: &install, Replaces: &second, Text: "And on Sunday?"}, &edited))
+	s.settled(opened, edited.Id)
+
+	shown := s.visible(opened)
+	question := slices.IndexFunc(shown, func(m onScreen) bool { return m.id == request })
+	s.Require().NotEqual(-1, question, "the edited question is shown")
+	s.Equal(install, shown[question].custom["client_id"])
+}
+
 func (s *ResponseBranchesSuite) TestARegenerateSentAgainIsAnsweredOnceWithoutAnID() {
 	opened := s.opens(s.client)
 	s.asks(s.client, opened, "Is it raining?")

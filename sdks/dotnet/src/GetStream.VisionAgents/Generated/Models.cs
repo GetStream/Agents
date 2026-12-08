@@ -6677,6 +6677,12 @@ namespace GetStream.VisionAgents.Models
         public AudioSource? Audio { get; set; } = default!;
 
         /// <summary>
+        /// The install the command came from. It is written on the person's message as client_id, and a client tool called while answering is addressed to it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("client_id")]
+        public string? ClientId { get; set; } = default!;
+
+        /// <summary>
         /// A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("files")]

@@ -206,7 +206,7 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		if document != nil {
 			file = &document.file
 		}
-		_, responseID, err = found.RespondCommandWithAction(ctx, commandID, text, "", parts, asked, action, file, notes...)
+		_, responseID, err = found.RespondCommandWithAction(ctx, commandID, text, value(request.Body.ClientId), parts, asked, action, file, notes...)
 	} else {
 		told := text
 		// A session not kept in Stream Chat has no reply to read the words of.
@@ -260,7 +260,7 @@ func (s *Server) branchResponse(ctx context.Context, id string, body CreateRespo
 		}
 		branched, err = found.Regenerate(ctx, commandID, replaces, asked)
 	} else {
-		branched, err = found.Edit(ctx, commandID, replaces, body.Text, "", asked)
+		branched, err = found.Edit(ctx, commandID, replaces, body.Text, value(body.ClientId), asked)
 	}
 	if err != nil {
 		if refused := branchRefused(err); refused != nil {
@@ -634,6 +634,7 @@ type AgentResponsePage struct {
 
 // CreateResponseRequest is the CreateResponseRequest schema.
 type CreateResponseRequest struct {
+	ClientId        *string         `json:"client_id,omitempty" doc:"The install the command came from. It is written on the person's message as client_id, and a client tool called while answering is addressed to it." pattern:"^[A-Za-z0-9_.:-]{1,128}$"`
 	RequestId       *string         `json:"request_id,omitempty" doc:"Generated and sent by the SDKs, one per question, so a retry of the same question is answered once. Required for personal persistent text conversations, and ignored by a session not kept in Stream Chat. With one, images are data URIs, at most 8, uploaded to the conversation's channel and shown on the person's message, a voice note is uploaded and shown there too, and the frames of videos are shown to the model alone. A retry with the same id, text, images and voice note starts no second turn, returns no id and does not fetch its videos again: videos are not part of what a retry is matched on. On a session a dispatch worker opened for a message handed out from a channel, that message is already there: nothing is written or uploaded for it, and a reused id is answered as a duplicate even with other text or images." pattern:"^[A-Za-z0-9_-]{1,128}$"`
 	Files           *[]FileSource   `json:"files,omitempty" doc:"A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy." maxItems:"1"`
 	Audio           *AudioSource    `json:"audio,omitempty" doc:"A voice note to answer. The router transcribes it and answers what was said, after text when both are sent; text may then be empty. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. Refused before any turn starts when it is not audio, has no words in it, or the deployment transcribes nothing in the agent's region."`

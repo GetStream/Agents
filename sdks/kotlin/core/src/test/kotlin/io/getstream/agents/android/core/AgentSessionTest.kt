@@ -2,12 +2,14 @@
 
 package io.getstream.agents.android.core
 
+import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
 import io.getstream.chat.android.models.Attachment
 import io.getstream.chat.android.models.Message
 import io.getstream.chat.android.models.User as ChatUser
 import io.ktor.websocket.CloseReason
+import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -24,6 +26,7 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.io.path.createTempDirectory
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlin.time.Duration.Companion.microseconds
@@ -469,6 +472,37 @@ class AgentSessionTest {
         assertTrue(ids.all { Regex("[A-Za-z0-9_-]{1,128}").matches(it) })
         assertEquals(3, ids.toSet().size)
         chat.close()
+    }
+
+    @Test
+    fun `a client given a context names its install in every question`() = runBlocking {
+        val files = createTempDirectory().toFile()
+        val installed = StreamAgents(url = router.url, customerId = "acme", context = NoBackupFiles(files))
+
+        installed.sessions.responses("s1").create("Where is order 1042?")
+        installed.sessions.responses("s1").create("And order 1043?")
+        installed.close()
+
+        val named = router.requests.filter { it.path.endsWith("/responses") }
+            .map { Json.parseToJsonElement(it.body).jsonObject["client_id"]?.jsonPrimitive?.content }
+        val kept = File(files, "io.getstream.ai.client-id").readText()
+        files.deleteRecursively()
+        assertTrue(kept.startsWith("android-"), "made as Stream's AI components make it")
+        assertEquals(listOf(kept, kept), named, "kept where they read it, and the same on every question")
+    }
+
+    @Test
+    fun `the install Stream's AI components already named is the one a question names`() = runBlocking {
+        val files = createTempDirectory().toFile()
+        File(files, "io.getstream.ai.client-id").writeText("android-MADE-BY-THE-AI-COMPONENTS")
+        val installed = StreamAgents(url = router.url, customerId = "acme", context = NoBackupFiles(files))
+
+        installed.sessions.responses("s1").create("Where is order 1042?")
+        installed.close()
+        files.deleteRecursively()
+
+        val body = Json.parseToJsonElement(router.requests.last { it.path.endsWith("/responses") }.body).jsonObject
+        assertEquals(JsonPrimitive("android-MADE-BY-THE-AI-COMPONENTS"), body["client_id"])
     }
 
     @Test
@@ -3009,6 +3043,13 @@ class AgentSessionTest {
 }
 
 /** The calls an agent turn shows as its steps, in the order they began. */
+/** An app's context as far as the files it keeps out of backups go, where the install's id is. */
+private class NoBackupFiles(private val files: File) : ContextWrapper(null) {
+    override fun getApplicationContext(): Context = this
+
+    override fun getNoBackupFilesDir(): File = files
+}
+
 private fun AgentSession.calls(turn: String): List<AgentEvent.ToolCallState> =
     conversation.value.turns.firstOrNull { it.id == turn && it.isAgent }?.steps.orEmpty()
         .filterIsInstance<TurnStep.ToolCall>().map { it.call }

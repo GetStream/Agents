@@ -3,6 +3,8 @@ import StreamCore
 
 final class CreateResponseRequest: Sendable, Codable, JSONEncodable {
     let audio: AudioSource?
+    /// The install the command came from. It is written on the person's message as client_id, and a client tool called while answering is addressed to it.
+    let clientId: String?
     /// A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy.
     let files: [FileSource]?
     let images: [ImageSourcePayload]?
@@ -21,8 +23,9 @@ final class CreateResponseRequest: Sendable, Codable, JSONEncodable {
     /// Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole.
     let videos: [VideoSource]?
 
-    init(audio: AudioSource? = nil, files: [FileSource]? = nil, images: [ImageSourcePayload]? = nil, maxOutputTokens: Int? = nil, reasoningEffort: String? = nil, replaces: String? = nil, requestId: String? = nil, text: String, uiAction: [String: RawJSON]? = nil, videos: [VideoSource]? = nil) {
+    init(audio: AudioSource? = nil, clientId: String? = nil, files: [FileSource]? = nil, images: [ImageSourcePayload]? = nil, maxOutputTokens: Int? = nil, reasoningEffort: String? = nil, replaces: String? = nil, requestId: String? = nil, text: String, uiAction: [String: RawJSON]? = nil, videos: [VideoSource]? = nil) {
         self.audio = audio
+        self.clientId = clientId
         self.files = files
         self.images = images
         self.maxOutputTokens = maxOutputTokens
@@ -37,6 +40,7 @@ final class CreateResponseRequest: Sendable, Codable, JSONEncodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: StringCodingKey.self)
         self.audio = try container.decodeIfPresent(AudioSource.self, forKey: .audio)
+        self.clientId = try container.decodeIfPresent(String.self, forKey: .clientId)
         self.files = try container.decodeIfPresent([FileSource].self, forKey: .files)
         self.images = try container.decodeIfPresent([ImageSourcePayload].self, forKey: .images)
         self.maxOutputTokens = try container.decodeIfPresent(Int.self, forKey: .maxOutputTokens)
@@ -51,6 +55,7 @@ final class CreateResponseRequest: Sendable, Codable, JSONEncodable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: StringCodingKey.self)
         try container.encodeIfPresent(audio, forKey: .audio)
+        try container.encodeIfPresent(clientId, forKey: .clientId)
         try container.encodeIfPresent(files, forKey: .files)
         try container.encodeIfPresent(images, forKey: .images)
         try container.encodeIfPresent(maxOutputTokens, forKey: .maxOutputTokens)
@@ -67,6 +72,7 @@ final class CreateResponseRequest: Sendable, Codable, JSONEncodable {
 extension CreateResponseRequest: Hashable {
     static func == (lhs: CreateResponseRequest, rhs: CreateResponseRequest) -> Bool {
         lhs.audio == rhs.audio &&
+        lhs.clientId == rhs.clientId &&
         lhs.files == rhs.files &&
         lhs.images == rhs.images &&
         lhs.maxOutputTokens == rhs.maxOutputTokens &&
@@ -80,6 +86,7 @@ extension CreateResponseRequest: Hashable {
 
     func hash(into hasher: inout Hasher) {
         hasher.combine(audio)
+        hasher.combine(clientId)
         hasher.combine(files)
         hasher.combine(images)
         hasher.combine(maxOutputTokens)
