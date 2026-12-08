@@ -316,16 +316,18 @@ func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildRunsOutsideItsGeographyIsRe
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", parent, nil))
 }
 
-// Catches a child whose region changed since its parent was saved running outside the geography
-// its parent's policy keeps work in: the run asks again, as it asks again about the child's mode.
-func (s *ChildAgentsSuite) TestAChildMovedOutOfItsStrictParentsGeographyIsAFailedToolCall() {
-	kept, moved, alsoKept := s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model"), s.textConfig("echo/echo-model")
-	parent := s.parentOf(map[string]string{"ask_a": kept.Id, "ask_b": moved.Id, "ask_c": alsoKept.Id}, nil)
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+parent,
-		map[string]any{"routing_policy": "us_only"}, nil))
-	s.change(moved.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+// Catches a child running outside the geography its parent's policy keeps work in, which a save
+// did not stop: a parent stored before the checks, or a child moved since. The run asks again,
+// as it asks again about the child's mode.
+func (s *ChildAgentsSuite) TestAChildOutsideItsStrictParentsGeographyIsAFailedToolCall() {
+	children := map[string]string{}
+	for _, tool := range fanned {
+		children[tool] = s.text("echo/echo-model")
+	}
+	parent := s.parentOf(children, nil)
+	s.change(parent, func(config *store.AgentConfig) { config.RoutingPolicy = string(shardmap.PolicyEUOnly) })
 
 	run := s.run(CreateRunRequest{ConfigId: parent, Input: "review this"})
 
-	s.Equal(1, strings.Count(run.FinalText, "tool: That did not work: the tool failed"), run.FinalText)
+	s.Equal(len(fanned), strings.Count(run.FinalText, "tool: That did not work: the tool failed"), run.FinalText)
 }
