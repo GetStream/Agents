@@ -187,17 +187,17 @@ func ValidateUseCase(useCase store.UseCase) error {
 	}
 	if len(strings.TrimSpace(useCase.Description)) < 40 {
 		missing = append(missing, "description of at least 40 characters")
-		fields["description"] = "Use at least 40 characters."
+		fields["description"] = "Use 40 characters or more."
 	}
 	if len(strings.TrimSpace(useCase.MessageFlow)) < 40 {
 		missing = append(missing, "message_flow of at least 40 characters")
-		fields["message_flow"] = "Use at least 40 characters."
+		fields["message_flow"] = "Use 40 characters or more."
 	}
 	if len(useCase.MessageSamples) < 2 || slices.ContainsFunc(useCase.MessageSamples, func(sample string) bool {
 		return len(strings.TrimSpace(sample)) < 20
 	}) {
 		missing = append(missing, "two or more message_samples of at least 20 characters")
-		fields["message_samples"] = "Send two or more samples of at least 20 characters."
+		fields["message_samples"] = "Add two or more samples. Each sample must have 20 characters or more."
 	}
 	if useCase.HelpMessage == "" {
 		missing = append(missing, "help_message")
@@ -210,11 +210,11 @@ func ValidateUseCase(useCase store.UseCase) error {
 	return missingFields("use case", missing, fields)
 }
 
-// enterAValue is what a person is told at a field left empty.
+// enterAValue is the text for a field that is empty.
 const enterAValue = "Enter a value."
 
-// invalidFields is an ErrInvalid that holds the field of each problem it names, with a sentence
-// for a person to read at that field.
+// invalidFields is an ErrInvalid that also stores a sentence for a person for each field that has
+// a problem.
 type invalidFields struct {
 	error
 	fields map[string]string
@@ -230,8 +230,8 @@ func missingFields(what string, missing []string, fields map[string]string) erro
 	return stack.Wrap(invalidFields{fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")), fields})
 }
 
-// InvalidFields is the field of each problem that the ErrInvalid refusals in err name, with a
-// sentence for a person, from every error that err joins.
+// InvalidFields returns a sentence for a person for each field that has a problem. It reads the
+// ErrInvalid refusals in err and in every error that err joins.
 func InvalidFields(err error) map[string]string {
 	fields := map[string]string{}
 	var walk func(error)

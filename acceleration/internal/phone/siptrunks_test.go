@@ -99,7 +99,7 @@ func (s *PhoneSuite) TestTheCountersOfSIPTrunkPasswordsAreServedFromTheStart() {
 	s.True(appkeystest.Served(s.T(), "sip_trunk"))
 }
 
-func (s *PhoneSuite) TestEachReasonATrunkIsRefusedForIsNamedAtItsField() {
+func (s *PhoneSuite) TestEachReasonOfARefusedTrunkIsAtItsField() {
 	password := "s3cret"
 	settings := SIPTrunkSettings{Name: "main", Transport: "udp", Username: "agent", Password: &password, Codecs: []string{"PCMU", "xyz"}}
 

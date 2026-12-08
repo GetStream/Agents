@@ -118,8 +118,8 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	s.Empty(found, "a code has only one type in all locations")
 }
 
-// A caller branches on feature to say what the deployment lacks, so no not_configured leaves it empty.
-func (s *APIErrSuite) TestEveryNotConfiguredNamesAFeature() {
+// A caller reads feature to find the feature that the deployment does not have. Each not_configured must set feature.
+func (s *APIErrSuite) TestEveryNotConfiguredSetsAFeature() {
 	root, err := filepath.Abs("..")
 	s.Require().NoError(err)
 	files := token.NewFileSet()

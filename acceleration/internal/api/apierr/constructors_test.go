@@ -37,7 +37,7 @@ func (s *APIErrSuite) TestEveryConstructorAnswersItsOwnStatusTypeAndCode() {
 	}
 }
 
-func (s *APIErrSuite) TestANotConfiguredNamesItsFeature() {
+func (s *APIErrSuite) TestANotConfiguredSetsItsFeature() {
 	failure := NotConfigured("billing", "x")
 
 	s.Equal("billing", failure.Feature)

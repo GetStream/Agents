@@ -290,8 +290,8 @@ func (s *SocketSessionSuite) TestADeviceMayNotHandTheSocketAServerSideField() {
 	}
 }
 
-// A start frame naming a conversation of its user that another session holds open is told so,
-// as createSession is.
+// A start frame selects a conversation of its user that another session has open. The frame gets
+// a conflict, as createSession does.
 func (s *SocketSessionSuite) TestAStartFrameForAConversationHeldOpenIsAConflict() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))

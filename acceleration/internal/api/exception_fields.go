@@ -10,22 +10,23 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 )
 
-// requiredProperty is Huma's text for a property missing from an object, reported at the
-// object and not at the property.
+// requiredProperty matches the text of Huma for a missing property. Huma reports this text at the
+// object that has the property.
 var requiredProperty = regexp.MustCompile(`^expected required property (\S+) to be present$`)
 
-// fieldSentences turn Huma's text for a value it refused into a sentence for a person. Huma's
-// texts are for a developer and name the rule, not what to change.
+// fieldSentences change the text of Huma for a refused value into a sentence for a person. The
+// text of Huma is for a developer. It states the rule that failed. It does not state the change
+// that the person must make.
 var fieldSentences = []struct {
 	pattern  *regexp.Regexp
 	sentence func(match []string) string
 }{
 	{regexp.MustCompile(`^expected length >= 1$`), func([]string) string { return "Enter a value." }},
-	{regexp.MustCompile(`^expected length <= (\d+)$`), func(m []string) string { return "Use at most " + m[1] + " characters." }},
-	{regexp.MustCompile(`^expected length >= (\d+)$`), func(m []string) string { return "Use at least " + m[1] + " characters." }},
+	{regexp.MustCompile(`^expected length <= (\d+)$`), func(m []string) string { return "Use " + m[1] + " characters or fewer." }},
+	{regexp.MustCompile(`^expected length >= (\d+)$`), func(m []string) string { return "Use " + m[1] + " characters or more." }},
 	{regexp.MustCompile(`^expected value to be one of "(.*)"$`), func(m []string) string { return "Choose one of: " + m[1] + "." }},
-	{regexp.MustCompile(`^expected number <= (\S+)$`), func(m []string) string { return "Use a number no greater than " + m[1] + "." }},
-	{regexp.MustCompile(`^expected number >= (\S+)$`), func(m []string) string { return "Use a number no less than " + m[1] + "." }},
+	{regexp.MustCompile(`^expected number <= (\S+)$`), func(m []string) string { return "Use a number that is " + m[1] + " or lower." }},
+	{regexp.MustCompile(`^expected number >= (\S+)$`), func(m []string) string { return "Use a number that is " + m[1] + " or higher." }},
 	{requiredProperty, func([]string) string { return "Enter a value." }},
 	{regexp.MustCompile(`^expected string to match pattern `), func([]string) string { return "Check the format of this value." }},
 }
@@ -33,8 +34,8 @@ var fieldSentences = []struct {
 // arrayIndex is an index in a Huma location, such as the [0] of body.skills[0].name.
 var arrayIndex = regexp.MustCompile(`\[(\d+)\]`)
 
-// exceptionFields names each field among problems that Huma refused, with the first problem
-// Huma reported for it. A problem about the body as a whole names no field.
+// exceptionFields returns the first problem that Huma reported for each field. A problem about
+// the whole body has no field.
 func exceptionFields(problems []error) map[string]string {
 	fields := map[string]string{}
 	for _, problem := range problems {
@@ -57,8 +58,8 @@ func exceptionFields(problems []error) map[string]string {
 	return fields
 }
 
-// fieldErrorsOf names each field of errs with the first message for it. An error about the
-// request as a whole names no field.
+// fieldErrorsOf returns the first message for each field of errs. An error about the whole
+// request has no field.
 func fieldErrorsOf(errs field.Errors) map[string]string {
 	fields := map[string]string{}
 	for _, item := range errs {
@@ -73,9 +74,10 @@ func fieldErrorsOf(errs field.Errors) map[string]string {
 	return fields
 }
 
-// exceptionPath is the key of location in exception_fields: the path of the field in the JSON
-// of the request, with an array index as a name (body.skills[0].name is skills.0.name). A query
-// parameter keeps its location (query.limit). The body as a whole has no key.
+// exceptionPath returns the key of location in exception_fields. The key is the path of the
+// field in the JSON of the request. An array index is a part of the path (body.skills[0].name
+// becomes skills.0.name). The key of a query parameter is its location (query.limit). The whole
+// body has no key.
 func exceptionPath(location string) (string, bool) {
 	path := arrayIndex.ReplaceAllString(location, ".$1")
 	if path == "" || path == "body" {
@@ -84,8 +86,8 @@ func exceptionPath(location string) (string, bool) {
 	return strings.TrimPrefix(path, "body."), true
 }
 
-// fieldSentence is text as a sentence for a person, when it is one of Huma's texts for a
-// refused value, and text itself when it is not.
+// fieldSentence returns a sentence for a person when text is one of the texts of Huma for a
+// refused value. Otherwise it returns text.
 func fieldSentence(text string) string {
 	for _, rule := range fieldSentences {
 		if match := rule.pattern.FindStringSubmatch(text); match != nil {

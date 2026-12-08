@@ -1469,7 +1469,7 @@ func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNotSubmitted() {
 	s.Contains(failure, "message_samples")
 }
 
-func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNamedAtEachField() {
+func (s *DLCSuite) TestAUseCaseWithoutRequiredValuesGetsAnExceptionFieldForEachValue() {
 	var created UseCase
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "bare"}, &created))
 	s.completeProfile()

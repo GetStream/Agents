@@ -57,7 +57,7 @@ func (s *SessionCreateSuite) TestACallsErrorIsListedBeforeTheOtherFieldErrors() 
 	s.Less(strings.Index(string(payload), "body.call"), strings.Index(string(payload), "body.return_url"), string(payload))
 }
 
-func (s *SessionCreateSuite) TestAFieldTheRequestsValidateRefusesIsNamedInExceptionFields() {
+func (s *SessionCreateSuite) TestAFieldThatValidateRefusesIsInExceptionFields() {
 	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions", map[string]any{
 		"phone": map[string]any{"number": "+15551234567", "voicemail": map[string]any{"action": "leave_message"}},
 	})

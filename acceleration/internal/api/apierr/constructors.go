@@ -76,8 +76,8 @@ func Unavailable(message string) APIError {
 }
 
 // NotConfigured is a feature this deployment does not offer: the caller asked for it, so
-// it is the request that cannot be served, whatever it says. feature is the name of what the
-// deployment lacks, in snake_case (billing, sip_trunks), for a caller to branch on.
+// it is the request that cannot be served, whatever it says. feature is the name of the missing
+// feature in snake_case (billing, sip_trunks). A caller uses it to select its behavior.
 func NotConfigured(feature, message string) APIError {
 	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.NotConfigured, Feature: feature, Message: message}
 }

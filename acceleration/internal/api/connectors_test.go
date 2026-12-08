@@ -982,7 +982,7 @@ func (s *ConnectorsSuite) TestAConnectorAConfigBindsIsRefusedNamingTheBinding() 
 	s.Equal(id+` is used by agent config bindings "`+config.Name+`" as crm: delete or unbind them first, or delete with force=true`, failure)
 }
 
-func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseListsEveryConnectionAndBinding() {
+func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseReturnsEveryConnectionAndBinding() {
 	id := s.create(s.customConnector(s.customID())).ID
 	var connections []apierr.ConnectorUseConnection
 	for range usesNamed + 1 {

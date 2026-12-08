@@ -1155,8 +1155,9 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
 			"trunk the agent is already on, rather than Stream dialling out. A number that the router does not " +
-			"call, such as a person who opted out, is a 403 `call_refused`. A call that the vendor did not " +
-			"confirm is a 503 `call_not_confirmed`: the call can still ring, so do not place it again at once.",
+			"call, for example the number of a person who opted out, is a 403 `call_refused`. A call that the " +
+			"vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it " +
+			"again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is placing the call"},
@@ -1170,9 +1171,9 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Description: "Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the " +
 			"vendor dials the human and the answered leg is routed into the same Stream call, after " +
 			"which the agent can leave. The caller is never moved, so nothing is lost if nobody " +
-			"answers. A number that the router does not call, such as a person who opted out, is a 403 " +
-			"`call_refused`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`: the " +
-			"human can still get the call, so do not transfer again at once.",
+			"answers. A number that the router does not call, for example the number of a person who opted " +
+			"out, is a 403 `call_refused`. A transfer that the vendor did not confirm is a 503 " +
+			"`call_not_confirmed`. The human can still get the call. Do not transfer again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is dialling the human"},

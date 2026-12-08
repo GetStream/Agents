@@ -41,12 +41,13 @@ var ErrSIPTrunksDisabled = errors.New("phone: sip trunks are off on this deploym
 // dlc.ErrInvalid does for 10DLC, so a caller can show what follows it to a person.
 var ErrInvalidSIPTrunk = errors.New("sip_trunk: invalid")
 
-// reason is one thing wrong with a trunk or a number on one, and the field it is about.
+// reason is one problem with a trunk or with a number on a trunk. It also has the field that the
+// problem is about.
 type reason struct {
 	field, text string
 }
 
-// invalidReasons is an ErrInvalidSIPTrunk that holds the field of each reason it names.
+// invalidReasons is an ErrInvalidSIPTrunk that also stores the field of each reason.
 type invalidReasons struct {
 	error
 	fields map[string]string
@@ -68,7 +69,8 @@ func invalid(reasons []reason) error {
 	return stack.Wrap(invalidReasons{fmt.Errorf("%w: %s", ErrInvalidSIPTrunk, strings.Join(texts, "; ")), fields})
 }
 
-// InvalidFields is the field of each reason an ErrInvalidSIPTrunk in err names, with the reason.
+// InvalidFields returns the field of each reason of an ErrInvalidSIPTrunk in err, with the text
+// of the reason.
 func InvalidFields(err error) map[string]string {
 	if refused, ok := errors.AsType[invalidReasons](err); ok {
 		return refused.fields

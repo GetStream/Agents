@@ -1640,9 +1640,9 @@ func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t
 	}
 }
 
-// A backend naming the wrong agent for its user's conversation is told the conversation is not
-// its own, held or not, as the user's own device is: one answer for every caller.
-func TestABackendNamingTheWrongAgentIsToldTheConversationIsNotItsOwn(t *testing.T) {
+// A backend that sets the wrong agent for the conversation of its user gets ErrNotYours. It gets
+// it when a service holds the conversation open and when none does. A device gets the same answer.
+func TestABackendThatSetsTheWrongAgentGetsNotYours(t *testing.T) {
 	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 	backend := WithCallerKind(t.Context(), auth.KindServer)
 	_, client := newChat(t)
@@ -1786,9 +1786,9 @@ func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
 	}
 }
 
-// The app's backend is told a conversation is not its own, whichever Chat or the service names
-// as the owner.
-func TestABackendIsToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatNames(t *testing.T) {
+// The backend of the app gets ErrNotYours for a conversation that the service holds under another
+// owner than the owner in Chat.
+func TestABackendGetsNotYoursForAConversationHeldUnderAnotherOwnerThanInChat(t *testing.T) {
 	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 	backend := WithCallerKind(t.Context(), auth.KindServer)
 	db, client := newChat(t)
@@ -1809,7 +1809,7 @@ func TestABackendIsToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatName
 	require.ErrorIs(t, err, ErrNotYours)
 }
 
-func TestABackendIsToldNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
+func TestABackendGetsNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 		backend := WithCallerKind(t.Context(), auth.KindServer)

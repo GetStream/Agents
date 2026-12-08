@@ -400,14 +400,14 @@ func (s *LimitsSuite) TestACategoryNamingATeamIsRefused() {
 	s.Equal(codeUseTeam, failure.Code)
 }
 
-func (s *LimitsSuite) TestACategoryNamingATeamIsRefusedAtCategory() {
+func (s *LimitsSuite) TestACategoryThatIsATeamIsRefusedAtCategory() {
 	_, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits",
 		map[string]any{"subject": "category", "category": "team:finance", "interval": "daily", "limit_micros": 1})
 
 	s.Equal(map[string]string{"category": failure.Message}, failure.ExceptionFields)
 }
 
-func (s *LimitsSuite) TestAUsageReadNamingATeamCategoryIsRefusedAtTheQueryCategory() {
+func (s *LimitsSuite) TestAUsageReadWithATeamCategoryIsRefusedAtTheQueryCategory() {
 	status, failure := s.refusal(s.serverClient, http.MethodGet, "/v1/spend/limits/usage?subject=category&category=team:x", nil)
 
 	s.Equal(http.StatusBadRequest, status)

@@ -212,9 +212,9 @@ var ErrInvalid = errors.New("conversation: invalid request")
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
 
-// notYours is refused, the refusal of a conversation that is somebody else's, marked ErrNotYours
-// to be answered as an unknown one. Every caller gets it, the app's own backend included, so the
-// answer is the same whoever asks.
+// notYours marks refused with ErrNotYours, for a conversation of somebody else. The router
+// answers it as an unknown conversation. Every caller gets this answer, the backend of the app
+// included.
 func notYours(refused error) error {
 	return marked{refused, ErrNotYours}
 }

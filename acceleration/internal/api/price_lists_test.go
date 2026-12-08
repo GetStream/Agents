@@ -505,9 +505,9 @@ func (s *PriceListsSuite) TestAnEntryInTheChangeTwiceIsRefusedAtThatEntry() {
 	s.Equal(map[string]string{"entries.2": failure.Message}, failure.ExceptionFields)
 }
 
-// The change's writes hold a BYOK twin after each entry, so the entry a SKU refusal is about is
-// found by its item, not by its place among the writes.
-func (s *PriceListsSuite) TestASKUAnotherItemHoldsIsRefusedAtThatEntrysSKU() {
+// The writes of the change contain a BYOK twin after each entry. The router finds the entry of a
+// SKU refusal by its item. The place of the entry among the writes does not change the result.
+func (s *PriceListsSuite) TestASKUInUseByAnotherItemIsRefusedAtTheSKUOfThatEntry() {
 	held := entry("m"+s.token(), 1)
 	s.created(s.change(held))
 	taker := entry("m"+s.token(), 1)

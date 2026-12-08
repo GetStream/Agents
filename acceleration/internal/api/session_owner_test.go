@@ -198,9 +198,10 @@ func (s *SessionOwnershipSuite) TestAConversationIdNobodyHoldsIsAnUnknownSession
 	}
 }
 
-// A backend that names the wrong agent for its own user's conversation gets the answer for a
-// conversation that does not exist, whether or not a session holds the conversation.
-func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversationIsAnUnknownSession() {
+// A backend that sets the wrong agent for a conversation of its user gets the answer for a
+// conversation that does not exist. This is true when a session has the conversation open and
+// when no session has it.
+func (s *SessionOwnershipSuite) TestABackendThatSetsTheWrongAgentForItsConversationGetsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	ended := alice.createSession(textSession(nil))
@@ -218,9 +219,10 @@ func (s *SessionOwnershipSuite) TestABackendNamingTheWrongAgentForItsConversatio
 	}
 }
 
-// The app's own backend acting for another user gets the answer for a conversation that does
-// not exist, running or ended, as a device does: the answer does not show which conversations are open.
-func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIsAnUnknownSession() {
+// A backend of the app that acts for another user gets the answer for a conversation that does
+// not exist, for a running and for an ended conversation. A device gets the same answer. The
+// answer does not show which conversations are open.
+func (s *SessionOwnershipSuite) TestABackendThatReopensAnotherUsersConversationGetsAnUnknownSession() {
 	alice := s.data.createUser()
 	running := alice.createSession(textSession(nil))
 	watching := alice.opens("/v1/agents/sessions/" + running.Id + "/events")
@@ -242,7 +244,7 @@ func (s *SessionOwnershipSuite) TestABackendCarryingOnAnotherUsersConversationIs
 	s.assertUnknownSession(status, body)
 }
 
-func (s *SessionOwnershipSuite) TestABackendReadingAnotherUsersConversationIsToldItDoesNotExist() {
+func (s *SessionOwnershipSuite) TestABackendThatReadsAnotherUsersConversationGetsNotFound() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)
@@ -253,7 +255,7 @@ func (s *SessionOwnershipSuite) TestABackendReadingAnotherUsersConversationIsTol
 	s.Equal("not_found", failure.Code)
 }
 
-func (s *SessionOwnershipSuite) TestABackendOfAnotherAppReadingAConversationIsToldItDoesNotExist() {
+func (s *SessionOwnershipSuite) TestABackendOfAnotherAppThatReadsAConversationGetsNotFound() {
 	alice := s.data.createUser()
 	opened := alice.createSession(textSession(nil))
 	s.Require().NotNil(opened.ConversationId)

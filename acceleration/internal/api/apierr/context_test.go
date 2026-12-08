@@ -29,8 +29,8 @@ func (s *APIErrSuite) TestAFailureWithoutContextSendsNoContextFields() {
 	}
 }
 
-// errors.Is matches an APIError target with == only while APIError is comparable, which a map field would stop.
-func (s *APIErrSuite) TestASharedFailureWithExceptionFieldsIsStillFoundByErrorsIs() {
+// errors.Is matches an APIError target with == only when APIError is comparable. A map field makes APIError not comparable.
+func (s *APIErrSuite) TestASharedFailureWithExceptionFieldsIsFoundByErrorsIs() {
 	shared := Conflict("x").WithExceptionFields(map[string]string{"name": "x"})
 
 	s.True(errors.Is(fmt.Errorf("wrap: %w", shared), shared))

@@ -609,7 +609,8 @@ const (
 	RefusedReasonInvalidTimeZone RefusedReason = "invalid_time_zone"
 )
 
-// refusedFields is the field of a contact that each reason contactFrom gives is about.
+// refusedFields maps each refusal reason of contactFrom to the contact field that the reason is
+// about.
 var refusedFields = map[RefusedReason]string{
 	RefusedReasonInvalidNumber:   "to_number",
 	RefusedReasonInvalidVariable: "variables",

@@ -25,7 +25,7 @@ var (
 	ErrSKUChanged = errors.New("store: an item in force keeps its SKU")
 )
 
-// skuRefusal is an ErrSKUInUse or an ErrSKUChanged with the item of the write it refuses.
+// skuRefusal is an ErrSKUInUse or an ErrSKUChanged with the item of the refused write.
 type skuRefusal struct {
 	error
 	item string
@@ -33,7 +33,8 @@ type skuRefusal struct {
 
 func (e skuRefusal) Unwrap() error { return e.error }
 
-// SKUItem is the item (prices.Name) of the write that the SKU refusal in err is about.
+// SKUItem returns the item (prices.Name) of the write that caused the SKU refusal in err. It
+// returns false when err is not a SKU refusal.
 func SKUItem(err error) (string, bool) {
 	refused, ok := errors.AsType[skuRefusal](err)
 	return refused.item, ok

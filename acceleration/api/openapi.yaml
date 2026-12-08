@@ -5481,7 +5481,7 @@ components:
         exception_fields:
           additionalProperties:
             type: string
-          description: 'The fields of the request that the failure is about, present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request: the names joined with dots, and an array index as a name (skills.0.name). A query parameter starts with query. (query.limit). Each value is a sentence for a person, to show at that field.'
+          description: The fields of the request that the failure is about. It is present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a query parameter starts with query. (query.limit). Each value is a sentence for a person to show at that field.
           type: object
         feature:
           description: 'The feature that this deployment does not have, present with not_configured only: for example agent_configs, sessions, memory, spend_limits, connectors, connections, knowledge, knowledge_urls, telephony, sip_trunks, dlc, campaigns, billing, price_list, policies, scheduled_tasks, voices, simulations, management or agent_call_type. More may be added.'
@@ -5496,7 +5496,7 @@ components:
           $ref: '#/components/schemas/ErrorType'
         uses:
           $ref: '#/components/schemas/ConnectorUses'
-          description: What uses the connector, present only with the conflict of a delete of a connector without force=true. It lists all of them.
+          description: What uses the connector. It is present only when a delete of the connector without force=true fails with a conflict. It lists all of them.
       required:
         - message
         - type
@@ -25189,7 +25189,7 @@ paths:
       summary: Save the business profile
   /v1/phone/calls:
     post:
-      description: 'Stream''s SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, such as a person who opted out, is a 403 `call_refused`. A call that the vendor did not confirm is a 503 `call_not_confirmed`: the call can still ring, so do not place it again at once.'
+      description: Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
       operationId: placePhoneCall
       requestBody:
         content:
@@ -25279,7 +25279,7 @@ paths:
       summary: Press digits on a call placed from here
   /v1/phone/calls/transfer:
     post:
-      description: 'Stream''s SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, such as a person who opted out, is a 403 `call_refused`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`: the human can still get the call, so do not transfer again at once.'
+      description: 'Stream''s SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.'
       operationId: transferPhoneCall
       requestBody:
         content:

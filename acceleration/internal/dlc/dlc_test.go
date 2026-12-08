@@ -52,16 +52,16 @@ func (s *DLCSuite) TestOnlyAUseCaseTheVendorDoesNotHoldMayBeEditedOrDeleted() {
 	s.True(Deletable(Rejected))
 }
 
-func (s *DLCSuite) TestTheFieldsAProfileAndAUseCaseMissAreBothNamed() {
+func (s *DLCSuite) TestInvalidFieldsListsTheMissingFieldsOfAProfileAndAUseCase() {
 	fields := InvalidFields(errors.Join(ValidateProfile(store.BusinessProfile{}), ValidateUseCase(store.UseCase{})))
 
 	s.Equal("Enter a value.", fields["legal_business_name"])
 	s.Equal("Enter a value.", fields["use_case_type"])
-	s.Equal("Use at least 40 characters.", fields["description"])
-	s.Equal("Send two or more samples of at least 20 characters.", fields["message_samples"])
+	s.Equal("Use 40 characters or more.", fields["description"])
+	s.Equal("Add two or more samples. Each sample must have 20 characters or more.", fields["message_samples"])
 }
 
-func (s *DLCSuite) TestASoleProprietorWithoutANameIsToldAtBothNameFields() {
+func (s *DLCSuite) TestASoleProprietorWithoutANameGetsAnErrorAtBothNameFields() {
 	fields := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactFirstName: "Ann"}))
 
 	s.Equal("Enter a value.", fields["authorized_contact_first_name"])

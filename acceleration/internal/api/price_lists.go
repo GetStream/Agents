@@ -70,9 +70,9 @@ func invalidPrice(message string) APIError {
 	return APIError{Type: ErrorTypeInvalidRequest, Code: codeInvalidPrice, Message: message}
 }
 
-// refusedSKU is the 400 a change whose SKUs AssignSKUs refused answers, naming the sku of the
-// entry it is about, or nil for any other error. A BYOK twin that withTwins added is the entry
-// it was made from.
+// refusedSKU is the 400 a change whose SKUs AssignSKUs refused answers, or nil for any other
+// error. It sets exception_fields at the sku of the entry that the refusal is about. A BYOK twin
+// that withTwins added gets the index of the entry that it was made from.
 func refusedSKU(err error, entries []PriceEntryInput) error {
 	var failure APIError
 	switch {
@@ -623,7 +623,8 @@ func priceEntryWrites(input PriceChangeInput) ([]store.PriceEntryWrite, error) {
 		written := toPricingEntry(entry)
 		name := prices.Name(written)
 		priced := len(entry.Rates) > 0 || len(entry.Tiers) > 0 || len(entry.Prices) > 0 || len(entry.PriceTiers) > 0
-		// at is failure about the entry's field, or the entry as a whole for no field.
+		// at returns failure with exception_fields set at the field of entry i. With no field, it
+		// sets the whole entry.
 		at := func(field string, failure APIError) APIError {
 			path := fmt.Sprintf("entries.%d", i)
 			if field != "" {
