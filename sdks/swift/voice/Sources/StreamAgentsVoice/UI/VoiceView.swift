@@ -12,9 +12,9 @@ import SwiftUI
 /// Drop-in full-screen voice call UI backed by a ``VoiceState``.
 ///
 /// Handles iOS microphone permission requests cleanly before starting a call, displays the live
-/// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, tool approval cards
-/// (``VoiceToolApprovalCard``), and ``VoiceControls``. Customize any slot by conforming to
-/// ``VoiceViewFactory``.
+/// ``VoiceIndicator``, fixed-height ``VoiceCaptions``, inline errors, the tools the agent calls
+/// (``VoiceToolCalls``), tool approval cards (``VoiceToolApprovalCard``), and ``VoiceControls``.
+/// Customize any slot by conforming to ``VoiceViewFactory``.
 @available(iOS 15.0, macOS 12.0, *)
 public struct VoiceView<Factory: VoiceViewFactory>: View {
     @ObservedObject public var state: VoiceState
@@ -55,16 +55,18 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
         let displayedError = permissionError ?? state.error
 
         VStack(spacing: 0) {
-            viewFactory.makeTopBar()
+            viewFactory.makeTopBar(options: .init())
 
             Spacer(minLength: layout.spacingMd)
 
             viewFactory.makeIndicator(
-                phase: state.phase,
-                audioLevel: state.audioLevel,
-                visual: visual,
-                colors: indicatorColors,
-                listeningColors: listeningColors
+                options: .init(
+                    phase: state.phase,
+                    audioLevel: state.audioLevel,
+                    visual: visual,
+                    colors: indicatorColors,
+                    listeningColors: listeningColors
+                )
             )
 
             Spacer(minLength: layout.spacingSm)
@@ -78,17 +80,25 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
                     .padding(.bottom, layout.spacingXs)
             }
 
+            if !state.toolCalls.isEmpty {
+                viewFactory.makeToolCalls(options: .init(toolCalls: state.toolCalls))
+                    .padding(.horizontal, layout.spacingLg)
+                    .padding(.bottom, layout.spacingSm)
+            }
+
             if let approval = state.pendingApproval {
-                viewFactory.makeToolApproval(approval: approval) { allowed in
-                    state.decideTool(approval.id, allowed: allowed)
-                }
+                viewFactory.makeToolApproval(
+                    options: .init(approval: approval) { allowed in
+                        state.decideTool(approval.id, allowed: allowed)
+                    }
+                )
                 .padding(.horizontal, layout.spacingLg)
                 .padding(.bottom, layout.spacingSm)
             }
 
-            viewFactory.makeCaptions(caption: state.caption)
+            viewFactory.makeCaptions(options: .init(caption: state.caption))
 
-            viewFactory.makeControls(state: state, onStart: requestPermissionAndStart)
+            viewFactory.makeControls(options: .init(state: state, onStart: requestPermissionAndStart))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(bg.ignoresSafeArea())

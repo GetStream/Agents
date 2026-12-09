@@ -192,7 +192,8 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
-	// Permissions decides the features of a session an end user's device opened.
+	// Permissions decides the features of a session an end user's device opened, and of one a
+	// scheduled run opened for a device's task.
 	Permissions *permission.Checker
 }
 
@@ -3093,10 +3094,16 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	inherited := spec.inherited()
 	asked, configured := spec.featuresIn(table)
 	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
-	if !endUserKind(*spec) {
+	caller, run := spec.Caller, spec.runForDevice()
+	if !run && !endUserKind(*spec) {
 		return nil
 	}
-	set := permission.For(spec.CallerKind, spec.Caller)
+	if run {
+		// The run acts for the router, so it is never refused. A device's task can send turns into
+		// the session, so the session drops the features that device may not use.
+		caller.ServerSide, asked = false, permission.Features{}
+	}
+	set := permission.For(spec.CallerKind, caller)
 	// The agent config can turn search on only when this deployment routes search.
 	if !m.searching(*spec) {
 		configured = slices.DeleteFunc(configured, func(name permission.Name) bool {
@@ -3114,6 +3121,12 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 // a scheduled task run.
 func endUserKind(spec Spec) bool {
 	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
+}
+
+// runForDevice reports whether a scheduled run opened this session for a device's task. Only a
+// scheduled run has a server-side caller with a device's kind.
+func (s Spec) runForDevice() bool {
+	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
 }
 
 // DeviceKind reports whether kind belongs to an end user. Spec.BackendOpened uses it, since the row

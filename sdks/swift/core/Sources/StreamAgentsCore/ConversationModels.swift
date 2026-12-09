@@ -560,6 +560,34 @@ extension ToolCall {
         guard isActive else { return [] }
         return answer.map { ToolCall($0, startedAt: startedAt[$0.id] ?? now) }
     }
+
+    /// The calls of the agent's latest answer in `conversation`, every turn of it since the person
+    /// last spoke, while the agent works on them: all of them until it starts to talk, then those
+    /// `shown(_:saying:)` keeps, and none once the answer is done. What the chat and the voice
+    /// screen show. The turns in `earlier` are left out, such as those said before a call. A call
+    /// first seen here is taken to have begun as long ago as it has run, on this device's clock,
+    /// which is kept in `startedAt`: pass the same one each time.
+    public static func latestAnswer(
+        in conversation: Conversation, excluding earlier: Set<String> = [], startedAt: inout [String: Date],
+        now: Date = Date()
+    ) -> [ToolCall] {
+        let turns = earlier.isEmpty ? conversation.turns : conversation.turns.filter { !earlier.contains($0.id) }
+        let answer = turns.reversed().prefix { $0.speaker.isAgent }
+        let isActive = conversation.state.isAnswering || answer.contains { !$0.isDone }
+        let calls = active(in: turns, isActive: isActive, startedAt: &startedAt, now: now)
+        return shown(calls, saying: answer.map(\.text).joined())
+    }
+
+    /// The calls in `calls` that still show once the agent has said `text`: all of them while it
+    /// has said nothing, then only those running or waiting on the person, and sign-ins they can
+    /// retry, and with `keepingFailures` those that failed, which say what went wrong. The agent
+    /// has moved on from the rest once it talks.
+    public static func shown(_ calls: [ToolCall], saying text: String, keepingFailures: Bool = false) -> [ToolCall] {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return calls }
+        return calls.filter {
+            $0.isRunning || $0.authorization?.canRetry == true || (keepingFailures && $0.status == .failed)
+        }
+    }
 }
 
 extension MessagePart.UI {

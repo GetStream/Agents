@@ -21,7 +21,7 @@ Add `stream_agents_ui` to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  stream_agents_ui: ^0.8.0
+  stream_agents_ui: ^0.9.0
 ```
 
 > [!TIP]
@@ -93,7 +93,9 @@ build a completely bespoke UI without ever wiring raw WebSockets, Stream Chat ch
   message, triggers `sendUIAction`, or starts `voice`. If closed/disposed unused, any pre-opened
   session is automatically deleted so empty chats never pollute history.
 - **Progressive attach** (`sessionId: existingId`): attaches with `start: false` so Stream Chat
-  message history renders immediately while the live session socket opens in parallel.
+  message history renders immediately while the live session socket opens in parallel. Pass
+  `closeOnDispose: false` when the user should be able to come back to the conversation later, so
+  `close()` / `dispose()` calls `session.detach()` instead of ending the session on the router.
 - **Chat → Voice handoff**: add `stream_agents_voice` to get `session.voice` (`VoiceController`)
   attached to the same session, keeping one socket, one transcript, and one tool approval flow
   across modes.

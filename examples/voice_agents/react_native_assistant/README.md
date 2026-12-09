@@ -8,8 +8,8 @@ and, in a browser, [react_assistant](../react_assistant).
 
 ```
 app/          the screens, with expo-router
-agent/        the router: sessions, the conversation over AgentChat, the phone's tools, photos
-contexts/     AppContext: the open conversation and its AIConversationController (useAgentConversation)
+agent/        the router: sessions, the conversation over AgentSessionState, the phone's tools, photos
+contexts/     AppContext: the open conversation, made when it is picked and left for another
 screens/      the chat and the drawer of conversations
 components/   voice mode, and the generated UI's own components
 tests/        Jest tests of agent/
@@ -55,9 +55,11 @@ yarn expo run:ios      # or: yarn expo run:android
 
 It is a workspace of the repository's Yarn workspace, so `yarn install` (anywhere in the
 repository; Yarn runs the copy committed under `.yarn/releases`) links it to the SDK in
-`sdks/js` rather than a release, and `dist/` has to be built first: `yarn sdk:build`, or
-`yarn sdk:dev` beside `yarn start` to rebuild on every SDK change. Copied out of the repository, replace
-`workspace:*` with a published version of `@stream-io/stream-agents`. The app's own packages are not hoisted to the
+`sdks/js` and its views in `sdks/react-native` rather than releases, and `dist/` has to be built
+first: `yarn sdk:build`, or `yarn sdk:dev` beside `yarn start` to rebuild on every SDK change.
+Metro reads the views from their TypeScript source; `yarn sdk:build` builds the types
+`yarn typecheck` reads. Copied out of the repository, replace `workspace:*` with published
+versions of `@stream-io/stream-agents` and `@stream-io/stream-agents-react-native`. The app's own packages are not hoisted to the
 repository root (`installConfig` in `package.json`), so it keeps its own `node_modules` as a
 standalone Expo app would, and `metro.config.js` and `tsconfig.json` resolve what the SDK
 imports to the app's copies.
@@ -70,8 +72,9 @@ reads `stream-chat-expo` and `stream-chat-react-native-core` from its source, an
 reload in the app. Native changes to the SDK still need an install and a rebuild.
 
 The chat runs on the agent's own model, as a call does: which model a session runs on is the
-backend's to choose, and the router refuses a device that names one. The app needs `stream-chat-expo` 10.1.0 or newer, whose `ai-components` entry has
-`AIConversation` and the rest of the AI components.
+backend's to choose, and the router refuses a device that names one. The chat's views come from
+`@stream-io/stream-agents-react-native`, whose native code (dictation) and Expo config plugin
+(`app.json`) come with it. `stream-chat-expo` is still the Stream Chat client and its providers.
 
 On iOS, if the app crashes at launch in `dyld` with a missing symbol, reinstall the pods without
 Expo's precompiled modules: `cd ios && EXPO_USE_PRECOMPILED_MODULES=0 pod install`, then build
@@ -85,18 +88,18 @@ The app talks to the router through
 - Each conversation is a router session, kept in an `agent` channel. The drawer lists the user's
   `agent` channels. `+` starts a new session, and one that is never asked anything is deleted
   when you leave it.
-- The chat is `AIConversation` from `stream-chat-expo/ai-components`, over an
-  `AIConversationController` that `contexts/AppContext.tsx` makes with the SDK's
-  `useAgentConversation` (`@stream-io/stream-agents/react`), over its `AgentChat` and
-  `agentChatTransport`; another session id makes another one. `AgentChat` watches the channel, loads
-  older pages, keeps each reply's full reasoning from its live updates, and follows what the agent
-  is doing on the session's socket. Any reply can be regenerated and any question edited: the
-  router keeps the earlier versions, and a ‹ i/n › switcher under each shows them.
+- The chat is `MessageList` and `MessageComposer` from `@stream-io/stream-agents-react-native`,
+  over the SDK's `AgentSessionState` (`@stream-io/stream-agents/chat`), which `agent/conversation.ts`
+  makes for each conversation and `contexts/AppContext.tsx` makes and closes as another is picked.
+  It watches the channel, loads older pages, keeps each reply's full reasoning from its live
+  updates, and follows what the agent is doing on the session's socket. Any reply can be
+  regenerated and any question edited: the router keeps the earlier versions, and a ‹ i/n ›
+  switcher under each shows them.
 - Asking goes through the session, not the chat composer. The router writes the question and the
   streamed reply into the channel, the reply's steps as `ai_reasoning` and `ai_tool_call`
   attachments, and titles the conversation itself. Photos go as data URIs, and "Think harder" as
   a high reasoning effort. The phone's tool, `get_local_context` (`agent/deviceTools.ts`), is
   declared on the session, which runs it.
-- The keyboard is handled by the AI components through `react-native-keyboard-controller`; the
+- The keyboard is handled by the SDK's views through `react-native-keyboard-controller`; the
   app only wraps itself in `KeyboardProvider`. The starters and the voice button sit in the
   composer's `header`, so they ride the keyboard.

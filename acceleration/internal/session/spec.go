@@ -1032,6 +1032,9 @@ type guardedFeature struct {
 	// callerActs is true for a feature that needs the caller to act, such as answering approvals.
 	// A carry-on does not inherit it from the backend, since the new caller must be able to act too.
 	callerActs bool
+	// runCopies is true for a feature that only a scheduled run for a device's task counts as
+	// configured: the run carries it on from the session it continues, and it needs a drop.
+	runCopies bool
 }
 
 // guardedFeatures lists every guarded feature, in the order a refusal names them.
@@ -1053,7 +1056,12 @@ var guardedFeatures = []guardedFeature{
 		drop:       func(s *Spec) { s.Memory = MemorySpec{} },
 		forkCopies: true,
 	},
-	{name: permission.SessionTools, asked: func(s Spec) bool { return len(s.Tools) > 0 }},
+	{
+		name:      permission.SessionTools,
+		asked:     func(s Spec) bool { return len(s.Tools) > 0 },
+		drop:      func(s *Spec) { s.Tools = nil },
+		runCopies: true,
+	},
 	{
 		name:       permission.SessionConnectors,
 		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
@@ -1110,7 +1118,8 @@ func on(side func(Spec) bool, s Spec) bool {
 }
 
 // features lists the guarded features the device asked for and those the agent config turned on.
-// In a fork of a backend's session, what the fork copied counts as configured.
+// In a fork of a backend's session, what the fork copied counts as configured. A scheduled run
+// for a device's task counts the same features, and the client tools, as configured.
 func (s Spec) features() (asked, configured permission.Features) {
 	return s.featuresIn(guardedFeatures)
 }
@@ -1118,7 +1127,8 @@ func (s Spec) features() (asked, configured permission.Features) {
 func (s Spec) featuresIn(table []guardedFeature) (asked, configured permission.Features) {
 	for _, feature := range table {
 		isAsked, isConfigured := on(feature.asked, s), on(feature.configured, s)
-		if s.backendChose && feature.forkCopies {
+		run := s.runForDevice()
+		if (s.backendChose || run) && feature.forkCopies || run && feature.runCopies {
 			isAsked, isConfigured = false, isAsked || isConfigured
 		}
 		if isAsked {
@@ -1154,10 +1164,10 @@ func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
 
-// CarriedOn readies an ended session's spec for a carry-on by caller. A session that a device
-// opened is checked in full. A session that the backend opened is checked only for what the
-// carry-on adds and for a feature that needs the caller to act. A scheduled task run carries on as
-// a server-side caller, which is not checked.
+// CarriedOn prepares an ended session's spec to continue under a new caller. A session a device
+// opened is checked in full. A session the backend opened is checked only for what the carry-on
+// adds and for a feature that needs the caller to act. A scheduled run uses the permissions of
+// its task's device.
 func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {

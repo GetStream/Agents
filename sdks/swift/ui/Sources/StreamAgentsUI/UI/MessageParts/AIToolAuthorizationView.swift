@@ -15,7 +15,7 @@ import SwiftUI
 /// AIToolAuthorizationView(call: call, state: state)
 /// ```
 ///
-/// It asks with the factory's ``AgentSessionComponentFactory/makeToolAuthorization(params:)``, a
+/// It asks with the factory's ``AgentSessionComponentFactory/makeToolAuthorization(options:)``, a
 /// ``ToolAuthorizationCard`` by default. To ask in your own design, return yours there.
 @available(iOS 15.0, macOS 12.0, *)
 public struct AIToolAuthorizationView<Factory: AgentSessionComponentFactory>: View {
@@ -42,7 +42,7 @@ public struct AIToolAuthorizationView<Factory: AgentSessionComponentFactory>: Vi
             let id = call.id
             let state = state
             factory.makeToolAuthorization(
-                params: ToolAuthorizationParams(
+                options: ToolAuthorizationOptions(
                     call: call,
                     authorization: authorization,
                     onConnect: { state.connectTool(id, url: url) },

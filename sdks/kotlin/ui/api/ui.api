@@ -304,8 +304,51 @@ public final class io/getstream/agents/android/ui/AIUIToolException : java/lang/
 	public fun <init> (Ljava/lang/String;)V
 }
 
+public abstract interface class io/getstream/agents/android/ui/AgentSessionComponentFactory {
+	public static final field Companion Lio/getstream/agents/android/ui/AgentSessionComponentFactory$Companion;
+	public fun AssistantMessage (Lio/getstream/agents/android/ui/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Attachment (Lio/getstream/agents/android/ui/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ConnectingContent (Lio/getstream/agents/android/ui/ConnectingContentParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ConnectionFailedContent (Lio/getstream/agents/android/ui/ConnectionFailedContentParams;Landroidx/compose/runtime/Composer;I)V
+	public fun EmptyContent (Lio/getstream/agents/android/ui/EmptyContentParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Footer (Lio/getstream/agents/android/ui/FooterParams;Landroidx/compose/runtime/Composer;I)V
+	public fun MessageComposer (Lio/getstream/agents/android/ui/MessageComposerParams;Landroidx/compose/runtime/Composer;I)V
+	public fun MessageList (Lio/getstream/agents/android/ui/MessageListParams;Landroidx/compose/runtime/Composer;I)V
+	public fun OfflineBanner (Lio/getstream/agents/android/ui/OfflineBannerParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ReplyActions (Lio/getstream/agents/android/ui/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
+	public fun Suggestions (Lio/getstream/agents/android/ui/SuggestionsParams;Landroidx/compose/runtime/Composer;I)V
+	public fun ToolAuthorization (Lio/getstream/agents/android/ui/ToolAuthorizationParams;Landroidx/compose/runtime/Composer;I)V
+	public fun TopBar (Lio/getstream/agents/android/ui/TopBarParams;Landroidx/compose/runtime/Composer;I)V
+	public fun UserMessage (Lio/getstream/agents/android/ui/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/ui/AgentSessionComponentFactory$Companion {
+	public final fun getDefault ()Lio/getstream/agents/android/ui/AgentSessionComponentFactory;
+}
+
+public final class io/getstream/agents/android/ui/AgentSessionComponentFactory$DefaultImpls {
+	public static fun AssistantMessage (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Attachment (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ConnectingContent (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/ConnectingContentParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ConnectionFailedContent (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/ConnectionFailedContentParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun EmptyContent (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/EmptyContentParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Footer (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/FooterParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun MessageComposer (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/MessageComposerParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun MessageList (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/MessageListParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun OfflineBanner (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/OfflineBannerParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ReplyActions (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun Suggestions (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/SuggestionsParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun ToolAuthorization (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/ToolAuthorizationParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun TopBar (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/TopBarParams;Landroidx/compose/runtime/Composer;I)V
+	public static fun UserMessage (Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
+}
+
+public final class io/getstream/agents/android/ui/AgentSessionComponentFactoryKt {
+	public static final fun getLocalAgentSessionComponentFactory ()Landroidx/compose/runtime/ProvidableCompositionLocal;
+}
+
 public final class io/getstream/agents/android/ui/AgentSessionScreenKt {
-	public static final fun AgentSessionScreen-3csKH6Y (Lio/getstream/agents/android/ui/AgentSessionState;Landroidx/compose/ui/Modifier;ZLjava/util/List;Lio/getstream/agents/android/ui/SessionComponentFactory;Landroidx/compose/foundation/layout/WindowInsets;JLio/getstream/agents/android/ui/AIUIHost;Landroidx/compose/runtime/Composer;II)V
+	public static final fun AgentSessionScreen-3csKH6Y (Lio/getstream/agents/android/ui/AgentSessionState;Landroidx/compose/ui/Modifier;ZLjava/util/List;Lio/getstream/agents/android/ui/AgentSessionComponentFactory;Landroidx/compose/foundation/layout/WindowInsets;JLio/getstream/agents/android/ui/AIUIHost;Landroidx/compose/runtime/Composer;II)V
 }
 
 public final class io/getstream/agents/android/ui/AgentSessionState {
@@ -536,7 +579,7 @@ public final class io/getstream/agents/android/ui/MessageComposerParams {
 }
 
 public final class io/getstream/agents/android/ui/MessageListKt {
-	public static final fun MessageList (Lio/getstream/agents/android/ui/AgentSessionState;Landroidx/compose/ui/Modifier;ZLio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/AIUIHost;Landroidx/compose/runtime/Composer;II)V
+	public static final fun MessageList (Lio/getstream/agents/android/ui/AgentSessionState;Landroidx/compose/ui/Modifier;ZLio/getstream/agents/android/ui/AgentSessionComponentFactory;Lio/getstream/agents/android/ui/AIUIHost;Landroidx/compose/runtime/Composer;II)V
 }
 
 public final class io/getstream/agents/android/ui/MessageListParams {
@@ -696,49 +739,6 @@ public final class io/getstream/agents/android/ui/ReplyActionsParams {
 	public fun hashCode ()I
 	public final fun isLatestReply ()Z
 	public fun toString ()Ljava/lang/String;
-}
-
-public abstract interface class io/getstream/agents/android/ui/SessionComponentFactory {
-	public static final field Companion Lio/getstream/agents/android/ui/SessionComponentFactory$Companion;
-	public fun AssistantMessage (Lio/getstream/agents/android/ui/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
-	public fun Attachment (Lio/getstream/agents/android/ui/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
-	public fun ConnectingContent (Lio/getstream/agents/android/ui/ConnectingContentParams;Landroidx/compose/runtime/Composer;I)V
-	public fun ConnectionFailedContent (Lio/getstream/agents/android/ui/ConnectionFailedContentParams;Landroidx/compose/runtime/Composer;I)V
-	public fun EmptyContent (Lio/getstream/agents/android/ui/EmptyContentParams;Landroidx/compose/runtime/Composer;I)V
-	public fun Footer (Lio/getstream/agents/android/ui/FooterParams;Landroidx/compose/runtime/Composer;I)V
-	public fun MessageComposer (Lio/getstream/agents/android/ui/MessageComposerParams;Landroidx/compose/runtime/Composer;I)V
-	public fun MessageList (Lio/getstream/agents/android/ui/MessageListParams;Landroidx/compose/runtime/Composer;I)V
-	public fun OfflineBanner (Lio/getstream/agents/android/ui/OfflineBannerParams;Landroidx/compose/runtime/Composer;I)V
-	public fun ReplyActions (Lio/getstream/agents/android/ui/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
-	public fun Suggestions (Lio/getstream/agents/android/ui/SuggestionsParams;Landroidx/compose/runtime/Composer;I)V
-	public fun ToolAuthorization (Lio/getstream/agents/android/ui/ToolAuthorizationParams;Landroidx/compose/runtime/Composer;I)V
-	public fun TopBar (Lio/getstream/agents/android/ui/TopBarParams;Landroidx/compose/runtime/Composer;I)V
-	public fun UserMessage (Lio/getstream/agents/android/ui/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
-}
-
-public final class io/getstream/agents/android/ui/SessionComponentFactory$Companion {
-	public final fun getDefault ()Lio/getstream/agents/android/ui/SessionComponentFactory;
-}
-
-public final class io/getstream/agents/android/ui/SessionComponentFactory$DefaultImpls {
-	public static fun AssistantMessage (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/AssistantMessageParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun Attachment (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/AttachmentParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun ConnectingContent (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/ConnectingContentParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun ConnectionFailedContent (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/ConnectionFailedContentParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun EmptyContent (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/EmptyContentParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun Footer (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/FooterParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun MessageComposer (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/MessageComposerParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun MessageList (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/MessageListParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun OfflineBanner (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/OfflineBannerParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun ReplyActions (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/ReplyActionsParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun Suggestions (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/SuggestionsParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun ToolAuthorization (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/ToolAuthorizationParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun TopBar (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/TopBarParams;Landroidx/compose/runtime/Composer;I)V
-	public static fun UserMessage (Lio/getstream/agents/android/ui/SessionComponentFactory;Lio/getstream/agents/android/ui/UserMessageParams;Landroidx/compose/runtime/Composer;I)V
-}
-
-public final class io/getstream/agents/android/ui/SessionComponentFactoryKt {
-	public static final fun getLocalSessionComponentFactory ()Landroidx/compose/runtime/ProvidableCompositionLocal;
 }
 
 public abstract interface class io/getstream/agents/android/ui/SessionConnectionState {

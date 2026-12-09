@@ -59,7 +59,7 @@ func (s *ChatLogSuite) queued() []message {
 	for {
 		select {
 		case queued := <-s.log.queue:
-			waiting = append(waiting, queued)
+			waiting = append(waiting, *queued)
 		case <-time.After(10 * time.Millisecond):
 			return waiting
 		}
@@ -2083,4 +2083,3 @@ func (s *ChatLogSuite) TestResponseDeltaReplaceOverwritesInsteadOfAppending() {
 
 	s.Equal([]string{"I can't"}, chat.Messages(s.log.channel))
 }
-

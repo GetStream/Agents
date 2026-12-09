@@ -128,10 +128,15 @@ public fun AIMessageItem(
                     is MessagePart.Text -> textParts += part
                     is MessagePart.Reasoning -> reasoning += part
                     is MessagePart.Tool -> {
-                        if (part.call.status.requiresUserAction) {
-                            actionTools += part.call
+                        // A call that is not this person's to answer has no approval or sign-in
+                        // on it, and shows as a row, not a card.
+                        val call = part.call
+                        val asks = (call.status == ToolCallStatus.AwaitingApproval && call.approval != null) ||
+                            (call.status == ToolCallStatus.AwaitingAuthorization && call.authorization != null)
+                        if (asks) {
+                            actionTools += call
                         } else {
-                            passiveTools += part.call
+                            passiveTools += call
                         }
                     }
                     is MessagePart.UI -> uiParts += part
@@ -163,15 +168,17 @@ public fun AIMessageItem(
         chatMarkdownTypography(baseTypography!!)
     }
 
-    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools) {
+    val said = text.isNotBlank()
+    val visibleToolCalls = remember(showToolCalls, partitioned.passiveTools, said) {
         if (showToolCalls) {
-            partitioned.passiveTools
+            // Once the reply has words, its calls that are over go, but a failure stays in its history.
+            shownToolCalls(partitioned.passiveTools, text)
         } else {
             partitioned.passiveTools.filter { it.authorization?.canRetry == true }
         }
     }
     val renderToolCalls = visibleToolCalls.isNotEmpty()
-    val factory = LocalSessionComponentFactory.current
+    val factory = LocalAgentSessionComponentFactory.current
 
     // The UI the agent wrote for the reply shows in place of its text when the host shows it.
     val host = LocalAIUIHost.current
@@ -589,13 +596,10 @@ private fun ActionRequiredToolCalls(
     ) {
         calls.forEach { call ->
             key(call.id) {
-                when (call.status) {
-                    ToolCallStatus.AwaitingApproval -> {
-                        val approval = call.approval ?: ToolApproval(
-                            id = call.id,
-                            title = call.title,
-                            message = call.detail.orEmpty(),
-                        )
+                val approval = call.approval
+                val authorization = call.authorization
+                when {
+                    call.status == ToolCallStatus.AwaitingApproval && approval != null -> {
                         val onDecide = remember(onDecideTool, call.id) {
                             { allowed: Boolean -> onDecideTool(call.id, allowed) }
                         }
@@ -604,19 +608,14 @@ private fun ActionRequiredToolCalls(
                             onDecide = onDecide,
                         )
                     }
-                    ToolCallStatus.AwaitingAuthorization -> {
-                        val authorization = call.authorization ?: ToolAuthorization(
-                            id = call.id,
-                            title = call.title,
-                            message = call.detail.orEmpty(),
-                        )
+                    call.status == ToolCallStatus.AwaitingAuthorization && authorization != null -> {
                         val onConnect = remember(onConnectTool, call.id, authorization.url) {
                             { onConnectTool(call.id, authorization.url) }
                         }
                         val onDecline = remember(onDeclineAuthorization, call.id) {
                             { onDeclineAuthorization(call.id) }
                         }
-                        LocalSessionComponentFactory.current.ToolAuthorization(
+                        LocalAgentSessionComponentFactory.current.ToolAuthorization(
                             ToolAuthorizationParams(
                                 authorization = authorization,
                                 onConnect = onConnect,
@@ -624,7 +623,6 @@ private fun ActionRequiredToolCalls(
                             ),
                         )
                     }
-                    else -> Unit
                 }
             }
         }

@@ -69,6 +69,31 @@ func (s *StoreSuite) TestARequestItsCallerCancelledIsLoggedAsNoError() {
 	s.Equal("info", logs[0].Severity)
 }
 
+func (s *StoreSuite) TestAHedgesSilentLoserIsLoggedAsSupersededAndATimeoutAsAFailure() {
+	s.sessionCall(s.store, Call{ID: "call", SessionID: "session-hedge-log", CustomerID: "hedge-log", AgentID: "agent", StartedAt: s.base}, "cfg")
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{Modality: "llm", CustomerID: "hedge-log", AgentID: "agent", Provider: "gemini",
+		Model: "flash", StartedAt: s.base.Add(time.Second), Success: false, ErrorCode: "timeout", ErrorMessage: "context canceled",
+		Attributes: map[string]string{"hedge": "turn-1", "kept": "false", HedgeLostAttribute: "true"}}))
+	s.Require().NoError(insertRequest(s.ctx, s.store, &Request{Modality: "llm", CustomerID: "hedge-log", AgentID: "agent", Provider: "gemini",
+		Model: "flash", StartedAt: s.base.Add(2 * time.Second), Success: false, ErrorCode: "timeout",
+		Attributes: map[string]string{"hedge": "turn-2", "kept": "false"}}))
+
+	logs, err := s.store.AgentLogs.Select(s.ctx, "hedge-log", AgentLogFilter{Limit: 10})
+	s.Require().NoError(err)
+	s.Require().Len(logs, 2)
+	byMessage := map[string]string{}
+	for _, log := range logs {
+		byMessage[log.Message] = log.Severity
+	}
+
+	s.Equal(map[string]string{"llm request superseded": "info", "llm request failed": "error"}, byMessage,
+		"the caller got the hedge's answer to the first; the second timed out with nothing kept")
+	warned, err := s.store.AgentLogs.Select(s.ctx, "hedge-log", AgentLogFilter{Severity: "warn", Limit: 10})
+	s.Require().NoError(err)
+	s.Require().Len(warned, 1, "a warn filter shows the real failure alone")
+	s.Equal("llm request failed", warned[0].Message)
+}
+
 // usageRow is a request with a usage id of its own, defaulting what a test does not care about.
 func (s *StoreSuite) usageRow(customerID string, change func(*Request)) Request {
 	request := Request{

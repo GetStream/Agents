@@ -353,17 +353,17 @@ func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
 }
 
 // A guest's own session that shadow let keep memory is still the guest's: its fork is refused the
-// memory, not stripped of it. The session is opened server-side, so this suite's enforce lets it keep
-// the memory, as shadow did.
+// memory, not stripped of it. Enforce opens no such session for a guest, so the setup is a guest's
+// carry-on of a backend's session: the permissions the session already used are not checked again.
 func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
 	guest := s.data.createGuest()
 	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
-		AppID: s.customerID(), Caller: routing.Caller{UserID: guest.userID, Verified: true, ServerSide: true},
-		Kind: auth.KindGuest,
+		AppID: s.customerID(), Caller: routing.Caller{UserID: guest.userID, Verified: true}, Kind: auth.KindGuest,
 	})
-	opened, err := s.router.sessions.Create(ctx, session.Spec{CustomerID: s.customerID(), Text: true,
-		Attribution: routing.Attribution{APIKey: "key"}, Caller: CallerFrom(ctx), CallerKind: auth.KindGuest,
-		Memory: session.MemorySpec{UserID: guest.userID}})
+	spec := session.Spec{CustomerID: s.customerID(), Text: true, BackendOpened: true,
+		Attribution: routing.Attribution{APIKey: "key"}, Memory: session.MemorySpec{UserID: guest.userID}}
+	spec.CarriedOn(CallerFrom(ctx), auth.KindGuest)
+	opened, err := s.router.sessions.Create(ctx, spec)
 	s.Require().NoError(err)
 
 	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.ID()+"/fork",

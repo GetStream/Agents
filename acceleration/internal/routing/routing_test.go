@@ -1195,7 +1195,7 @@ func (s *RoutingSuite) TestABuildFailureThatIsNotAnOverwriteStillFailsOver() {
 // writing to them.
 func (s *RoutingSuite) capturingStats(router *Router[*stubProvider]) *Writer {
 	router.recorder.Close()
-	writer := &Writer{live: &live.Client{}, queue: make(chan queued, 16)}
+	writer := &Writer{live: &live.Client{}, queue: make(chan *queued, 16)}
 	router.recorder = &Recorder{pricer: router.recorder.pricer, writer: writer}
 	return writer
 }

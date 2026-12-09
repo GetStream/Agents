@@ -327,6 +327,7 @@ final class AIMessage {
     Map<String, Object?> customData = const {},
     Map<String, String> reasoningByStepId = const {},
     this.turnId,
+    this.canAsk = true,
   }) : message = null,
        turn = null,
        _reasoning = null,
@@ -344,14 +345,17 @@ final class AIMessage {
            ? const {}
            : deepUnmodifiableJson(customData)! as Map<String, Object?>;
 
-  /// Creates an [AIMessage] from a Stream Chat channel [message].
+  /// Creates an [AIMessage] from a Stream Chat channel [message], which asks the person to allow
+  /// a call or to sign in only when the session's agent, [agentId], wrote it ([canAsk]).
   @internal
   AIMessage.fromMessage(
     stream.Message this.message,
     LiveReasoning this._reasoning, {
     Map<String, Object?>? live,
     this._reasoningRevision = 0,
+    String agentId = '',
   }) : turn = null,
+       canAsk = agentId.isNotEmpty && message.user?.id == agentId,
        _live = live,
        _directReasoning = const {},
        id = message.id,
@@ -375,6 +379,7 @@ final class AIMessage {
   @internal
   AIMessage.fromTurn(TurnMessage this.turn)
     : message = null,
+      canAsk = true,
       _reasoning = null,
       _live = null,
       _reasoningRevision = 0,
@@ -395,6 +400,11 @@ final class AIMessage {
 
   /// The underlying incognito [TurnMessage], or `null` for a channel or direct message.
   final TurnMessage? turn;
+
+  /// Whether this message's tool calls may ask the person to allow them or to sign in: a reply
+  /// the session's agent wrote, or an incognito turn. Anybody in a channel can post a message that
+  /// carries a tool call step, so a custom feed passes `false` for one the agent did not write.
+  final bool canAsk;
 
   final LiveReasoning? _reasoning;
   final Map<String, Object?>? _live;
@@ -451,6 +461,7 @@ final class AIMessage {
     if (other is! AIMessage) return false;
     if (message != null || other.message != null) {
       return other.message == message &&
+          other.canAsk == canAsk &&
           identical(other._reasoning, _reasoning) &&
           other._reasoningRevision == _reasoningRevision &&
           _sameLive(other._live, _live);
@@ -468,7 +479,8 @@ final class AIMessage {
         other.uiDocument == uiDocument &&
         deepJsonEquals(other.customData, customData) &&
         mapEquals(other._directReasoning, _directReasoning) &&
-        other.turnId == turnId;
+        other.turnId == turnId &&
+        other.canAsk == canAsk;
   }
 
   @override
