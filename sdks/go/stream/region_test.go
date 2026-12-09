@@ -220,6 +220,44 @@ func (s *SocketRegionSuite) TestADispatchWorkerReconnectsStraightToTheRegionItWa
 	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen()[:3])
 }
 
+func (s *SocketRegionSuite) TestADispatchWorkerReconnectingToTheKeptRegionCarriesTheAPIKey() {
+	s.serve(homeHost, wrongRegion(otherURL))
+	var mu sync.Mutex
+	connections := 0
+	var queries []url.Values
+	worker := newPool(s.T(), func(connection *websocket.Conn) {
+		mu.Lock()
+		connections++
+		first := connections == 1
+		mu.Unlock()
+		if first {
+			_ = connection.UnderlyingConn().Close()
+		}
+	})
+	s.serve(otherHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		queries = append(queries, r.URL.Query())
+		mu.Unlock()
+		worker.Config.Handler.ServeHTTP(w, r)
+	}))
+	dispatch, err := NewDispatch(DispatchOptions{Backend: s.backend(), Logger: discarded()})
+	s.Require().NoError(err)
+	dispatch.firstRetry = 10 * time.Millisecond
+	dispatch.OnMessage(func(context.Context, InboundMessage) error { return nil })
+
+	ctx, stop := context.WithCancel(s.T().Context())
+	defer stop()
+	stopped := run(s.T(), ctx, dispatch)
+	s.Eventually(func() bool { mu.Lock(); defer mu.Unlock(); return len(queries) >= 2 }, 3*time.Second, 10*time.Millisecond)
+	stop()
+	_ = stopped()
+
+	mu.Lock()
+	defer mu.Unlock()
+	s.Equal(s.app, queries[0].Get(APIKeyParam), "the socket the home URL sent to the region")
+	s.Equal(s.app, queries[1].Get(APIKeyParam), "the reconnect straight to the kept region")
+}
+
 func (s *SocketRegionSuite) TestADispatchWorkerSentToAnotherRegionKeepsItsQueryAndCredentials() {
 	s.serve(homeHost, wrongRegion(otherURL))
 	worker := newPool(s.T(), func(connection *websocket.Conn) {
@@ -262,6 +300,48 @@ func (s *SocketRegionSuite) TestATranscriptionSocketSentToAnotherRegionOpensTher
 	s.Equal("healthcare", (<-opened).String("config_id"))
 	s.Equal([]string{homeHost, otherHost}, s.hostsSeen())
 	s.Equal("wss://"+otherHost+"/x", s.socketURL())
+}
+
+func (s *SocketRegionSuite) TestATranscriptionSocketAtTheKeptRegionCarriesTheAPIKey() {
+	s.serve(homeHost, wrongRegion(otherURL))
+	queries := make(chan url.Values, 2)
+	opened := make(chan Frame, 2)
+	s.serve(otherHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries <- r.URL.Query()
+		started(opened).ServeHTTP(w, r)
+	}))
+	s.Require().NoError(s.transcribe(s.backend()))
+	s.Equal(s.app, (<-queries).Get(APIKeyParam), "the moved socket")
+
+	s.Require().NoError(s.transcribe(s.backend()))
+
+	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
+	s.Equal(s.app, (<-queries).Get(APIKeyParam), "the socket straight at the kept region")
+}
+
+func (s *SocketRegionSuite) TestAWatchedSessionsSocketAtTheKeptRegionCarriesTheAPIKey() {
+	s.serve(homeHost, wrongRegion(otherURL))
+	router := newRouter(s.T(), hold)
+	queries := make(chan url.Values, 4)
+	s.serve(otherHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if websocket.IsWebSocketUpgrade(r) {
+			queries <- r.URL.Query()
+		}
+		if strings.HasPrefix(r.URL.Path, "/v1/agents/sessions/") {
+			router.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		started(make(chan Frame, 1)).ServeHTTP(w, r)
+	}))
+	s.Require().NoError(s.transcribe(s.backend()))
+	pipeline := Accelerated(Config{Backend: s.backend(), Logger: discarded()})
+
+	err := pipeline.Watch(s.T().Context(), &acceleration.Session{Id: "session-9", State: "running", CreatedAt: time.Now()})
+
+	s.Require().NoError(err)
+	defer func() { _ = pipeline.Leave(context.WithoutCancel(s.T().Context())) }()
+	s.Equal(s.app, (<-queries).Get(APIKeyParam), "the transcription socket that moved")
+	s.Equal(s.app, (<-queries).Get(APIKeyParam), "the session socket straight at the kept region")
 }
 
 func (s *SocketRegionSuite) TestAWatchedSessionsSocketSentToAnotherRegionOpensThere() {
