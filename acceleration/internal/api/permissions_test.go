@@ -811,6 +811,23 @@ func (s *ShadowPermissionsSuite) TestAGuestsToolApprovalOnTheEventsSocketIsOnlyC
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// A router-minted guest keeps its guest kind when its socket lands on another node. The node running the
+// session counts that socket's tool_approval once, as a guest's.
+func (s *ShadowPermissionsSuite) TestAMintedGuestsToolApprovalFromAnotherNodeIsCountedAsAGuestsOnce() {
+	var minted GuestUser
+	s.Require().Equal(http.StatusCreated, s.anonymousClient.do(http.MethodPost, "/v1/agents/guests", nil, &minted))
+	guest := s.signedIn(auth.KindAuthenticated, minted.Id, user)
+	opened := guest.createSession(CreateSessionRequest{})
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.AnswerConversationToolApproval)
+	before := testutil.ToFloat64(counted)
+	events := guest.on(s.otherNode()).opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+
+	s.Equal("call-1", s.await(events, "tool_approval_ignored")["tool_call_id"])
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // A guest's voice socket is refused once in enforce, before the upgrade. If the session check
 // counted session.voice again, the metric would show two refusals for each socket.
 func (s *ShadowPermissionsSuite) TestAGuestsVoiceSocketIsCountedOnce() {

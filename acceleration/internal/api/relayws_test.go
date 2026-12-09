@@ -3,15 +3,11 @@
 package api
 
 import (
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"runtime/pprof"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +16,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 )
 
 // RelayedSessionSuite covers the events socket when it does not land on the node running
@@ -94,8 +89,8 @@ func (s *RelayedSessionSuite) TestADeviceOnTheOtherNodeCannotMakeTheAgentSpeak()
 	s.Contains(refused["error"], "server-side only")
 }
 
-// A guest the router minted holds a token of kind authenticated: the node running the session
-// reads it as a guest only when the relay says so, or it lets it answer approvals.
+// A guest the router minted holds a token of kind authenticated. The node running the session must
+// find out itself that the caller is a guest, or it lets the guest answer approvals.
 func (s *RelayedSessionSuite) TestAMintedGuestOnTheOtherNodeIsRefusedAToolApproval() {
 	var minted GuestUser
 	s.Require().Equal(http.StatusCreated, s.anonymousClient.do(http.MethodPost, "/v1/agents/guests", nil, &minted))
@@ -109,8 +104,18 @@ func (s *RelayedSessionSuite) TestAMintedGuestOnTheOtherNodeIsRefusedAToolApprov
 	s.Contains(refused["error"], `"tool.approve"`)
 }
 
-// The refusal of a frame from the other node goes back over the relay to that socket alone, as it does
-// for a socket on the node that runs the session.
+// The control: a signed-in user's tool_approval from the other node is not refused, so the guest check
+// does not treat every socket from the other node as a guest's.
+func (s *RelayedSessionSuite) TestASignedInUsersToolApprovalFromTheOtherNodeIsAnswered() {
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + s.client.createSession(CreateSessionRequest{}).Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+
+	s.Equal("call-1", s.await(watching, "tool_approval_ignored")["tool_call_id"])
+}
+
+// A refused frame's error goes to the socket that sent it and to no other socket. This holds for a socket
+// on another node as for one on the node that runs the session.
 func (s *RelayedSessionSuite) TestARefusedFrameFromTheOtherNodeIsAnsweredOnlyToTheSocketThatSentIt() {
 	s.refusedOnlyToTheSender(s.guestClient.on(s.other))
 }
@@ -294,184 +299,91 @@ func (s *RelayedSessionSuite) TestASocketOnTheOtherNodeResumesWhereItLeftOff() {
 	again := s.serverClient.on(s.other).opens(path + "?cursor=" + url.QueryEscape(last))
 
 	s.Equal(true, s.await(again, "resumed")["complete"])
-	s.NotEmpty(s.await(again, "responded")["cursor"], "what was said while it was gone crossed the relay again")
+	s.NotEmpty(s.await(again, "responded")["cursor"], "what was said while it was gone crossed the proxy again")
 }
 
-func (s *RelayedSessionSuite) TestClosingANodeEndsItsRelaySubscriptionsAndItsWatcherExpiry() {
-	// Labelled, so its goroutines are told from those of the nodes other suites run beside it.
-	label := s.utils.uuid()
-	var node *Server
-	pprof.Do(context.Background(), pprof.Labels("node", label), func(context.Context) {
-		// A shard of its own, so no other node's watcher is answered by this one.
-		node = s.newNode(s.utils.uuid(), slog.Default(), Options{Routers: s.modalities, Logger: slog.Default(), Permissions: testPermissions})
-	})
-	// Two subscriptions and the watcher expiry, once their goroutines have started.
-	s.Require().Eventually(func() bool { return s.relayGoroutines(label) >= 3 }, 5*time.Second, 10*time.Millisecond,
-		"the node runs no subscription or watcher expiry")
+// Defect (AI-4896): previously cross-pod session WebSockets relayed every frame through
+// Valkey/Redis Pub/Sub (PUBLISH/SUBSCRIBE). On a clustered Valkey deployment, slotless
+// PUBLISH routed chunks across random cluster nodes so streamed response_delta and
+// responded frames could arrive out of order. Direct WS-to-WS proxying guarantees strict
+// TCP FIFO ordering end to end.
+func (s *RelayedSessionSuite) TestStreamedDeltasArriveInOrderAcrossNodes() {
+	opened := s.inWriting(CreateSessionRequest{Llm: pointerTo("streamed/streamed-model")})
+	watching := s.watchFromTheOtherNode(opened.Id)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	s.Require().NoError(node.Close(ctx))
+	s.respond(opened.Id, "count")
 
-	s.Zero(s.relayGoroutines(label), "the node's background work outlived Close")
-}
-
-// An attach the node running the session cannot answer leaves nothing of it there, though the
-// node that asked may be gone before it says it gave up.
-func (s *RelayedSessionSuite) TestAnAttachThatCannotBeAnsweredLeavesNothingPending() {
-	opened := s.inWriting(CreateSessionRequest{})
-	bus, unanswerable, answered := s.router.relayed.bus, s.utils.uuid(), s.utils.uuid()
-	asking := func(watcher, cursor string) relay.Request {
-		return relay.Request{
-			Type: relay.Attach, Node: "gone-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
-			Owner:     relay.Owner{CustomerID: s.customerID(), Kind: string(auth.KindServer)},
-			Resumable: cursor != "", Cursor: cursor,
-		}
-	}
-
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), asking(unanswerable, "not-a-cursor")))
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), asking(answered, "")))
-
-	// Taken in order on the one subscription: once the second is held, the first was answered.
-	s.Require().Eventually(func() bool {
-		s.router.relayed.mu.Lock()
-		defer s.router.relayed.mu.Unlock()
-		_, held := s.router.relayed.proxies[answered]
-		return held
-	}, settleFor, 10*time.Millisecond, "the second attach was never held")
-	s.router.relayed.mu.Lock()
-	_, pending := s.router.relayed.pending[unanswerable]
-	s.router.relayed.mu.Unlock()
-	s.False(pending, "the attach it could not answer is still pending")
-	s.router.relayed.dropProxy(answered)
-}
-
-func (s *RelayedSessionSuite) TestTheRouterAsksAHolderEveryThirtySecondsAndWaitsNinety() {
-	s.Equal(30*time.Second, s.router.relayRefreshEvery, "the spec says the holder is asked every 30 seconds")
-	s.Equal(90*time.Second, s.router.relayQuietWait, "the spec says a holder unheard from for 90 seconds is gone")
-}
-
-func (s *RelayedSessionSuite) TestASocketWhoseHolderWentQuietIsClosedSoItCanResume() {
-	s.checkHoldersQuickly()
-	holding, holder, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened := s.serverClient.on(holding).createSession(CreateSessionRequest{Incognito: pointerTo(true), Llm: pointerTo("llm-flow")})
-	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
-	s.await(watching, "resumed")
-
-	// Its subscriptions end while its sessions go on, as a node that crashed or lost Redis does:
-	// it sends no Closed.
-	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
-	defer cancel()
-	s.Require().NoError(holder.Close(ctx))
-
+	var deltas []string
+	var full string
 	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(settleFor)))
 	for {
 		var received map[string]any
-		if err := watching.ReadJSON(&received); err != nil {
-			s.True(websocket.IsCloseError(err, websocket.CloseInternalServerErr), "the socket is told the relay ended: %v", err)
-			return
+		s.Require().NoError(watching.ReadJSON(&received))
+		switch received["type"] {
+		case "response_delta":
+			deltas = append(deltas, received["text"].(string))
+		case "responded":
+			full = received["text"].(string)
+			goto done
 		}
 	}
+done:
+	expected := make([]string, 100)
+	for i := range expected {
+		expected[i] = fmt.Sprintf("[%03d]", i)
+	}
+	s.Equal(expected, deltas, "streamed response_delta frames arrived out of order across nodes")
+	s.Equal(strings.Join(expected, ""), full)
 }
 
-func (s *RelayedSessionSuite) TestASocketWhoseHolderIsStillThereOutlastsTheQuietWait() {
-	s.checkHoldersQuickly()
-	holding, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
-	opened := s.serverClient.on(holding).createSession(CreateSessionRequest{Incognito: pointerTo(true), Llm: pointerTo("llm-flow")})
-	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
-	defer watching.Close()
-
-	s.typesWithin(watching, 3*s.router.relayQuietWait)
-}
-
-func (s *RelayedSessionSuite) TestASocketWhoseHolderNeverAnswersRefreshesIsNotTakenForGone() {
-	s.checkHoldersQuickly()
-	s.olderHolder()
-
-	watching := s.serverClient.opens("/v1/agents/sessions/" + s.utils.uuid() + "/events")
-	defer watching.Close()
-
-	s.typesWithin(watching, 3*s.router.relayQuietWait)
-}
-
-func (s *RelayedSessionSuite) TestOnlyARefreshThatAsksForAnAnswerIsAnswered() {
+func (s *RelayedSessionSuite) TestAProxiedSocketDoesNotDuplicateResponseHeaders() {
 	opened := s.inWriting(CreateSessionRequest{})
-	bus, watcher := s.router.relayed.bus, s.utils.uuid()
-	answers := make(chan relay.Response, 4)
-	_, err := bus.Subscribe(s.T().Context(), bus.EventChannel(), func(payload []byte) {
-		var response relay.Response
-		if json.Unmarshal(payload, &response) == nil && response.Watcher == watcher && response.Type != relay.Frame {
-			answers <- response
-		}
-	})
-	s.Require().NoError(err)
-	request := relay.Request{Node: "edge-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
-		Owner: relay.Owner{CustomerID: s.customerID(), Kind: string(auth.KindServer)}}
-	attach := request
-	attach.Type = relay.Attach
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), attach))
-	s.Require().True((<-answers).AnswersRefresh, "the holder says it answers refreshes")
-	defer s.router.relayed.dropProxy(watcher)
-
-	silent, asking := request, request
-	silent.Type, asking.Type, asking.AnswerRefresh = relay.Refresh, relay.Refresh, true
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), silent))
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), asking))
-
-	// Taken in order on one subscription and answered in order, so the first answer is to the
-	// first refresh that got one.
-	select {
-	case answer := <-answers:
-		s.Equal(relay.Refreshed, answer.Type)
-	case <-time.After(settleFor):
-		s.Fail("the refresh that asked for an answer got none")
+	origin := "https://app.example.com"
+	withOrigin := func(c *testClient) *testClient {
+		copy := *c
+		copy.header = c.header.Clone()
+		copy.header.Set("Origin", origin)
+		return &copy
 	}
-	s.Never(func() bool { return len(answers) > 0 }, 200*time.Millisecond, 10*time.Millisecond,
-		"a refresh that asked for nothing was answered, which a node from before Refreshed would pass to its client")
-}
 
-// checkHoldersQuickly has the suite's node refresh its relayed sockets' holders every 50 ms and
-// close a socket whose holder has not answered for 500 ms, for this test.
-func (s *RelayedSessionSuite) checkHoldersQuickly() {
-	every, wait := s.router.relayRefreshEvery, s.router.relayQuietWait
-	s.router.relayRefreshEvery, s.router.relayQuietWait = 50*time.Millisecond, 500*time.Millisecond
-	s.T().Cleanup(func() { s.router.relayRefreshEvery, s.router.relayQuietWait = every, wait })
-}
-
-// olderHolder answers every attach on the suite's bus as a node from before Refreshed does: it
-// says nothing of refreshes, and never answers one.
-func (s *RelayedSessionSuite) olderHolder() {
-	bus := s.router.relayed.bus
-	_, err := bus.Subscribe(s.T().Context(), bus.CommandChannel(), func(payload []byte) {
-		var request relay.Request
-		if json.Unmarshal(payload, &request) != nil || request.Type != relay.Attach {
-			return
-		}
-		_ = bus.Publish(context.WithoutCancel(s.T().Context()), bus.EventChannel(), relay.Response{
-			Type: relay.Attached, Node: "older-" + request.Node, Watcher: request.Watcher,
-			Owner: relay.Owner{CustomerID: request.Owner.CustomerID, UserID: request.Owner.UserID}.Key(),
-		})
-	})
+	path := "/v1/agents/sessions/" + opened.Id + "/events"
+	conn, resp, err := withOrigin(s.serverClient.on(s.other)).dial(path)
 	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	s.Require().Equal(http.StatusSwitchingProtocols, resp.StatusCode)
+	s.Equal([]string{origin}, resp.Header.Values("Access-Control-Allow-Origin"))
+	s.Len(resp.Header.Values(RequestIDHeader), 1)
+	s.LessOrEqual(len(resp.Header.Values("Server-Timing")), 1)
+
+	// A proxied HTTP refusal (stranger asking for a running session) must also not
+	// duplicate CORS, request-id, or timing headers.
+	_, refused, err := withOrigin(s.data.backendOfAnotherApp().on(s.other)).dial(path)
+	s.Require().Error(err)
+	s.Require().NotNil(refused)
+	s.Equal(http.StatusNotFound, refused.StatusCode)
+	s.Equal([]string{origin}, refused.Header.Values("Access-Control-Allow-Origin"))
+	s.Len(refused.Header.Values(RequestIDHeader), 1)
+	s.LessOrEqual(len(refused.Header.Values("Server-Timing")), 1)
 }
 
-// relayGoroutines counts the goroutines labelled node=label that run the api or relay
-// package's code.
-func (s *RelayedSessionSuite) relayGoroutines(label string) int {
-	var dump bytes.Buffer
-	s.Require().NoError(pprof.Lookup("goroutine").WriteTo(&dump, 1))
-	total := 0
-	for _, stack := range strings.Split(dump.String(), "\n\n") {
-		if !strings.Contains(stack, `"node":"`+label+`"`) ||
-			!strings.Contains(stack, "acceleration/internal/api.") && !strings.Contains(stack, "acceleration/internal/relay.") {
-			continue
-		}
-		var count int
-		_, err := fmt.Sscanf(stack, "%d @", &count)
-		s.Require().NoError(err)
-		total += count
-	}
-	return total
+func (s *RelayedSessionSuite) TestAnUnreachableOwningNodeIsAnsweredUnavailable() {
+	// Start a peer node, open a session on it, then shut down its listener without releasing
+	// its directory claim (simulating a crashed pod). Watching from s.other must return 503.
+	peer := s.otherNode()
+	opened := s.serverClient.on(peer).createSession(CreateSessionRequest{
+		Incognito: pointerTo(true), Llm: pointerTo("llm-flow"),
+	})
+	peer.Close()
+
+	_, resp, err := s.serverClient.on(s.other).dial("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().Error(err)
+	s.Require().NotNil(resp)
+	s.Equal(http.StatusServiceUnavailable, resp.StatusCode)
+	body, err := readAll(resp)
+	s.Require().NoError(err)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(unreachableNode, answered.Error.Message)
 }
 
 // inWriting opens a conversation on the suite's own node that keeps no transcript, which

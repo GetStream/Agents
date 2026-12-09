@@ -302,7 +302,7 @@ func (s *CheckSuite) TestShadowLogsARefusalOfAnAppThatAlsoDrops() {
 	s.Contains(logs.String(), "session=s3 kind=guest missing=[session.memory]")
 }
 
-// Catches a shadow line without its app: a relayed socket frame's context does not name it.
+// Catches a shadow line without its app, when the context it is logged with does not name it.
 func (s *CheckSuite) TestShadowLinesNameTheApp() {
 	var logs bytes.Buffer
 	checker := NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logs, nil)))

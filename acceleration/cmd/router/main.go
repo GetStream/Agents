@@ -1510,24 +1510,14 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// Periodic data pruning and tool-output redaction are registered on asyncReg below
 	// (internal/maintenance/tasks) and executed by the shared async worker/scheduler.
 
-	// A session lives in one process's memory, so a deployment running more than one
-	// node needs the sessions reachable from whichever node a socket lands on. The relay
-	// is what reaches them, and Redis is all it takes: a single-node deployment gets one
-	// anyway and nothing is published that nobody asks for.
-	// The relay is the shard's, since a session's frames only travel between the nodes of the
-	// shard running it. Work for a node's workers is asked for from any shard, so it travels
-	// on the shared Redis.
-	var sessionRelay, workBus *relay.Bus
+	// Work for a node's dispatch workers is asked for from any shard, so it travels on the
+	// shared Redis. Session events sockets are proxied directly to the node holding the
+	// session via the directory.
+	var workBus *relay.Bus
 	if liveClient != nil {
-		sessionRelay, err = relay.New(relay.Options{Redis: liveClient.ShardRedis(), Logger: logger})
+		workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger})
 		if err != nil {
 			return err
-		}
-		workBus = sessionRelay
-		if liveClient.ShardRedis() != liveClient.Redis() {
-			if workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger}); err != nil {
-				return err
-			}
 		}
 	} else {
 		logger.Warn("no redis configured, so a session is only reachable on the node running it",
@@ -1611,7 +1601,6 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Live:                  liveClient,
 		Phone:                 telephony,
 		Sessions:              sessions,
-		Relay:                 sessionRelay,
 		Directory:             directory,
 		ShardRouting:          shardRouting,
 		Shards:                settings.Shards,

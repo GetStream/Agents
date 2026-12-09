@@ -1445,6 +1445,13 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.vision = &scriptedLLM{reply: "Two roses.", sees: true}
 	reasoning.Register("vision", func(routing.Spec) (llmrouter.Provider, error) { return s.vision, nil })
 	reasoning.Register("echo", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{echoes: true}, nil })
+	reasoning.Register("streamed", func(routing.Spec) (llmrouter.Provider, error) {
+		chunks := make([]string, 100)
+		for i := range chunks {
+			chunks[i] = fmt.Sprintf("[%03d]", i)
+		}
+		return &scriptedLLM{chunks: chunks}, nil
+	})
 	reasoning.Register("recites", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{recites: true}, nil })
 	s.holding = &scriptedLLM{reply: "Held."}
 	reasoning.Register("holding", func(routing.Spec) (llmrouter.Provider, error) { return s.holding, nil })
@@ -2334,40 +2341,17 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 	return listener
 }
 
-// newNode is NewServer for one of the suite's nodes, on shard's relay. A node whose options carry
-// no UserTeams gets a resolver on a clock the suite moves (teamClocks).
-//
-// The node subscribes to its relay as it is made, each subscription on a Redis connection of
-// its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
-// made again until redisready's minute is up, each attempt with a Redis client of its own for
-// the relay, closed when the attempt fails. The node is closed when the test that made it ends,
-// as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
-// and everything it was made with, to the end of the package.
-func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
+// newNode is NewServer for one of the suite's nodes. A node whose options carry no
+// UserTeams gets a resolver on a clock the suite moves (teamClocks). The node is closed
+// when the test that made it ends, as cmd/router closes it.
+func (s *RouterSuite) newNode(_ string, logger *slog.Logger, options Options) *Server {
 	var clock *teamClock
 	if options.UserTeams == nil {
 		clock = &teamClock{}
 		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
 	}
-	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
-		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
-		if err != nil {
-			return nil, err
-		}
-		if options.Relay, err = relay.New(relay.Options{Redis: redis, Prefix: s.relayPrefix + shard, Logger: logger}); err != nil {
-			redis.Close()
-			return nil, err
-		}
-		server, err := NewServer(options)
-		if err != nil {
-			redis.Close()
-			return nil, err
-		}
-		s.T().Cleanup(redis.Close)
-		return server, nil
-	})
+	server, err := NewServer(options)
 	s.Require().NoError(err)
-	// After redis.Close's cleanup, so it runs first: the subscriptions end on the cancel.
 	s.T().Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -2407,7 +2391,7 @@ func (s *RouterSuite) workBus(logger *slog.Logger) *relay.Bus {
 		redis = s.workRedis
 	}
 	bus, err := relay.New(relay.Options{
-		Redis: redis, Prefix: s.relayPrefix, Logger: logger,
+		Redis: redis, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return bus

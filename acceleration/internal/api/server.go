@@ -75,7 +75,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
@@ -132,14 +131,10 @@ type Options struct {
 	// Sessions runs conversations. Absent when the deployment only inspects routing, in
 	// which case the session paths report that there are none rather than 500ing.
 	Sessions *session.Manager
-	// Relay reaches the sessions the other nodes of this deployment are running, so a
-	// watcher's socket need not land on the node holding the conversation. Absent when
-	// there is no Redis to carry it, in which case this node is the whole deployment as
-	// far as a socket is concerned.
-	Relay *relay.Bus
 	// Directory says which node of this deployment is running which session, so a request
-	// only that node can answer is carried to it rather than answered with a 404. Absent
-	// when there is no Redis to keep it in, or no address this node's peers reach it at.
+	// or events socket only that node can answer is carried to it rather than answered with
+	// a 404. Absent when there is no Redis to keep it in, or no address this node's peers
+	// reach it at.
 	Directory *node.Directory
 	// ShardRouting is which shard a hook's work is done in, the same on every router. A hook
 	// meant for another shard than the Directory's is handed to a node there. The zero Map, or
@@ -365,7 +360,6 @@ type Server struct {
 	live               *live.Client
 	phone              *phone.Service
 	sessions           *session.Manager
-	relayed            *relayed
 	directory          *node.Directory
 	shards             shardmap.Map
 	shardNames         []string
@@ -414,13 +408,9 @@ type Server struct {
 	exportWait       time.Duration
 	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
-	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
-	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
-	// closed. Fields so a test need not wait out the real intervals.
-	healthcheckEvery  time.Duration
-	relayRefreshEvery time.Duration
-	relayQuietWait    time.Duration
-	quota             *quota.Limiter
+	// Field so a test need not wait out the real interval.
+	healthcheckEvery time.Duration
+	quota            *quota.Limiter
 	policies          *policy.Enforcer
 	connectors        core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
@@ -680,8 +670,6 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		exportWait:         exportWait,
 		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
-		relayRefreshEvery:  pingEvery,
-		relayQuietWait:     pongWait,
 		exports:            make(chan struct{}, maxExports),
 		imports:            make(chan struct{}, maxImports),
 		scheduledPoll:      2 * time.Second,
@@ -764,17 +752,10 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		server.chatCards = cards
 	}
 
-	// The subscriptions outlive every request, so they are held against the server rather
-	// than against a context a handler brought with it. Close is what ends them.
-	background, stopBackground := context.WithCancel(context.Background())
+	// Background work outlives every request, so it is held against the server rather
+	// than against a context a handler brought with it. Close is what ends it.
+	_, stopBackground := context.WithCancel(context.Background())
 	server.stopBackground = stopBackground
-	if options.Relay != nil {
-		var err error
-		if server.relayed, err = server.newRelayed(background, options.Relay); err != nil {
-			stopBackground()
-			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
-		}
-	}
 	if options.Directory != nil {
 		var credential []byte
 		if options.Secrets == nil {

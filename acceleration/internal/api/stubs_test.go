@@ -157,6 +157,7 @@ func reasoningConfig() routing.ModalityConfig {
 	// Reached by name only: no shortcut asks for Latin.
 	config.Providers = append(config.Providers,
 		routing.ProviderConfig{Provider: "echo", Model: "echo-model", Languages: []string{"la"}},
+		routing.ProviderConfig{Provider: "streamed", Model: "streamed-model", Languages: []string{"la"}},
 		// Run by the deployment itself with no price, so it costs nothing.
 		routing.ProviderConfig{Provider: "echo", Model: "local-model", Languages: []string{"la"}, Local: true},
 		routing.ProviderConfig{Provider: "noted", Model: "noted-model", Languages: []string{"la"}},
@@ -249,6 +250,8 @@ type scriptedLLM struct {
 	refusesQuoting string
 	// thinks is the signed thinking the first turn writes, each block where it says it stood.
 	thinks []llm.ReasoningBlock
+	// chunks, when set, are emitted as separate output text deltas in order.
+	chunks []string
 }
 
 func (s *scriptedLLM) Start(context.Context) error { return nil }
@@ -340,7 +343,13 @@ func (s *scriptedLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 			script.ReasoningBlock(block)
 		}
 	}
-	script.OutputText(reply[written:])
+	if len(s.chunks) > 0 {
+		for _, chunk := range s.chunks {
+			script.OutputText(chunk)
+		}
+	} else {
+		script.OutputText(reply[written:])
+	}
 	if s.usage != (llm.Usage{}) {
 		script.Usage(s.usage)
 	}

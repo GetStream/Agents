@@ -2417,8 +2417,10 @@ func (m *Manager) Shutdown() error {
 	m.mu.Unlock()
 
 	// Each close may wait for the agent to finish speaking, so every session stops being
-	// billed before the first of them is closed, and all of them halt concurrently rather than
-	// serialising every finishWithin wait behind the previous session.
+	// billed before the first of them is closed, and all of them release their directory
+	// claims and halt concurrently rather than serialising every release or finishWithin wait
+	// behind the previous session. Releasing before halt ensures clients reconnecting after
+	// the 1012 close frame are not routed back to this shutting-down node.
 	for _, found := range running {
 		found.runtime.Stop()
 	}
@@ -2428,6 +2430,7 @@ func (m *Manager) Shutdown() error {
 		halting.Add(1)
 		go func(idx int, sess *Session) {
 			defer halting.Done()
+			m.release(sess)
 			failures[idx] = sess.halt()
 		}(i, found)
 	}

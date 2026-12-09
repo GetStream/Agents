@@ -207,17 +207,6 @@ func (d *Directory) NodeInShard(ctx context.Context, shard string) (string, erro
 	return addresses[rand.IntN(len(addresses))], nil
 }
 
-// InAnotherShard reports whether the node at an address is in a shard other than this one's.
-// A node that has not said is taken to be in this one, which is every node of a deployment of
-// one shard.
-func (d *Directory) InAnotherShard(ctx context.Context, address string) (bool, error) {
-	if d.shard == "" {
-		return false, nil
-	}
-	shard, err := d.lookup(ctx, d.shards+address)
-	return shard != "" && shard != d.shard, err
-}
-
 // sayShard says which shard this node is in, for holdFor.
 func (d *Directory) sayShard(ctx context.Context) {
 	for _, result := range d.redis.DoMulti(ctx, d.shardCommands()...) {

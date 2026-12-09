@@ -123,16 +123,10 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, ok := s.sessions.Get(id, OwnerFrom(r.Context()))
-	// A session this node is not running may still be running on another one, and a
-	// browser reconnecting has no reason to land back where it was. The relay asks the rest
-	// of the deployment for it; without one, this node is the deployment.
-	if !ok && s.relayed != nil && s.watchRemoteSession(w, r, id, OwnerFrom(r.Context())) {
-		return
-	}
 	// Found as a message to it finds it: one running here is watched only by an end user still
 	// in its config's team, and a text conversation that ended is carried on under the same id,
-	// so watching it again is how a client resumes it.
+	// so watching it again is how a client resumes it. A session running on another node has
+	// already been proxied directly there by onOwningNode.
 	found, sent, err := s.sessionToAnswer(r.Context(), id)
 	var failure APIError
 	if errors.As(err, &failure) {
@@ -284,11 +278,8 @@ func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
 
 // writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
 // session's, so it is not kept for a socket that resumes and takes no place among the frames a
-// session keeps for one. The node that holds the socket writes it, the session's or not, which
-// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
-// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
-// that can no longer be reached. It names its interval so a client waits for the router's, not
-// one it was built with.
+// session keeps for one. It names its interval so a client waits for the router's, not one it
+// was built with.
 func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
 	connection.SetWriteDeadline(time.Now().Add(writeWait))
 	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
@@ -301,19 +292,6 @@ func (w wanted) takes(event session.Event) bool {
 	case agent.Hearing:
 		return w.interim
 	case agent.Decided:
-		return w.decisions
-	default:
-		return true
-	}
-}
-
-// takesFrame asks the same question of an event that has already been rendered, which is
-// how it reaches a watcher on a node other than the one that held the conversation.
-func (w wanted) takesFrame(kind string) bool {
-	switch kind {
-	case "hearing":
-		return w.interim
-	case "decision":
 		return w.decisions
 	default:
 		return true
@@ -376,9 +354,7 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 	}
 }
 
-// watcherCommand is what the caller may send on a session socket. It is a type of its own
-// rather than an anonymous struct because a relayed socket decodes the same frame on
-// whichever node is holding the session.
+// watcherCommand is what the caller may send on a session socket.
 type watcherCommand struct {
 	Type string `json:"type"`
 	// ToolCallID names the call a tool_result answers.
@@ -523,7 +499,6 @@ func refuseUnreadable(connection *websocket.Conn) {
 
 // applyCommand carries out one command of a watcher and reports whether the socket keeps reading. Only closing the
 // session ends it.
-// A frame relayed from another node reaches the same switch, so a watcher on either node can do the same things.
 // seat is the socket's caller and what it runs. watching is its events channel. sender is the caller whose day a sent
 // turn counts on. What a command starts outlives the socket that sent it.
 // closing is set before the close is applied, so the socket knows the client's own close ended the session.
