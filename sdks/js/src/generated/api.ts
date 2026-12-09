@@ -1166,7 +1166,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete a custom connector
-         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. The same id may be created again, from revision 1.
+         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. The same id may be created again, from revision 1.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */

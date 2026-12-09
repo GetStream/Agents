@@ -470,6 +470,24 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseTokensCannotBeOpenedChangesN
 	s.assertForcedDeleteChangedNothing(connector, ids, before)
 }
 
+// The way out the operation's description gives for tokens that cannot be opened: delete that
+// connection, then the connector. The second forced delete revokes the grant it can read.
+func (s *AuthorizationsSuite) TestAForcedDeleteBlockedByTokensThatCannotBeOpenedGoesOnOnceThatConnectionIsDeleted() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	s.sealUnderUnknownKey(ids[1])
+	s.Require().Equal(http.StatusInternalServerError, s.forcedDeleteWithin(connector, 10*time.Second).Code)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+ids[1], nil, nil))
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, ids)
+}
+
 // A forced delete whose credential store fails after it read the tokens of one of two
 // connections refuses before it revokes anything, as for tokens it could not read at all.
 func (s *AuthorizationsSuite) TestAForcedDeleteWhoseStoreFailsAfterATokenReadChangesNothing() {

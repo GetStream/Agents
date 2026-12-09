@@ -459,8 +459,9 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"forced connection delete deletes one, credentials dropped at once, and the " +
 			"bindings are left in place. With revoke_on_delete, a forced delete first revokes " +
 			"each connection's grant at the provider. If it cannot read every grant in time, it " +
-			"changes nothing and answers 503: try again. The same id may be created again, from " +
-			"revision 1.\n\n" +
+			"changes nothing and answers 503: try again. A connection whose tokens cannot be read " +
+			"blocks it with a 500: delete that connection first, then the connector. The same id " +
+			"may be created again, from revision 1.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},
