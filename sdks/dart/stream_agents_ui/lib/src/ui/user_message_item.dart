@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 
+import 'ai_network_image.dart';
 import 'ai_theme.dart';
 
 /// Displays a user message bubble aligned to the trailing edge, with automatic rendering for image,
@@ -99,12 +100,12 @@ class MessageAttachmentsView extends StatelessWidget {
       if (attachment.bytes case final bytes?) {
         image = Image.memory(bytes, width: 140, height: 140, fit: BoxFit.cover);
       } else if (attachment.url case final url?) {
-        image = Image.network(
+        image = AINetworkImage(
           url.toString(),
           width: 140,
           height: 140,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => _brokenImage(aiTheme),
+          errorBuilder: (_) => _brokenImage(aiTheme),
         );
       } else {
         image = _brokenImage(aiTheme);

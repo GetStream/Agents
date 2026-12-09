@@ -1,0 +1,121 @@
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
+
+// Draws an OpenUI document as a card with a button that sends an action.
+class _CardRenderer extends AIUIRenderer {
+  final received = <String>[];
+
+  @override
+  AIUIFormat get format => AIUIFormat.openUI;
+
+  @override
+  AIUIEngine createEngine(AIUIHosting host) => _CardEngine(host, received);
+}
+
+class _CardEngine extends AIUIEngine {
+  _CardEngine(this.host, this.received);
+
+  final AIUIHosting host;
+  final List<String> received;
+
+  @override
+  void receive(AIUIDocument document, String messageId) => received.add(messageId);
+
+  @override
+  Widget? view(AIUIDocument document, String messageId) => TextButton(
+    onPressed: () => host.send(
+      AIUIAction(
+        messageId: messageId,
+        format: AIUIFormat.openUI,
+        name: 'book',
+        label: 'Book ${document.text}',
+      ),
+    ),
+    child: Text('Card: ${document.text}'),
+  );
+}
+
+AIMessage _reply(String id, AIUIFormat format) => AIMessage(
+  id: id,
+  role: MessageRole.assistant,
+  text: 'The plan in words',
+  uiDocument: AIUIDocument(format: format, content: 'Ohrid'),
+);
+
+void main() {
+  group('AgentSessionView(ui:)', () {
+    late _CardRenderer renderer;
+    late AgentSessionController controller;
+    late AIUIHost host;
+
+    void start(List<AIMessage> messages) {
+      renderer = _CardRenderer();
+      controller = AgentSessionController.preview(
+        messages: [
+          AIMessage(id: 'q1', role: MessageRole.user, text: 'Plan Ohrid'),
+          ...messages,
+        ],
+      );
+      host = AIUIHost(renderers: [renderer], send: controller.sendUIAction);
+      addTearDown(() {
+        host.dispose();
+        controller.dispose();
+      });
+    }
+
+    Widget app({AIUIBuilder? uiBuilder}) => MaterialApp(
+      home: Scaffold(
+        body: AgentSessionView(controller: controller, ui: host, uiBuilder: uiBuilder),
+      ),
+    );
+
+    testWidgets("a reply's card shows in place of its text, and a tap reaches the agent", (
+      tester,
+    ) async {
+      start([_reply('m1', AIUIFormat.openUI)]);
+
+      await tester.pumpWidget(app());
+      await tester.pump();
+
+      expect(find.text('Card: Ohrid'), findsOneWidget);
+      expect(find.text('The plan in words'), findsNothing);
+      expect(renderer.received, ['m1']);
+
+      await tester.tap(find.text('Card: Ohrid'));
+      await tester.pump();
+      await tester.pump();
+
+      expect(
+        controller.messages.value.where((message) => message.role == MessageRole.user).last.text,
+        'Book Ohrid',
+      );
+    });
+
+    testWidgets('the uiBuilder is asked first, and null falls through to the host', (tester) async {
+      start([_reply('m1', AIUIFormat.openUI), _reply('m2', AIUIFormat.openUI)]);
+
+      await tester.pumpWidget(
+        app(
+          uiBuilder: (context, document, messageId, send) =>
+              messageId == 'm1' ? const Text('From the builder') : null,
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('From the builder'), findsOneWidget);
+      expect(find.text('Card: Ohrid'), findsOneWidget);
+    });
+
+    testWidgets("a reply no renderer reads shows its text as markdown", (tester) async {
+      start([_reply('m1', AIUIFormat.a2ui)]);
+
+      await tester.pumpWidget(app());
+      await tester.pump();
+
+      expect(find.text('Card: Ohrid'), findsNothing);
+      expect(find.text('The plan in words'), findsOneWidget);
+    });
+  });
+}

@@ -103,6 +103,43 @@ void main() {
       },
     );
 
+    test('sendUIAction waits until the turn is idle before sending', () async {
+      final controller = AgentSessionController(agents: agents, agent: 'support');
+      await controller.open();
+
+      await controller.send('Plan a weekend in Ohrid');
+      router.latestSocket.send({'type': 'responding', 'turn_id': 't1'});
+      await waitUntil(() => controller.status.value == AIConversationStatus.streaming);
+
+      var sent = false;
+      final sending = controller
+          .sendUIAction(
+            const AIUIAction(
+              messageId: 'm1',
+              format: AIUIFormat.openUI,
+              name: 'pick_day',
+              label: 'Saturday',
+            ),
+          )
+          .then((_) => sent = true);
+      // Long enough for a loopback request to arrive, were it sent.
+      await expectLater(
+        waitUntil(() => router.asked.length > 1, timeout: const Duration(milliseconds: 500)),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(sent, isFalse);
+
+      router.latestSocket.send({'type': 'responded', 'turn_id': 't1', 'text': 'Here it is.'});
+      await sending;
+
+      expect(router.asked, hasLength(2));
+      expect(router.asked.last['text'], 'Saturday');
+      expect(router.asked.last['ui_action'], containsPair('name', 'pick_day'));
+
+      await controller.close();
+      controller.dispose();
+    });
+
     test(
       'lazy open pre-opens on draft and deletes unused session, or marks used on send and keeps it',
       () async {

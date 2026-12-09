@@ -15,6 +15,7 @@ import 'tool_calls_panel.dart';
 import 'ai_typing_indicator_view.dart';
 import 'user_message_item.dart';
 import 'code_block_view.dart';
+import 'generative_ui/ai_ui_host.dart';
 
 /// Top-down AI conversation transcript bound directly to an [AgentSessionController].
 ///
@@ -30,6 +31,7 @@ class MessageList extends StatefulWidget {
     super.key,
     required this.controller,
     this.uiBuilder,
+    this.ui,
     this.fenceBuilder,
     this.mathBuilder,
     this.codeHighlighter,
@@ -55,6 +57,10 @@ class MessageList extends StatefulWidget {
   /// Optional format-agnostic Generative UI builder for assistant replies carrying an
   /// [AIUIDocument].
   final AIUIBuilder? uiBuilder;
+
+  /// Optional host that draws replies' generated UI when [uiBuilder] builds nothing. The list
+  /// passes it the conversation's messages ([AIUIHost.receive]) each time they change.
+  final AIUIHost? ui;
 
   /// Optional custom code-fence builder (for example charts) forwarded to `AIMarkdownBody`.
   final CodeFenceBuilder? fenceBuilder;
@@ -141,6 +147,8 @@ class _MessageListState extends State<MessageList> {
     _scrollController.addListener(_onScroll);
     _transcriptListenable = _buildTranscriptListenable(widget.controller);
     _transcriptListenable.addListener(_onTranscriptChanged);
+    widget.controller.messages.addListener(_passMessagesToUI);
+    _passMessagesToUI();
   }
 
   @override
@@ -153,6 +161,8 @@ class _MessageListState extends State<MessageList> {
   void didUpdateWidget(MessageList oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.controller, widget.controller)) {
+      oldWidget.controller.messages.removeListener(_passMessagesToUI);
+      widget.controller.messages.addListener(_passMessagesToUI);
       _transcriptListenable.removeListener(_onTranscriptChanged);
       _transcriptListenable = _buildTranscriptListenable(widget.controller);
       _transcriptListenable.addListener(_onTranscriptChanged);
@@ -162,6 +172,9 @@ class _MessageListState extends State<MessageList> {
       _clearCaches();
     } else if (_configChanged(oldWidget)) {
       _clearCaches();
+    }
+    if (!identical(oldWidget.controller, widget.controller) || oldWidget.ui != widget.ui) {
+      _passMessagesToUI();
     }
     if (!identical(oldWidget.scrollController, widget.scrollController)) {
       _scrollController.removeListener(_onScroll);
@@ -179,6 +192,7 @@ class _MessageListState extends State<MessageList> {
 
   bool _configChanged(MessageList oldWidget) =>
       oldWidget.uiBuilder != widget.uiBuilder ||
+      oldWidget.ui != widget.ui ||
       oldWidget.fenceBuilder != widget.fenceBuilder ||
       oldWidget.mathBuilder != widget.mathBuilder ||
       oldWidget.codeHighlighter != widget.codeHighlighter ||
@@ -197,8 +211,11 @@ class _MessageListState extends State<MessageList> {
     _messageCache.clear();
   }
 
+  void _passMessagesToUI() => widget.ui?.receive(widget.controller.messages.value);
+
   @override
   void dispose() {
+    widget.controller.messages.removeListener(_passMessagesToUI);
     _transcriptListenable.removeListener(_onTranscriptChanged);
     _scrollController.removeListener(_onScroll);
     if (_ownsScrollController) _scrollController.dispose();
@@ -344,6 +361,7 @@ class _MessageListState extends State<MessageList> {
       message: reply,
       controller: ctrl,
       uiBuilder: widget.uiBuilder,
+      ui: widget.ui,
       mathBuilder: widget.mathBuilder,
       fenceBuilder: widget.fenceBuilder,
       codeHighlighter: widget.codeHighlighter,

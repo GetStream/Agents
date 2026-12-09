@@ -1,9 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'ai_ui_component.dart';
 import 'ai_ui_renderer.dart';
+import 'ai_ui_stage.dart';
+import 'ai_ui_tool_definition.dart';
+import 'json_fields.dart';
+import 'openable_link.dart';
 
 /// Sends what the person did in a reply's UI to the agent, as their next message.
 typedef AIUIActionSender = Future<void> Function(AIUIAction action);
@@ -55,6 +63,16 @@ abstract interface class AIUIHosting {
 ///
 /// Pass one to `AgentSessionView(ui:)`. It holds each reply's state, so it lives as long as the
 /// conversation's screen, and [dispose] frees it.
+///
+/// ```dart
+/// final ui = AIUIHost(
+///   renderers: [A2UIRenderer(), OpenUIRenderer()],
+///   components: const [PlaceCardComponent()],
+///   send: controller.sendUIAction,
+/// );
+///
+/// AgentSessionView(controller: controller, ui: ui);
+/// ```
 final class AIUIHost implements AIUIHosting {
   /// Creates an [AIUIHost].
   ///
@@ -71,9 +89,12 @@ final class AIUIHost implements AIUIHosting {
     AIUILinkOpener? open,
     required AIUIActionSender send,
   }) : renderers = List.unmodifiable(renderers),
-       components = List.unmodifiable(components) {
-    throw UnimplementedError();
-  }
+       components = List.unmodifiable(components),
+       _tools = {for (final tool in tools.reversed) tool.name: tool},
+       _readOnlyTools = Set.unmodifiable(readOnlyTools),
+       _linkSchemes = {for (final scheme in linkSchemes) scheme.toLowerCase()},
+       _openLink = open,
+       _sendAction = send;
 
   /// The link schemes a reply's UI opens by default: web and email links.
   static const defaultLinkSchemes = {'http', 'https', 'mailto'};
@@ -84,45 +105,265 @@ final class AIUIHost implements AIUIHosting {
   @override
   final List<AIUIComponent<Object?>> components;
 
+  final Map<String, AgentTool> _tools;
+  final Set<String> _readOnlyTools;
+  final Set<String> _linkSchemes;
+  final AIUILinkOpener? _openLink;
+  final AIUIActionSender _sendAction;
+  // The engines its renderers made, by each renderer's position among them.
+  final _engines = <int, AIUIEngine>{};
+  final _states = <String, Object?>{};
+  final _received = <String, AIUIDocument>{};
+  // The widget each reply's engine built for its latest document, so the list and the reply's
+  // row agree on whether the reply shows UI.
+  final _built = <String, (AIUIDocument, Widget?)>{};
+  Future<void> _lastSend = Future<void>.value();
+  bool _isDisposed = false;
+
   @override
-  AIUIComponent<Object?>? component(String name) => throw UnimplementedError();
+  AIUIComponent<Object?>? component(String name) =>
+      components.where((component) => component.name == name).firstOrNull;
 
   /// Whether one of the [renderers] reads [document]'s format and version.
-  bool canShow(AIUIDocument document) => throw UnimplementedError();
+  ///
+  /// The renderer can still build nothing for it; [AIUIView.canShow] tells whether a reply's UI
+  /// shows.
+  bool canShow(AIUIDocument document) => _positionOf(document) != null;
 
+  /// Sends [action] to the agent once the actions before it are sent, so the agent gets them in
+  /// the order they happened.
+  ///
+  /// Completes once it is sent, or with the error, which is also reported to
+  /// [FlutterError.onError]; later actions are still sent. Does nothing once the host is disposed.
   @override
-  Future<void> send(AIUIAction action) => throw UnimplementedError();
+  Future<void> send(AIUIAction action) {
+    if (_isDisposed) return Future<void>.value();
+    final sent = _lastSend.then((_) => _sendAction(action));
+    // The next action waits for this one, whether it was sent or not.
+    _lastSend = sent.then<void>(
+      (_) {},
+      onError: (Object error, StackTrace stack) =>
+          _report(error, stack, "while sending what the person did in a reply's UI"),
+    );
+    return sent;
+  }
 
   @override
   Future<Object?> runTool(
     String name, {
     Map<String, Object?> arguments = const {},
     bool userInitiated = false,
-  }) => throw UnimplementedError();
+  }) async {
+    if (_isDisposed) throw AIUIToolException("Can't run $name: the host was disposed");
+    final tool = _tools[name];
+    if (tool == null) throw AIUIToolException('No tool named $name');
+    if (!userInitiated && !_readOnlyTools.contains(name)) {
+      throw AIUIToolException("$name isn't read-only, so it runs only when the person asks for it");
+    }
+    final String text;
+    try {
+      text = (await tool.run(deepUnmodifiable(arguments)! as Map<String, Object?>)).text;
+    } on Object catch (error) {
+      // A tool that throws fails with its own reason, as the agent would be told.
+      throw AIUIToolException(_failure(error) ?? '$name failed');
+    }
+    if (text.isEmpty) return null;
+    // A tool that answers in words rather than JSON gives the UI its words.
+    try {
+      return deepUnmodifiable(jsonDecode(text));
+    } on FormatException {
+      return text;
+    }
+  }
 
   @override
-  bool canOpen(Uri url) => throw UnimplementedError();
+  bool canOpen(Uri url) => isOpenableLink(url, schemes: _linkSchemes);
 
   @override
-  void open(Uri url) => throw UnimplementedError();
+  void open(Uri url) {
+    if (!canOpen(url)) {
+      reportPartIssue(() => "A reply's UI asked to open $url, which it may not open.");
+      return;
+    }
+    if (_openLink case final openLink?) {
+      openLink(url);
+      return;
+    }
+    unawaited(
+      launchUrl(url, mode: LaunchMode.externalApplication).then<void>(
+        (opened) {
+          if (!opened) reportPartIssue(() => "No app could open $url from a reply's UI.");
+        },
+        onError: (Object error, StackTrace stack) =>
+            _report(error, stack, "while opening a link from a reply's UI"),
+      ),
+    );
+  }
 
   @override
-  Object? state(String messageId) => throw UnimplementedError();
+  Object? state(String messageId) => _states[messageId];
 
   @override
-  void setState(String messageId, Object? state) => throw UnimplementedError();
+  void setState(String messageId, Object? state) {
+    if (state == null) {
+      _states.remove(messageId);
+    } else {
+      _states[messageId] = state;
+    }
+  }
 
   /// Passes the conversation's [messages] to the renderers, so each reply's engine knows its
   /// document and forgets the replies that are gone.
-  void receive(List<AIMessage> messages) => throw UnimplementedError();
+  ///
+  /// Each new or changed document goes to its engine, oldest first, whether or not the reply is on
+  /// screen. A reply that left the conversation, or lost its UI, is removed from its engine and
+  /// its state is forgotten. `MessageList` calls it when it is given the host. Does nothing once
+  /// the host is disposed.
+  void receive(List<AIMessage> messages) {
+    if (_isDisposed) return;
+    final documents = [
+      for (final message in messages)
+        if (message.role != MessageRole.user)
+          if (message.uiDocument case final document?) (message.id, document),
+    ];
+    final current = {for (final (id, _) in documents) id};
+    for (final MapEntry(key: messageId, value: document) in _received.entries.toList()) {
+      if (current.contains(messageId)) continue;
+      _received.remove(messageId);
+      _built.remove(messageId);
+      _states.remove(messageId);
+      if (_positionOf(document) case final position?) {
+        _guarded(_removing, () => _engine(position).remove(messageId));
+      }
+    }
+    for (final (messageId, document) in documents) {
+      final previous = _received[messageId];
+      if (previous == document) continue;
+      _received[messageId] = document;
+      final position = _positionOf(document);
+      // A reply whose UI another renderer now reads, or none does, is gone from the engine that
+      // had it.
+      final had = previous == null ? null : _positionOf(previous);
+      if (had != null && had != position) {
+        _guarded(_removing, () => _engine(had).remove(messageId));
+      }
+      if (position != null) {
+        _guarded(_receiving, () => _engine(position).receive(document, messageId));
+      }
+    }
+  }
 
   /// What the app draws, for the agent's instructions:
   /// `{v: 1, renderers: [...], components: [...]}`.
-  Map<String, Object?> get capabilities => throw UnimplementedError();
+  ///
+  /// Each renderer adds what [AIUIRenderer.capabilities] says, given the app's components and
+  /// tools sorted by name. The result is a new copy each time.
+  Map<String, Object?> get capabilities => <String, Object?>{
+    'v': 1,
+    'renderers': [
+      for (final renderer in renderers)
+        <String, Object?>{
+          ...deepCopy(renderer.capabilities(components, _toolDefinitions))! as Map<String, Object?>,
+          'format': renderer.format,
+        },
+    ],
+    'components': [for (final component in components) component.definition.toJson()],
+  };
 
-  /// Frees every engine. The host draws nothing afterwards.
-  void dispose() => throw UnimplementedError();
+  /// Frees every engine. The host draws nothing afterwards, sends no actions, and [runTool]
+  /// throws.
+  void dispose() {
+    _isDisposed = true;
+    for (final engine in _engines.values) {
+      _guarded(_disposing, engine.dispose);
+    }
+    _engines.clear();
+    _built.clear();
+  }
+
+  // The app's tools, each once, sorted by name.
+  List<AIUIToolDefinition> get _toolDefinitions => List.unmodifiable(
+    <AIUIToolDefinition>[
+      for (final tool in _tools.values)
+        AIUIToolDefinition(
+          name: tool.name,
+          description: tool.description,
+          inputSchema: tool.parameters,
+          isReadOnly: _readOnlyTools.contains(tool.name),
+        ),
+    ]..sort((a, b) => a.name.compareTo(b.name)),
+  );
+
+  // The widget of a reply's document from the first renderer that reads its format and version.
+  // The engine is asked once per document, and a document it throws on shows nothing.
+  Widget? _content(AIUIDocument document, String messageId) {
+    if (_isDisposed) return null;
+    if (_built[messageId] case (final built, final content) when built == document) return content;
+    final position = _positionOf(document);
+    final content = position == null
+        ? null
+        : _guarded(_building, () => _engine(position).view(document, messageId));
+    _built[messageId] = (document, content);
+    return content;
+  }
+
+  int? _positionOf(AIUIDocument document) {
+    final position = renderers.indexWhere(
+      (renderer) => renderer.format == document.format && renderer.supports(document.version),
+    );
+    return position < 0 ? null : position;
+  }
+
+  // The engine of the renderer at [position], made the first time it is needed.
+  AIUIEngine _engine(int position) =>
+      _engines.putIfAbsent(position, () => renderers[position].createEngine(this));
+
+  @override
+  String toString() =>
+      'AIUIHost(renderers: [${renderers.map((renderer) => renderer.format).join(', ')}], '
+      'components: $components)';
 }
+
+// Calls a renderer's engine, reporting what it throws to [FlutterError.onError] rather than
+// letting one reply's UI break the conversation. Returns `null` when it throws.
+T? _guarded<T>(String doing, T Function() call) {
+  try {
+    return call();
+  } on Object catch (error, stack) {
+    _report(error, stack, doing);
+    return null;
+  }
+}
+
+void _report(Object error, StackTrace stack, String doing) => FlutterError.reportError(
+  FlutterErrorDetails(
+    exception: error,
+    stack: stack,
+    library: 'stream_agents_ui',
+    context: ErrorDescription(doing),
+  ),
+);
+
+// The reason a tool's error gives, or `null` when it gives none.
+String? _failure(Object error) {
+  final message = switch (error) {
+    AgentsException(:final message) => message,
+    StateError(:final message) => message,
+    UnsupportedError(:final message) => message,
+    FormatException(:final message) => message,
+    ArgumentError(message: final String message) => message,
+    AssertionError(message: final String message) => message,
+    Exception() when '$error'.startsWith('Exception: ') => '$error'.substring('Exception: '.length),
+    _ => null,
+  };
+  return message == null || message.trim().isEmpty ? null : message;
+}
+
+// What the host was doing when an engine threw, for the error report.
+const _receiving = "while passing a reply's UI to its renderer";
+const _removing = "while removing a reply's UI from its renderer";
+const _building = "while building a reply's UI";
+const _disposing = "while disposing a renderer's engine";
 
 /// Why [AIUIHosting.runTool] did not run a tool, or the tool failed.
 final class AIUIToolException implements Exception {
@@ -137,6 +378,9 @@ final class AIUIToolException implements Exception {
 }
 
 /// The generated UI of one reply, drawn by the [AIUIHost]'s renderer for its format.
+///
+/// When [canShow] is false, show the reply's text instead. The host asks the renderer's engine for
+/// the reply's widget once per document, and every [AIUIView] of it shows the same widget.
 class AIUIView extends StatelessWidget {
   /// Creates an [AIUIView].
   const AIUIView({super.key, required this.host, required this.document, required this.messageId});
@@ -151,8 +395,16 @@ class AIUIView extends StatelessWidget {
   final String messageId;
 
   /// Whether the host draws something for the reply; when not, the reply's text shows instead.
-  bool get canShow => throw UnimplementedError();
+  bool get canShow => host._content(document, messageId) != null;
 
   @override
-  Widget build(BuildContext context) => throw UnimplementedError();
+  Widget build(BuildContext context) {
+    final content = host._content(document, messageId);
+    if (content == null) return const SizedBox.shrink();
+    return Align(
+      alignment: AlignmentDirectional.topStart,
+      heightFactor: 1,
+      child: AIUIEntering(isStage: true, isStreaming: document.isStreaming, child: content),
+    );
+  }
 }

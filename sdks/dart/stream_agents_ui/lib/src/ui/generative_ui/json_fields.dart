@@ -17,7 +17,7 @@ void Function(String message)? debugPartIssueReporter;
 /// builds stay silent and never build the message.
 void reportPartIssue(String Function() message) {
   assert(() {
-    (debugPartIssueReporter ?? debugPrint)('stream_chat_flutter_ai: ${message()}');
+    (debugPartIssueReporter ?? debugPrint)('stream_agents_ui: ${message()}');
     return true;
   }(), 'unreachable');
 }
@@ -26,8 +26,9 @@ void reportPartIssue(String Function() message) {
 /// package knows. An unknown value is kept, since a newer agent may send it,
 /// but a typo (`"complete"`) would otherwise stall a step with no sign why.
 T reportUnknown<T>(T value, bool Function(T value) isKnown, String context, String key) {
-  if (!isKnown(value))
+  if (!isKnown(value)) {
     reportPartIssue(() => '$context: `$key` "$value" is not one this package knows.');
+  }
   return value;
 }
 
@@ -115,7 +116,8 @@ class PartFields {
 }
 
 final _rfc3339 = RegExp(
-  r'^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:([Zz])|([+-])(\d{2}):(\d{2}))$',
+  r'^(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?'
+  r'(?:([Zz])|([+-])(\d{2}):(\d{2}))$',
 );
 
 DateTime? _parseRfc3339(String text) {

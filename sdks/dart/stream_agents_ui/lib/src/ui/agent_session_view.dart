@@ -18,13 +18,14 @@ import 'tool_calls_panel.dart';
 import 'ai_typing_indicator_view.dart';
 import 'message_composer.dart';
 import 'code_block_view.dart';
+import 'generative_ui/ai_ui_host.dart';
 
 /// Drop-in full chat screen powered by [AgentSessionController], [MessageList], and
 /// [MessageComposer].
 ///
 /// Handles initial connection loading, full-screen connection failure and offline banners,
 /// reconnecting status banners, quick-reply suggestion chips, live [ToolCallsPanel] and
-/// [AITypingIndicatorView] footers, optional generative UI via [uiBuilder], custom code fences via
+/// [AITypingIndicatorView] footers, optional generative UI via [uiBuilder] and [ui], custom code fences via
 /// [fenceBuilder], pluggable attachment/dictation hooks, and an optional voice handoff button —
 /// working out of the box inside any plain [MaterialApp].
 ///
@@ -53,6 +54,7 @@ class AgentSessionView extends StatelessWidget {
     this.onDictate,
     this.isDictating = false,
     this.uiBuilder,
+    this.ui,
     this.fenceBuilder,
     this.mathBuilder,
     this.codeHighlighter,
@@ -137,6 +139,10 @@ class AgentSessionView extends StatelessWidget {
 
   /// Optional format-agnostic Generative UI builder forwarded to [MessageList].
   final AIUIBuilder? uiBuilder;
+
+  /// Optional host that draws replies' generated UI with its renderers when [uiBuilder] builds
+  /// nothing, forwarded to [MessageList].
+  final AIUIHost? ui;
 
   /// Optional custom code-fence builder (e.g. charts) forwarded to [MessageList].
   final CodeFenceBuilder? fenceBuilder;
@@ -226,6 +232,7 @@ class AgentSessionView extends StatelessWidget {
         : MessageList(
             controller: controller,
             uiBuilder: uiBuilder,
+            ui: ui,
             fenceBuilder: fenceBuilder,
             mathBuilder: mathBuilder,
             codeHighlighter: codeHighlighter,

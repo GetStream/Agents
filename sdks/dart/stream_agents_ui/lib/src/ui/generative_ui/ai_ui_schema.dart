@@ -16,7 +16,7 @@ Map<String, Object?> objectSchema(List<AIUIParameter> parameters) => <String, Ob
     for (final parameter in parameters)
       parameter.name: <String, Object?>{
         ...deepCopy(parameter.type.schema)! as Map<String, Object?>,
-        if (parameter.description case final description?) 'description': description,
+        'description': ?parameter.description,
       },
   },
   'required': [

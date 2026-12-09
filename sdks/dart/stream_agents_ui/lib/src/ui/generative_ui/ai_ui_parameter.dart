@@ -7,7 +7,11 @@ import 'json_fields.dart';
 /// component.
 ///
 /// ```dart
-/// AIUIParameter.required('title', AIUIParameterType.string, description: "The place's Wikipedia title.");
+/// AIUIParameter.required(
+///   'title',
+///   AIUIParameterType.string,
+///   description: "The place's Wikipedia title.",
+/// );
 /// ```
 ///
 /// Two parameters are `==` when all their fields are.

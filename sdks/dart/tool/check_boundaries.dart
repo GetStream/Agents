@@ -48,6 +48,8 @@ void main() {
         ],
         'lib/internal.dart': [
           'src/state/agent_session_controller.dart',
+          'src/ui/ai_network_image.dart',
+          'src/ui/generative_ui/openable_link.dart',
           'src/ui/session_error_state.dart',
         ],
       },

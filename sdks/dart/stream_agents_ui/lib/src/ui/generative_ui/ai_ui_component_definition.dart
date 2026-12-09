@@ -17,7 +17,9 @@ import 'json_fields.dart';
 ///   "description": "A photo and a short summary of a place.",
 ///   "parameters": {
 ///     "type": "object",
-///     "properties": { "title": { "type": "string", "description": "The place's Wikipedia title." } },
+///     "properties": {
+///       "title": { "type": "string", "description": "The place's Wikipedia title." }
+///     },
 ///     "required": ["title"],
 ///     "x-order": ["title"]
 ///   },
@@ -30,7 +32,9 @@ import 'json_fields.dart';
 ///   name: 'place_card',
 ///   description: 'A photo and a short summary of a place.',
 ///   parameters: [AIUIParameter.required('title', AIUIParameterType.string)],
-///   events: [AIUIComponentEvent(name: 'ask_about', description: 'The person asks about the place.')],
+///   events: [
+///     AIUIComponentEvent(name: 'ask_about', description: 'The person asks about the place.'),
+///   ],
 /// );
 /// ```
 ///

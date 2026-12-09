@@ -27,7 +27,9 @@ import 'json_fields.dart';
 ///     name: 'place_card',
 ///     description: 'A photo and a short summary of a place.',
 ///     parameters: [AIUIParameter.required('title', AIUIParameterType.string)],
-///     events: [AIUIComponentEvent(name: 'ask_about', description: 'The person asks about the place.')],
+///     events: [
+///       AIUIComponentEvent(name: 'ask_about', description: 'The person asks about the place.'),
+///     ],
 ///   );
 ///
 ///   @override
