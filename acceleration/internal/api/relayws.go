@@ -100,6 +100,9 @@ func (r *remoteSocket) close() { r.once.Do(func() { close(r.closed) }) }
 // proxyWatcher is one watcher attached here for a socket on another node.
 type proxyWatcher struct {
 	detach func()
+	// events is the channel the watcher is sent its events on. The session finds the watcher by it
+	// when an error is for this socket alone.
+	events <-chan session.Event
 	// owner is who the socket's caller was when it attached, and is what its commands are
 	// carried out as. It is kept rather than read off each command so that a node cannot
 	// change who it claims to be halfway through a conversation. seat is the same caller
@@ -476,6 +479,7 @@ func (s *Server) holdProxyFor(ctx context.Context, state *relayed, request relay
 
 	proxy := &proxyWatcher{
 		detach:   detach,
+		events:   events,
 		owner:    owner,
 		seat:     seat,
 		guest:    request.Owner.Guest,
@@ -574,7 +578,7 @@ func (s *Server) runRelayedCommands(ctx context.Context, found *session.Session,
 		// The other node holds the socket's address, so only its user is counted here.
 		sender := routing.Caller{UserID: proxy.owner.UserID, ServerSide: proxy.owner.Kind == auth.KindServer,
 			Verified: proxy.owner.UserID != "" && proxy.owner.Kind.Verified(), Guest: proxy.guest}
-		s.applyCommand(ctx, found, proxy.seat, sender, command, &proxy.closing)
+		s.applyCommand(ctx, found, proxy.seat, proxy.events, sender, command, &proxy.closing)
 	}
 }
 

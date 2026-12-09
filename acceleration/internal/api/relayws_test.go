@@ -109,6 +109,12 @@ func (s *RelayedSessionSuite) TestAMintedGuestOnTheOtherNodeIsRefusedAToolApprov
 	s.Contains(refused["error"], `"tool.approve"`)
 }
 
+// The refusal of a frame from the other node goes back over the relay to that socket alone, as it does
+// for a socket on the node that runs the session.
+func (s *RelayedSessionSuite) TestARefusedFrameFromTheOtherNodeIsAnsweredOnlyToTheSocketThatSentIt() {
+	s.refusedOnlyToTheSender(s.guestClient.on(s.other))
+}
+
 func (s *RelayedSessionSuite) TestAVerbatimUpdateFromADeviceOnTheOtherNodeIsTakenAsNotVerbatim() {
 	opened := s.client.createSession(CreateSessionRequest{
 		Incognito: pointerTo(true), ConfigId: pointerTo(s.orderConfig(s.serverClient)),
