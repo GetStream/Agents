@@ -965,7 +965,9 @@ function toolGroups(lines: string[], inline: string, where: string): Schemas["To
       return toolGroupOf(flow(alias, "tools", where), where, definitionsIn(flow(alias, "tools", where, typedScalar)));
     }
     const definitions = keys.get("definitions");
-    const others = new Map([...keys].filter(([key]) => key !== "definitions").map(([key, value]) => [key, writtenTree(value, where)]));
+    const others = new Map(
+      [...keys].filter(([key]) => key !== "definitions").map(([key, value]) => [key, writtenTree(value, where)]),
+    );
     return toolGroupOf(others, where, definitions && typedTree(definitions, "definitions", where));
   });
 }
