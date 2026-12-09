@@ -1369,9 +1369,9 @@ func (s *Session) Report(err error, context string) {
 	s.events.Publish(agent.Error{Err: err, Context: context})
 }
 
-// ReportTo sends a failure only to the watcher that reads watching, the channel WatchAs or WatchFrom
-// gave it. Other watchers may be waiting for their own reply, so they must not see it. It is not
-// numbered, so a watcher that resumes is not sent it again, and the agent log does not keep it.
+// ReportTo sends a failure only to the watcher that reads watching, so a watcher that waits for its own reply does not see it.
+// The failure has no cursor and is not in the agent log, so a watcher that resumes does not get it again.
+// It logs the failure as Report does.
 func (s *Session) ReportTo(watching <-chan Event, err error, context string) {
 	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
 	s.mu.Lock()

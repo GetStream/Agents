@@ -285,8 +285,7 @@ func (s *PermissionsSuite) TestACloseFrameNeedsThePermissionsOfStopSession() {
 	s.Contains(refused["error"], `"session.stop"`)
 }
 
-// A refused frame is answered only to the socket that sent it. Sent to every watcher, the backend would
-// read it as its own failure and stop waiting for its reply, and a reconnect would be sent it again.
+// A refused frame is answered only to the socket that sent it. The backend's socket must not read it as the failure of its own reply, and a reconnect must not get it again.
 func (s *PermissionsSuite) TestARefusedFrameIsAnsweredOnlyToTheSocketThatSentIt() {
 	s.refusedOnlyToTheSender(s.guestClient)
 }
@@ -1093,8 +1092,8 @@ func offTheRecord() CreateSessionRequest {
 // so it stands in for one in the tests of the frames that write.
 const readerKind auth.Kind = "reader"
 
-// applyAsAReader applies command to the session id as the frame of a reader's socket would be, and
-// returns what the reader's watcher is sent.
+// applyAsAReader applies command to the session id as a reader's socket would, and returns the channel
+// that its watcher is sent events on.
 func (s *RouterSuite) applyAsAReader(id string, command watcherCommand) <-chan session.Event {
 	held := s.heldSession(id)
 	owner := session.Owner{CustomerID: s.customerID(), UserID: s.utils.uuid(), Kind: readerKind}
@@ -1106,10 +1105,11 @@ func (s *RouterSuite) applyAsAReader(id string, command watcherCommand) <-chan s
 	return watching
 }
 
-// refusedOnlyToTheSender opens a session the backend runs for the guest, with a socket of each, guest's
-// on whichever node it is sent to. The guest sends a tool_approval its kind is refused, and the backend
-// then asks for a reply. The backend's socket and a guest that reconnects from before the refusal both
-// read that reply with no error before it.
+// refusedOnlyToTheSender opens a session that the backend runs for the guest, with one socket for each.
+// The guest sends a tool_approval, which its kind may not send, and the backend then sends a respond.
+// The backend's socket, a second socket of the same guest and a guest that reconnects from before the
+// refusal must read the reply with no error before it. The guest client decides which node holds the
+// guest's socket.
 func (s *RouterSuite) refusedOnlyToTheSender(guest *testClient) {
 	opened := s.serverClient.actingFor(s.guestClient).createSession(offTheRecord())
 	backend := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
