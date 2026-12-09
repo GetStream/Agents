@@ -2,16 +2,21 @@
 requires = ["hatchling", "hatch-vcs", "setuptools-scm"]
 build-backend = "hatchling.build"
 
+# Compatibility package. Vision Agents is now Stream Agents: the code lives in stream-agents
+# (plugins/stream), and this package only makes the old import paths, vision_agents.core,
+# .cli, .testing and .plugins.getstream, resolve to the stream_agents modules. It keeps the
+# extras that install the vision-agents-plugins-* packages, which are frozen at 0.6.9 on PyPI.
 [project]
 name = "vision-agents"
-description = "Open video agents. Build low latency video and voice agents on any realtime edge network."
+description = "Compatibility package: Vision Agents is now Stream Agents (stream-agents)."
 readme = "README.md"
-keywords = ["video AI", "AI", "voice AI", "video agents", "voice agents", "agents", "AI"]
-dynamic = ["version"]
+keywords = ["video AI", "AI", "voice AI", "video agents", "voice agents", "agents"]
+# dependencies is set by hatch_build.py: stream-agents pinned to this package's own version.
+dynamic = ["version", "dependencies"]
 
 classifiers = [
+    "Development Status :: 7 - Inactive",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -20,41 +25,27 @@ classifiers = [
     "Operating System :: OS Independent",
 ]
 
-requires-python = ">=3.10"
-dependencies = [
-    "getstream[webrtc,telemetry]>=4.1.0,<5",
-    "aiortc>=1.14.0,<1.15.0",
-    "av>=14.2.0, <17",
-    "python-dotenv>=1.1.1",
-    "pillow>=10.4.0",
-    "numpy>=1.24.0", # capped at <2.0 via workspace override in root pyproject.toml
-    "mcp>=1.23.3,<2",
-    "colorlog>=6.10.1",
-    "fastapi>=0.135.1",
-    "uvicorn>=0.38.0",
-    "urllib3>=2.6.3",
-    "onnxruntime>=1.16.1,<2",
-    "click>=8.1",
-    "jinja2>=3.1",
-    "pydantic>=2.7",
-]
+requires-python = ">=3.11"
 
 [project.urls]
-Documentation = "https://visionagents.ai/"
-Website = "https://visionagents.ai/"
-Source = "https://github.com/GetStream/Vision-Agents"
+Documentation = "https://getstream.io/agents/docs/"
+Website = "https://getstream.io/agents/"
+Source = "https://github.com/GetStream/Agents"
 
-[project.scripts]
-vision-agents = "vision_agents.cli.main:main"
+# No [project.scripts]: stream-agents installs both `stream-agents` and `vision-agents`.
 
 [project.optional-dependencies]
 dev = ["pytest", "mypy", "ruff"]
+# The Stream edge is part of stream-agents now (stream_agents.getstream). This extra must not
+# install vision-agents-plugins-getstream: that wheel ships vision_agents/plugins/getstream/,
+# the same files as this package's alias, and would replace it.
+getstream = ["stream-agents"]
+redis = ["stream-agents[redis]"]
 anthropic = ["vision-agents-plugins-anthropic"]
 cartesia = ["vision-agents-plugins-cartesia"]
 deepgram = ["vision-agents-plugins-deepgram"]
 elevenlabs = ["vision-agents-plugins-elevenlabs"]
 gemini = ["vision-agents-plugins-gemini"]
-getstream = ["vision-agents-plugins-getstream"]
 inworld = ["vision-agents-plugins-inworld"]
 kokoro = ["vision-agents-plugins-kokoro"]
 nvidia = ["vision-agents-plugins-nvidia"]
@@ -80,7 +71,6 @@ turbopuffer = ["vision-agents-plugins-turbopuffer"]
 qdrant = ["vision-agents-plugins-qdrant"]
 mistral = ["vision-agents-plugins-mistral"]
 assemblyai = ["vision-agents-plugins-assemblyai"]
-redis = ["redis[hiredis]>=5.0.0"]
 local = ["vision-agents-plugins-local"]
 anam = ["vision-agents-plugins-anam"]
 sarvam = ["vision-agents-plugins-sarvam"]
@@ -88,12 +78,10 @@ tencent = ["vision-agents-plugins-tencent; sys_platform == 'linux'"]
 minimax = ["vision-agents-plugins-minimax"]
 twelvelabs = ["vision-agents-plugins-twelvelabs"]
 speechify = ["vision-agents-plugins-speechify"]
-stream = ["stream-agents"]
 omni = ["vision-agents-plugins-omni"]
 
 
-[tool.hatch.metadata]
-allow-direct-references = true
+[tool.hatch.metadata.hooks.custom]
 
 [tool.hatch.version]
 source = "vcs"
@@ -103,10 +91,7 @@ raw-options = { root = "..", search_parent_directories = true, fallback_version 
 packages = ["vision_agents"]
 
 [tool.hatch.build.targets.sdist]
-include = ["vision_agents"]
+include = ["vision_agents", "hatch_build.py"]
 
-#[tool.uv.sources]
-# getstream = { git = "https://github.com/GetStream/stream-py.git", branch = "audio-more" }
-# for local development
-# getstream = { path = "../../stream-py/", editable = true }
-# aiortc = { path = "../stream-py/", editable = true }
+[tool.uv.sources]
+stream-agents = { workspace = true }
