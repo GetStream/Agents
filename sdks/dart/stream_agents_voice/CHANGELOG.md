@@ -1,3 +1,10 @@
+## Upcoming
+
+✅ Added
+
+- `VoiceController.toolCalls` and `VoiceView.toolCallsBuilder`: the tool calls of the agent's
+  answer on a call, with status and a ticking timer, until it starts to talk.
+
 ## 0.9.0
 
 Released with the repository's `v0.9.0`. Initial release of `stream_agents_voice`, extracting

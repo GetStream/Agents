@@ -19,6 +19,7 @@ class AIMessagePartsView extends StatelessWidget {
   const AIMessagePartsView({
     super.key,
     required this.parts,
+    this.text = '',
     this.canAsk = true,
     this.controller,
     this.reasoningText,
@@ -32,6 +33,10 @@ class AIMessagePartsView extends StatelessWidget {
 
   /// Ordered AI steps to render.
   final List<MessagePart> parts;
+
+  /// The reply's text. Once it begins, the reply's finished tool calls go, as
+  /// [AIToolCallPart.shown] keeps them, but failed ones stay to say what went wrong.
+  final String text;
 
   /// Whether the tool calls in [parts] may ask the person to allow them or to sign in
   /// ([AIMessage.canAsk]). When `false`, a waiting call shows as a row, with no card.
@@ -91,6 +96,7 @@ class AIMessagePartsView extends StatelessWidget {
       }
 
       if (part.toolCall case final call?) {
+        if (AIToolCallPart.shown([call], saying: text, keepingFailures: true).isEmpty) continue;
         if (canAsk && call.isAwaitingApproval(userId: userId)) {
           Widget buildApproval(AIToolApprovalState state) => ToolApprovalCard(
             approval: call.approval ?? const AIToolApproval(),

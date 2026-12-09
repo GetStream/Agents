@@ -561,6 +561,27 @@ void main() {
       expect(finishedCall.startedAt, firstSeenStart);
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
 
+      // Once the agent writes, the call it is done with goes and one still running stays, until
+      // the answer is done.
+      router.latestSocket
+        ..send({
+          'type': 'tool_call.started',
+          'turn_id': 't-live',
+          'tool_call_id': 'tc-live-2',
+          'tool': 'get_news',
+          'status': 'in_progress',
+        })
+        ..send({'type': 'response_delta', 'turn_id': 't-live', 'text': 'Sunny'});
+      await waitUntil(() => live.messages.value.lastOrNull?.text == 'Sunny');
+      expect(live.activeToolCalls.value.map((call) => call.id), ['tc-live-2']);
+      router.latestSocket.send({
+        'type': 'responded',
+        'turn_id': 't-live',
+        'text': 'Sunny.',
+        'pending_work': false,
+      });
+      await waitUntil(() => live.activeToolCalls.value.isEmpty);
+
       await live.close();
       live.dispose();
     });

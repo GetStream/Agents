@@ -251,7 +251,9 @@ final class AgentSessionController extends ChangeNotifier {
   /// Pending client tool approval requests waiting on the session.
   ValueListenable<List<ToolApprovalRequest>> get pendingApprovals => _pendingApprovals;
 
-  /// Live tool calls in the latest agent turn.
+  /// The tool calls of the agent's latest answer, as [AIToolCallPart.latestAnswer] picks them:
+  /// all of them until the agent starts to write, then only those running, waiting on the person,
+  /// or a sign-in they can retry, and none once the answer is done.
   ValueListenable<List<AIToolCallPart>> get activeToolCalls => _activeToolCalls;
 
   /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
@@ -876,69 +878,15 @@ final class AgentSessionController extends ChangeNotifier {
       }
     }
 
-    var startIndex = turns.length;
-    while (startIndex > 0 && turns[startIndex - 1].speaker.isAgent) {
-      startIndex -= 1;
-    }
-
-    var hasToolSteps = false;
-    for (var i = startIndex; i < turns.length; i++) {
-      for (final step in turns[i].steps) {
-        if (step is ToolCallStep) {
-          hasToolSteps = true;
-          break;
-        }
-      }
-      if (hasToolSteps) break;
-    }
-
-    if (!hasToolSteps && _activeToolCalls.value.isEmpty && !startTimesAdded) return;
-
-    final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
-    final pendingApprovalIds = {for (final request in activeApprovals) request.id};
-    final nextCalls = <AIToolCallPart>[];
-    if (hasToolSteps) {
-      for (var i = startIndex; i < turns.length; i++) {
-        for (final step in turns[i].steps) {
-          if (step is! ToolCallStep) continue;
-          final call = step.call;
-          final status = _mapToolCallStatus(call, pendingApprovalIds: pendingApprovalIds);
-          final detail = !call.status.isFinished && call.progress.isNotEmpty
-              ? call.progress
-              : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&
-                    call.error.isNotEmpty
-              ? call.error
-              : call.progress.isNotEmpty
-              ? call.progress
-              : null;
-          final durationMs = call.duration > Duration.zero
-              ? call.duration.inMilliseconds
-              : call.status.isFinished
-              ? 0
-              : null;
-          nextCalls.add(
-            AIToolCallPart(
-              id: call.id,
-              name: call.tool,
-              displayTitle: call.displayTitle.isNotEmpty ? call.displayTitle : null,
-              status: status,
-              summary: detail,
-              startedAt: _startTimesByCallId[call.id],
-              durationMs: durationMs,
-            ),
-          );
-        }
-      }
-    }
+    final nextCalls = AIToolCallPart.latestAnswer(
+      conversation,
+      startedAt: _startTimesByCallId,
+      approvals: approvals ?? _session?.approvals.value ?? _pendingApprovals.value,
+    );
 
     _batchUpdate(() {
       var changed = false;
-      if (_setList(
-        _activeToolCalls,
-        nextCalls.isEmpty ? const [] : List<AIToolCallPart>.unmodifiable(nextCalls),
-      )) {
-        changed = true;
-      }
+      if (_setList(_activeToolCalls, nextCalls)) changed = true;
       if (startTimesAdded &&
           _setMap(_toolCallStartTimes, Map<String, DateTime>.unmodifiable(_startTimesByCallId))) {
         changed = true;
@@ -1253,22 +1201,4 @@ extension AgentSessionControllerInternal on AgentSessionController {
     _lifecycleHooks.add(hook);
     return () => _lifecycleHooks.remove(hook);
   }
-}
-
-AIToolCallStatus _mapToolCallStatus(ToolCallState call, {required Set<String> pendingApprovalIds}) {
-  if (!call.status.isFinished && pendingApprovalIds.contains(call.id)) {
-    return AIToolCallStatus.awaitingApproval;
-  }
-  return switch (call.status) {
-    ToolCallStatus.inProgress => AIToolCallStatus.running,
-    ToolCallStatus.waiting => AIToolCallStatus.awaitingApproval,
-    ToolCallStatus.success => AIToolCallStatus.completed,
-    ToolCallStatus.failed => AIToolCallStatus.failed,
-    ToolCallStatus.cancelled => AIToolCallStatus.cancelled,
-    final raw when raw == 'awaiting_approval' => AIToolCallStatus.awaitingApproval,
-    final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
-      AIToolCallStatus.awaitingAuthorization,
-    final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
-    _ => AIToolCallStatus.running,
-  };
 }

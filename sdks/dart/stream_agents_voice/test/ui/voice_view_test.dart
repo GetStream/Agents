@@ -182,6 +182,46 @@ void main() {
       },
     );
 
+    testWidgets('shows the answer\'s tool calls, through toolCallsBuilder when given, until the '
+        'call is left', (tester) async {
+      final voice = VoiceController.preview(
+        isJoined: true,
+        toolCalls: [AIToolCallPart(id: 'c1', name: 'get_weather', startedAt: DateTime.now())],
+      );
+      addTearDown(voice.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: VoiceView(voice: voice)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Get weather'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VoiceView(
+              voice: voice,
+              topBarBuilder: (_, snapshot) => Text('Top:${snapshot.toolCalls.length}'),
+              toolCallsBuilder: (_, toolCalls) => Text('Calls:${toolCalls.single.id}'),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Calls:c1'), findsOneWidget);
+      expect(find.text('Top:1'), findsOneWidget);
+      expect(find.text('Get weather'), findsNothing);
+
+      await voice.leave();
+      await tester.pump();
+      expect(find.textContaining('Calls:'), findsNothing);
+      expect(find.text('Top:0'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('supports preview autoStart, onRequestPermission, topBarBuilder, and standalone '
         'VoiceIndicator & VoiceControls', (tester) async {
       final voice = VoiceController.preview();
