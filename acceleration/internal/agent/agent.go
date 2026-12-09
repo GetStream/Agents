@@ -615,6 +615,9 @@ type Agent struct {
 	// user typed into a session a backend opened for them is counted on their day. It is
 	// zero for what was heard, which is counted on whoever opened the session.
 	sender routing.Caller
+	// nativeSender is who typed the last turn of a speech-to-speech agent, kept until the caller
+	// is heard again. Only its tool calls read it: who a turn is charged to stays as it was.
+	nativeSender routing.Caller
 	// scheduled says that last thing was a turn a scheduled task fired, kept the same way,
 	// so neither it nor the replies that finish it are counted on an end user's day.
 	scheduled bool

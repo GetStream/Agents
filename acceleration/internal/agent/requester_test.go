@@ -8,6 +8,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts/openairealtime"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -73,6 +74,51 @@ func (s *AgentSuite) TestAToolAskedForInASpokenTurnHasNoSender() {
 	case <-time.After(settleFor):
 		s.Fail("the tool never ran")
 	}
+}
+
+// A typed turn's call carries who sent it, so the session decides by them whether the call may
+// wait for an approval.
+func (s *AgentSuite) TestAToolAskedForInATypedTurnCarriesItsSender() {
+	s.ownsTools("")
+	s.joinText()
+	seen := make(chan *routing.Caller, 1)
+	s.agent.options.ToolRunner = senderTool(seen)
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	guest := routing.Caller{UserID: "alice", Verified: true, Guest: true}
+
+	_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, guest), "where is my order", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	select {
+	case sender := <-seen:
+		s.Equal(&guest, sender)
+	case <-time.After(settleFor):
+		s.Fail("the tool never ran")
+	}
+}
+
+// A speech-to-speech agent keeps who typed its turn for that turn's calls, as a cascaded one does,
+// until the caller is heard again.
+func (s *AgentSuite) TestANativeToolCallCarriesTheSenderOfItsTypedTurn() {
+	peer, runner := s.joinNativeLookingUp(openairealtime.OpenAI, 0)
+	seen := make(chan *routing.Caller, 2)
+	runner.mu.Lock()
+	runner.run = senderTool(seen).run
+	runner.mu.Unlock()
+	guest := routing.Caller{UserID: "alice", Verified: true, Guest: true}
+
+	_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, guest), "where is my order", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "conversation.item.create")
+	s.nativeFrame(peer, "response.create")
+	s.chainNativeCalls(peer, 1, 1)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.stoppedSpeaking(peer)
+	s.chainNativeCalls(peer, 2, 2)
+
+	s.Require().Len(seen, 2)
+	s.Equal(&guest, <-seen, "the typed turn's call")
+	s.Nil(<-seen, "the call after the caller spoke kept the typed turn's sender")
 }
 
 // AI-3464: in a channel of a type an agent config answers in, a tool call is for the person who
