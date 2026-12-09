@@ -143,9 +143,12 @@ call of it was not stopped, since Dart alone knows that no reply follows then. A
 interrupted one; any other context, or none (the router refusing a frame it could not read),
 ends nothing. `failure` clears only on a question or a `responding`. `left` still ends the
 conversation: the router drops the `left` of an agent a switch of voice moved off
-(`acceleration/internal/session/session.go`, `consume`). A `joined` with `on_call` false, after
-one that said true, ends every owed reply with no call running or waiting: on a call each
-`responded` is owed while it is spoken, and nothing carries it on once the call ends.
+(`acceleration/internal/session/session.go`, `consume`). The agent going off the call ends every
+owed reply with no call running or waiting, whichever says so first: a `joined` with `on_call`
+false after one that said true, or the answer to `stopVoice` (or `update`, or the re-read after a
+resume), which can come before that `joined`. On a call each `responded` is owed while it is
+spoken, and nothing carries it on once the call ends. Swift, Kotlin and JS (#3226) end them only
+on the `joined`.
 `VoiceController` stops voice on leaving only while `isOnCall`, as Swift's and Kotlin's voice
 state do. `Conversation.isOnCall` (read as
 `AgentSession.isOnCall`) starts from `session.callId` and follows `joined`'s `on_call`; an answer

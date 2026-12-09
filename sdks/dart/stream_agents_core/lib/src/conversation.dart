@@ -519,10 +519,14 @@ final class Conversation {
   @internal
   int get onCallReports => _onCallReports;
 
-  /// The conversation with the agent on the session's call, or off it.
+  /// The conversation with the agent on the session's call, or off it, as of [at].
+  ///
+  /// Going off it ends the replies the call owed, as a `joined` saying so does: the answer to
+  /// stopping voice here can come before that `joined`, which then changes nothing.
   @internal
-  Conversation onCall(bool isOnCall) =>
-      isOnCall == this.isOnCall ? this : _with(isOnCall: isOnCall);
+  Conversation onCall(bool isOnCall, {DateTime? at}) => isOnCall == this.isOnCall
+      ? this
+      : _with(isOnCall: isOnCall)._leftCall(wasOnCall: this.isOnCall, now: at ?? DateTime.now());
 
   /// Whether the agent is on the call, once the answer to a request sent when [onCallReports]
   /// was [askedAfter] comes back with [callId] as its session's call.
@@ -798,27 +802,13 @@ final class Conversation {
 
       case AgentEventKind.joined:
         // Sent each time voice starts or stops, `on_call` saying which: the one frame that says
-        // so of a change made on another device. A router from before it sends none.
-        // A call that ended carries on none of its replies still owed their work, but those
-        // with a call still running or waiting, which settles as usual: on a call every reply
-        // is owed while the agent speaks it, and nothing would carry it on after. Only the
+        // so of a change made on another device. A router from before it sends none. Only the
         // change from on a call to off one ends a call: each text agent's `joined` says off.
         if (event['on_call'] case final bool onCall) {
-          final reported = _with(isOnCall: onCall, onCallReports: _onCallReports + 1);
-          final spoken = onCall || !isOnCall
-              ? const <String>[]
-              : [
-                  for (final turnId in _owed)
-                    if (!_isCalling(turnId)) turnId,
-                ];
-          if (spoken.isEmpty) return reported;
-          final ended = spoken.fold(
-            reported,
-            (conversation, turnId) => conversation._ended(turnId, now),
-          );
-          return ended.state == ConversationState.responding
-              ? ended.withState(ended._resting)
-              : ended;
+          return _with(
+            isOnCall: onCall,
+            onCallReports: _onCallReports + 1,
+          )._leftCall(wasOnCall: isOnCall, now: now);
         }
         return this;
 
@@ -863,6 +853,21 @@ final class Conversation {
       : _owed.isNotEmpty
       ? ConversationState.responding
       : ConversationState.idle;
+
+  /// This conversation, once the agent went off the call when it [wasOnCall]. A call that ended
+  /// carries on none of its replies still owed their work, but those with a call still running
+  /// or waiting, which settles as usual: on a call every reply is owed while the agent speaks
+  /// it, and nothing would carry it on after.
+  Conversation _leftCall({required bool wasOnCall, required DateTime now}) {
+    if (!wasOnCall || isOnCall) return this;
+    final spoken = [
+      for (final turnId in _owed)
+        if (!_isCalling(turnId)) turnId,
+    ];
+    if (spoken.isEmpty) return this;
+    final ended = spoken.fold(this, (conversation, turnId) => conversation._ended(turnId, now));
+    return ended.state == ConversationState.responding ? ended.withState(ended._resting) : ended;
+  }
 
   /// This conversation, resting as [_resting] says, unless somebody is talking or it is over.
   Conversation get _rested => state is Listening || state is Ended ? this : withState(_resting);
