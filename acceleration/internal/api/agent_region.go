@@ -141,6 +141,9 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
 }
 
+// chooseAnotherPolicy is what a refusal of a routing_policy that cannot be kept tells the caller to do.
+const chooseAnotherPolicy = "choose another routing_policy"
+
 // routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept. It runs
 // on every save, an unchanged one too, because a kept agent would still run outside the geography.
 func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
@@ -155,11 +158,11 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	}
 	refuse := func(message string) APIError { return bodyFieldRefusal("routing_policy", message, sent) }
 	if sent != nil && effective != shardmap.Policy(config.RoutingPolicy) {
-		return refuse(fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
+		return refuse(fmt.Sprintf("this app's routing_policy is %s, and its agents cannot use a different one: "+
 			"set routing_policy to %s, or to empty to follow the app", app, app)), true, nil
 	}
 
-	named, fix := "routing_policy "+string(effective), "choose another routing_policy"
+	named, fix := "routing_policy "+string(effective), chooseAnotherPolicy
 	if sent == nil {
 		named = "this app's " + named
 	}

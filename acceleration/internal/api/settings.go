@@ -177,8 +177,8 @@ func (s *Server) residencyComplaint(policy *RoutingPolicy) (string, bool) {
 		return "", true
 	}
 	geography := shardmap.Policy(*policy).Residency()
-	return fmt.Sprintf("routing_policy %s keeps work in %s, and this deployment has no region there: "+
-		"choose another routing_policy", *policy, geography), false
+	return fmt.Sprintf("routing_policy %s keeps work in %s, and this deployment has no region there: %s",
+		*policy, geography, chooseAnotherPolicy), false
 }
 
 // getAppSettings reports which Stream app the calling app's work goes into, and whether it

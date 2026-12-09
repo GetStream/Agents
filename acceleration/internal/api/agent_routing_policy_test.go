@@ -86,7 +86,8 @@ func (s *ConfigsSuite) TestAnAgentPolicyOtherThanItsAppsStrictOneIsRefusedOnEver
 	for _, sent := range []string{"closest", "us_east", "us_only"} {
 		for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": sent, "region": "eu"}) {
 			message := s.refusedAt("routing_policy", answer)
-			s.Contains(message, "set routing_policy to eu_only, or to empty to follow the app", answer.write)
+			s.Contains(message, "this app's routing_policy is eu_only, and its agents cannot use a different one: "+
+				"set routing_policy to eu_only, or to empty to follow the app", "%s %s", answer.write, sent)
 		}
 	}
 	s.storedPolicy(stored.Id, "")
@@ -346,6 +347,24 @@ func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildRunsOutsideItsGeographyIsRe
 
 	s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", parent, nil))
+}
+
+// Catches a child deleted from the store failing its strict parent's save: a deleted child runs
+// nothing, so it cannot run outside the geography, and the parent stays editable.
+func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildWasDeletedStillSaves() {
+	child := s.textConfig("echo/echo-model")
+	s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+	var parent AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "lead-" + s.utils.uuid(), "mode": "text", "region": "eu", "routing_policy": "eu_only",
+		"agents": []ChildAgent{{Config: child.Name, Tool: "ask"}},
+	}, &parent))
+	s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), child.Id))
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+parent.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusOK, status, string(body))
 }
 
 // Catches a child running outside the geography its parent's policy keeps work in, which a save
