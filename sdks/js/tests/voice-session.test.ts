@@ -362,8 +362,12 @@ describe("VoiceSession", () => {
     await voice.end();
   });
 
-  it("samples the camera through a registered track sampler where there is no DOM, as on React Native", async () => {
-    const sampling: { id: string; keep: (jpeg: string, capturedAt: number) => void; stopped: boolean }[] = [];
+  it("samples the camera through a registered track sampler where there is no DOM", async () => {
+    const sampling: {
+      id: string;
+      keep: (capturedAt: number, jpeg: () => Promise<string>) => void;
+      stopped: boolean;
+    }[] = [];
     registerCameraTrackSampler((track, keep) => {
       const entry = { id: track.id, keep, stopped: false };
       sampling.push(entry);
@@ -381,8 +385,8 @@ describe("VoiceSession", () => {
       await voice.setCameraEnabled(true);
       assert.deepEqual(sampling.map((entry) => entry.id), ["front"]);
       const now = Date.now();
-      sampling[0]!.keep("AAAA", now);
-      assert.deepEqual(framesOf(voice.session)?.select(now, 1).map((frame) => frame.jpeg), ["AAAA"]);
+      sampling[0]!.keep(now, async () => "AAAA");
+      assert.deepEqual((await framesOf(voice.session)?.read(now, 1))?.map((frame) => frame.jpeg), ["AAAA"]);
 
       calls[0]!.camera.state.mediaStream$.next(stream("back"));
       assert.deepEqual(sampling.map((entry) => [entry.id, entry.stopped]), [["front", true], ["back", false]]);
@@ -390,7 +394,7 @@ describe("VoiceSession", () => {
       const late = sampling[1]!.keep;
       await voice.setCameraEnabled(false);
       assert.equal(sampling[1]!.stopped, true);
-      late("BBBB", Date.now());
+      late(Date.now(), async () => "BBBB");
       assert.equal(framesOf(voice.session), undefined);
       await voice.end();
     } finally {

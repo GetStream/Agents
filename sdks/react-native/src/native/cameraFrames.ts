@@ -20,10 +20,10 @@ export const registerCameraFrames = () => {
     const subscription = events.addListener(CAMERA_FRAME_EVENT, (event) => {
       const frame = event as CameraFrameEvent;
       if (frame.trackId === track.id) {
-        keep(frame.jpeg, frame.capturedAt);
+        keep(frame.capturedAt, () => native.jpeg(track.id, frame.frameId));
       }
     });
-    native.start(track.id, CameraFrames.every, CameraFrames.longestSide, CameraFrames.quality);
+    native.start(track.id, CameraFrames.every, CameraFrames.longestSide, CameraFrames.quality, CameraFrames.keep + 1);
     return () => {
       native.stop(track.id);
       subscription.remove();

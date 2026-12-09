@@ -16,26 +16,52 @@
 
 static NSString *const StreamAgentsCameraFramesOnFrameEventName = @"StreamAgentsCameraFramesOnFrame";
 
+/** A frame held for the agent: its picture, and its JPEG once it has been asked for. */
+@interface StreamAgentsHeldFrame : NSObject
+@property(nonatomic) double frameId;
+@property(nonatomic) CVPixelBufferRef pixels;
+@property(nonatomic, copy, nullable) NSString *jpeg;
+@end
+
+@implementation StreamAgentsHeldFrame
+- (void)setPixels:(CVPixelBufferRef)pixels
+{
+  if (pixels != _pixels) {
+    CVPixelBufferRetain(pixels);
+    CVPixelBufferRelease(_pixels);
+    _pixels = pixels;
+  }
+}
+- (void)dealloc
+{
+  CVPixelBufferRelease(_pixels);
+}
+@end
+
 /**
- * Reads the frames a local video track publishes and keeps one every `every` milliseconds,
- * upright, at most `longestSide` pixels on its longest side, as a JPEG of `quality`, handed to
- * `keep` as base64 with the moment it counts as taken.
+ * Reads the frames a local video track publishes and holds one every `every` milliseconds,
+ * upright and at most `longestSide` pixels on its longest side, the newest `keep` of them. `kept`
+ * hears of each with its id and the moment it counts as taken; `jpeg:done:` encodes a held one as
+ * a JPEG of `quality` only when it is asked for.
  *
  * It watches the track as a renderer does rather than joining its video effects, so Stream
  * Video's own, such as a background blur, stay as the app set them; what is sampled is what the
- * call publishes, blurred or not. A frame due while the last is still encoding is skipped rather
- * than waited for.
+ * call publishes, blurred or not. A frame due while the last is still being copied is skipped
+ * rather than waited for. The held pictures are only touched on `queue`, and the oldest one's
+ * pixel buffer is reused for the next.
  */
 @interface StreamAgentsCameraFramesRenderer : NSObject <RTCVideoRenderer>
 - (instancetype)initWithTrack:(RTCVideoTrack *)track
                         every:(double)every
                   longestSide:(CGFloat)longestSide
                       quality:(CGFloat)quality
+                         keep:(NSUInteger)keep
                       context:(CIContext *)context
                         queue:(dispatch_queue_t)queue
-                         keep:(void (^)(NSString *jpeg, double capturedAt))keep;
+                         kept:(void (^)(double frameId, double capturedAt))kept;
 - (void)attach;
 - (void)detach;
+- (void)jpeg:(double)frameId done:(void (^)(NSString *_Nullable jpeg))done;
 @end
 
 @implementation StreamAgentsCameraFramesRenderer {
@@ -43,33 +69,40 @@ static NSString *const StreamAgentsCameraFramesOnFrameEventName = @"StreamAgents
   double _every;
   CGFloat _longestSide;
   CGFloat _quality;
+  NSUInteger _keep;
   CIContext *_context;
   dispatch_queue_t _queue;
-  void (^_keep)(NSString *, double);
-  std::atomic<bool> _encoding;
+  void (^_kept)(double, double);
+  std::atomic<bool> _copying;
   std::atomic<bool> _detached;
   double _lastKept;
+  double _counter;
+  NSMutableArray<StreamAgentsHeldFrame *> *_held;
 }
 
 - (instancetype)initWithTrack:(RTCVideoTrack *)track
                         every:(double)every
                   longestSide:(CGFloat)longestSide
                       quality:(CGFloat)quality
+                         keep:(NSUInteger)keep
                       context:(CIContext *)context
                         queue:(dispatch_queue_t)queue
-                         keep:(void (^)(NSString *, double))keep
+                         kept:(void (^)(double, double))kept
 {
   if (self = [super init]) {
     _track = track;
     _every = every;
     _longestSide = longestSide;
     _quality = quality;
+    _keep = MAX(keep, (NSUInteger)1);
     _context = context;
     _queue = queue;
-    _keep = [keep copy];
-    _encoding = false;
+    _kept = [kept copy];
+    _copying = false;
     _detached = false;
     _lastKept = 0;
+    _counter = 0;
+    _held = [NSMutableArray array];
   }
   return self;
 }
@@ -83,6 +116,9 @@ static NSString *const StreamAgentsCameraFramesOnFrameEventName = @"StreamAgents
 {
   _detached = true;
   [_track removeRenderer:self];
+  dispatch_async(_queue, ^{
+    [self->_held removeAllObjects];
+  });
 }
 
 - (void)setSize:(CGSize)size
@@ -92,26 +128,107 @@ static NSString *const StreamAgentsCameraFramesOnFrameEventName = @"StreamAgents
 - (void)renderFrame:(nullable RTCVideoFrame *)frame
 {
   bool idle = false;
-  if (frame == nil || _detached || !_encoding.compare_exchange_strong(idle, true)) {
+  if (frame == nil || _detached || !_copying.compare_exchange_strong(idle, true)) {
     return;
   }
   double now = [[NSDate date] timeIntervalSince1970] * 1000;
   if (now - _lastKept < _every) {
-    _encoding = false;
+    _copying = false;
     return;
   }
   _lastKept = now;
   CIImage *image = [self uprightImageOf:frame];
   if (image == nil) {
-    _encoding = false;
+    _copying = false;
     return;
   }
   dispatch_async(_queue, ^{
-    NSData *jpeg = [self jpegOf:image];
-    if (jpeg != nil && !self->_detached) {
-      self->_keep([jpeg base64EncodedStringWithOptions:0], now);
+    [self hold:image at:now];
+    self->_copying = false;
+  });
+}
+
+/** Draws `image` scaled down into a held pixel buffer, reusing the oldest one's when it fits. */
+- (void)hold:(CIImage *)image at:(double)capturedAt
+{
+  if (_detached) {
+    return;
+  }
+  CGFloat longest = MAX(image.extent.size.width, image.extent.size.height);
+  if (longest <= 0) {
+    return;
+  }
+  CGFloat scale = MIN(1, _longestSide / longest);
+  CIImage *scaled = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+  scaled = [scaled imageByApplyingTransform:CGAffineTransformMakeTranslation(-scaled.extent.origin.x, -scaled.extent.origin.y)];
+  size_t width = ((size_t)floor(scaled.extent.size.width)) & ~(size_t)1;
+  size_t height = ((size_t)floor(scaled.extent.size.height)) & ~(size_t)1;
+  if (width < 2 || height < 2) {
+    return;
+  }
+
+  StreamAgentsHeldFrame *held = nil;
+  if (_held.count >= _keep) {
+    held = _held.firstObject;
+    [_held removeObjectAtIndex:0];
+  }
+  CVPixelBufferRef pixels = held.pixels;
+  if (pixels == NULL || CVPixelBufferGetWidth(pixels) != width || CVPixelBufferGetHeight(pixels) != height) {
+    pixels = [self pixelBufferOfWidth:width height:height];
+    if (pixels == NULL) {
+      return;
     }
-    self->_encoding = false;
+    held = held ?: [StreamAgentsHeldFrame new];
+    held.pixels = pixels;
+    CVPixelBufferRelease(pixels);
+  }
+  [_context render:scaled toCVPixelBuffer:held.pixels];
+  _counter += 1;
+  held.frameId = _counter;
+  held.jpeg = nil;
+  [_held addObject:held];
+  _kept(_counter, capturedAt);
+}
+
+/** A bi-planar 4:2:0 pixel buffer, tagged so Core Image reads back the colors it wrote. */
+- (CVPixelBufferRef)pixelBufferOfWidth:(size_t)width height:(size_t)height
+{
+  CVPixelBufferRef pixels = NULL;
+  NSDictionary *attributes = @{(id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+  if (CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                          (__bridge CFDictionaryRef)attributes, &pixels) != kCVReturnSuccess) {
+    return NULL;
+  }
+  CVBufferSetAttachment(pixels, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pixels, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+  CVBufferSetAttachment(pixels, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+  return pixels;
+}
+
+- (void)jpeg:(double)frameId done:(void (^)(NSString *_Nullable))done
+{
+  dispatch_async(_queue, ^{
+    StreamAgentsHeldFrame *frame = nil;
+    for (StreamAgentsHeldFrame *each in self->_held) {
+      if (each.frameId == frameId) {
+        frame = each;
+        break;
+      }
+    }
+    if (frame == nil || self->_detached) {
+      done(nil);
+      return;
+    }
+    if (frame.jpeg == nil) {
+      CIImage *image = [CIImage imageWithCVPixelBuffer:frame.pixels];
+      CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+      NSData *jpeg = [self->_context JPEGRepresentationOfImage:image
+                                                    colorSpace:colorSpace
+                                                       options:@{(id)kCGImageDestinationLossyCompressionQuality : @(self->_quality)}];
+      CGColorSpaceRelease(colorSpace);
+      frame.jpeg = [jpeg base64EncodedStringWithOptions:0];
+    }
+    done(frame.jpeg);
   });
 }
 
@@ -184,22 +301,6 @@ static NSString *const StreamAgentsCameraFramesOnFrameEventName = @"StreamAgents
   return image;
 }
 
-- (nullable NSData *)jpegOf:(CIImage *)image
-{
-  CGFloat longest = MAX(image.extent.size.width, image.extent.size.height);
-  if (longest <= 0) {
-    return nil;
-  }
-  CGFloat scale = MIN(1, _longestSide / longest);
-  CIImage *scaled = [image imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
-  CGColorSpaceRef colorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  NSData *jpeg = [_context JPEGRepresentationOfImage:scaled
-                                          colorSpace:colorSpace
-                                             options:@{(id)kCGImageDestinationLossyCompressionQuality : @(_quality)}];
-  CGColorSpaceRelease(colorSpace);
-  return jpeg;
-}
-
 @end
 
 @implementation StreamAgentsCameraFrames {
@@ -245,7 +346,11 @@ RCT_EXPORT_MODULE(StreamAgentsCameraFrames)
   return [module isKindOfClass:[WebRTCModule class]] ? module : nil;
 }
 
-- (void)start:(NSString *)trackId every:(double)every longestSide:(double)longestSide quality:(double)quality
+- (void)start:(NSString *)trackId
+         every:(double)every
+   longestSide:(double)longestSide
+       quality:(double)quality
+          keep:(double)keep
 {
   WebRTCModule *webrtc = [self webrtc];
   if (webrtc == nil) {
@@ -264,13 +369,14 @@ RCT_EXPORT_MODULE(StreamAgentsCameraFrames)
                                                           every:every
                                                     longestSide:longestSide
                                                         quality:quality
+                                                           keep:(NSUInteger)keep
                                                         context:strongSelf->_context
                                                           queue:strongSelf->_queue
-                                                           keep:^(NSString *jpeg, double capturedAt) {
+                                                           kept:^(double frameId, double capturedAt) {
                                                              [weakSelf sendEventWithName:StreamAgentsCameraFramesOnFrameEventName
                                                                                     body:@{
                                                                                       @"trackId" : trackId,
-                                                                                      @"jpeg" : jpeg,
+                                                                                      @"frameId" : @(frameId),
                                                                                       @"capturedAt" : @(capturedAt),
                                                                                     }];
                                                            }];
@@ -302,6 +408,29 @@ RCT_EXPORT_MODULE(StreamAgentsCameraFrames)
   } else {
     [renderer detach];
   }
+}
+
+- (void)jpeg:(NSString *)trackId
+     frameId:(double)frameId
+     resolve:(RCTPromiseResolveBlock)resolve
+      reject:(RCTPromiseRejectBlock)reject
+{
+  StreamAgentsCameraFramesRenderer *renderer;
+  @synchronized(_renderers) {
+    renderer = _renderers[trackId];
+  }
+  if (renderer == nil) {
+    reject(@"E_FRAME_GONE", [NSString stringWithFormat:@"the camera track %@ is not sampled", trackId], nil);
+    return;
+  }
+  [renderer jpeg:frameId
+            done:^(NSString *jpeg) {
+              if (jpeg != nil) {
+                resolve(jpeg);
+              } else {
+                reject(@"E_FRAME_GONE", [NSString stringWithFormat:@"frame %.0f is no longer held", frameId], nil);
+              }
+            }];
 }
 
 - (void)invalidate

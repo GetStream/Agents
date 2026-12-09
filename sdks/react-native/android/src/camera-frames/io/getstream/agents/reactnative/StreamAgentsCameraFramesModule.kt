@@ -1,6 +1,7 @@
 package io.getstream.agents.reactnative
 
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.oney.WebRTCModule.WebRTCModule
@@ -17,16 +18,23 @@ class StreamAgentsCameraFramesModule(
   reactContext: ReactApplicationContext,
 ) : NativeStreamAgentsCameraFramesSpec(reactContext) {
   private val sinks = mutableMapOf<String, CameraFramesSink>()
-  private val encoder: ExecutorService = Executors.newSingleThreadExecutor()
+  private val worker: ExecutorService = Executors.newSingleThreadExecutor()
 
   override fun getName(): String = NAME
 
-  override fun start(trackId: String, every: Double, longestSide: Double, quality: Double) {
+  override fun start(trackId: String, every: Double, longestSide: Double, quality: Double, keep: Double) {
     val webrtc = reactApplicationContext.getNativeModule(WebRTCModule::class.java) ?: return
     val track = webrtc.getTrackById(trackId) as? VideoTrack ?: return
     val sink =
-      CameraFramesSink(track, every.toLong(), longestSide.toInt(), (quality * 100).toInt(), encoder) { jpeg, at ->
-        emit(trackId, jpeg, at)
+      CameraFramesSink(
+        track,
+        every.toLong(),
+        longestSide.toInt(),
+        (quality * 100).toInt(),
+        keep.toInt(),
+        worker,
+      ) { frameId, at ->
+        emit(trackId, frameId, at)
       }
     synchronized(sinks) { sinks.put(trackId, sink) }?.detach()
     sink.attach()
@@ -34,6 +42,17 @@ class StreamAgentsCameraFramesModule(
 
   override fun stop(trackId: String) {
     synchronized(sinks) { sinks.remove(trackId) }?.detach()
+  }
+
+  override fun jpeg(trackId: String, frameId: Double, promise: Promise) {
+    val sink = synchronized(sinks) { sinks[trackId] }
+    if (sink == null) {
+      promise.reject(GONE, "the camera track $trackId is not sampled")
+      return
+    }
+    sink.jpeg(frameId.toLong()) { jpeg ->
+      if (jpeg != null) promise.resolve(jpeg) else promise.reject(GONE, "frame $frameId is no longer held")
+    }
   }
 
   override fun addListener(eventName: String) = Unit
@@ -44,14 +63,14 @@ class StreamAgentsCameraFramesModule(
     super.invalidate()
     val all = synchronized(sinks) { sinks.values.toList().also { sinks.clear() } }
     all.forEach { it.detach() }
-    encoder.shutdown()
+    worker.shutdown()
   }
 
-  private fun emit(trackId: String, jpeg: String, capturedAt: Long) {
+  private fun emit(trackId: String, frameId: Long, capturedAt: Long) {
     val payload =
       Arguments.createMap().apply {
         putString("trackId", trackId)
-        putString("jpeg", jpeg)
+        putDouble("frameId", frameId.toDouble())
         putDouble("capturedAt", capturedAt.toDouble())
       }
     reactApplicationContext
@@ -62,5 +81,6 @@ class StreamAgentsCameraFramesModule(
   companion object {
     const val NAME = "StreamAgentsCameraFrames"
     private const val FRAME_EVENT = "StreamAgentsCameraFramesOnFrame"
+    private const val GONE = "E_FRAME_GONE"
   }
 }

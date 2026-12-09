@@ -15,8 +15,8 @@ internal class Plane(val data: ByteBuffer, val stride: Int)
 
 /**
  * An I420 picture turned upright by [rotation] (clockwise degrees, as a `VideoFrame` says), scaled
- * down so its longest side is at most [longest], and laid out as NV21. Both sides are even, which
- * NV21 needs; null for a picture too small to have any.
+ * down so its longest side is at most [longest], and laid out as NV21, in [reused] when it is the
+ * right size. Both sides are even, which NV21 needs; null for a picture too small to have any.
  *
  * Each output pixel is the nearest source pixel, which is enough for a model to look at and costs
  * one read per pixel.
@@ -29,6 +29,7 @@ internal fun nv21(
     v: Plane,
     rotation: Int,
     longest: Int,
+    reused: ByteArray? = null,
 ): Nv21? {
     val turned = rotation.mod(360)
     val sideways = turned == 90 || turned == 270
@@ -57,7 +58,8 @@ internal fun nv21(
         else -> y
     }
 
-    val out = ByteArray(outWidth * outHeight * 3 / 2)
+    val size = outWidth * outHeight * 3 / 2
+    val out = reused?.takeIf { it.size == size } ?: ByteArray(size)
     var i = 0
     for (row in 0 until outHeight) {
         val uy = rows[row]

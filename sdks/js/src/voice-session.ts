@@ -685,8 +685,8 @@ class TrackSampler {
       this.stopTrack = undefined;
       const track = stream?.getVideoTracks()[0];
       if (track && !this.stopped) {
-        this.stopTrack = sample(track, (jpeg, capturedAt) => {
-          // A camera turned off while this was encoding showed nothing the agent should see.
+        this.stopTrack = sample(track, (capturedAt, jpeg) => {
+          // A camera turned off as this frame arrived showed nothing the agent should see.
           if (!this.stopped) {
             frames.record(jpeg, capturedAt);
           }
