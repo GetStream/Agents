@@ -14,7 +14,7 @@ struct MessageListAbove: Hashable {
 
 // The scrolling of a MessageList: it brings a message the person sent to the top, keeps
 // what is in view in place as older messages arrive above it, opens a conversation at its end,
-// and offers a button back to the end.
+// follows what the person opens at the end, and offers a button back to the end.
 @available(iOS 15.0, macOS 12.0, *)
 struct MessageListScrollView<Content: View>: View {
     var turnIDs: [AnyHashable]
@@ -26,6 +26,7 @@ struct MessageListScrollView<Content: View>: View {
     @State private var shownAbove: MessageListAbove?
     @State private var lastTurnID: AnyHashable?
     @State private var isEndInView = true
+    @State private var isEndOpened = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Injected(\.aiAppearance.tokens.layout) private var layout
@@ -64,6 +65,19 @@ struct MessageListScrollView<Content: View>: View {
                         isEndInView = inView
                     }
                 }
+                .onPreferenceChange(MessageListEndOpened.self) { opened in
+                    isEndOpened = opened
+                }
+                .modifier(OnChange(value: isEndOpened) {
+                    // What the person opened, such as a failure's details, grew below the
+                    // screen: the end of the latest turn comes into view once it is laid out.
+                    guard isEndOpened, let last = turnIDs.last else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(animation) {
+                            proxy.scrollTo(last, anchor: .bottom)
+                        }
+                    }
+                })
                 .overlay(alignment: .bottom) {
                     if !isEndInView {
                         ScrollToLatestButton {
@@ -135,6 +149,17 @@ struct MessageListScrollView<Content: View>: View {
 @available(iOS 15.0, macOS 12.0, *)
 enum MessageListEnd {
     static let space = "MessageList.scroll"
+}
+
+// Whether the person opened something at the end of the list, such as a failure's details,
+// which the list then scrolls to show.
+@available(iOS 15.0, macOS 12.0, *)
+struct MessageListEndOpened: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
 }
 
 // How far down the list's end is, from the top of what is visible.

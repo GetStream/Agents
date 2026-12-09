@@ -124,6 +124,9 @@ struct FailureDetails: View {
                 .foregroundStyle(Color(tokenColors.accentPrimary))
             }
         }
+        // In a conversation's banner it sits at the end of the list, so the list scrolls to show
+        // it open.
+        .preference(key: MessageListEndOpened.self, value: isShown)
     }
 }
 
