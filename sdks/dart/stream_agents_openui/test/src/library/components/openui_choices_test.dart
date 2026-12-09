@@ -3,7 +3,6 @@ import 'dart:ui' show CheckedState, Tristate;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/support/openui_icon_map.dart';
-import 'package:stream_core_flutter/core.dart';
 
 import '../../openui_test_app.dart';
 
@@ -16,8 +15,6 @@ Future<void> _pump(WidgetTester tester, String program) async {
 }
 
 void main() {
-  final icons = StreamTheme.light().icons;
-
   group('OptionCards topContent', () {
     testWidgets('an icon the name does not find draws the category icon', (tester) async {
       await _pump(
@@ -25,7 +22,7 @@ void main() {
         'root = Stack([OptionCards("p", null, [OptionCard("a", "Basic", null, Icon("no-such-icon", "mail"))])])',
       );
 
-      expect(find.byIcon(openUIIconOf(icons, 'mail')), findsOneWidget);
+      expect(find.byIcon(openUIIconOf('mail')), findsOneWidget);
     });
 
     testWidgets('an icon the name does not find, with no category, draws the generic icon', (tester) async {
@@ -34,7 +31,7 @@ void main() {
         'root = Stack([OptionCards("p", null, [OptionCard("a", "Basic", null, Icon("no-such-icon"))])])',
       );
 
-      expect(find.byIcon(openUIIconOf(icons, 'no-such-icon')), findsOneWidget);
+      expect(find.byIcon(openUIIconOf('no-such-icon')), findsOneWidget);
     });
   });
 

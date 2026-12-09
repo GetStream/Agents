@@ -2,11 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/library/support/openui_icon_map.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Button`: its `label` in a button of its `variant` (`primary`,
 /// the default, `secondary` or `tertiary`), `type` (`destructive` draws it in
@@ -22,9 +22,9 @@ import 'package:stream_core_flutter/core.dart';
 Widget buildOpenUIButton(BuildContext context, OpenUIComponentScope scope) {
   final label = scope.text('label') ?? '';
   final variant = scope.string('variant') ?? 'primary';
-  return StreamButton(
-    style: _style(variant, destructive: scope.string('type') == 'destructive'),
-    type: _type(variant),
+  return OpenUIButton(
+    kind: _kind(variant),
+    destructive: scope.string('type') == 'destructive',
     size: _size(scope.string('size')),
     onPressed: scope.isStreaming ? null : () => unawaited(scope.triggerAction(label, validate: variant == 'primary')),
     child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
@@ -62,45 +62,35 @@ Widget buildOpenUIIconButton(BuildContext context, OpenUIComponentScope scope) {
   final iconScope = icon == null ? null : scope.scopeOf(icon);
   final iconName = iconScope?.text('name') ?? '';
   final variant = scope.string('variant') ?? 'secondary';
-  final iconData = openUIIconOf(context.streamIcons, iconName, iconScope?.string('category'));
+  final iconData = openUIIconOf(iconName, iconScope?.string('category'));
   return Semantics(
     label: name.isNotEmpty ? name : openUIIconLabel(iconName),
-    child: StreamButton.icon(
+    child: OpenUIButton.icon(
       icon: Icon(iconData),
-      style: _style(variant, destructive: false),
-      type: _type(variant),
+      kind: _kind(variant),
       size: _size(scope.string('size')),
-      themeStyle: StreamButtonThemeStyle.from(
-        shape: scope.string('shape') == 'circle'
-            ? const CircleBorder()
-            : RoundedSuperellipseBorder(
-                borderRadius: BorderRadius.circular(OpenUIViewScope.of(context).theme.smallCornerRadius),
-              ),
-      ),
+      shape: scope.string('shape') == 'circle'
+          ? const CircleBorder()
+          : RoundedSuperellipseBorder(
+              borderRadius: BorderRadius.circular(OpenUIViewScope.of(context).theme.smallCornerRadius),
+            ),
       onPressed: scope.isStreaming ? null : () => unawaited(scope.triggerAction(name)),
     ),
   );
 }
 
-StreamButtonStyle _style(String variant, {required bool destructive}) {
-  if (destructive) return StreamButtonStyle.destructive;
-  return variant == 'secondary' || variant == 'tertiary' || variant == 'ghost'
-      ? StreamButtonStyle.secondary
-      : StreamButtonStyle.primary;
-}
-
-StreamButtonType _type(String variant) {
+OpenUIButtonKind _kind(String variant) {
   return switch (variant) {
-    'secondary' => StreamButtonType.outline,
-    'tertiary' || 'ghost' => StreamButtonType.ghost,
-    _ => StreamButtonType.solid,
+    'secondary' => OpenUIButtonKind.outlined,
+    'tertiary' || 'ghost' => OpenUIButtonKind.text,
+    _ => OpenUIButtonKind.filled,
   };
 }
 
-StreamButtonSize _size(String? size) {
+OpenUIButtonSize _size(String? size) {
   return switch (size) {
-    'extra-small' || 'small' => StreamButtonSize.small,
-    'large' => StreamButtonSize.large,
-    _ => StreamButtonSize.medium,
+    'extra-small' || 'small' => OpenUIButtonSize.small,
+    'large' => OpenUIButtonSize.large,
+    _ => OpenUIButtonSize.medium,
   };
 }

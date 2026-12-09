@@ -34,6 +34,10 @@ Beyond the renames the copy script makes:
   category fallbacks, plus the names the source's table had that Android's lacks. The lookup
   keeps the source's loose matching.
 - `lib/src/library/controls/` (new): the control kit below, in place of the Stream design system.
+- `lib/src/library/components/openui_buttons.dart`, `openui_fields.dart`, `openui_choices.dart`,
+  `openui_form.dart`, `lib/src/library/support/openui_pickers.dart`: the kit's buttons, Material
+  `TextField`s with `openUIInputDecoration` (a password too), checkboxes, switches, helper text,
+  list tiles and sheet, and Material icons, in place of the Stream design system.
 - Tests: `test/src/openui_renderer_test.dart` (a test host that implements `AIUIHosting`, the
   link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
   `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,

@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart';
 import 'package:stream_agents_openui/src/library/components/openui_form.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
@@ -13,7 +14,6 @@ import 'package:stream_agents_openui/src/library/support/openui_form_fields.dart
 import 'package:stream_agents_openui/src/library/support/openui_pickers.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// The state of the field [scope] draws, of the type [componentType]: bound
 /// to the `$variable` its `value` names, or kept under its `name` in the form
@@ -134,15 +134,19 @@ class _PickerInputState extends State<_PickerInput> {
   @override
   Widget build(BuildContext context) {
     final theme = OpenUIViewScope.of(context).theme;
-    return StreamTextInput(
+    return TextField(
       controller: _controller,
       readOnly: true,
       enabled: widget.onTap != null,
-      labelText: widget.labelText,
-      hintText: widget.hintText,
-      trailing: widget.trailing,
-      helperState: widget.hasError ? StreamHelperState.error : null,
-      style: widget.small ? StreamTextInputStyle(textStyle: theme.bodySmall) : null,
+      style: openUIFieldTextStyle(theme, small: widget.small),
+      decoration: openUIInputDecoration(
+        theme,
+        labelText: widget.labelText,
+        hintText: widget.hintText,
+        suffixIcon: widget.trailing,
+        hasError: widget.hasError,
+        small: widget.small,
+      ),
       onTap: widget.onTap,
     );
   }
@@ -297,12 +301,13 @@ class _OpenUITextFieldState extends State<_OpenUITextField> {
         final value = _field(context).value;
         _show(JS.isNullish(value) ? '' : JS.stringOf(value));
         if (_isPassword) return _password(context, placeholder, enabled, hasError);
-        return StreamTextInput(
+        final theme = OpenUIViewScope.of(context).theme;
+        return TextField(
           controller: _controller,
           focusNode: _focus,
           enabled: enabled,
-          hintText: placeholder,
-          helperState: hasError ? StreamHelperState.error : null,
+          style: openUIFieldTextStyle(theme),
+          decoration: openUIInputDecoration(theme, hintText: placeholder, hasError: hasError),
           keyboardType: keyboard,
           autocorrect: !plain,
           textCapitalization: plain ? TextCapitalization.none : TextCapitalization.sentences,
@@ -314,65 +319,21 @@ class _OpenUITextFieldState extends State<_OpenUITextField> {
     );
   }
 
-  // Core's text input can't obscure what is typed, so a password is a text
-  // field drawn as core draws its text input from its theme.
   Widget _password(BuildContext context, String? placeholder, bool enabled, bool hasError) {
-    final colors = context.streamColorScheme;
-    final spacing = context.streamSpacing;
-    final style = context.streamTextInputTheme.style;
-    final radius = (style?.borderRadius ?? BorderRadius.all(context.streamRadius.lg)).resolve(
-      Directionality.of(context),
-    );
-    OutlineInputBorder outline(BorderSide? side, BorderSide fallback) {
-      return OutlineInputBorder(borderRadius: radius, borderSide: side ?? fallback);
-    }
-
-    final border = outline(style?.border, BorderSide(color: colors.borderDefault));
-    final errorBorder = outline(style?.errorBorder, BorderSide(color: colors.borderError));
-    final focusBorder = outline(style?.focusBorder, BorderSide(color: colors.borderActive));
-    final shown = hasError ? errorBorder : border;
-    final textStyle = WidgetStateProperty.resolveAs<TextStyle?>(style?.textStyle, const {});
-    final hintStyle =
-        WidgetStateProperty.resolveAs<TextStyle?>(style?.hintStyle, const {}) ??
-        context.streamTextTheme.bodyDefault.copyWith(color: colors.textTertiary);
-    return Material(
-      type: MaterialType.transparency,
-      child: TextField(
-        controller: _controller,
-        focusNode: _focus,
-        enabled: enabled,
-        obscureText: true,
-        autocorrect: false,
-        enableSuggestions: false,
-        keyboardType: TextInputType.visiblePassword,
-        textInputAction: TextInputAction.done,
-        cursorColor: hasError
-            ? style?.cursorErrorColor ?? colors.accentError
-            : style?.cursorColor ?? colors.accentPrimary,
-        cursorWidth: style?.cursorWidth ?? 2,
-        cursorHeight: style?.cursorHeight,
-        cursorRadius: style?.cursorRadius,
-        style: textStyle ?? context.streamTextTheme.bodyDefault.copyWith(color: colors.textPrimary),
-        onChanged: _changed,
-        decoration: InputDecoration(
-          hintText: placeholder,
-          hintStyle: hintStyle,
-          filled: style?.fillColor != null,
-          fillColor: style?.fillColor,
-          isDense: true,
-          // The input draws its border around its padding, which an outline
-          // border does inside it, so the padding grows by the border's width.
-          contentPadding:
-              (style?.contentPadding ?? EdgeInsets.symmetric(vertical: spacing.sm, horizontal: spacing.md)).resolve(
-                Directionality.of(context),
-              ) +
-              EdgeInsets.all(border.borderSide.width),
-          border: shown,
-          enabledBorder: shown,
-          focusedBorder: hasError ? errorBorder : focusBorder,
-          disabledBorder: shown,
-        ),
-      ),
+    final theme = OpenUIViewScope.of(context).theme;
+    return TextField(
+      controller: _controller,
+      focusNode: _focus,
+      enabled: enabled,
+      obscureText: true,
+      autocorrect: false,
+      enableSuggestions: false,
+      keyboardType: TextInputType.visiblePassword,
+      textInputAction: TextInputAction.done,
+      cursorColor: hasError ? theme.error : theme.accent,
+      style: openUIFieldTextStyle(theme),
+      onChanged: _changed,
+      decoration: openUIInputDecoration(theme, hintText: placeholder, hasError: hasError),
     );
   }
 }
@@ -408,7 +369,7 @@ Widget buildOpenUISelect(BuildContext context, OpenUIComponentScope scope) {
         hintText: scope.text('placeholder') ?? OpenUITranslations.of(context).selectPlaceholder,
         hasError: hasError,
         small: scope.string('size') == 'small',
-        trailing: Icon(context.streamIcons.chevronDown),
+        trailing: const Icon(Icons.keyboard_arrow_down_rounded),
         onTap: scope.isStreaming
             ? null
             : () async {
