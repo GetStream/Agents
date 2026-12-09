@@ -652,6 +652,7 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	// A forced delete also removes the definitions and the OAuth client that a revoke reads,
 	// so the grants it drops are revoked before it.
 	var revoked []store.ConnectorConnection
+	var held map[string]core.CredentialState
 	if request.Force {
 		// A forced delete runs to the end once it starts, even when the caller hangs up. If it
 		// stopped part way, some grants would stay live at the provider after the delete
@@ -661,12 +662,13 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		if err != nil {
 			return nil, err
 		}
-		revoked = s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "connector_delete")
+		held = s.revocableGrants(ctx, granted)
+		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
 	if err != nil {
 		// The connections stay, so each one whose grant was just revoked must say so.
-		s.markRevoked(ctx, revoked)
+		s.markRevoked(ctx, revoked, held)
 	}
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, errNoCustomConnector

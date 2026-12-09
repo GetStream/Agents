@@ -376,14 +376,15 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if err != nil {
 		return err
 	}
-	s.markRevoked(ctx, s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete"))
+	held := s.revocableGrants(ctx, granted)
+	s.markRevoked(ctx, s.revokeGrants(ctx, granted, held, "client_delete"), held)
 	return nil
 }
 
-// markRevoked marks each of connections, whose grants the provider just revoked, as needing a
-// reconnect, as a refused refresh would mark it later. Its export and its use then answer the
-// reconnect error, not the access token the provider revoked.
-func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection) {
+// markRevoked marks each of connections, whose grant in held the provider just revoked, as
+// needing a reconnect, as a refused refresh would mark it later. Its export and its use then
+// answer the reconnect error, not the access token the provider revoked.
+func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState) {
 	if s.connectorResolver == nil {
 		return
 	}
@@ -391,7 +392,11 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 	ctx = context.WithoutCancel(ctx)
 	for _, connection := range connections {
 		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, time.Time{}); err != nil {
+		// A consent may have connected it again since its grant was read, and the revoke did not
+		// end that newer grant. Revoke keeps a connection connected more than a second after
+		// endedAt, so a second is taken off to keep every grant newer than the one read.
+		endedAt := held[connection.ID].ConnectedAt.Add(-time.Second)
+		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, endedAt); err != nil {
 			s.logger.Error("could not mark a revoked connection as needing a reconnect", "connection", connection.ID, "error", err)
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing/fstest"
 	"time"
 
@@ -228,6 +229,59 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 	}
+}
+
+// A consent that connects a connection again while a forced delete waits on the store gives it a
+// new grant, which the revokes did not end. When the store then fails the delete, that connection
+// stays connected, and only the other one needs a reconnect.
+func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectionReconnectedAfterItsRevokeConnected() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	ctx := context.Background()
+	tx := s.lockDefinition(connector)
+	defer func() { _ = tx.Rollback() }()
+	answered := make(chan int, 1)
+	go func() {
+		status, _ := s.deleteConnectorForced(ctx, connector)
+		answered <- status
+	}()
+	waiting := s.deleteWaitingOn(tx)
+
+	s.connect(ids[1])
+	_, err := tx.ExecContext(ctx, "SELECT pg_cancel_backend(?)", waiting)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusInternalServerError, <-answered)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[1]).Status)
+}
+
+// Removing the app's client marks only the grants its revokes ended: a connection connected again
+// after its own revoke, while the next one runs, stays connected.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientLeavesAConnectionReconnectedAfterItsRevokeConnected() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	second, resume := make(chan struct{}), make(chan struct{})
+	var revokes atomic.Int32
+	s.provider.BeforeRevoke(func() {
+		if revokes.Add(1) == 2 {
+			close(second)
+			<-resume
+		}
+	})
+	defer s.provider.BeforeRevoke(nil)
+	answered := make(chan int, 1)
+	go func() {
+		answered <- s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
+	}()
+
+	<-second
+	s.connect(ids[0])
+	close(resume)
+
+	s.Equal(http.StatusNoContent, <-answered)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
 }
 
 // A caller who hangs up while a forced delete waits to read the first grant does not stop it:
