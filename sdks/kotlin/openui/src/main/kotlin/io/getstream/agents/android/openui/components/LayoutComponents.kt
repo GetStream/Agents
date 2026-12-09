@@ -67,7 +67,6 @@ import androidx.compose.ui.unit.dp
 import io.getstream.agents.android.openui.R
 import io.getstream.agents.android.openui.lang.ElementNode
 import io.getstream.agents.android.openui.lang.OpenUIValue
-import io.getstream.agents.android.openui.lang.plainJson
 import io.getstream.agents.android.openui.rendering.ComponentProps
 import io.getstream.agents.android.openui.rendering.ComponentRenderProps
 import io.getstream.agents.android.openui.rendering.ComponentRenderer
