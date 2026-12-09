@@ -1,12 +1,8 @@
-## Upcoming
+## 0.9.0
 
-🔄 Changed
+Released with the repository's `v0.9.0`. Replaces the legacy monolithic `stream_agents` package for
+Flutter text and chat apps with zero WebRTC dependencies.
 
-- Requests and sockets follow the router's new auth contract. A request sends its token as
-  `Authorization: Bearer`, and a socket sends it as the `stream-auth.<token>` subprotocol beside
-  `stream-agents.v1`, so `Backend.socketUri` no longer puts any credential in the URL. With a
-  `customerId`, the SDK sends an unsigned token naming the app and the user, which a router reads
-  only in `noauth` mode with `DEVELOPMENT=true`; a `proxy`-mode router now refuses it.
 💥 Breaking
 
 - **Standardized package name (`stream_agents_ui`)**: renamed from `stream_agents` to
@@ -17,18 +13,14 @@
   message models, streaming markdown/math/code blocks, reasoning panels, tool approval & OAuth
   cards, and theming now live directly in `stream_agents_ui`: `AgentSessionView`, `MessageList`,
   `MessageComposer`, `MessageComposerController`, `AgentSessionBuilder`, `AIMessage`, `AISource`,
-  `AIUIDocument`, `AIUIAction`, `ToolApprovalCard`, `ToolAuthorizationCard`,
-  `ToolCallsPanel`, `AIToolCallView`, `ShowToolCalls`, `AIMathView`, `SourcesRow`,
-  `SuggestionsView`, `AIStarter`, `AIStarterGrid`, `AIAudioNote`, `AIAudioNoteBubble`,
-  `SessionErrorState`, `OfflineBanner`, `AITheme`, and `StreamAgentsTheme`.
-  `AgentTransport`, `aiConversation(session)`, and `AgentMessage` are removed in favor of
-  `AgentSessionController`'s direct Stream Chat channel sync.
+  `AIUIDocument`, `AIUIAction`, `ToolApprovalCard`, `ToolAuthorizationCard`, `ToolCallsPanel`,
+  `AIToolCallView`, `ShowToolCalls`, `AIMathView`, `SourcesRow`, `SuggestionsView`,
+  `SessionErrorState`, `OfflineBanner`, and `AITheme`.
 - **WebRTC / Voice split into `stream_agents_voice`**: `stream_agents_ui` no longer depends on
   `stream_video_flutter` or `stream_webrtc_flutter`. `VoiceSession`, `VideoClients` (`useVideo`),
-  `VoiceController`, `session.voice` (via `AgentSessionVoice`), `VoiceTheme`,
-  `StreamAgentsVoiceThemeData`, `VoiceView`, `VoiceIndicator`, `VoiceControls`,
-  `VoiceBuilder`, `VoiceSnapshot`, `VoiceGlow`, `VoiceWave`, `VoiceCameraPreview`,
-  `VoiceCaptions`, and `VoiceToolApprovalCard` now live in
+  `VoiceController`, `session.voice` (via `AgentSessionVoice`), `VoiceTheme`, `VoiceView`,
+  `VoiceIndicator`, `VoiceControls`, `VoiceBuilder`, `VoiceSnapshot`, `VoiceGlow`, `VoiceWave`,
+  `VoiceCameraPreview`, `VoiceCaptions`, and `VoiceToolApprovalCard` now live in
   `package:stream_agents_voice/stream_agents_voice.dart`, which re-exports `stream_agents_ui`.
   Text-only apps depend on `stream_agents_ui` with zero WebRTC native binaries; voice apps depend on
   `stream_agents_voice`.
@@ -158,8 +150,11 @@
 
 🔄 Changed
 
-- `stream_agents` depends on `stream_chat_flutter_ai` ^0.3.0, the Stream Chat AI components it
-  connects a session to.
+- Requests and sockets follow the router's new auth contract. A request sends its token as
+  `Authorization: Bearer`, and a socket sends it as the `stream-auth.<token>` subprotocol beside
+  `stream-agents.v1`, so `Backend.socketUri` no longer puts any credential in the URL. With a
+  `customerId`, the SDK sends an unsigned token naming the app and the user, which a router reads
+  only in `noauth` mode with `DEVELOPMENT=true`; a `proxy`-mode router now refuses it.
 - A session's socket that drops is opened again by itself, carrying on after the last event it
   read: a connection lost, a close with any code but 1000, three of the router's healthcheck
   intervals with nothing read, the device losing or changing its network, or 10 seconds with the
@@ -217,18 +212,15 @@
 
 ✅ Added
 
-- `aiConversation(session, actions:, signIn:)` - the `AIConversation` of a session for Stream
-  Chat's AI components, in one call.
-- `AgentTransport` - how an `AIConversation` reaches a session: its channel's messages, or an
-  incognito session's turns, each reply's whole thinking and streamed UI, what the agent is doing,
-  and the questions asked through the session.
-- `AgentTransport.open`, `session`, `approver(signIn:)`, `decide` and `images` - opening the
-  transport, answering the tools that ask first and the connectors' sign-ins, and the photos a
-  question is asked with.
-- `AgentMessage` - a message of the conversation as the AI components show it, with `message`,
-  `turn`, `customData` and `turnId`.
+- `AgentSessionController` (with `closeOnDispose`, eager/lazy open, progressive attach, and
+  `.preview`), `AIConversationListController`, and `MessageComposerController` - unified Flutter
+  state holders with direct Stream Chat channel sync and zero external UI kit dependencies.
+- `StreamAgentsFlutter.ensureInitialized()` and `FileGuestStore` - automatic Flutter app-lifecycle
+  and network-connectivity reconnection, plus atomic file-backed guest persistence on `dart:io`.
+- `AITheme` (`.light()`, `.dark()`, `.brand(primary:)`, `.toThemeData()`) - unified Material 3
+  theming for Stream Agents chat widgets.
 - `VoiceSession.agentState` - what the agent is doing on the call, for `VoiceGlow` and
-  `VoiceWave`.
+  `VoiceWave` (in `stream_agents_voice`).
 - `TurnUI.openUI` - the format OpenUI Lang is written in, the one whose patches are merged.
 - `Turn.toolCalls` - the tools the agent called in a turn, in order, each as the router last
   reported it: the ones to show under that turn's message.
@@ -262,6 +254,8 @@
 
 🐞 Fixed
 
+- Tool approval and authorization cards are only rendered on messages authored by the session's
+  agent (`Session.agentId`), matching `shownToolCall` / `decideShown` trust checks.
 - `responses.create` - a question whose guest token could not be renewed, so that it throws a
   `GuestRenewalException`, is taken back out of the conversation, as a token the app's provider
   could not give already was. It stayed before.

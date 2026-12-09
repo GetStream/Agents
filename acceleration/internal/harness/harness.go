@@ -594,11 +594,13 @@ func (h *Harness) Respond(ctx context.Context, turn Turn) (*llm.Stream, error) {
 	}
 	h.mu.Unlock()
 
-	// A reply to a tool result is given a little thinking. The caller was told to wait
-	// while the tool ran, so it costs them nothing they notice, and without it a model can
-	// ask the caller to confirm a step the result already lets it take.
+	// On a voice call, a reply to a tool result is given a little thinking: the caller was
+	// told to wait while the tool ran, so it costs them nothing they notice, and without it
+	// a model can ask the caller to confirm a step the result already lets it take. In text
+	// mode there is no spoken filler to hide behind, so the upgrade adds raw TTFT latency
+	// and drops temperature on reasoning models; leave the model's effort alone there.
 	var reasoning llm.ReasoningParams
-	if turn.AfterTool && raises(model, toolReplyEffort) {
+	if !h.options.Text && turn.AfterTool && raises(model, toolReplyEffort) {
 		reasoning.Effort = toolReplyEffort
 	}
 

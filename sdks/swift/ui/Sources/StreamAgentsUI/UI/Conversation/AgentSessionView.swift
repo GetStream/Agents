@@ -41,43 +41,49 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
         let bg = containerColor ?? Color(tokenColors.backgroundCoreApp)
 
         VStack(spacing: 0) {
-            componentFactory.makeTopBar(hasMessages: state.hasMessages)
+            componentFactory.makeTopBar(options: .init(hasMessages: state.hasMessages))
 
             switch state.connection {
             case .connecting where !state.hasMessages:
-                componentFactory.makeConnectingView()
+                componentFactory.makeConnectingView(options: .init())
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             case let .failed(message, cause, isOffline):
                 componentFactory.makeConnectionFailedView(
-                    failed: SessionConnectionState.Failed(message: message, cause: cause, isOffline: isOffline),
-                    onRetry: { state.retry() }
+                    options: .init(
+                        failed: SessionConnectionState.Failed(message: message, cause: cause, isOffline: isOffline),
+                        onRetry: { state.retry() }
+                    )
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .idle, .ready, .connecting:
                 if state.isOffline {
-                    componentFactory.makeOfflineBanner(onRetry: { state.retry() })
+                    componentFactory.makeOfflineBanner(options: .init(onRetry: { state.retry() }))
                 }
 
                 ZStack {
                     componentFactory.makeMessageList(
-                        state: state,
-                        ui: ui,
-                        showToolCalls: showToolCalls
+                        options: .init(
+                            state: state,
+                            ui: ui,
+                            showToolCalls: showToolCalls
+                        )
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                     if state.connection == .connecting {
-                        componentFactory.makeConnectingView()
+                        componentFactory.makeConnectingView(options: .init())
                     }
                 }
 
                 if !suggestions.isEmpty, !state.hasMessages {
-                    componentFactory.makeSuggestionsView(suggestions: suggestions) { suggestion in
-                        state.createResponse(suggestion)
-                    }
+                    componentFactory.makeSuggestionsView(
+                        options: .init(suggestions: suggestions) { suggestion in
+                            state.createResponse(suggestion)
+                        }
+                    )
                 }
 
-                componentFactory.makeMessageComposer(state: state)
+                componentFactory.makeMessageComposer(options: .init(state: state))
             }
         }
         .background(bg.ignoresSafeArea())

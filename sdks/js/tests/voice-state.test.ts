@@ -342,6 +342,58 @@ describe("VoiceState", () => {
     assert.deepEqual(await connection.next(), { type: "tool_approval", tool_call_id: "call_1", allowed: true });
   });
 
+  it("shows the tools the agent calls on the call until it starts to talk, then only those running or failed", async () => {
+    const { voice, value, connection, state } = await opened();
+    const call = (id: string, turn: string) => ({ tool_call_id: id, tool: "look_up_order", turn_id: turn, started_at: "2026-01-01T00:00:00Z" });
+    const turns = () => state.state.getLatestValue().session?.state.getLatestValue().turns ?? [];
+    // Answered in writing before the call: the chat shows that call, not the call screen.
+    connection.send({ type: "responding", turn_id: "t0" });
+    connection.send({ type: "tool_call.started", ...call("c0", "t0"), status: "in_progress" });
+    await until(() => turns().some((turn) => turn.id === "t0"), "the written answer never arrived");
+    await onCall(voice, value, connection);
+    assert.deepEqual(value().toolCalls, []);
+
+    connection.send({ type: "heard", text: "Where is my order?" });
+    connection.send({ type: "responding", turn_id: "t1" });
+    connection.send({ type: "tool_call.started", ...call("c1", "t1"), status: "in_progress" });
+    await until(() => value().toolCalls.length === 1, "the call never showed");
+    assert.deepEqual([value().toolCalls[0]?.id, value().toolCalls[0]?.status], ["c1", "running"]);
+    connection.send({ type: "tool_call.finished", ...call("c1", "t1"), status: "success", duration_ms: 840 });
+    await until(() => value().toolCalls[0]?.status === "completed", "the call never ended");
+    // Done, while the agent has said nothing yet: it stays, as it ended.
+    assert.deepEqual(
+      value().toolCalls.map((shown) => [shown.id, shown.status, shown.durationMs]),
+      [["c1", "completed", 840]],
+    );
+
+    // As on a call: the agent says it is on it as it calls the next tool.
+    connection.send({ type: "response_delta", turn_id: "t1", text: "Just a second." });
+    connection.send({ type: "tool_call.started", ...call("c2", "t1"), status: "in_progress" });
+    await until(
+      () => value().toolCalls.map((shown) => `${shown.id} ${shown.status}`).join() === "c2 running",
+      "the done call stayed once the agent talked, or the running one never showed",
+    );
+    connection.send({ type: "tool_call.finished", ...call("c2", "t1"), status: "success", duration_ms: 300 });
+    await until(() => value().toolCalls.length === 0, "the call stayed once it ended while the agent talked");
+
+    // The router counts the agent on the answer while it talks, so the turn ends with work still
+    // pending, and the answer is a turn that carries it on.
+    connection.send({ type: "responded", turn_id: "t1", text: "Just a second.", pending_work: true });
+    connection.send({ type: "responding", turn_id: "t2", continues: "t1" });
+    connection.send({ type: "response_delta", turn_id: "t2", text: "It ships today." });
+    await until(() => turns().some((turn) => turn.id === "t2" && turn.text !== ""), "the answer never began");
+    assert.deepEqual(value().toolCalls, []);
+
+    // A failure stays once the agent talks: it says what went wrong, and a call has no reply to
+    // show it on later.
+    connection.send({ type: "tool_call.started", ...call("c3", "t2"), status: "in_progress" });
+    connection.send({ type: "tool_call.finished", ...call("c3", "t2"), status: "failed", error: "Orders are down", duration_ms: 90 });
+    await until(
+      () => value().toolCalls.map((shown) => `${shown.id} ${shown.status} ${shown.detail}`).join() === "c3 failed Orders are down",
+      "the failed call went once it ended while the agent talked",
+    );
+  });
+
   it("shows a failure of the agent's while the call stays up, until the agent hears again", async () => {
     const { voice, value, connection } = await opened();
     await onCall(voice, value, connection);

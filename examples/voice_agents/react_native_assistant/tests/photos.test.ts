@@ -8,9 +8,9 @@ jest.mock('expo-image-manipulator', () => ({
 describe('imagesOf', () => {
   it('sends the photos as JPEG data URIs and leaves other files out', async () => {
     const images = await imagesOf([
-      { type: 'image/png', uri: 'file:///a.png' },
-      { type: 'application/pdf', uri: 'file:///b.pdf' },
-      { uri: 'file:///c' },
+      { id: 'a', mimeType: 'image/png', uri: 'file:///a.png' },
+      { id: 'b', mimeType: 'application/pdf', uri: 'file:///b.pdf' },
+      { id: 'c', uri: 'file:///c' },
     ]);
     expect(images).toEqual([
       { url: 'data:image/jpeg;base64,b64(file:///a.png)' },

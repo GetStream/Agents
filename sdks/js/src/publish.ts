@@ -12,3 +12,8 @@ export function publishChanged<T extends Record<string, unknown>>(store: StateSt
   }
   store.next(Object.freeze(next));
 }
+
+/** @internal Whether `a` and `b` hold the same items, in the same order. */
+export function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  return a === b || (a.length === b.length && a.every((item, index) => item === b[index]));
+}

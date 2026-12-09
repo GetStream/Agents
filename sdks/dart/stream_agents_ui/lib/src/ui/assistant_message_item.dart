@@ -166,6 +166,7 @@ class AssistantMessageItem extends StatelessWidget {
         if (message.parts.isNotEmpty)
           AIMessagePartsView(
             parts: message.parts,
+            canAsk: message.canAsk,
             controller: controller,
             reasoningText: message.reasoningText,
             showToolCalls: showToolCalls,

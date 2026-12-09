@@ -54,22 +54,39 @@ func (l *Leveller) Level(pcm PcmData) PcmData {
 	}
 	channels := max(pcm.Channels, 1)
 	block := max(pcm.SampleRate*levelBlockMs/1000, 1) * channels
-	out := PcmData{
-		Samples:    make([]int16, len(pcm.Samples)),
+	var out []int16
+	for start := 0; start < len(pcm.Samples); start += block {
+		end := min(start+block, len(pcm.Samples))
+		in := pcm.Samples[start:end]
+		from, endGain, ceiling := l.blockGain(in, float64(end-start)/float64(block))
+		// Speech already at or above the target and pauses need no scaling; avoid copying
+		// the chunk unless a block actually boosts.
+		if from == 1 && endGain == 1 {
+			if out != nil {
+				copy(out[start:end], in)
+			}
+			continue
+		}
+		if out == nil {
+			out = make([]int16, len(pcm.Samples))
+			copy(out[:start], pcm.Samples[:start])
+		}
+		applyGain(in, out[start:end], from, endGain, ceiling)
+	}
+	if out == nil {
+		return pcm
+	}
+	return PcmData{
+		Samples:    out,
 		SampleRate: pcm.SampleRate,
 		Channels:   pcm.Channels,
 	}
-	for start := 0; start < len(pcm.Samples); start += block {
-		end := min(start+block, len(pcm.Samples))
-		l.levelBlock(pcm.Samples[start:end], out.Samples[start:end], float64(end-start)/float64(block))
-	}
-	return out
 }
 
-// levelBlock raises one block into out, ramping from the gain the last block ended on to
-// this one's, so the gain never steps within the audio. share is how much of a full block
-// it is, for the time constants.
-func (l *Leveller) levelBlock(in, out []int16, share float64) {
+// blockGain updates the running speech level estimate for one block and returns the gain
+// ramp [from, endGain] capped by ceiling. share is how much of a full block it is, for the
+// time constants.
+func (l *Leveller) blockGain(in []int16, share float64) (from, endGain, ceiling float64) {
 	var sum float64
 	var peak float64
 	for _, sample := range in {
@@ -96,23 +113,29 @@ func (l *Leveller) levelBlock(in, out []int16, share float64) {
 	}
 	// A block whose peak would clip is raised no further than its peak allows, from its
 	// first sample: the ramp down from a quieter block's gain must not clip on the way.
-	ceiling := math.Inf(1)
+	ceiling = math.Inf(1)
 	if peak > 0 {
 		ceiling = max(levelPeakLimit/peak, 1)
 	}
 	target = min(target, ceiling)
 
-	from := l.gain
-	endGain := target
+	from = l.gain
+	endGain = target
 	if share < 0.5 {
 		// Scale a short trailing sub-block's ramp by share so it moves at the same
 		// per-sample gain slope as a full 10 ms block instead of stepping abruptly or
 		// collapsing gain on a zero-crossing sliver.
 		endGain = min(from+(target-from)*share, ceiling)
 	}
+	l.gain = endGain
+	return from, endGain, ceiling
+}
+
+func applyGain(in, out []int16, from, endGain, ceiling float64) {
+	invLen := 1.0 / float64(len(in))
+	delta := endGain - from
 	for i, sample := range in {
-		gain := min(from+(endGain-from)*float64(i+1)/float64(len(in)), ceiling)
+		gain := min(from+delta*float64(i+1)*invLen, ceiling)
 		out[i] = clamp(float64(sample) * gain)
 	}
-	l.gain = endGain
 }

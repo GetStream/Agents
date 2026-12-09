@@ -13,7 +13,7 @@ import 'models.dart';
 import 'wire.dart';
 
 /// The release this is: the `version` in pubspec.yaml, which a package cannot read when it runs.
-const sdkVersion = '0.8.0';
+const sdkVersion = '0.9.0';
 
 /// This SDK and its release, as the router reads it: any client named stream-agents- is an SDK.
 const streamClient = 'stream-agents-dart-v$sdkVersion';

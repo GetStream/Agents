@@ -236,6 +236,8 @@ internal suspend fun connectChatEngine(
             val cache = HashMap<String, CachedChannelMessage>()
             combine(kept, thinking, streamed) { rawMessages, versions, _ ->
                 val live = liveUi.overlay(rawMessages)
+                val agentId = session.session.agentId
+                val userId = session.backend.user?.id.orEmpty()
                 val built = ArrayList<AIMessage>(rawMessages.size)
                 for (msg in rawMessages) {
                     val id = msg.id
@@ -250,7 +252,7 @@ internal suspend fun connectChatEngine(
                     ) {
                         existing.built
                     } else {
-                        buildChannelMessage(msg, reasoning, liveData, ::lookupToolStart).also {
+                        buildChannelMessage(msg, reasoning, liveData, ::lookupToolStart, agentId, userId).also {
                             cache[id] = CachedChannelMessage(msg, version, liveData, it)
                         }
                     }
@@ -274,7 +276,7 @@ internal suspend fun connectChatEngine(
                     val item = if (existing != null && existing.source == turn) {
                         existing.built
                     } else {
-                        buildTurnMessage(turn, ::lookupToolStart).also {
+                        buildTurnMessage(turn, ::lookupToolStart, session.backend.user?.id.orEmpty()).also {
                             cache[turn.id] = CachedTurnMessage(turn, it)
                         }
                     }
@@ -524,14 +526,17 @@ internal suspend fun connectChatEngine(
     fun doConnectTool(toolCallId: String, url: String) {
         if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
         val handler = signIn
-        if (handler == null || url.isBlank()) {
+        // Anybody in the channel can post a step with a page of their own under a real call's id:
+        // only the page the agent's reply asks this person to sign in at opens.
+        val page = signInPage(baseMessagesFlow.value, toolCallId)
+        if (handler == null || page == null || page != url) {
             pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
             return
         }
         pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
         scope.launch {
             try {
-                val connected = handler(url)
+                val connected = handler(page)
                 if (!connected) {
                     pendingDecisionsFlow.update { it - toolCallId }
                 }
@@ -546,6 +551,10 @@ internal suspend fun connectChatEngine(
 
     fun doDeclineToolAuthorization(toolCallId: String) {
         if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        if (signInPage(baseMessagesFlow.value, toolCallId) == null) {
+            pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
+            return
+        }
         pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = true, failed = false)) }
         scope.launch {
             try {
@@ -710,17 +719,25 @@ private class CachedTurnMessage(
     val built: AIMessage,
 )
 
+/**
+ * [message] as the conversation shows it. A tool call on it asks the person [userId] to allow it
+ * or to sign in only when the session's agent, [agentId], wrote it, and the call waits for them
+ * or for nobody named: anybody in the channel can post a message carrying a tool call step.
+ */
 internal fun buildChannelMessage(
     message: Message,
     reasoning: LiveReasoning,
     liveCustomData: Map<String, Any?>?,
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
+    agentId: String,
+    userId: String,
 ): AIMessage {
     val customData = if (liveCustomData != null) {
         message.extraData + liveCustomData
     } else {
         message.extraData
     }
+    val isAgents = agentId.isNotEmpty() && message.user.id == agentId
     return AIMessage(
         id = message.id,
         role = if (message.isAgentReply) MessageRole.Assistant else MessageRole.User,
@@ -734,14 +751,17 @@ internal fun buildChannelMessage(
             customData = customData,
             liveReasoningLookup = { stepId -> reasoning[message.id, stepId] },
             startTimeLookup = startTimeLookup,
+            asksPerson = { target -> isAgents && (target.isNullOrEmpty() || target == userId) },
         ),
         attachments = parseMediaAttachments(message.attachments),
     )
 }
 
+/** One of an incognito session's turns, which its socket carried, so the agent's. */
 private fun buildTurnMessage(
     turn: TurnMessage,
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long?,
+    userId: String,
 ): AIMessage = AIMessage(
     id = turn.id,
     role = if (turn.isAgentReply) MessageRole.Assistant else MessageRole.User,
@@ -753,8 +773,24 @@ private fun buildTurnMessage(
         customData = turn.customData,
         liveReasoningLookup = { stepId -> turn.reasoning[stepId] },
         startTimeLookup = startTimeLookup,
+        asksPerson = { target -> target.isNullOrEmpty() || target == userId },
     ),
 )
+
+/**
+ * The page the newest of [messages] that asks the person to sign in for call [toolCallId] shows,
+ * or null. Only a message built to ask them carries one (see [buildChannelMessage]).
+ */
+internal fun signInPage(messages: List<AIMessage>, toolCallId: String): String? {
+    for (message in messages.asReversed()) {
+        for (part in message.parts) {
+            val call = (part as? MessagePart.Tool)?.call ?: continue
+            if (call.id != toolCallId || call.status != ToolCallStatus.AwaitingAuthorization) continue
+            call.authorization?.url?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+    }
+    return null
+}
 
 private fun overlayToolDecisions(
     messages: List<AIMessage>,
@@ -808,6 +844,7 @@ internal fun parseMessageParts(
     customData: Map<String, Any?> = emptyMap(),
     liveReasoningLookup: (stepId: String) -> String? = { null },
     startTimeLookup: (callId: String, status: ToolCallStatus, durationMs: Long?) -> Long? = { _, _, _ -> null },
+    asksPerson: (targetUserId: String?) -> Boolean = { false },
 ): List<MessagePart> {
     val result = ArrayList<MessagePart>(rawSteps.size + 3)
     val seenSources = HashSet<String>()
@@ -844,8 +881,10 @@ internal fun parseMessageParts(
                 val durationMs = (fields["duration_ms"] as? Number)?.toLong()?.takeIf { it >= 0L }
                 val title = displayTitle ?: humanizeToolName(name)
                 val detail = summary?.takeIf { it != title }
-                val approval = parseToolApproval(id, fields, status, name, displayTitle, summary)
-                val authorization = parseToolAuthorization(id, fields, status, displayTitle, summary)
+                // A call asks to be allowed, or for a sign-in, only where it is this person's to answer.
+                val asks = asksPerson(fields["target_user_id"] as? String)
+                val approval = if (asks) parseToolApproval(id, fields, status, name, displayTitle, summary) else null
+                val authorization = if (asks) parseToolAuthorization(id, fields, status, displayTitle, summary) else null
                 result += MessagePart.Tool(
                     ToolCall(
                         id = id,

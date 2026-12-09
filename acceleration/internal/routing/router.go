@@ -647,6 +647,21 @@ func (r *Router[P]) Quote(config ProviderConfig, used pricing.Quantities) pricin
 // candidate with no factory is one Select passes over, as is one Ready refuses.
 func (r *Router[P]) Builds(provider string) bool { return r.registry.Has(provider) }
 
+// HasReady reports whether at least one configured provider has a factory registered and
+// can be built on this deployment (either ready on the deployment's own config or able to
+// run on a customer's own key).
+func (r *Router[P]) HasReady() bool {
+	for _, provider := range r.config.Providers {
+		if !r.registry.Has(provider.Provider) {
+			continue
+		}
+		if r.TakesCustomerKey(provider.Provider) || r.ready(provider) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // TakesCustomerKey reports whether work on the provider can be routed on a key the customer keeps
 // for their own account at it: its factory builds with an instance's own key. A provider with no
 // factory takes none, and neither does a customer's own model, which keeps its key itself.

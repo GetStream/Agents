@@ -21,7 +21,7 @@
         }
       ],
       [
-        "stream-chat-expo",
+        "@stream-io/stream-agents-react-native",
         {
           "dictationMicrophoneUsageDescription": "$(PRODUCT_NAME) would like to access your microphone to capture your voice.",
           "dictationSpeechRecognitionUsageDescription": "$(PRODUCT_NAME) would like to access speech recognition to transcribe your voice."
