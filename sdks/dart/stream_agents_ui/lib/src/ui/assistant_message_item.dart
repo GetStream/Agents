@@ -128,6 +128,20 @@ class AssistantMessageItem extends StatelessWidget {
     final ValueChanged<AIMessageRating?>? effectiveOnRate =
         onRate ?? (controller != null ? (r) => unawaited(controller!.rate(message, r)) : null);
 
+    // Once the reply has words, its calls that are over go, but a failure stays in its history.
+    final parts = [
+      for (final part in message.parts)
+        if (switch (part.toolCall) {
+          final call? => AIToolCallPart.shown(
+            [call],
+            saying: message.text,
+            keepingFailures: true,
+          ).isNotEmpty,
+          null => true,
+        })
+          part,
+    ];
+
     final showActions =
         showReplyActions &&
         !message.isGenerating &&
@@ -163,10 +177,9 @@ class AssistantMessageItem extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       spacing: 8,
       children: [
-        if (message.parts.isNotEmpty)
+        if (parts.isNotEmpty)
           AIMessagePartsView(
-            parts: message.parts,
-            text: message.text,
+            parts: parts,
             canAsk: message.canAsk,
             controller: controller,
             reasoningText: message.reasoningText,
