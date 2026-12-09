@@ -1,7 +1,6 @@
 # An internal connector for tests. No build ships it, so every value here is made up and every
-# host is under example.com (RFC 2606). It has each rule an internal connector may set: only an
-# app whose settings say internal_connectors sees it, its tools read private data, a consent
-# must sign in as the connection's owner, and a delete revokes the grant.
+# host is under example.com (RFC 2606). Only an app whose settings say internal_connectors sees
+# it, and its tools read private data.
 id: internal_data
 revision: 1
 name: Internal data
@@ -23,7 +22,6 @@ endpoints:
   token: https://internal.example.com/oauth/token
   revoke: https://internal.example.com/oauth/revoke
   resource: https://internal.example.com/mcp
-revoke_on_delete: true
 schemes: [oauth2_code]
 client:
   registration: [customer]
@@ -37,17 +35,7 @@ capture:
   - name: email
     from: id_token
     path: $.email
-  - name: email_verified
-    from: id_token
-    path: $.email_verified
-    optional: true
 identity: [sub]
-owner_email: true
-refresh:
-  refresh_ttl: 24h
-  rotating: true
-rate_limit:
-  per: user
 tool_sources:
   - kind: mcp
     endpoint: mcp

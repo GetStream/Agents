@@ -1,6 +1,6 @@
 # internal/connectors/internaltest
 
-An internal connector for tests: `internal_data.yaml`, a manifest with `internal: true` that no router build ships. It sets each rule an internal connector may have: `internal`, `sensitive`, `owner_email` with an `id_token` `email` capture, `identity: [sub]`, `revoke_on_delete`, a rotating refresh and `rate_limit.per: user`. Its hosts are under `example.com` and nothing calls them.
+An internal connector for tests: `internal_data.yaml`, a manifest with `internal: true` that no router build ships. It is `internal` and `sensitive`, uses `oauth2_code` with an `id_token` `sub` as its `identity`, and has a read-only MCP source. Its hosts are under `example.com` and nothing calls them. Protections such as `owner_email`, `revoke_on_delete`, a rotating refresh and a rate limit per user are tested on custom connectors in `internal/api`.
 
 ## Use
 
