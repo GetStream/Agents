@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -488,15 +489,20 @@ func (s *Server) agentOfKnowledge(ctx context.Context, customerID, namespace str
 }
 
 // forgetKnowledge removes every document in a knowledge base that is not among these,
-// which is what a synced directory losing a file means.
+// which is what a synced directory losing a file means. With files nil the directory did not
+// say which files it holds, so every uploaded file is kept: a client that does not upload
+// them, such as an SDK syncing at launch, would otherwise remove what another uploaded.
 func (s *Server) forgetKnowledge(
-	ctx context.Context, customerID, namespace string, documents []KnowledgeDocument,
+	ctx context.Context, customerID, namespace string, documents []KnowledgeDocument, files *[]KnowledgeFileDigest,
 ) ([]SyncChange, error) {
 	kept := make(map[string]struct{}, len(documents))
 	for _, document := range documents {
 		if strings.TrimSpace(document.Text) != "" {
 			kept[strings.TrimSpace(document.Source)] = struct{}{}
 		}
+	}
+	for _, file := range derefKnowledgeFiles(files) {
+		kept[strings.TrimSpace(file.Source)] = struct{}{}
 	}
 
 	var removed []SyncChange
@@ -508,12 +514,85 @@ func (s *Server) forgetKnowledge(
 		if _, ok := kept[document.Source]; ok {
 			continue
 		}
+		if files == nil && uploadedDocument(document) {
+			continue
+		}
 		if err := s.removeKnowledgeDocument(ctx, document); err != nil {
 			return nil, err
 		}
 		removed = append(removed, SyncChange{Kind: changedKnowledge, Name: document.Source, Action: syncRemoved})
 	}
 	return removed, nil
+}
+
+// declaredFiles is how a knowledge base stands against the files a sync declared.
+type declaredFiles struct {
+	// missing are the sources to upload: never uploaded, uploaded with other content, posted
+	// as text, or failed for a reason that may pass.
+	missing []string
+	// unreadable are warnings for the files held with the declared content that failed for a
+	// reason of their own, such as a password or no text: uploaded again they fail again, so
+	// they are not asked for until their content changes.
+	unreadable []string
+	// stray is whether an uploaded file is there that no declared file names.
+	stray bool
+}
+
+// drifted reports whether the base no longer matches what was declared.
+func (d declaredFiles) drifted() bool { return len(d.missing) > 0 || d.stray }
+
+// compareDeclaredFiles compares the files a sync declared with its knowledge base.
+func (s *Server) compareDeclaredFiles(
+	ctx context.Context, customerID, namespace string, files []KnowledgeFileDigest,
+) (declaredFiles, error) {
+	result := declaredFiles{missing: []string{}}
+	stored, err := s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: namespace})
+	if err != nil {
+		return result, err
+	}
+	held := make(map[string]store.KnowledgeDocument, len(stored))
+	for _, document := range stored {
+		held[document.Source] = document
+	}
+	declared := make(map[string]struct{}, len(files))
+	for _, file := range files {
+		source := strings.TrimSpace(file.Source)
+		if _, seen := declared[source]; seen {
+			continue
+		}
+		declared[source] = struct{}{}
+		document, ok := held[source]
+		switch {
+		case !ok || document.Sha256 != file.Sha256:
+			result.missing = append(result.missing, source)
+		case document.State != store.KnowledgeDocumentFailed:
+		case unreadableFile(document):
+			result.unreadable = append(result.unreadable, "knowledge file "+source+" cannot be read: "+document.Error)
+		default:
+			result.missing = append(result.missing, source)
+		}
+	}
+	for _, document := range stored {
+		if _, ok := declared[document.Source]; !ok && uploadedDocument(document) {
+			result.stray = true
+		}
+	}
+	slices.Sort(result.missing)
+	slices.Sort(result.unreadable)
+	return result, nil
+}
+
+// unreadableFile reports whether a document failed for a reason of its file's own, which the
+// same file uploaded again meets again.
+func unreadableFile(document store.KnowledgeDocument) bool {
+	return document.ErrorCode == errcode.DocumentUnreadable || document.ErrorCode == errcode.DocumentTooLarge
+}
+
+// uploadedDocument reports whether a document came from an uploaded file rather than posted
+// text. Posted text is always stored as text/markdown, so a file uploaded before digests were
+// kept is told by its type; one uploaded as Markdown then is not, and reads as posted text.
+func uploadedDocument(document store.KnowledgeDocument) bool {
+	return document.Sha256 != "" || (document.ContentType != "" && document.ContentType != "text/markdown")
 }
 
 // removeAttempts bounds a removal whose source an upload, a post or a read keeps writing.

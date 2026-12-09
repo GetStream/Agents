@@ -20,6 +20,9 @@ final readonly class SyncAgentResult
         // What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the d...
         /** @var list<SyncChange>|null */
         public ?array $changes = null,
+        // Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the...
+        /** @var list<string>|null */
+        public ?array $knowledgeFilesToUpload = null,
     ) {
     }
 
@@ -33,6 +36,7 @@ final readonly class SyncAgentResult
             unchanged: Json::bool($data, 'unchanged'),
             warnings: array_key_exists('warnings', $data) && $data['warnings'] !== null ? Json::strings($data, 'warnings') : null,
             changes: array_key_exists('changes', $data) && $data['changes'] !== null ? array_map(SyncChange::fromArray(...), Json::objects($data, 'changes')) : null,
+            knowledgeFilesToUpload: array_key_exists('knowledge_files_to_upload', $data) && $data['knowledge_files_to_upload'] !== null ? Json::strings($data, 'knowledge_files_to_upload') : null,
         );
     }
 
@@ -51,6 +55,9 @@ final readonly class SyncAgentResult
         }
         if ($this->changes !== null) {
             $out['changes'] = array_map(static fn (SyncChange $each): array => $each->toArray(), $this->changes);
+        }
+        if ($this->knowledgeFilesToUpload !== null) {
+            $out['knowledge_files_to_upload'] = $this->knowledgeFilesToUpload;
         }
         return $out;
     }

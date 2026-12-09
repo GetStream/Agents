@@ -43,7 +43,7 @@ struct ChatView: View {
 /// Customizes `AgentSessionView` for the demo: order-specific empty state, reply rating actions,
 /// and a text-only composer (dictation enabled, photo attachments disabled).
 private final class DemoSessionComponentFactory: AgentSessionComponentFactory {
-    func makeEmptyView() -> some View {
+    func makeEmptyView(options: EmptyViewOptions) -> some View {
         ContentUnavailableView(
             "Ask about an order",
             systemImage: "shippingbox",
@@ -51,28 +51,24 @@ private final class DemoSessionComponentFactory: AgentSessionComponentFactory {
         )
     }
 
-    func makeMessageList(
-        state: AgentSessionState,
-        ui: AIUIHost<NoAIUIRenderers>?,
-        showToolCalls: Bool?
-    ) -> some View {
+    func makeMessageList(options: MessageListOptions<NoAIUIRenderers>) -> some View {
         MessageList(
-            state: state,
-            ui: ui,
+            state: options.state,
+            ui: options.ui,
             actions: [.rate],
-            showToolCalls: showToolCalls,
+            showToolCalls: options.showToolCalls,
             componentFactory: self
         )
     }
 
     @ViewBuilder
-    func makeReplyActions(params: ReplyActionsParams) -> some View {
-        if let actions = params.actions {
-            AIReplyActionsView(text: params.text, actions: actions)
+    func makeReplyActions(options: ReplyActionsOptions) -> some View {
+        if let actions = options.actions {
+            AIReplyActionsView(text: options.text, actions: actions)
         }
     }
 
-    func makeMessageComposer(state: AgentSessionState) -> some View {
-        MessageComposer(state: state, enableAttachments: false)
+    func makeMessageComposer(options: MessageComposerOptions) -> some View {
+        MessageComposer(state: options.state, enableAttachments: false)
     }
 }

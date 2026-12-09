@@ -101,7 +101,7 @@ import Testing
             let _: UserMessageItem<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> =
                 UserMessageItem(text: "Hello")
             let _: AssistantMessageItem<DefaultAgentSessionComponentFactory<NoAIUIRenderers>> =
-                AssistantMessageItem(params: AssistantMessageParams(message: message))
+                AssistantMessageItem(options: AssistantMessageOptions(message: message))
 
             let _: MessageComposer<DefaultMessageComposerFactory> =
                 MessageComposer(state: sessionState)
@@ -142,11 +142,11 @@ import Testing
 
 @MainActor
 private final class CustomSessionFactory: AgentSessionComponentFactory {
-    func makeTopBar(hasMessages: Bool) -> some View {
-        Text(hasMessages ? "Active" : "New")
+    func makeTopBar(options: TopBarOptions) -> some View {
+        Text(options.hasMessages ? "Active" : "New")
     }
 
-    func makeEmptyView() -> some View {
+    func makeEmptyView(options: EmptyViewOptions) -> some View {
         Text("Empty")
     }
 }
@@ -160,7 +160,7 @@ private final class CustomMessageComposerFactory: MessageComposerFactory {
 
 @MainActor
 private final class CustomVoiceFactory: VoiceViewFactory {
-    func makeTopBar() -> some View {
+    func makeTopBar(options: VoiceTopBarOptions) -> some View {
         Text("Voice Header")
     }
 }

@@ -55,16 +55,18 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
         let displayedError = permissionError ?? state.error
 
         VStack(spacing: 0) {
-            viewFactory.makeTopBar()
+            viewFactory.makeTopBar(options: .init())
 
             Spacer(minLength: layout.spacingMd)
 
             viewFactory.makeIndicator(
-                phase: state.phase,
-                audioLevel: state.audioLevel,
-                visual: visual,
-                colors: indicatorColors,
-                listeningColors: listeningColors
+                options: .init(
+                    phase: state.phase,
+                    audioLevel: state.audioLevel,
+                    visual: visual,
+                    colors: indicatorColors,
+                    listeningColors: listeningColors
+                )
             )
 
             Spacer(minLength: layout.spacingSm)
@@ -79,22 +81,24 @@ public struct VoiceView<Factory: VoiceViewFactory>: View {
             }
 
             if !state.toolCalls.isEmpty {
-                viewFactory.makeToolCalls(toolCalls: state.toolCalls)
+                viewFactory.makeToolCalls(options: .init(toolCalls: state.toolCalls))
                     .padding(.horizontal, layout.spacingLg)
                     .padding(.bottom, layout.spacingSm)
             }
 
             if let approval = state.pendingApproval {
-                viewFactory.makeToolApproval(approval: approval) { allowed in
-                    state.decideTool(approval.id, allowed: allowed)
-                }
+                viewFactory.makeToolApproval(
+                    options: .init(approval: approval) { allowed in
+                        state.decideTool(approval.id, allowed: allowed)
+                    }
+                )
                 .padding(.horizontal, layout.spacingLg)
                 .padding(.bottom, layout.spacingSm)
             }
 
-            viewFactory.makeCaptions(caption: state.caption)
+            viewFactory.makeCaptions(options: .init(caption: state.caption))
 
-            viewFactory.makeControls(state: state, onStart: requestPermissionAndStart)
+            viewFactory.makeControls(options: .init(state: state, onStart: requestPermissionAndStart))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(bg.ignoresSafeArea())

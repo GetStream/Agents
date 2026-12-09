@@ -8,82 +8,59 @@ import SwiftUI
 /// Customizes the visual slots rendered inside ``VoiceView``.
 ///
 /// Every method has a default implementation so you only override the slots you want to customize.
+/// Each takes one options object, so a slot can be given more later without breaking your factory.
 @available(iOS 15.0, macOS 12.0, *)
 @MainActor
 public protocol VoiceViewFactory {
     associatedtype TopBarView: View
-    func makeTopBar() -> TopBarView
+    func makeTopBar(options: VoiceTopBarOptions) -> TopBarView
 
     associatedtype IndicatorView: View
-    func makeIndicator(
-        phase: CallConnectionState,
-        audioLevel: Double?,
-        visual: VoiceVisual,
-        colors: [Color]?,
-        listeningColors: [Color]?
-    ) -> IndicatorView
+    func makeIndicator(options: IndicatorOptions) -> IndicatorView
 
     associatedtype ToolCallsView: View
-    func makeToolCalls(toolCalls: [ToolCall]) -> ToolCallsView
+    func makeToolCalls(options: ToolCallsOptions) -> ToolCallsView
 
     associatedtype ToolApprovalView: View
-    func makeToolApproval(
-        approval: ToolApproval,
-        onDecide: @escaping @MainActor @Sendable (_ allowed: Bool) -> Void
-    ) -> ToolApprovalView
+    func makeToolApproval(options: ToolApprovalOptions) -> ToolApprovalView
 
     associatedtype CaptionsView: View
-    func makeCaptions(caption: VoiceCaption?) -> CaptionsView
+    func makeCaptions(options: CaptionsOptions) -> CaptionsView
 
     associatedtype ControlsView: View
-    func makeControls(
-        state: VoiceState,
-        onStart: @escaping @MainActor () -> Void
-    ) -> ControlsView
+    func makeControls(options: ControlsOptions) -> ControlsView
 }
 
 @available(iOS 15.0, macOS 12.0, *)
 public extension VoiceViewFactory {
-    func makeTopBar() -> some View {
+    func makeTopBar(options: VoiceTopBarOptions) -> some View {
         EmptyView()
     }
 
-    func makeIndicator(
-        phase: CallConnectionState,
-        audioLevel: Double?,
-        visual: VoiceVisual,
-        colors: [Color]?,
-        listeningColors: [Color]?
-    ) -> some View {
+    func makeIndicator(options: IndicatorOptions) -> some View {
         VoiceIndicator(
-            phase: phase,
-            audioLevel: audioLevel,
-            visual: visual,
-            colors: colors,
-            listeningColors: listeningColors
+            phase: options.phase,
+            audioLevel: options.audioLevel,
+            visual: options.visual,
+            colors: options.colors,
+            listeningColors: options.listeningColors
         )
     }
 
-    func makeToolCalls(toolCalls: [ToolCall]) -> some View {
-        VoiceToolCalls(toolCalls: toolCalls)
+    func makeToolCalls(options: ToolCallsOptions) -> some View {
+        VoiceToolCalls(toolCalls: options.toolCalls)
     }
 
-    func makeToolApproval(
-        approval: ToolApproval,
-        onDecide: @escaping @MainActor @Sendable (_ allowed: Bool) -> Void
-    ) -> some View {
-        VoiceToolApprovalCard(approval: approval, onDecide: onDecide)
+    func makeToolApproval(options: ToolApprovalOptions) -> some View {
+        VoiceToolApprovalCard(approval: options.approval, onDecide: options.onDecide)
     }
 
-    func makeCaptions(caption: VoiceCaption?) -> some View {
-        VoiceCaptions(caption: caption)
+    func makeCaptions(options: CaptionsOptions) -> some View {
+        VoiceCaptions(caption: options.caption)
     }
 
-    func makeControls(
-        state: VoiceState,
-        onStart: @escaping @MainActor () -> Void
-    ) -> some View {
-        VoiceControls(state: state, onStart: onStart)
+    func makeControls(options: ControlsOptions) -> some View {
+        VoiceControls(state: options.state, onStart: options.onStart)
     }
 }
 

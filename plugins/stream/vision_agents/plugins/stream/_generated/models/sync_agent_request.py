@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from ..models.floor_control import FloorControl
     from ..models.greeting import Greeting
     from ..models.knowledge_document import KnowledgeDocument
+    from ..models.knowledge_file_digest import KnowledgeFileDigest
     from ..models.knowledge_url_declaration import KnowledgeUrlDeclaration
     from ..models.left_out_connector import LeftOutConnector
     from ..models.resume_history import ResumeHistory
@@ -166,6 +167,12 @@ class SyncAgentRequest:
                 between requests, on providers that let a request choose. 1h suits an agent with a long shared prefix whose
                 sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, twice the input rate
                 rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
+            knowledge_files (list[KnowledgeFileDigest] | Unset): The files in the directory's knowledge/ that are read
+                rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content.
+                Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one
+                uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the
+                knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files
+                under the same source. Left out, the uploaded files of the knowledge base are left alone.
     """
 
     hash_: str
@@ -212,6 +219,7 @@ class SyncAgentRequest:
     image: str | Unset = UNSET
     ui_instructions: str | Unset = UNSET
     prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
+    knowledge_files: list[KnowledgeFileDigest] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -403,6 +411,13 @@ class SyncAgentRequest:
         if not isinstance(self.prompt_cache_ttl, Unset):
             prompt_cache_ttl = self.prompt_cache_ttl.value
 
+        knowledge_files: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.knowledge_files, Unset):
+            knowledge_files = []
+            for knowledge_files_item_data in self.knowledge_files:
+                knowledge_files_item = knowledge_files_item_data.to_dict()
+                knowledge_files.append(knowledge_files_item)
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -495,6 +510,8 @@ class SyncAgentRequest:
             field_dict["ui_instructions"] = ui_instructions
         if prompt_cache_ttl is not UNSET:
             field_dict["prompt_cache_ttl"] = prompt_cache_ttl
+        if knowledge_files is not UNSET:
+            field_dict["knowledge_files"] = knowledge_files
 
         return field_dict
 
@@ -510,6 +527,7 @@ class SyncAgentRequest:
         from ..models.floor_control import FloorControl
         from ..models.greeting import Greeting
         from ..models.knowledge_document import KnowledgeDocument
+        from ..models.knowledge_file_digest import KnowledgeFileDigest
         from ..models.knowledge_url_declaration import KnowledgeUrlDeclaration
         from ..models.left_out_connector import LeftOutConnector
         from ..models.resume_history import ResumeHistory
@@ -803,6 +821,17 @@ class SyncAgentRequest:
         else:
             prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
 
+        _knowledge_files = d.pop("knowledge_files", UNSET)
+        knowledge_files: list[KnowledgeFileDigest] | Unset = UNSET
+        if _knowledge_files is not UNSET:
+            knowledge_files = []
+            for knowledge_files_item_data in _knowledge_files:
+                knowledge_files_item = KnowledgeFileDigest.from_dict(
+                    knowledge_files_item_data
+                )
+
+                knowledge_files.append(knowledge_files_item)
+
         sync_agent_request = cls(
             hash_=hash_,
             name=name,
@@ -848,6 +877,7 @@ class SyncAgentRequest:
             image=image,
             ui_instructions=ui_instructions,
             prompt_cache_ttl=prompt_cache_ttl,
+            knowledge_files=knowledge_files,
         )
 
         sync_agent_request.additional_properties = d

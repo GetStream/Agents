@@ -37,7 +37,7 @@ public struct UserMessageItem<Factory: AgentSessionComponentFactory>: View {
         VStack(alignment: .trailing, spacing: layout.spacingXs) {
             ForEach(attachments.indices, id: \.self) { index in
                 factory.makeAttachment(
-                    params: AttachmentParams(attachment: attachments[index], role: .user)
+                    options: AttachmentOptions(attachment: attachments[index], role: .user)
                 )
             }
             if !text.isEmpty {

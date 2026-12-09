@@ -869,12 +869,16 @@ func (m *stubMemory) writtenAs() memory.Scope {
 	return m.learnedAs
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
@@ -2764,18 +2768,36 @@ func (s *AgentSuite) TestAnIDInALinkThePersonWroteIsPassedOn() {
 	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the channel in the link the person wrote was refused")
 }
 
-func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
-	// A lookup returns a member ID and a compaction then summarises the result away. A later
-	// call with that ID still names an ID a tool returned, because the call's record keeps it.
-	tools := []string{"find_member_by_phone", "get_member", "renew_loan"}
+func (s *AgentSuite) TestACallersIDWithoutItsKindWordIsPassedOn() {
+	s.runner = &stubToolRunner{result: `{"status":"shipped"}`}
+	s.tools = harness.Tools{Tools: []harness.Tool{{
+		Name:        "get_order_status",
+		Description: "look up an order",
+		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"order_id": map[string]any{"type": "string"}}},
+	}}}
+	s.joinText()
+	s.model.reply = []string{"Let me check."}
+	s.model.then = []string{"It has shipped."}
+	s.asksFor("get_order_status", `{"order_id":"ORD-4821"}`)
+
+	_, err := s.agent.RespondTo(s.ctx, "Has ORD-4821 shipped yet?", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "the caller's order ID was refused")
+}
+
+func (s *AgentSuite) TestATransferNumberSummarisedAwayIsStillOneAToolReturned() {
+	// A lookup returns a transfer number and a compaction then summarises the result away. A
+	// later transfer to that number still names a number a tool returned, because the call's
+	// record keeps it.
 	looked := []llm.Message{
-		{Role: llm.User, Content: "It's five five five dash zero one nine dash four four one six."},
-		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_member_by_phone"}}},
-		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"member_id": "MB7310", "full_name": "Robin Hale"}`},
-		{Role: llm.Assistant, Content: "I found your library card, Robin."},
+		{Role: llm.User, Content: "Can you put me through to sales?"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "c1", Name: "find_department"}}},
+		{Role: llm.ToolResult, ToolCallID: "c1", Content: `{"department": "Sales", "phone": "+15550100199"}`},
+		{Role: llm.Assistant, Content: "I found the sales line."},
 	}
 	recent := []llm.Message{
-		{Role: llm.User, Content: "Can you renew my loan for two more weeks?"},
+		{Role: llm.User, Content: "Go ahead and transfer me now."},
 	}
 	emitter := NewEmitter(eventBuffer)
 	defer emitter.Close()
@@ -2783,16 +2805,16 @@ func (s *AgentSuite) TestAnIDSummarisedAwayIsStillOneAToolReturned() {
 		emitter: emitter,
 		history: append(append([]llm.Message(nil), looked...), recent...),
 	}
-	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Robin Hale asked to renew a loan."})
-	renewal := llm.ToolCall{Name: "renew_loan", Arguments: `{"member_id":"MB7310","branch_id":"BR4","weeks":2}`}
+	agent.applyCompaction(harness.Compacted{Prefix: looked, Summary: "Caller asked to reach sales."})
+	transfer := llm.ToolCall{Name: toolTransfer, Arguments: `{"to":"+15550100199"}`}
 
-	_, _, _, unfound := unfoundID(harness.WithoutNotes(agent.History()), renewal, tools, "")
-	s.True(unfound, "the model's history no longer holds the result")
-	_, _, _, unfound = unfoundID(agent.record(), renewal, tools, "")
-	s.False(unfound, "the call's record still does")
+	_, unsourced := unsourcedTransfer(harness.WithoutNotes(agent.History()), transfer, "", nil)
+	s.True(unsourced, "the model's history no longer holds the result")
+	_, unsourced = unsourcedTransfer(agent.record(), transfer, "", nil)
+	s.False(unsourced, "the call's record still does")
 
 	summary := harness.WithoutNotes(agent.History())[:2]
-	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still Robin Hale."})
+	agent.applyCompaction(harness.Compacted{Prefix: harness.WithoutNotes(agent.History())[:3], Summary: "Still transferring to sales."})
 	s.Equal(slices.Concat(looked, summary, recent, harness.WithoutNotes(agent.History())), agent.record(),
 		"what each compaction took is kept once, in the order it happened, ahead of the history")
 }

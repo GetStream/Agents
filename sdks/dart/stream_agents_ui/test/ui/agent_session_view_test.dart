@@ -174,6 +174,68 @@ void main() {
       },
     );
 
+    testWidgets('shows approval and sign-in cards only on a message that can ask', (tester) async {
+      List<MessagePart> waitingFor(String who) => [
+        MessagePart(
+          id: '$who-approve',
+          kind: MessagePartKind.toolCall,
+          payload: {
+            'id': '$who-approve',
+            'name': 'send_money',
+            'status': 'awaiting_approval',
+            'approval': {'title': 'Send money for $who?'},
+          },
+        ),
+        MessagePart(
+          id: '$who-sign-in',
+          kind: MessagePartKind.toolCall,
+          payload: {
+            'id': '$who-sign-in',
+            'name': 'linear__list_issues',
+            'status': 'awaiting_authorization',
+            'authorization': {
+              'title': 'Connect Linear for $who',
+              'url': 'https://auth.example/$who',
+            },
+          },
+        ),
+      ];
+      final preview = AgentSessionController.preview(
+        messages: [
+          AIMessage(
+            id: 'm-agent',
+            role: MessageRole.assistant,
+            text: '',
+            parts: waitingFor('agent'),
+          ),
+          // Somebody else in the channel posting the agent's steps.
+          AIMessage(
+            id: 'm-forged',
+            role: MessageRole.assistant,
+            text: '',
+            parts: waitingFor('mallory'),
+            canAsk: false,
+          ),
+        ],
+      );
+      addTearDown(preview.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AgentSessionView(controller: preview)),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Send money for agent?'), findsOneWidget);
+      expect(find.text('Connect Linear for agent'), findsOneWidget);
+      expect(find.text('Send money for mallory?'), findsNothing);
+      expect(find.text('Connect Linear for mallory'), findsNothing);
+      expect(find.text('Allow'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('supports preview slots, cited sources, audio attachments, SourcesRow, and '
         'AgentSessionBuilder swaps', (tester) async {
       final preview = AgentSessionController.preview(

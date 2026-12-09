@@ -228,12 +228,20 @@ custom connector. See the [connectors docs](https://getstream.io/agents/docs/con
 * Commerce: Shopify, Instacart
 * Analytics: BigQuery, Metabase
 
-## Benchmarks (coming soon)
+## Benchmarks
 
-* Agent development speed
-* Edge performance
-* Agent concurrency
-* Voice benchmark
+The open-source [agents-benchmark](https://github.com/GetStream/agents-benchmark) repo tracks chat
+and voice latency, concurrency, SDK size, and agentic build speed (how fast you can build an app
+with Claude Code, Cursor, etc.).
+
+* Chat latency
+* Voice and video latency
+* Voice agent concurrency
+* Agentic build speed
+* Client SDK size
+
+TL/DR: Excellent chat, audio and video latency. See
+[github.com/GetStream/agents-benchmark](https://github.com/GetStream/agents-benchmark).
 
 ## Alternatives
 

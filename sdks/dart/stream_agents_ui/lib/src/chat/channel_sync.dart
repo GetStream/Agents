@@ -241,6 +241,7 @@ final class AIChannelSync {
       _reasoning,
       live: live,
       reasoningRevision: revision,
+      agentId: session.session.agentId,
     );
     _kept[message] = (message: fresh, live: live, reasoningRevision: revision);
     return fresh;

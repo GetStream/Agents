@@ -1623,9 +1623,9 @@ still passes and only the one test that needed an answer steps aside.
 
 The **Release JS SDK** workflow publishes to npm, run by hand from the `main` branch.
 semantic-release (`release.config.mjs`) reads the commits since the last `sdk-js-v*` tag and
-counts only those scoped `sdk-js`: `feat(sdk-js):` moves the minor, `fix(sdk-js):` and
-`perf(sdk-js):` the patch, and while the package is 0.x a breaking change moves the minor too.
-A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
+counts only those scoped `sdk-js`: `feat(sdk-js):`, `fix(sdk-js):` and `perf(sdk-js):` move the
+patch, and only a breaking change moves the minor. The package is released only as 0.x.y, and
+`release-zero-major.mjs` fails a run, dry runs included, that works out any other version. A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
 as a dry run unless that box is unticked, printing the version and notes it would publish.
 semantic-release and its preset are devDependencies of the workspace root, locked in
 `yarn.lock`, and the workflow runs them as `yarn release:sdk-js`.

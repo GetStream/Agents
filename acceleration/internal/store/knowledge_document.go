@@ -46,6 +46,10 @@ type KnowledgeDocument struct {
 	// its size.
 	ContentType string `bun:"content_type,notnull"`
 	Bytes       int64  `bun:"bytes,notnull"`
+	// Sha256 is the hex SHA-256 of the file the document was uploaded as: what tells a sync
+	// that the file in its folder is the one the knowledge base holds. Empty for posted text,
+	// and for a file uploaded before the digest was kept.
+	Sha256 string `bun:"sha256,nullzero"`
 	// ObjectKey is what holds the row: the uploaded file in the knowledge bucket while it waits
 	// to be read, posts of its text (Upsert) or its removal (Take). It is empty once a file has
 	// been read. Whoever writes or deletes the document's passages takes the row under its key
@@ -141,6 +145,7 @@ func (r *KnowledgeDocuments) Upsert(ctx context.Context, document *KnowledgeDocu
 		Set("pages = EXCLUDED.pages").
 		Set("content_type = EXCLUDED.content_type").
 		Set("bytes = EXCLUDED.bytes").
+		Set("sha256 = EXCLUDED.sha256").
 		Set("object_key = CASE WHEN kd.object_key LIKE ? THEN kd.object_key ELSE EXCLUDED.object_key END", postKey+"%").
 		Set("updated_at = EXCLUDED.updated_at").
 		Returning("id, created_at, object_key, passages").
@@ -178,6 +183,7 @@ func (r *KnowledgeDocuments) Pend(ctx context.Context, document *KnowledgeDocume
 		Set("error_code = EXCLUDED.error_code").
 		Set("content_type = EXCLUDED.content_type").
 		Set("bytes = EXCLUDED.bytes").
+		Set("sha256 = EXCLUDED.sha256").
 		Set("object_key = EXCLUDED.object_key").
 		Set("updated_at = EXCLUDED.updated_at").
 		Returning("id, created_at, passages, pages").
