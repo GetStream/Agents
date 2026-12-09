@@ -175,7 +175,7 @@ func init() {
 		if status == http.StatusUnprocessableEntity {
 			failure := invalidRequest(message)
 			failure.Code = codeValidationFailed
-			return failure
+			return failure.WithExceptionFields(exceptionFields(errs))
 		}
 		return statusError(status, message)
 	}

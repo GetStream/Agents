@@ -701,7 +701,7 @@ func (s *Server) registerSessionQuery(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "A page of sessions"},
 		},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.querySessions))
 }

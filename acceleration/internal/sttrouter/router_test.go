@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
@@ -71,6 +72,9 @@ func (s *STTRouterSuite) TestAnEnglishCallGoesToTheFiveTrustedModelsAndNowhereEl
 
 	var names []string
 	for _, candidate := range candidates {
+		if candidate.Config.Region != pricing.RegionUS {
+			continue
+		}
 		names = append(names, candidate.Config.Name())
 	}
 	s.ElementsMatch([]string{
@@ -98,8 +102,10 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 	} {
 		candidates, err := router.Resolve(s.ctx, name, nil)
 		s.Require().NoErrorf(err, "target %s", name)
-		s.Require().Lenf(candidates, 1, "target %s", name)
-		s.Equal(name, candidates[0].Config.Name())
+		s.Require().NotEmptyf(candidates, "target %s", name)
+		for _, c := range candidates {
+			s.Equal(name, c.Config.Name())
+		}
 	}
 }
 
@@ -499,7 +505,7 @@ func (s *STTRouterSuite) TestKeytermsReachTheProviderTheRouterBuilt() {
 	registry.Register("deepgram", func(spec routing.Spec) (stt.STT, error) {
 		built = spec
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)
@@ -558,7 +564,7 @@ func (s *STTRouterSuite) dialled() (*Router, *[]string) {
 		registry.Register(vendor, func(spec routing.Spec) (stt.STT, error) {
 			built = append(built, spec.Model)
 			return &pinnedSTT{quietSTT: quietSTT{emitter: stt.NewEmitter(1)}, model: spec.Model}, nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)

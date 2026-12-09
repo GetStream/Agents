@@ -656,7 +656,7 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 	}
 	owned := metered.NewMemory(f.memory, nil).For(routing.Owner{CustomerID: f.app})
 	for _, guest := range guests {
-		if err := owned.Truncate(ctx, f.app, guest); err != nil {
+		if _, err := owned.Truncate(ctx, f.app, guest); err != nil {
 			return err
 		}
 	}
@@ -670,7 +670,7 @@ func (f forgetting) forget(ctx context.Context, settle time.Duration) error {
 		return fmt.Errorf("usage forget-user: %d claimed guests' memories are still to move, and no memory store is configured to delete them (MEM0_API_KEY)", len(deleted))
 	}
 	for _, guest := range deleted {
-		if err := owned.Truncate(ctx, f.app, guest); err != nil {
+		if _, err := owned.Truncate(ctx, f.app, guest); err != nil {
 			return err
 		}
 	}

@@ -440,4 +440,44 @@ class ToolCallsTest {
             sent,
         )
     }
+
+    @Test
+    fun `no live tool calls show under a reply that carries its own steps`() {
+        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "search"))
+
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = emptySet(), latestCarriesToolSteps = true))
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = setOf("c2"), latestCarriesToolSteps = true))
+    }
+
+    @Test
+    fun `live tool calls the latest reply does not show yet show when it carries no steps`() {
+        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "get_local_context"))
+
+        assertEquals(calls, footerToolCalls(calls, renderedToolIds = emptySet(), latestCarriesToolSteps = false))
+        assertEquals(
+            listOf(calls[1]),
+            footerToolCalls(calls, renderedToolIds = setOf("c1"), latestCarriesToolSteps = false),
+        )
+    }
+
+    @Test
+    fun `only a message the agent's conversation wrote carries tool steps`() {
+        val written = mapOf<String, Any?>("support_runtime" to mapOf("role" to "assistant", "state" to "thinking"))
+        val spoken = mapOf<String, Any?>("source" to "agent", "turn_id" to "t1", "generating" to true)
+
+        assertEquals(true, carriesToolSteps(written))
+        assertEquals(false, carriesToolSteps(spoken))
+        assertEquals(false, carriesToolSteps(emptyMap()))
+    }
+
+    @Test
+    fun `only the agent's latest reply counts as showing tool calls`() {
+        val step = MessagePart.Tool(ToolCall(id = "c1", name = "load_skill"))
+        val reply = AIMessage(id = "m1", role = MessageRole.Assistant, parts = listOf(step))
+        val question = AIMessage(id = "m2", role = MessageRole.User, text = "And tomorrow?")
+
+        assertEquals(setOf("c1"), latestReplyToolIds(listOf(reply)))
+        assertEquals(emptySet(), latestReplyToolIds(listOf(reply, question)))
+        assertEquals(emptySet(), latestReplyToolIds(emptyList()))
+    }
 }

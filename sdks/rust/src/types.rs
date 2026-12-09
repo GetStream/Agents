@@ -4085,18 +4085,33 @@ pub struct Connector {
     pub description: ::std::option::Option<::std::string::String>,
     ///Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does.
     pub id: ::std::string::String,
+    ///The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///What a connection is created with, such as a region or a shop.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub inputs: ::std::option::Option<::std::vec::Vec<ConnectorInput>>,
     pub name: ::std::string::String,
+    ///If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub owner_email: ::std::option::Option<bool>,
     ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
+    ///The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub redirect_uri: ::std::option::Option<::std::string::String>,
+    ///How long a refresh token lives, in seconds. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refresh_ttl_seconds: ::std::option::Option<i64>,
     ///The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
     pub revision: i64,
+    ///If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revoke_on_delete: ::std::option::Option<bool>,
     ///How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sandbox: ::std::option::Option<ConnectorSandbox>,
@@ -4106,6 +4121,9 @@ pub struct Connector {
     ///The scopes a consent asks for.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///If true, the connector's tools read private data. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sensitive: ::std::option::Option<bool>,
     ///What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub setup: ::std::option::Option<ConnectorSetup>,
@@ -4759,6 +4777,56 @@ pub struct ConnectorProviderAppRequest {
     ///The app's name in the customer's workspace.
     pub name: ::std::string::String,
 }
+///Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+#[derive(
+    ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
+)]
+pub enum ConnectorRateLimitScope {
+    #[serde(rename = "app")]
+    App,
+    #[serde(rename = "tenant")]
+    Tenant,
+    #[serde(rename = "user")]
+    User,
+    /// A value this SDK's spec does not list, as the router sent it.
+    #[serde(untagged)]
+    Unlisted(::std::string::String),
+}
+impl ::std::fmt::Display for ConnectorRateLimitScope {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::App => f.write_str("app"),
+            Self::Tenant => f.write_str("tenant"),
+            Self::User => f.write_str("user"),
+            Self::Unlisted(ref value) => f.write_str(value),
+        }
+    }
+}
+impl ::std::str::FromStr for ConnectorRateLimitScope {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "app" => Ok(Self::App),
+            "tenant" => Ok(Self::Tenant),
+            "user" => Ok(Self::User),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ConnectorRateLimitScope {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ConnectorRateLimitScope {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///How code in an agent's sandbox reaches the provider's API with a connection's credential.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -4788,11 +4856,17 @@ pub struct ConnectorSetupStep {
     pub description: ::std::string::String,
     pub title: ::std::string::String,
 }
-///One way a connector's tools are reached. Only its kind is shown.
+///One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectorSource {
     pub kind: ConnectorSourceKind,
+    ///If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only: ::std::option::Option<bool>,
+    ///The tools of the source that only read, by name. Shown only on a custom connector.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }
 ///mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
 #[derive(
@@ -4848,6 +4922,28 @@ pub struct ConnectorToolGrant {
     ///The SHA-256 of the tool's name, description and input schema, as 64 lowercase hex characters. A tool whose schema has changed since no longer matches and is not offered. Required on a fixed binding. A session binding may leave it out: the first session that opens a person's connection pins the digest the provider lists then, later sessions offer the tool only while it still matches, and a reconnect pins again.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub schema_digest: ::std::option::Option<::std::string::String>,
+}
+///`ConnectorUseBinding`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ConnectorUseBinding {
+    ///The name the agent config binds the connector under.
+    pub binding: ::std::string::String,
+    ///The name of the agent config.
+    pub config_name: ::std::string::String,
+}
+///`ConnectorUseConnection`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ConnectorUseConnection {
+    ///The ID of the connection.
+    pub id: ::std::string::String,
+}
+///`ConnectorUses`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct ConnectorUses {
+    ///The bindings of live agent configs that name the connector.
+    pub bindings: ::std::vec::Vec<ConnectorUseBinding>,
+    ///The live connections to the connector.
+    pub connections: ::std::vec::Vec<ConnectorUseConnection>,
 }
 ///`Contact`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -5114,18 +5210,18 @@ impl ::std::convert::TryFrom<::std::string::String> for CreateOptOutRequestSourc
 ///`CreateResponseRequest`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct CreateResponseRequest {
-    ///A voice note to answer. The router transcribes it and answers what was said, after text when both are sent; text may then be empty. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. Refused before any turn starts when it is not audio, has no words in it, or the deployment transcribes nothing in the agent's region.
+    ///A voice note to answer. The router transcribes it and answers what was said, after text when both are sent; text may then be empty. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. Refused before any turn starts when it is not audio, has no words in it, or the deployment transcribes nothing in the agent's region. A device without the session.voice permission is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub audio: ::std::option::Option<AudioSource>,
-    ///A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy.
+    ///A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy. A device without the turn.files permission is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub files: ::std::option::Option<::std::vec::Vec<FileSource>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub images: ::std::option::Option<::std::vec::Vec<ImageSource>>,
-    ///Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's.
+    ///Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub max_output_tokens: ::std::option::Option<i64>,
-    ///How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's.
+    ///How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reasoning_effort: ::std::option::Option<::std::string::String>,
     ///An earlier response of a conversation kept in Stream Chat to regenerate or edit. With text sent empty, as "", its question is answered again: text is required, so it is sent even then. With text, the text is asked in its place. Requires request_id, and takes no images, audio, videos, files or ui_action.
@@ -5139,7 +5235,7 @@ pub struct CreateResponseRequest {
     ///What the person did in the generated UI of an earlier reply, such as tapping a place or submitting a form, which the text says in their words: an object naming the reply (message_id), the UI's format and the action (name), with what it carries (payload), of at most 8 KB as JSON. Their message carries it as custom.ai_ui_action, and the model is told it after the text.
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub ui_action: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
-    ///Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole.
+    ///Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole. A device without the session.video permission is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub videos: ::std::option::Option<::std::vec::Vec<VideoSource>>,
 }
@@ -5469,13 +5565,37 @@ pub struct CustomConnectorRequest {
     pub http: ::std::option::Option<CustomHttpapi>,
     ///Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same.
     pub id: ::std::string::String,
+    ///The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub identity: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub name: ::std::string::String,
+    ///If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub owner_email: ::std::option::Option<bool>,
+    ///The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
+    ///If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only: ::std::option::Option<bool>,
+    ///The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub read_only_tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refresh_ttl_seconds: ::std::option::Option<i64>,
+    ///If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub revoke_on_delete: ::std::option::Option<bool>,
     ///How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub schemes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///The scopes a consent asks for, each an RFC 6749 scope token.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    ///If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub sensitive: ::std::option::Option<bool>,
     ///The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sync_hash: ::std::option::Option<::std::string::String>,
@@ -6366,16 +6486,36 @@ pub enum EqualsOrIn {
         in_: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     },
 }
-///`ErrorDetail`
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
-pub struct ErrorDetail {
-    ///What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
-    pub code: ::std::string::String,
-    ///Where the code is explained.
-    pub doc_url: ::std::string::String,
+///`ErrorContext`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct ErrorContext {
+    ///The feature that this deployment does not have, present with not_configured only: for example agent_configs, sessions, memory, spend_limits, connectors, connections, knowledge, knowledge_urls, telephony, sip_trunks, dlc, campaigns, billing, price_list, policies, scheduled_tasks, voices, simulations, management or agent_call_type. More may be added.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub feature: ::std::option::Option<::std::string::String>,
     ///Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config's sandbox. More may be added.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limit: ::std::option::Option<::std::string::String>,
+    ///What uses the connector. It is present only when a delete of the connector without force=true fails with a conflict. It lists all of them.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub uses: ::std::option::Option<ConnectorUses>,
+}
+///`ErrorDetail`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
+pub struct ErrorDetail {
+    ///What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
+    pub code: ::std::string::String,
+    ///What the code of the failure adds to it. It is present only with the codes that add something. Each field of it names the code that sends it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub context: ::std::option::Option<ErrorContext>,
+    ///Where the code is explained.
+    pub doc_url: ::std::string::String,
+    ///The fields of the request that the failure is about. It is present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a query parameter starts with query. (query.limit). Each value is a text to show at that field. Most values are a sentence for a person.
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
+    )]
+    pub exception_fields:
+        ::std::collections::BTreeMap<::std::string::String, ::std::string::String>,
     ///What went wrong, for a person to read. Its wording may change; branch on code.
     pub message: ::std::string::String,
     #[serde(rename = "type")]
@@ -7680,6 +7820,14 @@ impl ::std::convert::TryFrom<::std::string::String> for KnowledgeDocumentState {
         value.parse()
     }
 }
+///A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct KnowledgeFileDigest {
+    ///The hex SHA-256 of the file's content.
+    pub sha256: ::std::string::String,
+    ///The file's path under knowledge/, which the upload is keyed by.
+    pub source: ::std::string::String,
+}
 ///`KnowledgePassage`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct KnowledgePassage {
@@ -8628,6 +8776,14 @@ pub struct ManagedOrganization {
     pub name: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tier: ::std::option::Option<::std::string::String>,
+}
+///`MemoryPage`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct MemoryPage {
+    pub has_more: bool,
+    pub items: ::std::vec::Vec<UserMemory>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub next_cursor: ::std::option::Option<::std::string::String>,
 }
 ///`MessageContent`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -13951,6 +14107,9 @@ pub struct SyncAgentRequest {
     pub keyterms: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge: ::std::option::Option<::std::vec::Vec<KnowledgeDocument>>,
+    ///The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub knowledge_files: ::std::option::Option<::std::vec::Vec<KnowledgeFileDigest>>,
     ///The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_urls: ::std::option::Option<::std::vec::Vec<KnowledgeUrlDeclaration>>,
@@ -14049,6 +14208,9 @@ pub struct SyncAgentResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub changes: ::std::option::Option<::std::vec::Vec<SyncChange>>,
     pub config: AgentConfig,
+    ///Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub knowledge_files_to_upload: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///True when the hash matched and nothing was written.
     pub unchanged: bool,
     ///What was stored but will not work yet, such as a channel line the app has not connected.
@@ -15786,6 +15948,26 @@ impl ::std::convert::TryFrom<::std::string::String> for UseCaseStatus {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`UserMemory`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UserMemory {
+    ///The agent config that learned it, or the agent id of a session that named no config.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent_id: ::std::option::Option<::std::string::String>,
+    ///When it was learned.
+    pub created_at: ::std::string::String,
+    ///The memory store's id for it.
+    pub id: ::std::string::String,
+    ///The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    ///The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+    pub text: ::std::string::String,
+    ///When the memory store last rewrote it, as it does when a later conversation corrects it.
+    pub updated_at: ::std::string::String,
+    ///Who it is about: the memory user id of the session that learned it.
+    pub user_id: ::std::string::String,
 }
 ///One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

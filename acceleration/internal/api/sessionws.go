@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -122,16 +123,10 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, ok := s.sessions.Get(id, OwnerFrom(r.Context()))
-	// A session this node is not running may still be running on another one, and a
-	// browser reconnecting has no reason to land back where it was. The relay asks the rest
-	// of the deployment for it; without one, this node is the deployment.
-	if !ok && s.relayed != nil && s.watchRemoteSession(w, r, id, OwnerFrom(r.Context())) {
-		return
-	}
 	// Found as a message to it finds it: one running here is watched only by an end user still
 	// in its config's team, and a text conversation that ended is carried on under the same id,
-	// so watching it again is how a client resumes it.
+	// so watching it again is how a client resumes it. A session running on another node has
+	// already been proxied directly there by onOwningNode.
 	found, sent, err := s.sessionToAnswer(r.Context(), id)
 	var failure APIError
 	if errors.As(err, &failure) {
@@ -179,7 +174,7 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	gone := make(chan error, 1)
 	var closing atomic.Bool
 	go func() {
-		gone <- s.readCommands(r.Context(), connection, found, seat, CallerFrom(r.Context()), &closing)
+		gone <- s.readCommands(r.Context(), connection, found, seat, events, CallerFrom(r.Context()), &closing)
 	}()
 	ended := s.writeEvents(connection, events, watching(r), gone, resolveEnding(resuming, found.Halted))
 	// A close command ends the session before the reader stops, so the writer sees the end first.
@@ -283,11 +278,8 @@ func (s *Server) healthchecks(asked wanted) (<-chan time.Time, func()) {
 
 // writeHealthcheck sends one healthcheck. It carries no cursor: it is this socket's, not the
 // session's, so it is not kept for a socket that resumes and takes no place among the frames a
-// session keeps for one. The node that holds the socket writes it, the session's or not, which
-// is the hop a browser cannot see. A relayed socket whose holder gave its watcher back or went
-// quiet is closed with 1011 (writeRelayedEvents), so healthchecks never stand in for a session
-// that can no longer be reached. It names its interval so a client waits for the router's, not
-// one it was built with.
+// session keeps for one. It names its interval so a client waits for the router's, not one it
+// was built with.
 func (s *Server) writeHealthcheck(connection *websocket.Conn) error {
 	connection.SetWriteDeadline(time.Now().Add(writeWait))
 	return connection.WriteJSON(frame{"type": "healthcheck", "interval_ms": s.healthcheckEvery.Milliseconds()})
@@ -300,19 +292,6 @@ func (w wanted) takes(event session.Event) bool {
 	case agent.Hearing:
 		return w.interim
 	case agent.Decided:
-		return w.decisions
-	default:
-		return true
-	}
-}
-
-// takesFrame asks the same question of an event that has already been rendered, which is
-// how it reaches a watcher on a node other than the one that held the conversation.
-func (w wanted) takesFrame(kind string) bool {
-	switch kind {
-	case "hearing":
-		return w.interim
-	case "decision":
 		return w.decisions
 	default:
 		return true
@@ -375,9 +354,7 @@ func (s *Server) writeEvents(connection *websocket.Conn, events <-chan session.E
 	}
 }
 
-// watcherCommand is what the caller may send on a session socket. It is a type of its own
-// rather than an anonymous struct because a relayed socket decodes the same frame on
-// whichever node is holding the session.
+// watcherCommand is what the caller may send on a session socket.
 type watcherCommand struct {
 	Type string `json:"type"`
 	// ToolCallID names the call a tool_result answers.
@@ -422,8 +399,8 @@ type watcherCommand struct {
 // a command, and the read's own error when the connection ended. closing is set before a close
 // command that ends the session is applied (closesSession).
 func (s *Server) readCommands(
-	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat, sender routing.Caller,
-	closing *atomic.Bool,
+	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat,
+	watching <-chan session.Event, sender routing.Caller, closing *atomic.Bool,
 ) error {
 	connection.SetReadDeadline(time.Now().Add(pongWait))
 	connection.SetPongHandler(func(string) error {
@@ -443,11 +420,8 @@ func (s *Server) readCommands(
 		if json.Unmarshal(payload, &command) != nil {
 			return errUnreadableFrame
 		}
-		if command.Type == "close" {
-			closing.Store(s.closesSession(found, seat.Owner))
-		}
 
-		if !s.applyCommand(ctx, found, seat, sender, command) {
+		if !s.applyCommand(ctx, found, seat, watching, sender, command, closing) {
 			return nil
 		}
 	}
@@ -523,16 +497,15 @@ func refuseUnreadable(connection *websocket.Conn) {
 	closeSocket(connection, websocket.ClosePolicyViolation, errUnreadableFrame.Message)
 }
 
-// applyCommand carries out one of the watcher's commands, reporting whether the socket
-// goes on reading afterwards. Only closing the session ends it.
-//
-// It is separate from the read loop because a relayed socket arrives at the same switch
-// from the other direction: the frame came off a socket on another node and was carried
-// here on the bus, and a watcher on either node must be able to do the same things.
-//
-// seat is who the socket's caller is and what it runs; sender is the same caller, whose day
-// a turn it sends is counted on. What a command starts outlives the socket that sent it.
-func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand) bool {
+// applyCommand carries out one command of a watcher and reports whether the socket keeps reading. Only closing the
+// session ends it.
+// seat is the socket's caller and what it runs. watching is its events channel. sender is the caller whose day a sent
+// turn counts on. What a command starts outlives the socket that sent it.
+// closing is set before the close is applied, so the socket knows the client's own close ended the session.
+func (s *Server) applyCommand(
+	ctx context.Context, found *session.Session, seat session.Seat, watching <-chan session.Event, sender routing.Caller,
+	command watcherCommand, closing *atomic.Bool,
+) bool {
 	ctx = context.WithoutCancel(ctx)
 	owner := seat.Owner
 	if command.CommandID == "" {
@@ -540,6 +513,20 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	}
 	if command.ToolCallID == "" {
 		command.ToolCallID = stringID(command.ID)
+	}
+	check, known := frameChecks[command.Type]
+	if !known {
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
+		return true
+	}
+	// The socket opened with watchSession's permissions, so a frame that needs only those is not
+	// checked again: in shadow it would be counted once more for every frame.
+	if check.operation != permission.WatchSession {
+		set := permission.For(owner.Kind, sender)
+		if refusal, refused := s.permissionRefusal(ctx, set, check.operation, owner.CustomerID); refused {
+			found.ReportTo(watching, refusal, check.context)
+			return true
+		}
 	}
 	switch command.Type {
 	case "tool_result":
@@ -678,15 +665,41 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// when it is holding one, so that was every conversation, and the resource
 		// surface made it visible — a query returns live sessions ahead of the rows,
 		// so conversations that were over came back as running ones.
+		if s.closesSession(found, owner) {
+			closing.Store(true)
+		}
 		if _, err := s.sessions.Close(found.ID(), owner); err != nil {
 			s.logger.Debug("could not close the session", "session", found.ID(), "error", err)
 		}
 		return false
-
-	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
+}
+
+// frameCheck is the permission check of one frame type a watcher sends.
+type frameCheck struct {
+	// operation is the operation whose permissions the frame needs: the one that does the same
+	// over HTTP, or watchSession for a frame that needs no more than the socket.
+	operation string
+	// context is the context of the error frame that refuses the frame.
+	context string
+}
+
+// frameChecks has a row for every frame type applyCommand takes. applyCommand answers a type with
+// no row as unknown, so a new frame type cannot skip the check.
+var frameChecks = map[string]frameCheck{
+	// These frames answer a tool call, and a watcher answers only the calls its seat runs, so the socket's permissions are enough.
+	"tool_result": {operation: permission.WatchSession},
+	"tool_hold":   {operation: permission.WatchSession},
+	"tool_update": {operation: permission.WatchSession},
+	// say is refused for every device in its own case, so this table needs no more than the socket's permissions.
+	"say":           {operation: permission.WatchSession},
+	"tool_approval": {operation: permission.AnswerConversationToolApproval, context: "tool"},
+	// A refused respond is reported as a failed reply, so a client stops waiting for one.
+	"respond": {operation: permission.CreateResponse, context: "llm"},
+	// interrupt stops the agent's reply, so it needs what starting one needs.
+	"interrupt": {operation: permission.CreateResponse, context: "command"},
+	"close":     {operation: permission.StopSession, context: "command"},
 }
 
 // stringID is raw as a string, or empty when it is not one.

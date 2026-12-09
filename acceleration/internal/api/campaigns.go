@@ -24,7 +24,7 @@ import (
 // errNoCampaigns is what the campaign paths say on a deployment that cannot run one. A
 // campaign is a phone call, a conversation and a row, so it needs all three.
 var (
-	errNoCampaigns     = notConfigured("campaigns are not available: this deployment has no database, telephony or sessions")
+	errNoCampaigns     = notConfigured("campaigns", "campaigns are not available: this deployment has no database, telephony or sessions")
 	errUnknownCampaign = notFound("no such campaign")
 	errCampaignLocked  = APIError{
 		Type: ErrorTypeConflict, Code: codeCampaignLocked,

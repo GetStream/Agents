@@ -1640,10 +1640,9 @@ func TestAStrangerIsToldNotYoursWhetherOrNotAnotherSessionHoldsTheConversation(t
 	}
 }
 
-// Only the app's backend names an agent id, so a backend naming the wrong agent for its user's
-// conversation is told it made a mistake, held or not. The user's own device is told the
-// conversation is not theirs, as for any conversation of somebody else's.
-func TestABackendNamingTheWrongAgentIsToldItIsInvalid(t *testing.T) {
+// A backend that sets the wrong agent for the conversation of its user gets ErrNotYours. It gets
+// it when a service holds the conversation open and when none does. A device gets the same answer.
+func TestABackendThatSetsTheWrongAgentGetsNotYours(t *testing.T) {
 	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 	backend := WithCallerKind(t.Context(), auth.KindServer)
 	_, client := newChat(t)
@@ -1654,9 +1653,7 @@ func TestABackendNamingTheWrongAgentIsToldItIsInvalid(t *testing.T) {
 	cid := alice.CID()
 
 	_, _, _, err = s.OpenForCaller(backend, "customer", "another-agent", cid, "alice")
-	require.ErrorIs(t, err, ErrInvalid, "while it is held open")
-	require.NotErrorIs(t, err, ErrNotYours, "while it is held open")
-	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
+	require.ErrorIs(t, err, ErrNotYours, "while it is held open")
 	_, _, _, err = s.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
 	require.ErrorIs(t, err, ErrNotYours, "the device while it is held open")
 
@@ -1664,10 +1661,7 @@ func TestABackendNamingTheWrongAgentIsToldItIsInvalid(t *testing.T) {
 	restarted := NewForChat(client)
 	t.Cleanup(restarted.Close)
 	_, _, _, err = restarted.OpenForCaller(backend, "customer", "another-agent", cid, "alice")
-	_, refused := errors.AsType[RefusedRead](err)
-	require.True(t, refused, "once no service holds it: %v", err)
-	require.NotErrorIs(t, err, ErrNotYours, "once no service holds it")
-	require.ErrorContains(t, err, "conversation belongs to another customer or agent")
+	require.ErrorIs(t, err, ErrNotYours, "once no service holds it")
 	_, _, _, err = restarted.OpenForCaller(ctx, "customer", "another-agent", cid, "alice")
 	require.ErrorIs(t, err, ErrNotYours, "the device once no service holds it")
 }
@@ -1792,9 +1786,36 @@ func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
 	}
 }
 
-// The app's backend is never told a conversation is not its own: it keeps the plain refusal,
-// whichever Chat or the service names as the owner.
-func TestABackendIsNotToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatNames(t *testing.T) {
+// A backend that sends no user for a shared conversation of its own agent gets the reason, not
+// ErrNotYours: the conversation exists, and the missing user is the mistake.
+func TestABackendWithNoUserIsToldASharedConversationNeedsAUser(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	backend := WithCallerKind(t.Context(), auth.KindServer)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	db.mu.Lock()
+	db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)["support_access"] = "members"
+	db.mu.Unlock()
+	alice.Release()
+	s.Close()
+	s = NewForChat(client)
+	t.Cleanup(s.Close)
+
+	_, readErr := s.HistoryForCaller(backend, "customer", "agent", cid, "", "")
+	_, _, _, openErr := s.OpenForCaller(backend, "customer", "agent", cid, "")
+
+	for name, err := range map[string]error{"read": readErr, "open": openErr} {
+		require.NotErrorIs(t, err, ErrNotYours, name)
+		require.ErrorContains(t, err, "shared conversations require a verified user", name)
+	}
+}
+
+// The backend of the app gets ErrNotYours for a conversation that the service holds under another
+// owner than the owner in Chat.
+func TestABackendGetsNotYoursForAConversationHeldUnderAnotherOwnerThanInChat(t *testing.T) {
 	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 	backend := WithCallerKind(t.Context(), auth.KindServer)
 	db, client := newChat(t)
@@ -1812,11 +1833,10 @@ func TestABackendIsNotToldNotYoursForAConversationHeldUnderAnotherOwnerThanChatN
 
 	_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
 
-	require.ErrorIs(t, err, ErrInvalid)
-	require.NotErrorIs(t, err, ErrNotYours)
+	require.ErrorIs(t, err, ErrNotYours)
 }
 
-func TestABackendIsNotToldNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
+func TestABackendGetsNotYoursForASessionCommandChannelItIsNotAMemberOf(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
 		backend := WithCallerKind(t.Context(), auth.KindServer)
@@ -1840,7 +1860,6 @@ func TestABackendIsNotToldNotYoursForASessionCommandChannelItIsNotAMemberOf(t *t
 
 		_, _, _, err = s.OpenForCaller(backend, "customer", "agent", cid, "mallory")
 
-		require.Error(t, err, "held=%v", held)
-		require.NotErrorIs(t, err, ErrNotYours, "held=%v: %v", held, err)
+		require.ErrorIs(t, err, ErrNotYours, "held=%v: %v", held, err)
 	}
 }

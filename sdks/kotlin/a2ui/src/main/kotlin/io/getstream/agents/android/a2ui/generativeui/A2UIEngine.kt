@@ -86,7 +86,8 @@ internal class A2UIEngine(
 
     override fun receive(document: AIUIDocument, messageId: String) {
         // A reply whose UI showed follows its messages even while it is off screen.
-        replies[messageId]?.update(messages(document), document.isStreaming)
+        val reply = replies[messageId] ?: return
+        reply.update(reply.messages(document), document.isStreaming)
     }
 
     // A reply that left the conversation lets go of its surfaces and their data.
@@ -95,8 +96,14 @@ internal class A2UIEngine(
     }
 
     override fun content(document: AIUIDocument, messageId: String): (@Composable () -> Unit)? {
-        val messages = messages(document) ?: return null
-        val reply = replies[messageId] ?: makeReply(messageId, messages, document.isStreaming)
+        val known = replies[messageId]
+        val reply = known ?: A2UIReply(messageId)
+        val messages = reply.messages(document) ?: return null
+        // A reply's surfaces start with its messages so far, so its first frame already shows them.
+        if (known == null) {
+            replies[messageId] = reply
+            reply.update(messages, document.isStreaming)
+        }
         // A finished reply that drew no surface shows its text instead.
         if (!document.isStreaming && reply.processor.surfaces.isEmpty() && reply.applied == messages) return null
         return { ReplyContent(reply, messages, document.isStreaming) }
@@ -128,20 +135,20 @@ internal class A2UIEngine(
         }
     }
 
-    // A reply's surfaces start with its messages so far, so its first frame already shows them.
-    private fun makeReply(messageId: String, messages: List<String>, isStreaming: Boolean): A2UIReply {
-        val reply = A2UIReply(messageId)
-        replies[messageId] = reply
-        reply.update(messages, isStreaming)
-        return reply
-    }
-
     // One of the app's components in [reply], with the arguments the agent wrote for its parameters.
+    // It shows nothing while they don't fit its parameters, such as while they are still streaming
+    // in; once the reply is finished, that is reported.
     @Composable
     private fun AppComponent(component: AIUIComponent, scope: A2UIComponentScope, reply: A2UIReply) {
         val arguments = component.definition.parameters.mapNotNull { parameter ->
             scope.value(parameter.name)?.let { parameter.name to it }
         }.toMap()
+        if (!PortableComponents.fits(arguments, component.definition)) {
+            if (!reply.isStreaming) {
+                SideEffect { reply.report(misfit(scope.type, scope.id, scope.context.surface.surfaceId)) }
+            }
+            return
+        }
         val context = AIUIComponentContext(
             messageId = reply.messageId,
             isStreaming = reply.isStreaming,
@@ -159,7 +166,7 @@ internal class A2UIEngine(
     fun handle(message: RendererMessage, reply: A2UIReply) {
         when (message) {
             is RendererMessage.Action -> host.send(action(message, reply))
-            is RendererMessage.Error -> onError(A2UIError(message.error), reply.messageId)
+            is RendererMessage.Error -> reply.report(A2UIError(message.error))
             is RendererMessage.CallAgentFunction -> run(message, reply)
             is RendererMessage.RendererFunctionResponse -> Unit
         }
@@ -240,6 +247,16 @@ internal class A2UIEngine(
         // Whether the whole tree was checked since the agent last finished the reply.
         private var checked = false
 
+        // Finds the messages in the reply's text, reading only what was added since the last time.
+        private val stream = A2UIStream.Scanner()
+
+        // Whether the reply's text, as last read, ends in the middle of a message.
+        private var endsInMessage = false
+
+        // The problems the app was told of: applying the messages again, as a rewrite of the reply
+        // does, finds them again.
+        private val reported = mutableSetOf<A2UIError>()
+
         /** Whether the agent is still writing the reply; the app's components recompose when it ends. */
         var isStreaming: Boolean by mutableStateOf(false)
             private set
@@ -268,13 +285,36 @@ internal class A2UIEngine(
         }
 
         /**
+         * The A2UI messages of [document], as written. Text is read on from where the last text
+         * ended when it carries on from it.
+         */
+        fun messages(document: AIUIDocument): List<String>? {
+            val text = document.content as? String
+            if (text == null) {
+                endsInMessage = false
+                return A2UIEngine.messages(document)
+            }
+            stream.scan(text)
+            endsInMessage = stream.hasOpenMessage
+            return stream.messages
+        }
+
+        /** Tells the app of [error], unless it was told of it before. */
+        fun report(error: A2UIError) {
+            if (reported.add(error)) onError(error, messageId)
+        }
+
+        /**
          * Applies the [messages] not applied yet. Messages that changed, rather than grew, start the
-         * surfaces again. Once the agent finished, the whole tree of each surface is checked.
+         * surfaces again. Once the agent finished, the whole tree of each surface is checked, and a
+         * message the reply ends in the middle of is reported.
          */
         fun update(messages: List<String>?, isStreaming: Boolean) {
             if (messages == null) return
             this.isStreaming = isStreaming
-            if (messages.size < applied.size || messages.subList(0, applied.size) != applied) {
+            val grew = messages === applied ||
+                (messages.size >= applied.size && messages.subList(0, applied.size) == applied)
+            if (!grew) {
                 processor.clear()
                 applied = emptyList()
                 checked = false
@@ -295,6 +335,10 @@ internal class A2UIEngine(
                 checked = false
             } else if (!checked) {
                 checked = true
+                if (endsInMessage) {
+                    val reason = "The reply ends in the middle of a message, which is left out."
+                    processor.report(RendererError(RendererError.VALIDATION_FAILED, reason))
+                }
                 processor.validateTopology(TopologyValidator(allowOrphans = true))
             }
         }
@@ -302,6 +346,14 @@ internal class A2UIEngine(
 
     internal companion object {
         private const val COMPONENT_KEY = "component"
+
+        /** The error for app component [id] of [type], whose arguments don't fit its parameters. */
+        fun misfit(type: String, id: String, surfaceId: String): A2UIError = A2UIError(
+            code = RendererError.VALIDATION_FAILED,
+            message = "The arguments of $type '$id' don't fit its parameters: a required one is " +
+                "missing, or one has the wrong type or format.",
+            surfaceId = surfaceId,
+        )
         private val SurfaceSpacing = 12.dp
         private val MainHandler by lazy { Handler(Looper.getMainLooper()) }
 

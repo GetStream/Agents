@@ -98,3 +98,16 @@ func (s *PhoneSuite) TestClosingWithoutATrunkProviderDoesNothing() {
 func (s *PhoneSuite) TestTheCountersOfSIPTrunkPasswordsAreServedFromTheStart() {
 	s.True(appkeystest.Served(s.T(), "sip_trunk"))
 }
+
+func (s *PhoneSuite) TestEachReasonOfARefusedTrunkIsAtItsField() {
+	password := "s3cret"
+	settings := SIPTrunkSettings{Name: "main", Transport: "udp", Username: "agent", Password: &password, Codecs: []string{"PCMU", "xyz"}}
+
+	fields := InvalidFields(settings.validate(true))
+
+	s.Equal(map[string]string{
+		"host":     "host is required",
+		"port":     "port 0 must be 1..65535",
+		"codecs.1": `codec "xyz" is not supported, use PCMU, PCMA or G722`,
+	}, fields)
+}

@@ -35,7 +35,7 @@ Every Router API JWT declares a caller `kind`:
 - `guest` — temporary guest account (`user_id` required).
 - `anonymous` — unauthenticated caller. The token may carry a `user_id`: a name nobody checks, which keeps one device's sessions apart from another's.
 
-Routes without the `x-client-accessible: true` OpenAPI extension are **server-side only** and return `403 server_side_only` to any non-`server` caller. Only `POST /v1/agents/guests` accepts unauthenticated requests (`AllowAnonymous`); if a request carries a token, the router validates it and never silently downgrades an invalid token to anonymous.
+Routes without the `x-client-accessible: true` OpenAPI extension are **server-side only** and return `403 server_side_only` to any non-`server` caller. An end-user device must also have the permissions of the operation. Its kind decides which ones it has: a signed-in user has all of them, a guest or an anonymous user has fewer. A device without them gets `403 permission_denied`. `ROUTER_PERMISSIONS_MODE` (`shadow`, `enforce` or `off`) and `ROUTER_PERMISSIONS_ENFORCE_APPS` say when the router refuses: see `acceleration/README.md`. With `off` the router refuses nothing, also in the listed apps. The router reads both at start. Only `POST /v1/agents/guests` accepts unauthenticated requests (`AllowAnonymous`); if a request carries a token, the router validates it and never silently downgrades an invalid token to anonymous.
 
 ---
 
@@ -198,10 +198,10 @@ const localClient = new Client({
 });
 ```
 
-### Python SDK (`vision-agents-plugins-stream`)
+### Python SDK (`stream-agents`)
 
 ```python
-from vision_agents.plugins import stream
+import stream_agents as stream
 
 # 1. Server-side client (api_key or hosted proxy)
 server = stream.Client(
@@ -296,6 +296,7 @@ Every Router API JWT is a compact JWS (`<base64url-header>.<base64url-payload>.<
 | `app_id` | string | Conditional | Required in `proxy` and `noauth` modes. Ignored in `api_key` mode (the DB lookup for `?api_key=` is authoritative). |
 | `organization_id` | string | Conditional | Read from claims in `proxy` and `noauth` modes (recommended on every proxied request). Ignored in `api_key` mode (the DB lookup is authoritative). |
 | `organization_kyc` | string | In `proxy` mode, for phone number purchases | `"verified"` or `"not-verified"`. Required in `proxy` mode for phone number purchases: without it the router reads `"not-verified"` and refuses the purchase with `403 verification_required`. Ignored in `api_key` and `noauth` modes. |
+| `organization_name`, `app_name` | string | No | The organization's and the app's display names, read in `proxy` mode only. `POST /v1/agents/sync` saves them to `organizations` and `apps` when they changed, and the Slack notices name the organization and the app from there. |
 | `api_key` | string | No | Optional in `proxy` mode. Carried inside the proxy-signed JWT for usage attribution, logs, and token minting; unsigned `?api_key=` query parameters are ignored in `proxy` mode. |
 | `exp` | number (Unix seconds) | Conditional | Required in `api_key` and `proxy` modes. Optional in `noauth` mode. |
 | `iat` | number (Unix seconds) | No | Recommended on all tokens. |

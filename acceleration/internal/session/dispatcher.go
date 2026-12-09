@@ -149,6 +149,11 @@ func (d *dispatcher) checkedCall(ctx context.Context, r route, call llm.ToolCall
 		return nil, err
 	}
 	if r.binding.RequiresApproval(r.tool) || current.RequiresApproval(r.tool) {
+		if !d.approvals.mayApprove(ctx, d.spec, r.binding.RequiresApproval(r.tool)) {
+			parts, how := cannotApprove(call)
+			d.record(ctx, r, call, started, how, nil)
+			return parts, nil
+		}
 		allowed, parts, how, err := d.holdForApproval(ctx, r, call)
 		if !allowed {
 			d.record(ctx, r, call, started, how, err)

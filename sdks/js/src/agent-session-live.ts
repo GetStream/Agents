@@ -191,6 +191,7 @@ export class LiveDriver implements Driver {
         const described = session?.state.getLatestValue().session;
         return aiMessageOf(message, {
           agentId: described?.agent_id ?? "",
+          voiceAgentId: described?.user_id ?? "",
           person: session?.openedAs || described?.user_id || "",
           isTurn: session !== undefined && !session.conversationId,
           reasoningText,

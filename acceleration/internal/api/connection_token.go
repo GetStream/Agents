@@ -16,7 +16,7 @@ import (
 
 // errTokenExportOff is the answer to an export on a deployment with connectors off, which
 // cmd/router builds with no resolver and no scheme (newConnectorResolver, newConnectorRegistry).
-var errTokenExportOff = notConfigured("connection tokens cannot be exported: connectors are not enabled on this deployment")
+var errTokenExportOff = notConfigured("connectors", "connection tokens cannot be exported: connectors are not enabled on this deployment")
 
 // errNotCustomersApp is the answer for a grant issued to an app that is not the customer's
 // own: Stream's (operator), or one the router created for the customer (managed). Only the

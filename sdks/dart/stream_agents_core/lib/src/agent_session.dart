@@ -87,7 +87,9 @@ final class AgentSession {
     List<AgentTool> tools = const [],
     this._watch = true,
   }) : _session = session,
-       _tools = {for (final tool in tools.reversed) tool.name: tool};
+       _tools = {for (final tool in tools.reversed) tool.name: tool},
+       // Seeded with whether the session was opened on its call, which `joined` then follows.
+       _conversation = LiveValueController(const Conversation().onCall(session.callId.isNotEmpty));
 
   /// Where this conversation is held, and who is holding it.
   Backend get backend => _backend;
@@ -136,7 +138,7 @@ final class AgentSession {
   /// The change of tools under way, which the next one waits for ([_oneAtATime]).
   Future<void> _changingTools = Future.value();
 
-  final _conversation = LiveValueController(const Conversation());
+  final LiveValueController<Conversation> _conversation;
   final _isConnected = LiveValueController(false);
   final _failure = LiveValueController<AgentsException?>(null);
   final _approvals = LiveValueController<List<ToolApprovalRequest>>(const []);
@@ -219,9 +221,6 @@ final class AgentSession {
   /// Whether nothing about this session is recorded.
   bool get isIncognito => session.isIncognito;
 
-  /// Whether the agent is currently on a call for this session.
-  bool get isOnCall => session.callId.isNotEmpty;
-
   /// The label a person finds this conversation by, as of the last [update].
   String get title => session.title;
 
@@ -265,6 +264,13 @@ final class AgentSession {
 
   /// The current conversation activity state.
   ConversationState get state => _conversation.value.state;
+
+  /// Whether the agent is on the session's call: voice started here or on another device, and
+  /// not stopped since.
+  ///
+  /// [session]'s `callId` says only what this device last heard from a request. Observe it as
+  /// [conversation]'s [Conversation.isOnCall].
+  bool get isOnCall => _conversation.value.isOnCall;
 
   /// Completes with why this stopped following the conversation, once it has: null for a
   /// session that ended, was closed or was let go of, or the failure of a socket that stopped
@@ -432,7 +438,31 @@ final class AgentSession {
       if (_askAgain(event) case final asking?) {
         pump.pause(asking);
       }
+      unawaited(_readOnCall());
     }
+  }
+
+  /// Reads the session again after a socket resumed without some of the frames it missed, one
+  /// of which may have been a `joined` saying voice stopped or started on another device, and
+  /// takes from it whether the agent is on the call, unless a `joined` read since says so more
+  /// lately.
+  ///
+  /// When it cannot be read, as with no network, it stays as it was until the next `joined`.
+  Future<void> _readOnCall() async {
+    if (_phase == _Phase.closing || _phase == _Phase.closed) {
+      return;
+    }
+    final reports = _conversation.value.onCallReports;
+    final Session now;
+    try {
+      now = await _sessions.get(id);
+    } on Object {
+      return;
+    }
+    final conversation = _conversation.value;
+    _conversation.value = conversation.onCall(
+      conversation.onCallAnswering(now.callId, askedAfter: reports),
+    );
   }
 
   /// Opens the socket again after [error] dropped it, unless it ends the conversation: a
@@ -885,10 +915,16 @@ final class AgentSession {
 
   /// Puts the agent on this session's own call, `agent:<session id>`, and returns [session]
   /// as it now is.
-  Future<Session> startVoice() async => _session = await _sessions.startVoice(id);
+  Future<Session> startVoice() async {
+    final reports = _conversation.value.onCallReports;
+    return _took(await _sessions.startVoice(id), askedAfter: reports);
+  }
 
   /// Takes the agent off this session's call; the conversation goes on in writing.
-  Future<Session> stopVoice() async => _session = await _sessions.stopVoice(id);
+  Future<Session> stopVoice() async {
+    final reports = _conversation.value.onCallReports;
+    return _took(await _sessions.stopVoice(id), askedAfter: reports);
+  }
 
   /// Renames, relabels, pins or unpins this conversation, and returns [session] as it now is.
   ///
@@ -899,13 +935,29 @@ final class AgentSession {
     String? description,
     Map<String, Object?>? custom,
     bool? pinned,
-  }) async => _session = await _sessions.update(
-    id,
-    title: title,
-    description: description,
-    custom: custom,
-    pinned: pinned,
-  );
+  }) async {
+    final reports = _conversation.value.onCallReports;
+    final answer = await _sessions.update(
+      id,
+      title: title,
+      description: description,
+      custom: custom,
+      pinned: pinned,
+    );
+    return _took(answer, askedAfter: reports);
+  }
+
+  /// Holds [answer], the session as the router answered a request sent when the socket had said
+  /// [askedAfter] times whether the agent is on the call, and what it says of the call, unless a
+  /// `joined` read since says so more lately.
+  Session _took(Session answer, {required int askedAfter}) {
+    _session = answer;
+    final conversation = _conversation.value;
+    _conversation.value = conversation.onCall(
+      conversation.onCallAnswering(answer.callId, askedAfter: askedAfter),
+    );
+    return answer;
+  }
 
   /// Pins this conversation, and returns [session] as it now is, with [Session.pinnedAt] set.
   Future<Session> pin() => update(pinned: true);

@@ -38,11 +38,13 @@ func DefaultTranscriberRegistry() *Transcribers {
 
 	registry.Register(deepgram.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
 		return deepgram.NewPrerecorded(deepgram.PrerecordedOptions{
+			APIKey:    spec.APIKey,
+			BaseURL:   spec.BaseURL,
 			Model:     spec.Model,
 			MipOptOut: optsOut(spec),
 			Logger:    spec.Logger,
 		})
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	registry.Register(microsoft.ProviderName, func(spec routing.Spec) (stt.Transcriber, error) {
 		return microsoft.NewPrerecorded(microsoft.PrerecordedOptions{

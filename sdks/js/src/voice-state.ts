@@ -530,6 +530,8 @@ export class VoiceState {
     let personLevel = new AudioLevel(undefined);
     let agentSpeaking = false;
     let personSpeaking = false;
+    let agentCallLevel = 0;
+    let personCallLevel = 0;
     let agentSeen = false;
     let agentHere = false;
 
@@ -549,6 +551,7 @@ export class VoiceState {
         agentLevel = new AudioLevel(stream);
       }
       agentSpeaking = theAgent?.isSpeaking === true;
+      agentCallLevel = theAgent?.audioLevel ?? 0;
       // Only the agent having been on the call and no longer being on it says it left.
       agentHere = agent ? theAgent !== undefined : false;
       if (agentHere) {
@@ -565,6 +568,7 @@ export class VoiceState {
     });
     const local = call.state.localParticipant$.subscribe((participant) => {
       personSpeaking = participant?.isSpeaking === true;
+      personCallLevel = participant?.audioLevel ?? 0;
     });
     const microphone = call.microphone.state.mediaStream$?.subscribe((stream) => {
       const next = stream ?? undefined;
@@ -579,9 +583,11 @@ export class VoiceState {
     const timer = setInterval(() => {
       const now = performance.now();
       const agentRaw = agentLevel.read();
-      const agent = agentMeter.read(agentRaw, now);
-      const person = personMeter.read(personLevel.read(), now);
-      // Without Web Audio the call's own word on who speaks is all there is.
+      const personRaw = personLevel.read();
+      // Without Web Audio, as on React Native, the call's own word on who speaks, and how loudly,
+      // is all there is.
+      const agent = agentRaw === null ? (agentSpeaking ? agentCallLevel : undefined) : agentMeter.read(agentRaw, now);
+      const person = personRaw === null ? (personSpeaking ? personCallLevel : undefined) : personMeter.read(personRaw, now);
       const agentAudible = agentRaw === null ? agentSpeaking : agent !== undefined;
       const { activity, turns } = voice.session.state.getLatestValue();
       const latest = turns[turns.length - 1];

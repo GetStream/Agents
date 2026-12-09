@@ -1,0 +1,190 @@
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Self, TypeVar
+
+from attrs import define as _attrs_define
+from attrs import field as _attrs_field
+
+from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.llm_options import LlmOptions
+    from ..models.search_options import SearchOptions
+    from ..models.sts_options import StsOptions
+    from ..models.stt_options import SttOptions
+    from ..models.tts_options import TtsOptions
+
+
+T = TypeVar("T", bound="RouterConfigRequest")
+
+
+@_attrs_define
+class RouterConfigRequest:
+    """
+    Attributes:
+        name (str): What the config is called, which is unique among the customer's own.
+        llm (LlmOptions | Unset): How this config answers. The names are the response parameters the router already
+            speaks rather than a second vocabulary for the same things. The system prompt is not among them: what the model
+            answers under belongs to the agent asking, not to the config that decides where the asking goes.
+        search (SearchOptions | Unset): How this config finds out today's answers.
+        sts (StsOptions | Unset): How this config holds a conversation with one native audio model, in place of a
+            transcriber, a text model and a voice. What every such model takes is a field here; what only some take is a
+            term, and a request naming a term is routed to a model that declared it or refused, never served by one that
+            ignores it.
+        stt (SttOptions | Unset): How this config transcribes, live or from a recording. A field that only means
+            something on one of the two forms says so: a recording has no endpointing to do, and a socket has no file to
+            write subtitles from. A provider that cannot express a term refuses the request rather than dropping it
+            silently.
+        tts (TtsOptions | Unset): How this config speaks. A provider that cannot express a term refuses the request
+            rather than dropping it silently, since a voice asked to sound urgent and speaking flatly is worse than one that
+            says it cannot.
+        sync_hash (str | Unset): The fingerprint of the file this config was synced from, which the config then carries.
+            Absent for a write that is no sync, which clears it. A replace with the hash the config carries and the same
+            content writes nothing.
+        check_changes (bool | Unset): Refuse a replace, with unsynced_changes (409), when the config carries no
+            sync_hash, because no sync wrote it, and says something else than this body: a sync would write over an edit
+            made outside it, in the dashboard, say. The same content is not refused. A create has nothing stored to write
+            over. Omitted, the replace writes over whatever is there, as a sync that means to write over the edit wants.
+    """
+
+    name: str
+    llm: LlmOptions | Unset = UNSET
+    search: SearchOptions | Unset = UNSET
+    sts: StsOptions | Unset = UNSET
+    stt: SttOptions | Unset = UNSET
+    tts: TtsOptions | Unset = UNSET
+    sync_hash: str | Unset = UNSET
+    check_changes: bool | Unset = UNSET
+    additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        name = self.name
+
+        llm: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.llm, Unset):
+            llm = self.llm.to_dict()
+
+        search: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.search, Unset):
+            search = self.search.to_dict()
+
+        sts: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.sts, Unset):
+            sts = self.sts.to_dict()
+
+        stt: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.stt, Unset):
+            stt = self.stt.to_dict()
+
+        tts: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.tts, Unset):
+            tts = self.tts.to_dict()
+
+        sync_hash = self.sync_hash
+
+        check_changes = self.check_changes
+
+        field_dict: dict[str, Any] = {}
+        field_dict.update(self.additional_properties)
+        field_dict.update(
+            {
+                "name": name,
+            }
+        )
+        if llm is not UNSET:
+            field_dict["llm"] = llm
+        if search is not UNSET:
+            field_dict["search"] = search
+        if sts is not UNSET:
+            field_dict["sts"] = sts
+        if stt is not UNSET:
+            field_dict["stt"] = stt
+        if tts is not UNSET:
+            field_dict["tts"] = tts
+        if sync_hash is not UNSET:
+            field_dict["sync_hash"] = sync_hash
+        if check_changes is not UNSET:
+            field_dict["check_changes"] = check_changes
+
+        return field_dict
+
+    @classmethod
+    def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.llm_options import LlmOptions
+        from ..models.search_options import SearchOptions
+        from ..models.sts_options import StsOptions
+        from ..models.stt_options import SttOptions
+        from ..models.tts_options import TtsOptions
+
+        d = dict(src_dict)
+        name = d.pop("name")
+
+        _llm = d.pop("llm", UNSET)
+        llm: LlmOptions | Unset
+        if isinstance(_llm, Unset):
+            llm = UNSET
+        else:
+            llm = LlmOptions.from_dict(_llm)
+
+        _search = d.pop("search", UNSET)
+        search: SearchOptions | Unset
+        if isinstance(_search, Unset):
+            search = UNSET
+        else:
+            search = SearchOptions.from_dict(_search)
+
+        _sts = d.pop("sts", UNSET)
+        sts: StsOptions | Unset
+        if isinstance(_sts, Unset):
+            sts = UNSET
+        else:
+            sts = StsOptions.from_dict(_sts)
+
+        _stt = d.pop("stt", UNSET)
+        stt: SttOptions | Unset
+        if isinstance(_stt, Unset):
+            stt = UNSET
+        else:
+            stt = SttOptions.from_dict(_stt)
+
+        _tts = d.pop("tts", UNSET)
+        tts: TtsOptions | Unset
+        if isinstance(_tts, Unset):
+            tts = UNSET
+        else:
+            tts = TtsOptions.from_dict(_tts)
+
+        sync_hash = d.pop("sync_hash", UNSET)
+
+        check_changes = d.pop("check_changes", UNSET)
+
+        router_config_request = cls(
+            name=name,
+            llm=llm,
+            search=search,
+            sts=sts,
+            stt=stt,
+            tts=tts,
+            sync_hash=sync_hash,
+            check_changes=check_changes,
+        )
+
+        router_config_request.additional_properties = d
+        return router_config_request
+
+    @property
+    def additional_keys(self) -> list[str]:
+        return list(self.additional_properties.keys())
+
+    def __getitem__(self, key: str) -> Any:
+        return self.additional_properties[key]
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self.additional_properties[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        del self.additional_properties[key]
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.additional_properties

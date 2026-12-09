@@ -17,6 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
 
 // stubProvider stands in for a real provider so routing decisions can be tested without
@@ -330,7 +331,7 @@ func (s *RoutingSuite) shipped(modality Modality) *Router[*stubProvider] {
 	for _, provider := range config[modality].Providers {
 		registry.Register(provider.Provider, func(spec Spec) (*stubProvider, error) {
 			return &stubProvider{model: spec.Model}, nil
-		})
+		}, OverrideAPIKey, OverrideBaseURL)
 	}
 
 	router, err := New(Options[*stubProvider]{
@@ -350,7 +351,9 @@ func (s *RoutingSuite) TestABaseGroupResolvesToTheModelsVisionAgentsPicked() {
 	})
 	s.Require().NoError(err)
 
-	s.Equal("deepgram/flux-general-en", names(candidates)[0],
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("deepgram/flux-general-en", names(usCandidates)[0],
 		"the pinned model heads the group while it is up")
 	s.ElementsMatch([]string{
 		"deepgram/flux-general-en",
@@ -359,7 +362,7 @@ func (s *RoutingSuite) TestABaseGroupResolvesToTheModelsVisionAgentsPicked() {
 		"cartesia/ink-2",
 		"inworld/inworld-stt-1",
 		"together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b",
-	}, names(candidates),
+	}, names(usCandidates),
 		"a group is the list it names and nothing else, so a model joining the router does not join it")
 }
 
@@ -369,13 +372,15 @@ func (s *RoutingSuite) TestTheConversationalGroupLeadsWithGemmaAndKeepsEmberAndL
 	})
 	s.Require().NoError(err)
 
-	s.Equal("gemma/gemma-4-26B-A4B-it", names(candidates)[0],
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("gemma/gemma-4-26B-A4B-it", names(usCandidates)[0],
 		"the cheapest model that holds a short turn heads the group while it is up")
 	s.ElementsMatch([]string{
 		"gemma/gemma-4-26B-A4B-it",
 		"meta/muse-ember-1.0",
 		"openai/gpt-5.6-luna",
-	}, names(candidates),
+	}, names(usCandidates),
 		"Ember and Luna stay in the group, so a turn still has a model when Gemma is down")
 }
 
@@ -397,7 +402,9 @@ func (s *RoutingSuite) TestTheAccurateBaseGroupLeadsWithScribeV3Live() {
 	})
 	s.Require().NoError(err)
 
-	s.Equal("elevenlabs/scribe_v3_live", names(candidates)[0],
+	usCandidates, err := regional(candidates, pricing.RegionUS)
+	s.Require().NoError(err)
+	s.Equal("elevenlabs/scribe_v3_live", names(usCandidates)[0],
 		"the quick model that hears best heads the group while it is up")
 	s.ElementsMatch([]string{
 		"elevenlabs/scribe_v3_live",
@@ -405,7 +412,7 @@ func (s *RoutingSuite) TestTheAccurateBaseGroupLeadsWithScribeV3Live() {
 		"muse/muse-voice-transcribe-1.0",
 		"cartesia/ink-2",
 		"together-nemotron/nvidia/nemotron-3-asr-streaming-0.6b",
-	}, names(candidates))
+	}, names(usCandidates))
 }
 
 func (s *RoutingSuite) TestABaseGroupIsALiveGroupOnly() {
@@ -1684,7 +1691,7 @@ func (s *RoutingSuite) TestDefaultConfigDeclaresVisionOnOpenAIGeminiAnthropicMet
 	s.Require().NoError(err)
 
 	for _, provider := range config[LLM].Providers {
-		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" {
+		if provider.Provider == "openai" || provider.Provider == "gemini" || provider.Provider == "anthropic" || provider.Provider == "meta" || provider.Provider == "xai" || provider.Provider == "mistral" || provider.Provider == "moondream" || provider.Model == "nvidia/NVIDIA-Nemotron-3.5-Super-VL" {
 			s.Containsf(provider.InputModalities, "image", "%s should accept images", provider.Name())
 			continue
 		}

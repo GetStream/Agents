@@ -190,7 +190,9 @@ frames with no network; most new event handling belongs there.
   is never owed. A `responding` for a turn an early delta or tool call already started adds no
   turn but still ends the owed replies; one that came again for a turn already done ends nothing. An `error` in `llm`, or naming no part, ends every open reply and
   leaves somebody talking `Listening`; one in `sts`, `stt`, `tts` or a tool ends nothing.
-  `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
+  `left` ends the conversation and owes nothing more. A `joined` with `on_call` false ends
+  every owed reply with no call running or waiting: on a call each `responded` is owed while it
+  is spoken, and nothing carries it on once the call ends. A reported `failure` lasts until the person
   asks again or a `responding` begins. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for
@@ -313,7 +315,7 @@ what is committed.
 
 The public API is dumped to `core/api/core.api`, and `apiCheck` fails when the release classes
 and the dump differ. A change to the public API regenerates the dump in the same PR, with the
-README's Docker command running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
+Docker command in `sdks/kotlin/DEVELOPMENT.md` running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
 API change. The validator's own wiring needs the `kotlin-android` plugin, which AGP 9 replaces, so
 `core/build.gradle.kts` registers its tasks by hand.
 
@@ -321,7 +323,7 @@ Wait on a condition with a deadline (`until { ... }`), never a fixed delay. A co
 must see an event has to be subscribed before the frame is sent: start it with
 `CoroutineStart.UNDISPATCHED`, or it races the socket.
 
-Docker only; the commands are in the README. Build output stays under `build/` and `.gradle/`,
+Docker only; the commands are in `sdks/kotlin/DEVELOPMENT.md`. Build output stays under `build/` and `.gradle/`,
 which `sdks/kotlin/.gitignore` covers.
 
 ## Reviewing a change

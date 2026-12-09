@@ -53,9 +53,10 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	logs := &lockedBuffer{}
 	// One model answers the call and reviews it, behind the screen that refuses injected.
 	manager, err := NewManager(ManagerOptions{
-		LLM:    screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
-		Store:  s.store,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		Permissions: testPermissions,
+		LLM:         screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
+		Store:       s.store,
+		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return newQuietEdge(), nil
 		},

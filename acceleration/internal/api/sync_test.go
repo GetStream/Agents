@@ -15,6 +15,7 @@ import (
 	"github.com/uptrace/bun"
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -1293,4 +1294,54 @@ func (s *SyncSuite) TestSyncingANewVoiceAgentWithEmptySTSOrCascadeSettingsStaysC
 
 	text := s.sync(map[string]any{"name": "sync-text", "hash": "v1", "mode": "text"})
 	s.Nil(text.Config.Sts)
+}
+
+// ProxiedSyncSuite syncs behind Stream's proxy, whose token names the organization and the app.
+type ProxiedSyncSuite struct {
+	RouterSuite
+}
+
+func TestProxiedSyncSuite(t *testing.T) {
+	proxied := new(ProxiedSyncSuite)
+	proxied.proxied = true
+	runSuite(t, proxied)
+}
+
+func (s *ProxiedSyncSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *ProxiedSyncSuite) TestASyncSavesTheOrganizationAndTheAppTheProxyNamed() {
+	ctx := context.Background()
+	org := s.app.organization
+	org.Tier = "enterprise"
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &org))
+
+	s.syncNamed("v1", "Łódź & Co", "Acme Prod")
+
+	saved, err := s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name)
+	s.Equal("enterprise", saved.Tier, "the organization keeps its tier")
+	app, err := s.store.Apps.Get(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("Acme Prod", app.Name)
+	s.Equal(org.ID, app.OrganizationID)
+
+	s.syncNamed("v2", "", "")
+	saved, err = s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name, "a proxy that names none leaves the names")
+}
+
+// syncNamed syncs an agent as the app's backend, with the organization's and the app's names
+// in the proxy's token.
+func (s *ProxiedSyncSuite) syncNamed(hash, organizationName, appName string) {
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationName: organizationName, AppName: appName,
+	})
+	backend := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, kind: server, token: tok}
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": hash, "instructions": "Be brief."}, &result))
 }

@@ -1622,13 +1622,18 @@ still passes and only the one test that needed an answer steps aside.
 ### Releasing
 
 The **Release JS SDK** workflow publishes to npm, run by hand from the `main` branch.
-semantic-release (`release.config.mjs`) reads the commits since the last `sdk-js-v*` tag and
-counts only those scoped `sdk-js`: `feat(sdk-js):`, `fix(sdk-js):` and `perf(sdk-js):` move the
-patch, and only a breaking change moves the minor. The package is released only as 0.x.y, and
-`release-zero-major.mjs` fails a run, dry runs included, that works out any other version. A commit with any other scope, or none, ships nothing, whatever it touches. The workflow runs
-as a dry run unless that box is unticked, printing the version and notes it would publish.
-semantic-release and its preset are devDependencies of the workspace root, locked in
-`yarn.lock`, and the workflow runs them as `yarn release:sdk-js`.
+semantic-release (`release.config.mjs`) reads the commits since the last `sdk-js-v*` tag and counts
+those that changed what the package ships (`src` or `package.json`), whatever their scope, and those
+scoped `sdk-js`, whatever they changed (`release-commits.mjs`). A pull request counts once, by its
+title, whether it was squashed or merged. Of those, `feat`, `fix` and `perf` move the patch, and
+only a breaking change moves the minor. The package is released only as 0.x.y, and
+`release-zero-major.mjs` fails a run, dry runs included, that works out any other version. A commit
+whose title is not a conventional commit (`AI-1234: …`) and that changed what the package ships is a
+patch, listed under Other Changes; its body is not read, so a `BREAKING CHANGE:` footer under it is
+not a break. The workflow runs as a dry run unless that box is unticked, printing the version and
+notes it would publish. semantic-release, its preset, its commit analyzer and its notes generator
+are devDependencies of the workspace root, locked in `yarn.lock`, and the workflow runs them as
+`yarn release:sdk-js`.
 
 It publishes with npm trusted publishing, so there is no token: npmjs.com trusts GitHub Actions
 for `GetStream/Agents`, workflow `release-sdk-js.yml`, which was set up once the first version

@@ -35,6 +35,24 @@ final readonly class CustomConnectorRequest
         public ?string $syncHash = null,
         // Refuse the create, with unsynced_changes (409), when the newest revision of the id carries no sync_hash, be...
         public ?bool $checkChanges = null,
+        // The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to an...
+        /** @var list<string>|null */
+        public ?array $identity = null,
+        // If true, a user's first consent must sign in with the email your backend gave for that user. Any other acco...
+        public ?bool $ownerEmail = null,
+        // The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every c...
+        public ConnectorRateLimitScope|string|null $rateLimitPer = null,
+        // If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write,...
+        public ?bool $readOnly = null,
+        // The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with...
+        /** @var list<string>|null */
+        public ?array $readOnlyTools = null,
+        // How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_co...
+        public ?int $refreshTtlSeconds = null,
+        // If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the...
+        public ?bool $revokeOnDelete = null,
+        // If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool th...
+        public ?bool $sensitive = null,
     ) {
     }
 
@@ -55,6 +73,14 @@ final readonly class CustomConnectorRequest
             http: array_key_exists('http', $data) && $data['http'] !== null ? CustomHTTPAPI::fromArray(Json::object($data, 'http')) : null,
             syncHash: array_key_exists('sync_hash', $data) && $data['sync_hash'] !== null ? Json::string($data, 'sync_hash') : null,
             checkChanges: array_key_exists('check_changes', $data) && $data['check_changes'] !== null ? Json::bool($data, 'check_changes') : null,
+            identity: array_key_exists('identity', $data) && $data['identity'] !== null ? Json::strings($data, 'identity') : null,
+            ownerEmail: array_key_exists('owner_email', $data) && $data['owner_email'] !== null ? Json::bool($data, 'owner_email') : null,
+            rateLimitPer: array_key_exists('rate_limit_per', $data) && $data['rate_limit_per'] !== null ? Json::enum($data, 'rate_limit_per', ConnectorRateLimitScope::class) : null,
+            readOnly: array_key_exists('read_only', $data) && $data['read_only'] !== null ? Json::bool($data, 'read_only') : null,
+            readOnlyTools: array_key_exists('read_only_tools', $data) && $data['read_only_tools'] !== null ? Json::strings($data, 'read_only_tools') : null,
+            refreshTtlSeconds: array_key_exists('refresh_ttl_seconds', $data) && $data['refresh_ttl_seconds'] !== null ? Json::int($data, 'refresh_ttl_seconds') : null,
+            revokeOnDelete: array_key_exists('revoke_on_delete', $data) && $data['revoke_on_delete'] !== null ? Json::bool($data, 'revoke_on_delete') : null,
+            sensitive: array_key_exists('sensitive', $data) && $data['sensitive'] !== null ? Json::bool($data, 'sensitive') : null,
         );
     }
 
@@ -92,6 +118,30 @@ final readonly class CustomConnectorRequest
         }
         if ($this->checkChanges !== null) {
             $out['check_changes'] = $this->checkChanges;
+        }
+        if ($this->identity !== null) {
+            $out['identity'] = $this->identity;
+        }
+        if ($this->ownerEmail !== null) {
+            $out['owner_email'] = $this->ownerEmail;
+        }
+        if ($this->rateLimitPer !== null) {
+            $out['rate_limit_per'] = Json::enumValue($this->rateLimitPer);
+        }
+        if ($this->readOnly !== null) {
+            $out['read_only'] = $this->readOnly;
+        }
+        if ($this->readOnlyTools !== null) {
+            $out['read_only_tools'] = $this->readOnlyTools;
+        }
+        if ($this->refreshTtlSeconds !== null) {
+            $out['refresh_ttl_seconds'] = $this->refreshTtlSeconds;
+        }
+        if ($this->revokeOnDelete !== null) {
+            $out['revoke_on_delete'] = $this->revokeOnDelete;
+        }
+        if ($this->sensitive !== null) {
+            $out['sensitive'] = $this->sensitive;
         }
         return $out;
     }

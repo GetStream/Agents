@@ -14,6 +14,8 @@ package files
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -244,7 +246,10 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 	}
 
 	key := objectKey(upload.CustomerID, upload.Source)
-	written, err := s.bucket.Write(ctx, key, upload.ContentType, body)
+	// The digest is taken as the file is kept, so a sync can tell the file in its folder from
+	// another one of the same name without the file being sent again.
+	digest := sha256.New()
+	written, err := s.bucket.Write(ctx, key, upload.ContentType, io.TeeReader(body, digest))
 	if err != nil {
 		return store.KnowledgeDocument{}, err
 	}
@@ -254,6 +259,7 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 		Source:      upload.Source,
 		ContentType: upload.ContentType,
 		Bytes:       written,
+		Sha256:      hex.EncodeToString(digest.Sum(nil)),
 		ObjectKey:   key,
 	}
 	if err := s.store.KnowledgeDocuments.Pend(ctx, &document); err != nil {

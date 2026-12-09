@@ -295,7 +295,7 @@ func toLimitGrant(grant store.LimitGrant, now time.Time) LimitGrant {
 }
 
 func (s *Server) createGrant(ctx context.Context, organization string, billed bool, sent LimitGrantInput, audit store.LimitAudit) (*createdGrantResponse, error) {
-	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
+	ref, err := usageTarget(sent.LimitTarget, organization, "api_key", "category")
 	if err != nil {
 		return nil, err
 	}

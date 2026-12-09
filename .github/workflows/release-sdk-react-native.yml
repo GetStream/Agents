@@ -1,8 +1,9 @@
 name: Release React Native SDK
 
-# Run by hand. semantic-release reads the `sdk-react-native` commits since the last
-# `sdk-react-native-v*` tag, publishes @stream-io/stream-agents-react-native to npm and tags the
-# release. See sdks/react-native/release.config.mjs, which takes the JS SDK's rules.
+# Run by hand. semantic-release reads the commits since the last `sdk-react-native-v*` tag that
+# changed what sdks/react-native ships or are scoped `sdk-react-native`, publishes
+# @stream-io/stream-agents-react-native to npm and tags the release. See
+# sdks/react-native/release.config.mjs, which takes the JS SDK's rules.
 on:
   workflow_dispatch:
     inputs:

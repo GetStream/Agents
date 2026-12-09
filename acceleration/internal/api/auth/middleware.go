@@ -39,6 +39,9 @@ type AppAuth struct {
 	// RefuseClientSide writes a 403 server_side_only error and returns true when the request
 	// is authenticated as a non-server-side caller.
 	RefuseClientSide func(w http.ResponseWriter, r *http.Request) bool
+	// RefuseWithoutPermission refuses an end-user device that lacks the permissions of operation.
+	// It writes a 403 permission_denied and returns true.
+	RefuseWithoutPermission func(w http.ResponseWriter, r *http.Request, operation string) bool
 }
 
 // RequireApp authenticates Router API requests and (on Huma operations) enforces
@@ -70,7 +73,11 @@ func (m RequireApp) HumaMiddleware() func(huma.Context, func(huma.Context)) {
 			a.RefuseUnauthenticated(w, r)
 			return
 		}
-		if !isClientAccessible(cont.op) && a.RefuseClientSide(w, r) {
+		if !isClientAccessible(cont.op) {
+			if a.RefuseClientSide(w, r) {
+				return
+			}
+		} else if a.RefuseWithoutPermission(w, r, cont.op.OperationID) {
 			return
 		}
 		cont.next(humachi.NewContext(cont.op, r, w))
@@ -125,6 +132,23 @@ type ServerOnly struct {
 func (m ServerOnly) Handle(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if m.Auth.RefuseClientSide(w, r) {
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Permitted refuses an end-user device that lacks the permissions of Operation, for a route served
+// by hand. On a socket it refuses before the upgrade.
+type Permitted struct {
+	Auth      *AppAuth
+	Operation string
+}
+
+// Handle implements routing.Middleware.
+func (m Permitted) Handle(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if m.Auth.RefuseWithoutPermission(w, r, m.Operation) {
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -236,6 +260,7 @@ var (
 	_ routing.Middleware     = AllowAnonymous{}
 	_ routing.HumaMiddleware = AllowAnonymous{}
 	_ routing.Middleware     = ServerOnly{}
+	_ routing.Middleware     = Permitted{}
 	_ routing.Middleware     = RequireManage{}
 	_ routing.HumaMiddleware = RequireManage{}
 )

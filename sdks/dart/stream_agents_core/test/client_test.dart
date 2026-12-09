@@ -639,9 +639,12 @@ void main() {
         await (await agents.sessions.create(const SessionOptions(timezone: ''))).close();
         expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
 
-        // Tool and typed tool wire declarations.
+        // Tool and typed tool wire declarations. A timeout left unset is not sent, one under a
+        // millisecond goes as 1, since 0 is the router's default, and a session's longer than
+        // the router's 32-bit column goes as the longest it holds, as Kotlin and Swift send.
         await (await agents.sessions.create(
           SessionOptions(
+            toolTimeout: const Duration(microseconds: 1),
             tools: [
               AgentTool(
                 name: 'lookup_order',
@@ -654,6 +657,7 @@ void main() {
             ],
           ),
         )).close();
+        expect((router.last('POST /v1/agents/sessions').json as Map)['tool_timeout_ms'], 1);
         expect((router.last('POST /v1/agents/sessions').json as Map)['tools'], [
           {
             'name': 'lookup_order',
@@ -672,6 +676,7 @@ void main() {
 
         await (await agents.sessions.create(
           SessionOptions(
+            toolTimeout: const Duration(days: 30),
             tools: [
               AgentTool.typed<String>(
                 name: 'weather_lookup',
@@ -681,17 +686,31 @@ void main() {
                 displayTitle: 'Checking the weather',
                 executor: ToolExecutor.client,
                 approval: const ToolApproval(title: 'Share your city?'),
+                timeout: const Duration(microseconds: 1),
                 run: (location) async => location,
+              ),
+              AgentTool.typedWithPictures<String>(
+                name: 'photograph_room',
+                description: 'Take a photo of the room.',
+                fromJson: (json) => '',
+                timeout: const Duration(minutes: 5),
+                run: (_) async => const ToolOutput(text: 'the room'),
               ),
             ],
           ),
         )).close();
-        final [tool as Map] =
+        expect(
+          (router.last('POST /v1/agents/sessions').json as Map)['tool_timeout_ms'],
+          0x7FFFFFFF,
+        );
+        final [tool as Map, pictures as Map] =
             (router.last('POST /v1/agents/sessions').json as Map)['tools'] as List;
         expect(tool['name'], 'weather_lookup');
         expect(tool['display_title'], 'Checking the weather');
         expect(tool['executor'], 'client');
         expect(tool['approval'], {'title': 'Share your city?'});
+        expect(tool['timeout_ms'], 1);
+        expect(pictures['timeout_ms'], 300000);
         expect(tool['parameters'], {
           'type': 'object',
           'properties': {

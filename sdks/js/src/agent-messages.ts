@@ -28,6 +28,8 @@ export const PENDING_MESSAGE_ID = "__pending_user_message__";
 export interface MessageReading {
   /** The agent's user id, who writes its replies. Empty when it is not known. */
   readonly agentId: string;
+  /** The user the agent joins a call as, who writes its spoken replies. Empty when it is not known. */
+  readonly voiceAgentId?: string;
   /** The person signed in here, whom a step's `target_user_id` names when it waits for them. */
   readonly person: string;
   /**
@@ -87,7 +89,7 @@ export function aiMessageOf(message: object & { readonly id: string }, reading: 
   }
   // Generated UI can run the app's tools and mount its components, so only the agent's own reply
   // shows it: anybody in the channel can mark a message of theirs `ai_generated`.
-  const fromAgent = reading.isTurn || writtenByAgent(message, reading.agentId);
+  const fromAgent = reading.isTurn || writtenByAgent(message, reading.agentId) || spokenByAgent(message, reading);
   const ui = assistant && fromAgent ? uiOf(messageField(message, "ai_ui")) : undefined;
   if (ui) {
     parts.push(ui);
@@ -121,6 +123,16 @@ export function writtenByAgent(message: object, agentId: string | undefined): bo
   }
   const author = messageField(message, "user") as { id?: unknown } | undefined;
   return author?.id === agentId;
+}
+
+/** Whether `message` is a reply the agent spoke on a call, which the router writes as the user it joined as. */
+function spokenByAgent(message: object, reading: MessageReading): boolean {
+  const voiceAgentId = reading.voiceAgentId;
+  if (!voiceAgentId || voiceAgentId === reading.person || messageField(message, "source") !== "agent") {
+    return false;
+  }
+  const author = messageField(message, "user") as { id?: unknown } | undefined;
+  return author?.id === voiceAgentId;
 }
 
 /**

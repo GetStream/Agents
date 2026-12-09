@@ -31,7 +31,7 @@ func (s *APIErrorDelegatesSuite) TestEveryConstructorBuildsTheFailureOfItsApierr
 	s.Equal(apierr.PayloadTooLarge("x"), payloadTooLarge("x"))
 	s.Equal(apierr.RateLimited("x"), rateLimited("x"))
 	s.Equal(apierr.Unavailable("x"), unavailable("x"))
-	s.Equal(apierr.NotConfigured("x"), notConfigured("x"))
+	s.Equal(apierr.NotConfigured("f", "x"), notConfigured("f", "x"))
 	s.Equal(apierr.ToolNotConfigured(errors.New("x")), toolNotConfigured(errors.New("x")))
 	s.Equal(apierr.InvalidTimezone("x"), invalidTimezone("x"))
 	s.Equal(apierr.Internal(), internalError())

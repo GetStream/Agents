@@ -144,7 +144,8 @@ func (s *EpisodeReadingSuite) managerOver() *Manager {
 	s.T().Cleanup(conversing.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, STS: conversing, Store: s.store, Stream: s.apps, Phone: s.telephony,
+		Permissions: shadowPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, STS: conversing, Store: s.store, Stream: s.apps, Phone: s.telephony,
 		Conversations: persistent.NewForChats(persistent.StreamApps(s.apps)),
 		Logger:        logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {

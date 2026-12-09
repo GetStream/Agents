@@ -41,6 +41,7 @@ final class AgentTool {
     this.displayTitle,
     this.executor,
     this.approval,
+    this.timeout,
   }) : run = ((arguments) async => ToolOutput(text: await run(arguments)));
 
   /// A tool that answers with pictures as well as words, such as a frame from the camera.
@@ -59,6 +60,7 @@ final class AgentTool {
     this.displayTitle,
     this.executor,
     this.approval,
+    this.timeout,
   });
 
   /// What the model calls it. Must be unique within a session.
@@ -87,6 +89,12 @@ final class AgentTool {
   /// What a person is asked before each call runs, or null to run every call straight away.
   /// A call that asks waits in `AgentSession.approvals` until `AgentSession.decide` answers it.
   final ToolApproval? approval;
+
+  /// How long one call may take, in place of the session's [SessionOptions.toolTimeout]: up to
+  /// 30 minutes. A call still unanswered then fails: the model is told so and the router cancels
+  /// it. In a written conversation a call that asks first waits for the person's answer within
+  /// it too. Null or zero takes the session's.
+  final Duration? timeout;
 
   /// Whether the call this code runs for was cancelled.
   ///
@@ -138,6 +146,7 @@ final class AgentTool {
     String? displayTitle,
     ToolExecutor? executor,
     ToolApproval? approval,
+    Duration? timeout,
   }) => AgentTool(
     name: name,
     description: description,
@@ -146,6 +155,7 @@ final class AgentTool {
     displayTitle: displayTitle,
     executor: executor,
     approval: approval,
+    timeout: timeout,
   );
 
   /// A tool whose arguments [fromJson] reads into a [T] before [run] gets them, and that
@@ -159,6 +169,7 @@ final class AgentTool {
     String? displayTitle,
     ToolExecutor? executor,
     ToolApproval? approval,
+    Duration? timeout,
   }) => AgentTool.withPictures(
     name: name,
     description: description,
@@ -167,6 +178,7 @@ final class AgentTool {
     displayTitle: displayTitle,
     executor: executor,
     approval: approval,
+    timeout: timeout,
   );
 
   /// A JSON Schema object for a tool whose arguments are all strings.

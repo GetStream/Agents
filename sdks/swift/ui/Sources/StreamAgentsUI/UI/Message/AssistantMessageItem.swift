@@ -67,7 +67,8 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
                     showToolCalls: true,
                     onRetryAuthorization: { call in
                         options.onRetryAuthorization(call)
-                    }
+                    },
+                    onTryAgain: options.onTryAgain
                 )
             }
 
@@ -75,7 +76,6 @@ public struct AssistantMessageItem<Factory: AgentSessionComponentFactory>: View 
                 StreamingMessageView(content: options.text, isGenerating: writing)
                     .foregroundStyle(Color(colors.assistantMessageText))
                     .tint(Color(colors.assistantMessageLink))
-                    .markdownTableBorderStyle(TableBorderStyle(color: Color(colors.assistantMessageTableBorder)))
             }
 
             if !sources.isEmpty {

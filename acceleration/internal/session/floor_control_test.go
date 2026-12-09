@@ -114,7 +114,8 @@ func (s *SessionSuite) floorManager(client *audiofloor.Client, routerDefault str
 	s.Require().NoError(err)
 	s.T().Cleanup(speaker.Close)
 	manager, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, STT: transcriber, TTS: speaker, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, STT: transcriber, TTS: speaker, Edge: s.manager.options.Edge,
 		AudioFloor: client, FloorControlDefault: routerDefault, Logger: slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
@@ -271,7 +272,8 @@ func (s *SessionSuite) TestTheRoutersDefaultAsksNothingWithoutAServer() {
 
 	var said bytes.Buffer
 	warned, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, Edge: s.manager.options.Edge,
 		FloorControlDefault: store.FloorControlChorusASR, Logger: slog.New(slog.NewTextHandler(&said, nil)),
 	})
 	s.Require().NoError(err)
@@ -281,7 +283,8 @@ func (s *SessionSuite) TestTheRoutersDefaultAsksNothingWithoutAServer() {
 
 	said.Reset()
 	quiet, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, Edge: s.manager.options.Edge,
 		FloorControlDefault: store.FloorControlChorusASR, AudioFloor: audiofloor.New("http://floor:8080", audiofloor.Opus, nil),
 		Logger: slog.New(slog.NewTextHandler(&said, nil)),
 	})

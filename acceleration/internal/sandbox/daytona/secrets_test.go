@@ -684,6 +684,21 @@ func (s *SecretsSuite) TestAGrantOpensItsHostsInASandboxThatReachesNothingElse()
 	s.Equal("api.github.com,uploads.github.com", created["domainAllowList"])
 }
 
+// TestARefusedConnectInAGrantOnlySandboxNamesTheGrantsHosts: the grant's hosts are Daytona's
+// domain allow list, so its proxy refuses any other host, and they are what code may reach.
+func (s *SecretsSuite) TestARefusedConnectInAGrantOnlySandboxNamesTheGrantsHosts() {
+	s.platform.mu.Lock()
+	s.platform.runBody = `{"result":"URLError: <urlopen error Tunnel connection failed: 403 Forbidden>","exitCode":1}`
+	s.platform.mu.Unlock()
+
+	result, err := s.box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Equal([]string{"api.github.com", "uploads.github.com"}, result.Refused.Reachable)
+	s.False(result.Refused.Router)
+}
+
 func (s *SecretsSuite) TestAGrantAddsItsHostsToTheConfigsDomains() {
 	box := s.granted("stg", sandbox.Config{AllowedDomains: []string{"pypi.org", "api.github.com"}}, github)
 

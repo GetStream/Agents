@@ -15,7 +15,7 @@ import (
 
 // errNoAudit is what the audit paths say on a deployment without a database. The log is
 // rows; there is nothing to serve without somewhere to keep them.
-var errNoAudit = notConfigured("the audit log is not available: no database configured")
+var errNoAudit = notConfigured("audit", "the audit log is not available: no database configured")
 
 // AuditChange is one field that moved.
 type AuditChange struct {

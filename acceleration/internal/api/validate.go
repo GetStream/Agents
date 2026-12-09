@@ -116,7 +116,7 @@ func validationError(err error) error {
 		return nil
 	}
 	if errs, ok := errors.AsType[field.Errors](err); ok {
-		return apierr.ValidationFailed(errs.Error())
+		return apierr.ValidationFailed(errs.Error()).WithExceptionFields(fieldErrorsOf(errs))
 	}
 	return err
 }

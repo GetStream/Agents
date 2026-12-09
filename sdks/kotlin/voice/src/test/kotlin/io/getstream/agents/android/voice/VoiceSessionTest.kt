@@ -6,6 +6,7 @@ import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import io.getstream.agents.android.core.TokenProvider
 import io.getstream.agents.android.core.User
+import io.getstream.video.android.core.DeviceStatus
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
@@ -119,6 +120,14 @@ class VoiceSessionTest {
         assertEquals(VoiceAgentState.Idle, voiceAgentState(false, true, emptyList(), idle))
         assertEquals(VoiceAgentState.Idle, voiceAgentState(true, true, listOf(false), Conversation.State.Responding))
         assertEquals(VoiceAgentState.Idle, voiceAgentState(true, false, emptyList(), idle))
+    }
+
+    /** A microphone with none selected yet says nothing, so the mute set before it stays. */
+    @Test
+    fun `mute follows the call's microphone once it has one`() {
+        assertEquals(false, mutedBy(DeviceStatus.Enabled))
+        assertEquals(true, mutedBy(DeviceStatus.Disabled))
+        assertNull(mutedBy(DeviceStatus.NotSelected))
     }
 
     @Test

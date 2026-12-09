@@ -39,11 +39,12 @@ func (s *TaskShardSuite) nodeIn(shard string, runner, received *taskstest.Runner
 	logger := slog.New(slog.DiscardHandler)
 	listener := s.unstartedNode()
 	options := Options{
-		Routers:   s.modalities,
-		Tasks:     tasks.NewManager(runner),
-		Directory: s.nodeDirectory(listener, shard, logger),
-		Secrets:   s.sealer,
-		Logger:    logger,
+		Routers:     s.modalities,
+		Tasks:       tasks.NewManager(runner),
+		Directory:   s.nodeDirectory(listener, shard, logger),
+		Secrets:     s.sealer,
+		Logger:      logger,
+		Permissions: testPermissions,
 	}
 	if received != nil {
 		options.TaskReceiver = shardroute.NewReceiver(received)

@@ -18,9 +18,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
@@ -150,6 +152,14 @@ func (s *RefusalSuite) TestARefusedRequestKeepsItsAnswer() {
 	} {
 		s.answers(RefusedRequest(fmt.Errorf("outer: %w", row.err)), row.status, row.errorType, row.code, row.message, "")
 	}
+}
+
+// A device refused for a permission would read a 500, or a 403 with another code, when it
+// should read which permissions to ask for.
+func (s *RefusalSuite) TestADeniedErrorIsAPermissionDenied() {
+	denied := &permission.DeniedError{Missing: []permission.Name{permission.SessionVoice}}
+	s.answers(RefusedRequest(stack.Wrap(denied)), 403, "permission", "permission_denied", denied.Error(), "")
+	s.Contains(denied.Error(), `"session.voice"`)
 }
 
 // A refusal taken out of the list would send the caller a 500 that says nothing of what to correct.

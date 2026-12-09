@@ -1,3 +1,13 @@
+## Upcoming
+
+✅ Added
+
+- `VoiceController.toolCalls` and `VoiceToolCalls`: tool-call progress on a call.
+
+🔄 Changed
+
+- `VoiceController.leave()` doesn't stop voice when the agent already left the call.
+
 ## 0.9.0
 
 Released with the repository's `v0.9.0`. Initial release of `stream_agents_voice`, extracting
