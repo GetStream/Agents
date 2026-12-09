@@ -98,8 +98,8 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	return again, nil
 }
 
-// regionToFollow returns the region that response, an answer to a request sent to asked, sends
-// the app to: a 403 wrong_region naming a hosted region other than asked.
+// regionToFollow returns the region to retry at when response is a 403 wrong_region that names
+// a hosted region other than the one in asked.
 func regionToFollow(asked *url.URL, response *http.Response) (string, bool) {
 	target, ok := regionOf(asked, response.Header.Get(RegionURLHeader))
 	if !ok || !refusedForRegion(response) {

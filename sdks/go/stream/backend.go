@@ -406,7 +406,8 @@ func (b Backend) SocketURL(path string) string {
 // socket describes a socket to path on the router of a resolved backend.
 func (b Backend) socket(path string, headers http.Header, logger *slog.Logger) *Socket {
 	socket := NewSocket(b.SocketURL(path), headers, b.HTTPClient, logger)
-	// Only DefaultURL is moved, as for requests: the app's token goes with the handshake.
+	// Only a backend on DefaultURL follows a region, as requests do, so the app's token is not
+	// sent to another host from a custom URL.
 	if b.URL == DefaultURL {
 		socket.app = &regionKey{b.URL, b.APIKey}
 	}

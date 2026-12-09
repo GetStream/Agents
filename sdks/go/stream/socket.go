@@ -102,9 +102,10 @@ func NewSocket(url string, headers http.Header, client *http.Client, logger *slo
 	return &Socket{url: url, headers: headers, dialer: &dialer, logger: logger}
 }
 
-// socketTLS is the TLS config of transport for a WebSocket handshake, which needs HTTP/1.1.
-// net/http adds h2 to the transport's own config at its first request, so the socket takes a copy
-// without it. Clone copies the config only after net/http has changed it, so the two never race.
+// socketTLS returns a copy of transport's TLS config for a WebSocket handshake. net/http adds h2
+// to the transport's config at its first request, and a socket that offers h2 fails its upgrade,
+// so the copy offers no protocol. Clone copies the config after net/http has set it, so reading
+// it never races a request.
 func socketTLS(transport *http.Transport) *tls.Config {
 	config := transport.Clone().TLSClientConfig
 	if config != nil {
@@ -113,10 +114,10 @@ func socketTLS(transport *http.Transport) *tls.Config {
 	return config
 }
 
-// Open dials the router, returning what it said as a RouterError if it refuses the upgrade.
+// Open dials the router and returns a RouterError if the router refuses the upgrade.
 //
-// A socket of a backend on DefaultURL that is refused with a 403 wrong_region is dialled once
-// more at the region named, as a request is, and later sockets of the app start there.
+// After a 403 wrong_region on a DefaultURL backend, it dials once more at the named region
+// and keeps that region for later sockets of the app.
 func (s *Socket) Open(ctx context.Context) error {
 	address := s.url
 	connection, response, err := s.dialer.DialContext(ctx, address, s.headers)
@@ -141,8 +142,8 @@ func (s *Socket) Open(ctx context.Context) error {
 	return nil
 }
 
-// movedBy returns address moved to the region that response, the answer to dialling it, sends
-// the app to, and that region's URL.
+// movedBy returns address with its host set to the region that response names, and that region's
+// URL. It returns false when the socket does not move or response names no region.
 func (s *Socket) movedBy(address string, response *http.Response) (string, string, bool) {
 	if s.app == nil || response == nil {
 		return "", "", false
