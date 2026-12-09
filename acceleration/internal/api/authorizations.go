@@ -1196,7 +1196,7 @@ func missingOAuthClient(err error, manifest core.ResolvedManifest, connectorID, 
 			// A public client has no secret, and PUT oauth-client refuses one (checkOAuthClient).
 			takes = "its client_id"
 		}
-		if manifest.Channel != nil && manifest.Channel.Verifier.Secret == core.SecretProviderApp {
+		if manifest.ReadsProviderAppEvents() {
 			takes += ", and the app's provider_app_id and signing_secret, which its events are verified with"
 		}
 		ways = append(ways, fmt.Sprintf("put the app's own OAuth client with PUT /v1/agents/connectors/%s/oauth-client, "+

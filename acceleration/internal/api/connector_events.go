@@ -176,8 +176,8 @@ func (s *Server) receiveConnectorEvent(w http.ResponseWriter, r *http.Request) {
 //
 //	read the body, at most maxConnectorEventBytes   413 past it
 //	the provider app's record and signing secret    404 errNoConnectorEvents
-//	the customer's latest definition and channel,
-//	  verified with the provider app's secret       404 errNoConnectorEvents
+//	the customer's latest definition, whose channel
+//	  reads a provider app's events                 404 errNoConnectorEvents
 //	verify with the app's secret                    401, nothing changed
 //	then receiveEvent's steps, for the app's customer alone
 func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request) {
@@ -211,7 +211,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	manifest := definition.Manifest
-	if !readsProviderAppEvents(manifest) {
+	if !manifest.ReadsProviderAppEvents() {
 		s.logger.Info("dropped a provider app's event: the connector has no channel verified with the app's own secret",
 			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
@@ -219,13 +219,6 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.receiveEvent(w, r, body, manifest, []byte(secret), app)
-}
-
-// readsProviderAppEvents is whether a connector's channel reads the events of a provider app on
-// the app's own route: only a channel verified with the app's own secret does
-// (receiveProviderAppEvent).
-func readsProviderAppEvents(manifest core.Manifest) bool {
-	return manifest.Channel != nil && manifest.Channel.Verifier.Secret == core.SecretProviderApp
 }
 
 // answerProviderAppHandshake is the GET a provider checks a provider app's events URL with
