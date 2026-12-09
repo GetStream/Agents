@@ -26,8 +26,8 @@ const (
 	regionURL   = "https://us.router.test"
 )
 
-// The names a gateway and the SDKs rely on, written out here and not read from the router's constants,
-// so a rename on the router side fails a test.
+// A gateway and the SDKs rely on these names. They are literals and not the router's constants,
+// so a rename in the router fails a test.
 const (
 	wireEdgeRegionHeader = "X-Stream-Edge-Region"
 	wireRegionURLHeader  = "Stream-Region-URL"
@@ -132,7 +132,7 @@ func (s *WrongRegionSuite) TestAnEndUsersRequestThroughAForeignGatewayIsRefusedT
 	s.refusedThrough(s.client, euShard)
 }
 
-// New work is refused as a read is.
+// A new session through a foreign gateway is refused the same way a read is.
 func (s *WrongRegionSuite) TestAUSOnlyAppsNewSessionThroughAnEUGatewayIsRefused() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
@@ -153,7 +153,7 @@ func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtThe
 	s.Equal(http.StatusForbidden, status)
 }
 
-// The refusal is logged and counted as any answer is, under the request id the caller was sent.
+// The refusal gets an access log line and a count, with the request id the caller was sent.
 func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
@@ -382,8 +382,8 @@ func (s *WrongRegionPeerSuite) TestARequestAboutAPeersSessionThroughAnEUGatewayI
 	s.Require().Equal(http.StatusForbidden, status, string(answer))
 }
 
-// A node with no store cannot read the app's policy, so it answers as it would without a gateway.
-// Reading the store anyway panics, which drops the connection.
+// A node with no store cannot read the app's policy, so it serves the request as if no gateway sent it.
+// Without that guard the read panics and the connection drops.
 func (s *WrongRegionPeerSuite) TestANodeWithNoStoreServesARequestThroughAnEUGatewayWithoutPanicking() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 	storeless, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
