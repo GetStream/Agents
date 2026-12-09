@@ -908,8 +908,7 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	return spec.Holding(session.Call{Type: call.CallType, ID: call.CallID}), nil
 }
 
-// configSpec is the spec of the agent config called configID, as the caller may use it. An empty id is
-// no config.
+// configSpec is the spec that the agent config configID makes. A session of no config has an empty id and an empty spec.
 func (s *Server) configSpec(ctx context.Context, customerID, configID string) (session.Spec, error) {
 	if configID == "" {
 		return session.Spec{}, nil
