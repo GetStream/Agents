@@ -687,6 +687,38 @@ func (s *ConfigsSuite) TestADefinitionWithADisplayTitleLongerThan80CharactersIsR
 	s.Contains(failure.ExceptionFields, "tools.0.definitions.0.display_title")
 }
 
+func (s *ConfigsSuite) TestADefinitionWithADisplayTitleOf80CharactersIsAccepted() {
+	status, _ := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "get_location", "description": "Where the person is.", "display_title": strings.Repeat("a", 80)})
+
+	s.Equal(http.StatusCreated, status)
+}
+
+// A group names at most 128 functions, so 128 definitions are the most a group holds without a repeat.
+func (s *ConfigsSuite) TestAGroupOf128FunctionsHoldsADefinitionOfEach() {
+	var names, definitions []any
+	for i := range 128 {
+		name := fmt.Sprintf("fn_%d", i)
+		names = append(names, name)
+		definitions = append(definitions, map[string]any{"name": name, "description": "Does " + name + "."})
+	}
+	status, _ := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "assistant", "tools": []any{map[string]any{"name": "device", "tools": names, "definitions": definitions}}})
+
+	s.Equal(http.StatusCreated, status)
+}
+
+func (s *ConfigsSuite) TestAGroupWithMoreThan128DefinitionsIsRefusedForTheirNumber() {
+	var definitions []any
+	for range 129 {
+		definitions = append(definitions, map[string]any{"name": "get_location", "description": "Where the person is."})
+	}
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", definitions...)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure.ExceptionFields, "tools.0.definitions")
+}
+
 func (s *ConfigsSuite) TestADefinitionOfAFunctionOnlyAnotherGroupNamesIsRefused() {
 	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "assistant", "tools": []any{
