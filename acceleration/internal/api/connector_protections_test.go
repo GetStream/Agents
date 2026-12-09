@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -248,4 +249,26 @@ func (s *ConfigsSuite) TestASensitiveCustomConnectorsOwnReadOnlyToolsAreAccepted
 	s.Contains(failure, `connector binding "records" can send data out`)
 	s.Equal(http.StatusBadRequest, namedOther, "a tool read_only_tools does not name may write")
 	s.Contains(otherFailure, `connector binding "records" can send data out`)
+}
+
+// A config saved before its custom connector turned sensitive is not changed, but it opens no
+// session while it binds a tool that may send data out: a session runs the check again.
+func (s *SessionConnectorsSuite) TestAConfigSavedBeforeItsCustomConnectorTurnedSensitiveOpensNoSession() {
+	id := "custom_records" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := map[string]any{"id": id, "name": "Records", "endpoint": "https://8.8.8.8/mcp", "schemes": []string{bearer.Name}}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", connector, nil))
+	config := s.config(sessionGranting(id, "records", "lookup"), sessionGitHubGranting("code", "create_issue"))
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+	connector["sensitive"], connector["read_only"] = true, true
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", connector, nil))
+
+	var kept AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+config, nil, &kept))
+	s.Require().NotNil(kept.Connectors)
+	s.Len(*kept.Connectors, 2, "the config keeps both bindings")
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(refused.Message, `connector binding "records" binds "`+id+`", whose tools read private data`)
 }
