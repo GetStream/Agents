@@ -18,6 +18,7 @@ final readonly class ToolDefinition
         public string $description,
         // The name of the function, as the group's tools names it.
         public string $name,
+        // The question a person answers before a call of the function runs. If you do not send it, the definition has...
         public ?SessionToolApproval $approval = null,
         // A short title for a call of the function, such as "Checking your location". If you do not send it, the func...
         public ?string $displayTitle = null,

@@ -11517,6 +11517,7 @@ export type components = {
         readonly ToolCallStatus: "in_progress" | "waiting" | "success" | "failed" | "cancelled";
         /** @description The description, arguments and approval of one function in a tool group. */
         readonly ToolDefinition: {
+            /** @description The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question. */
             readonly approval?: components["schemas"]["SessionToolApproval"];
             /** @description A text that says what the function does. */
             readonly description: string;

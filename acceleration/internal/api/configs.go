@@ -2215,7 +2215,7 @@ type ToolDefinition struct {
 	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"A text that says what the function does."`
 	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments."`
 	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"A short title for a call of the function, such as \"Checking your location\". If you do not send it, the function has no title."`
-	Approval     *SessionToolApproval `json:"approval,omitempty"`
+	Approval     *SessionToolApproval `json:"approval,omitempty" doc:"The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question."`
 }
 
 func (*ToolDefinition) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

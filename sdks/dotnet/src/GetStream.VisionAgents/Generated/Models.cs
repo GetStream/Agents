@@ -17513,6 +17513,9 @@ namespace GetStream.VisionAgents.Models
     public partial class ToolDefinition
     {
 
+        /// <summary>
+        /// The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question.
+        /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("approval")]
         public SessionToolApproval? Approval { get; set; } = default!;
 

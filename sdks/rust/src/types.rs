@@ -14798,6 +14798,7 @@ impl ::std::convert::TryFrom<::std::string::String> for ToolCallStatus {
 ///The description, arguments and approval of one function in a tool group.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ToolDefinition {
+    ///The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub approval: ::std::option::Option<SessionToolApproval>,
     ///A text that says what the function does.

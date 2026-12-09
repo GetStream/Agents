@@ -11916,6 +11916,7 @@ components:
       properties:
         approval:
           $ref: '#/components/schemas/SessionToolApproval'
+          description: The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question.
         description:
           description: A text that says what the function does.
           maxLength: 4096
