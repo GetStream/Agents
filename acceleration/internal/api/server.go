@@ -257,8 +257,9 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
-	// CallbackURL is the public address of this region's routers only, which telephony vendors
-	// call back on. Config gives it with no trailing slash. Empty means PublicURL.
+	// CallbackURL is the public address of this region's routers only, which telephony vendors call
+	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
+	// wrong_region.
 	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
@@ -407,6 +408,7 @@ type Server struct {
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
 	// callbackURL is options.CallbackURL, empty when this region has no URL of its own.
+	// refusedAtForeignEdge sends a caller here too.
 	callbackURL string
 	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
 	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
@@ -453,8 +455,9 @@ type Server struct {
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
 	// shardLogs throttles the lines that work meant for another shard logs, done here or refused,
-	// to once a minute per shard and work. Placement by a number's country or a user's last shard
-	// names another shard for every such call or message, and no router reaches its nodes.
+	// to once a minute per shard and work, and the line of a policy that could not be read to once a
+	// minute per app. Placement by a number's country or a user's last shard names another shard for
+	// every such call or message, and no router reaches its nodes.
 	shardLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
@@ -1766,7 +1769,7 @@ const corsMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
 // corsExposedHeaders are the response headers a page's script may read.
 const corsExposedHeaders = "Server-Timing, " + RequestIDHeader + ", " + quotaLimitHeader + ", " +
-	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader
+	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader + ", " + regionURLHeader
 
 // withCORS lets a browser at the API from the origins originAllowed accepts.
 //

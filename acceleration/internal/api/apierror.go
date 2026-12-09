@@ -133,6 +133,8 @@ const (
 	codeBillingNotEnabled = "billing_not_enabled"
 	// A number another app holds where this one's lines are made (phone.go).
 	codePhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
+	// An app kept in one geography sent a request through a gateway outside it.
+	codeWrongRegion = "wrong_region"
 )
 
 // The constructors live in apierr, so a controller can use them too. These delegates spare the call sites here.

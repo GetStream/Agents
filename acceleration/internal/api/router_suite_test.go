@@ -1146,17 +1146,30 @@ func (s *RouterSuite) failFirstQueries(value string, n int64) {
 	s.T().Cleanup(func() { s.failing.value.Store(nil) })
 }
 
+// hangUpOnQuery has the caller hang up, by calling hangUp, when the first query that contains
+// value runs, until the test ends. hangUp cancels the context the caller's request was made with.
+func (s *RouterSuite) hangUpOnQuery(value string, hangUp context.CancelFunc) {
+	s.failing.hangUp.Store(&hangUp)
+	s.T().Cleanup(func() { s.failing.hangUp.Store(nil) })
+	s.failFirstQueries(value, 1)
+}
+
 // failingQueries makes each query that contains a value fail, while it has failures left. The
 // query stops before Postgres gets it, with the same error as when the database does not answer
-// in time.
+// in time, or, with hangUp set, as when the caller hangs up.
 type failingQueries struct {
-	value atomic.Pointer[string]
-	left  atomic.Int64
+	value  atomic.Pointer[string]
+	left   atomic.Int64
+	hangUp atomic.Pointer[context.CancelFunc]
 }
 
 func (f *failingQueries) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	value := f.value.Load()
 	if value == nil || !strings.Contains(event.Query, *value) || f.left.Add(-1) < 0 {
+		return ctx
+	}
+	if hangUp := f.hangUp.Load(); hangUp != nil {
+		(*hangUp)()
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Time{})
