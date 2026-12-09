@@ -964,7 +964,7 @@ function typedTree({ inline, nested, lines }: Written, key: string, where: strin
     return flow([said, ...nested].join(" "), key, where, typedScalar);
   }
   if (said) {
-    return typedScalar(said);
+    return typedScalar(said, key, where);
   }
   return nested.length > 0 ? blockTree(lines, key, where) : null;
 }
@@ -1348,7 +1348,7 @@ const YAML_ESCAPES: Record<string, string> = {
 const YAML_HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 };
 
 /** The text of a quoted scalar: `''` in single quotes and a backslash escape in double quotes are one character. */
-function unquote(word: string): string {
+function unquote(word: string, key: string, where: string): string {
   const body = word.slice(1, -1);
   if (word.startsWith("'")) {
     return body.replaceAll("''", "'");
@@ -1365,23 +1365,27 @@ function unquote(word: string): string {
     if (digits !== undefined) {
       const code = body.slice(at + 1, at + 1 + digits);
       if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(code) || parseInt(code, 16) > 0x10ffff) {
-        throw new ConfigurationError(`${JSON.stringify(word)}: \\${escape}${code} is not a YAML escape`);
+        throw new ConfigurationError(
+          `${where}: ${key}: ${word} has \\${escape}${code}, which is not a code point: \\x takes 2 hex digits, \\u 4 and \\U 8, up to 10FFFF`,
+        );
       }
       text += String.fromCodePoint(parseInt(code, 16));
       at += digits;
     } else if (escape in YAML_ESCAPES) {
       text += YAML_ESCAPES[escape];
     } else {
-      throw new ConfigurationError(`${JSON.stringify(word)}: \\${escape} is not a YAML escape`);
+      throw new ConfigurationError(
+        `${where}: ${key}: ${word} has \\${escape}, which YAML does not take in double quotes: write \\\\${escape} or use single quotes`,
+      );
     }
   }
   return text;
 }
 
 /** A scalar as YAML types it: a quoted one is text, and an unquoted one may be null, a boolean or a number. */
-function typedScalar(word: string): Leaf {
+function typedScalar(word: string, key: string, where: string): Leaf {
   if (/^(["']).*\1$/.test(word)) {
-    return unquote(word);
+    return unquote(word, key, where);
   }
   if (/^(|~|null|Null|NULL)$/.test(word)) {
     return null;
@@ -1429,7 +1433,7 @@ function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
     if (at < rows.length && indent(rows[at] as string) > column) {
       throw unreadable(rows[at] as string);
     }
-    return typedScalar(said);
+    return typedScalar(said, key, where);
   };
   let depth = 0;
   const node = (): Tree<Leaf> => {
@@ -1472,7 +1476,7 @@ function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
         throw unreadable(line);
       }
       const given = entry[1] as string;
-      const name = (/^(["']).*\1$/.test(given) ? unquote(given) : scalar(given)) ?? "";
+      const name = (/^(["']).*\1$/.test(given) ? unquote(given, key, where) : scalar(given)) ?? "";
       if (mapped.has(name)) {
         throw new ConfigurationError(`${where}: ${key}: ${JSON.stringify(name)} is written twice`);
       }
@@ -1597,7 +1601,7 @@ function flow<L = string | undefined>(
   text: string,
   key: string,
   where: string,
-  leaf: (word: string) => L = scalar as (word: string) => L,
+  leaf: (word: string, key: string, where: string) => L = scalar as (word: string) => L,
 ): Tree<L> {
   let at = 0;
   let depth = 0;
@@ -1643,7 +1647,7 @@ function flow<L = string | undefined>(
     space();
     const open = text.charAt(at);
     if (open !== "{" && open !== "[") {
-      return leaf(word(ends));
+      return leaf(word(ends), key, where);
     }
     at++;
     if (++depth > MAX_NESTING) {
@@ -1658,7 +1662,7 @@ function flow<L = string | undefined>(
         items.push(value(",]"));
       } else {
         const given = word(":,}");
-        const name = typed ? (/^(["']).*\1$/.test(given) ? unquote(given) : scalar(given)) : scalar(given);
+        const name = typed ? (/^(["']).*\1$/.test(given) ? unquote(given, key, where) : scalar(given)) : scalar(given);
         if (!name || text.charAt(at) !== ":") {
           throw unreadable();
         }

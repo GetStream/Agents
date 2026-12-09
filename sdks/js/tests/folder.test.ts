@@ -622,6 +622,44 @@ describe("loadFolder", () => {
     assert.equal(await read("'one \\n stays, it''s'"), "one \\n stays, it's");
     await assert.rejects(read('"bad \\q escape"'), ConfigurationError);
     await assert.rejects(read('"bad \\u12 escape"'), ConfigurationError);
+    await assert.rejects(read('"bad \\UFFFFFFFF escape"'), ConfigurationError);
+    await assert.rejects(read('"\\U00110000"'), ConfigurationError);
+    assert.equal(await read('"\\U0010FFFF"'), "\u{10FFFF}");
+    assert.equal(await read('"\\U0001F600 \\xe9"'), "\u{1F600} \u00e9");
+  });
+
+  it("names the file and the key when a double-quoted text has an escape YAML has none of", async () => {
+    const lines = (definitions: string[]) =>
+      ["tools:", "  - name: device", "    tools: [get_location]", "    definitions:", ...definitions, ""].join("\n");
+    const refused = async (definitions: string[]) =>
+      assert.rejects(loadFolder(await agentDir({ "agent.yaml": lines(definitions) })), (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError);
+        assert.match(error.message, /\/agent\.yaml: (tools|definitions): "/);
+        return true;
+      });
+    const message = async (definitions: string[]): Promise<string> => {
+      try {
+        await loadFolder(await agentDir({ "agent.yaml": lines(definitions) }));
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return "";
+    };
+
+    for (const rows of [
+      ['      - {name: get_location, description: "^\\d{5}$"}'],
+      ["      - name: get_location", '        description: "^\\d{5}$"'],
+      ["      - name: get_location", "        parameters:", '          "a\\qb": {type: string}'],
+      ["      - name: get_location", '        parameters: {"a\\qb": {type: string}}'],
+      ['      - {name: get_location, description: "\\UFFFFFFFF"}'],
+      ["      - name: get_location", '        description: "\\u12"'],
+    ]) {
+      await refused(rows);
+    }
+    const escapeText = await message(["      - name: get_location", '        description: "^\\d{5}$"']);
+    assert.match(escapeText, /has \\d, which YAML does not take in double quotes: write \\\\d or use single quotes/);
+    const codeText = await message(['      - {name: get_location, description: "\\UFFFFFFFF"}']);
+    assert.match(codeText, /has \\UFFFFFFFF, which is not a code point/);
   });
 
   it("reads a quoted key with its quote characters, in block and flow style", async () => {
