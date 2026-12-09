@@ -511,6 +511,26 @@ func (s *AuthorizationsSuite) TestAForcedDeleteGoesOnWhenAConnectionIsDeletedWhi
 	s.assertConnectorDeleted(connector, ids)
 }
 
+// A forced delete that another forced delete of the same connector finishes before, while it
+// reads the grants, answers that the connector does not exist, as a delete that came second
+// always did. The first delete revoked both grants, and the second revokes none.
+func (s *AuthorizationsSuite) TestAForcedDeleteThatLosesToAnotherForcedDeleteAnswersNotFound() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	s.beforeQueryOnce("(id = '"+connector+"') AND (revision = 1) LIMIT 1", func() {
+		s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+	})
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusNotFound, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"not_found"`)
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, ids)
+}
+
 // sealUnderUnknownKey says connection id's tokens are sealed under a key version the router does
 // not hold, so they cannot be opened.
 func (s *AuthorizationsSuite) sealUnderUnknownKey(id string) {

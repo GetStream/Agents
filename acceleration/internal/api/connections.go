@@ -575,9 +575,9 @@ func (s *Server) revocableGrants(ctx context.Context, connections []store.Connec
 
 // readRevocableGrants is revocableGrants, and why the grants it left out could not be read. A
 // connection that does not opt in is not read, so its row is left as it was: a read may write
-// (pgsealed rewraps a blob under an old key). A connection deleted since it was listed is left
-// out with no error: its own delete revoked its grant. Each revision is read once, as a
-// client's connections are mostly of one.
+// (pgsealed rewraps a blob under an old key). A connection deleted since it was listed, alone
+// or with its connector, is left out with no error: that delete revoked its grant. Each
+// revision is read once, as a client's connections are mostly of one.
 func (s *Server) readRevocableGrants(ctx context.Context, connections []store.ConnectorConnection) (map[string]core.CredentialState, error) {
 	type revision struct {
 		connector string
@@ -591,6 +591,11 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 		revokes, read := optsIn[key]
 		if !read {
 			definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+			// The store deletes a connector's definitions with its connections, so the
+			// connection is gone too.
+			if errors.Is(err, store.ErrNoConnectorDefinition) {
+				continue
+			}
 			if err != nil {
 				unread = append(unread, stack.Wrap(fmt.Errorf("api: read whether the grant of connection %s is revoked: %w", connection.ID, err)))
 				continue
