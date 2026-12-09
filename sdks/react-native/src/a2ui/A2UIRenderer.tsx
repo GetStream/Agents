@@ -13,7 +13,9 @@ import {
 import {
   A2UIEngine,
   A2UIEngineContext,
+  a2uiEngineKit,
   type A2UIError,
+  a2uiInstructions,
   A2UIReplyContext,
   createA2UIRendererCore,
 } from "@stream-io/stream-agents/react/a2ui";
@@ -123,6 +125,11 @@ export class NativeA2UIEngine extends A2UIEngine {
     this.mediaUrl = options.mediaUrl ?? aiUIPublicMediaURL;
   }
 
+  // React Native loads the A2UI core with the renderer.
+  protected override engineKit() {
+    return a2uiEngineKit;
+  }
+
   /** The address an Image, Video or AudioPlayer loads for a link the agent wrote, if any. */
   mediaSource(value: unknown) {
     return aiUIMediaSource(value, this.mediaUrl);
@@ -149,6 +156,7 @@ export const createA2UIRenderer = (options: A2UIRendererOptions = {}): AIUIRende
       remove: options.removing,
     },
     (host) => new NativeA2UIEngine(host, options),
+    a2uiInstructions,
   );
 
 const styles = StyleSheet.create({

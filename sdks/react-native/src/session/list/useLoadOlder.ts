@@ -9,7 +9,7 @@ const START_THRESHOLD = 0.1;
 export type UseLoadOlderOptions = {
   listRef: RefObject<LegendListRef | null>;
   /** Loads the rows before the first one. `undefined` once there are none left. */
-  loadOlderMessages?: (() => Promise<void> | void) | undefined;
+  loadOlderMessages?: (() => Promise<boolean | void> | void) | undefined;
 };
 
 /**

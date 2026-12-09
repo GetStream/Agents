@@ -10,6 +10,7 @@ import { ohridLines, uiComponents } from "./a2ui-ohrid";
 import {
   A2UI_DEFAULT_CATALOG_ID,
   A2UI_WEB_CATALOG_ID,
+  type A2UIError,
   type A2UIRendererOptions,
   createA2UIRenderer,
 } from "../src/a2ui";
@@ -68,7 +69,7 @@ const calendarCheck = defineAIUIComponent<{ end: Date; start: Date }>(
 
 const setup = (options: A2UIRendererOptions = {}) => {
   const sent: AIUIAction[] = [];
-  const errors: { code: string; message: string; surfaceId?: string }[] = [];
+  const errors: A2UIError[] = [];
   // The links the host was asked to open, as the app's `open` gets them.
   const opened: string[] = [];
   const ui = new AIUIHost({
