@@ -146,7 +146,9 @@ dev = [
 
 [tool.mypy]
 python_version = "3.12"
-mypy_path = ["sdks/python"]
+# plugins/stream is a base of its own: stream_agents is a top-level package there, and it ships
+# py.typed, so without this mypy sees it both as plugins.stream.stream_agents and stream_agents.
+mypy_path = ["sdks/python", "plugins/stream"]
 # Gradual typing → can tighten over time
 ignore_missing_imports = true
 check_untyped_defs = true
