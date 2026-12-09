@@ -1298,7 +1298,10 @@ func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
           additionalProperties: false
         approval:
           title: Share your location?
+          message: Only your city is shared.
           reason_argument: purpose
+          allow_title: Share
+          decline_title: Not now
       - {name: list_events, description: The person's events for a day.}
 `)
 	router := newBackend(t)
@@ -1314,7 +1317,8 @@ func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `[{"approval":{"reason_argument":"purpose","title":"Share your location?"},` +
+	want := `[{"approval":{"allow_title":"Share","decline_title":"Not now",` +
+		`"message":"Only your city is shared.","reason_argument":"purpose","title":"Share your location?"},` +
 		`"description":"Where the person is, as a city.","display_title":"Checking your location",` +
 		`"name":"get_location","parameters":{"additionalProperties":false,"properties":{` +
 		`"accuracy":{"minimum":1,"type":"integer"},` +
