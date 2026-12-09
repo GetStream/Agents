@@ -235,6 +235,8 @@ func chatRoleKind(role string) auth.Kind {
 	case "anonymous":
 		return auth.KindAnonymous
 	default:
+		// On purpose: any other role is one only the app's backend can give, so its user signed in.
+		// A built-in role Chat adds later for people who did not sign in needs a case here.
 		return auth.KindAuthenticated
 	}
 }
