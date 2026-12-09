@@ -330,6 +330,15 @@ func (s *SocketRegionSuite) TestARegionThatCannotBeReachedIsNotKept() {
 	s.Equal("wss://"+homeHost+"/x", s.socketURL())
 }
 
+func (s *SocketRegionSuite) TestADefaultURLThatCannotBeReachedIsTheErrorReturned() {
+	s.unreachable = homeHost
+
+	err := s.transcribe(s.backend())
+
+	s.ErrorContains(err, "connection refused")
+	s.Equal("wss://"+homeHost+"/x", s.socketURL())
+}
+
 func (s *SocketRegionSuite) TestTheHandshakeGoesThroughTheHTTPClientsTransport() {
 	opened := make(chan Frame, 1)
 	s.serve(unresolved, started(opened))
