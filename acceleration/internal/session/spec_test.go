@@ -1051,6 +1051,22 @@ func (s *SpecSuite) TestShadowCountsNoCameraForSkillsItCouldNotRead() {
 	}
 }
 
+// The session loads the skills the check read, so a skill edited between the check and the load cannot give a
+// guest the camera.
+func (s *SpecSuite) TestTheSessionLoadsTheSkillsTheCheckRead() {
+	for _, mode := range []config.PermissionsMode{config.PermissionsEnforce, config.PermissionsShadow} {
+		checker := permission.NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
+		manager := &Manager{options: ManagerOptions{Permissions: checker}}
+		spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+		s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+		s.Require().NotNil(spec.checkedSkills, mode)
+		s.Equal("vision", spec.checkedSkills.Skills[0].Name, mode)
+	}
+}
+
 // Enforce still takes the camera out of skills it could not read, in an app that shadow lists for enforce.
 func (s *SpecSuite) TestAnAppListedForEnforceLosesTheCameraOfSkillsItCouldNotRead() {
 	app := "app-" + rand.Text()
