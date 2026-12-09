@@ -143,7 +143,9 @@ class TestRouter : AutoCloseable {
             }
         }
         routing {
-            webSocket("/v1/agents/sessions/{id}/events") {
+            // Upgraded only when the SDK asks for the router's subprotocol, which it then answers
+            // with, as the router does: a handshake without it falls through and is answered 404.
+            webSocket("/v1/agents/sessions/{id}/events", protocol = Backend.WS_PROTOCOL) {
                 val reading = launch {
                     try {
                         for (frame in incoming) {

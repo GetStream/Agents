@@ -96,7 +96,7 @@ func writeEnd(err error, gone <-chan error) socketEnd {
 }
 
 // sessionEnd is why a socket closed with code once its session's events stopped: a router
-// restarting (1012, endingOf) or the session's end.
+// restarting (1012, resolveEnding) or the session's end.
 func sessionEnd(code int) socketEnd {
 	if code == websocket.CloseServiceRestart {
 		return socketEnd{cause: routerShutdown, code: code}

@@ -15,16 +15,30 @@ const (
 	DefaultEchoDelayMs = 60
 )
 
-// AcousticMixer applies deterministic gain, background noise floor, simultaneous
-// background room speech, and speakerphone acoustic echo to outgoing caller PCM frames.
+// RoomEventSamples is a preloaded timed background clip mixed into outgoing frames starting
+// at StartFrame (AtMs / 20 ms).
+type RoomEventSamples struct {
+	StartFrame int
+	Samples    []int16
+	Gain       float64
+}
+
+// AcousticMixer applies deterministic gain, background noise floor (white or 1/f pink),
+// simultaneous looping background room speech, timed multi-speaker room events, and
+// speakerphone acoustic echo to outgoing caller PCM frames.
 type AcousticMixer struct {
 	noiseState uint32
+	pinkB0     float64
+	pinkB1     float64
+	pinkB2     float64
 	acoustics  Acoustics
 	echoBuf    [][]int16
 	echoLP     float64
 	bgSamples  []int16
 	bgOffset   int
 	bgGain     float64
+	roomEvents []RoomEventSamples
+	stepFrame  int
 	lossState  uint32
 	inLoss     bool
 }
@@ -69,9 +83,16 @@ func (m *AcousticMixer) SetBackground(samples []int16, db float64) {
 	m.bgGain = dbToLinear(db)
 }
 
+// SetRoomEvents configures timed one-shot room audio overlays for the current step and resets
+// the step frame counter.
+func (m *AcousticMixer) SetRoomEvents(events []RoomEventSamples) {
+	m.roomEvents = events
+	m.stepFrame = 0
+}
+
 // Mix produces one 20 ms outgoing caller PCM frame by combining dry caller samples
 // (may be nil for silence) with gain, background noise, optional background talker,
-// and delayed speakerphone echo.
+// timed room events, and delayed speakerphone echo.
 func (m *AcousticMixer) Mix(caller []int16) []int16 {
 	noiseDB := m.acoustics.NoiseDB
 	if noiseDB == 0 {
@@ -79,12 +100,21 @@ func (m *AcousticMixer) Mix(caller []int16) []int16 {
 	}
 	noiseAmp := dbToLinear(noiseDB) * 32767.0
 	callerGain := dbToLinear(m.acoustics.GainDB)
+	pink := m.acoustics.NoiseProfile == "pink"
 
 	out := make([]int16, FrameSamples)
 	for i := range FrameSamples {
 		m.noiseState = m.noiseState*1664525 + 1013904223
 		u := (float64(m.noiseState>>16)/65535.0)*2.0 - 1.0
-		v := u * noiseAmp
+		n := u
+		if pink {
+			// Paul Kellet's 3-pole 1/f filter, scaled to match white-noise RMS.
+			m.pinkB0 = 0.99765*m.pinkB0 + u*0.0990460
+			m.pinkB1 = 0.96300*m.pinkB1 + u*0.2965164
+			m.pinkB2 = 0.57000*m.pinkB2 + u*1.0526913
+			n = (m.pinkB0 + m.pinkB1 + m.pinkB2 + u*0.1848) * 0.28
+		}
+		v := n * noiseAmp
 		if i < len(caller) {
 			v += float64(caller[i]) * callerGain
 		}
@@ -95,8 +125,18 @@ func (m *AcousticMixer) Mix(caller []int16) []int16 {
 				m.bgOffset = 0
 			}
 		}
+		for _, ev := range m.roomEvents {
+			if m.stepFrame < ev.StartFrame {
+				continue
+			}
+			idx := (m.stepFrame-ev.StartFrame)*FrameSamples + i
+			if idx >= 0 && idx < len(ev.Samples) {
+				v += float64(ev.Samples[idx]) * ev.Gain
+			}
+		}
 		out[i] = clamp16(v)
 	}
+	m.stepFrame++
 
 	if m.acoustics.EchoDB < 0 {
 		delayFrames := m.echoDelayFrames()

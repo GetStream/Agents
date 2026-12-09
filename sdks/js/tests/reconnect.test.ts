@@ -23,6 +23,7 @@ import {
   type Network,
 } from "../src/reconnect.js";
 import { useAgentChatSessionState, useStateStore } from "../src/react.js";
+import { captureLogs, messages, quiet } from "./logs.js";
 import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 import { until } from "./stream-chat.js";
@@ -132,6 +133,7 @@ describe("Session reconnecting", () => {
   });
 
   afterEach(async () => {
+    quiet();
     await router.stop();
   });
 
@@ -314,6 +316,66 @@ describe("Session reconnecting", () => {
     assert.match((state.kind === "disconnected" && state.cause?.message) || "", /refused the socket/, "the last dial's failure");
     assert.equal(isLive(session.state.getLatestValue()), false);
     assert.equal(session.state.getLatestValue().activity.kind, "idle");
+  });
+
+  it("logs a dropped socket, the attempt that dials it again and what the socket that came back missed", async () => {
+    const [session, first] = await opened();
+    const logged = captureLogs();
+    first.socket.terminate();
+    const second = await router.socket();
+    second.send({ type: "resumed", cursor: "c1", complete: false });
+    await until(() => messages(logged).some((line) => line.includes("resumed")), "never said it resumed");
+
+    const lines = logged.map(({ level, message }) => `${level} ${message}`);
+    assert.match(lines[0] ?? "", /^info \[agents:session\]\(sess_1\): socket dropped: .+$/);
+    assert.match(lines[1] ?? "", /^debug \[agents:session\]\(sess_1\): reconnect attempt 1 in \d+ ms$/);
+    assert.equal(lines.at(-1), "info [agents:session](sess_1): resumed, complete=false");
+    const host = new URL(router.url).host;
+    assert.ok(lines.every((line) => !line.includes(host)), `no line names the router: ${lines.join("\n")}`);
+    await session.close();
+  });
+
+  it("logs each dial that failed and why it stopped dialling, without the router's address", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 150 } });
+    const logged = captureLogs();
+    router.refuseSockets(() => true);
+    first.socket.terminate();
+    await session.wait();
+
+    const lines = messages(logged);
+    assert.ok(
+      lines.includes("[agents:session](sess_1): reconnect attempt 1 failed (SocketClosedError)"),
+      `the refused dial, by name alone: ${lines.join("\n")}`,
+    );
+    const warned = logged.filter(({ level }) => level === "warn");
+    assert.deepEqual(messages(warned), [
+      "[agents:session](sess_1): stopped reconnecting, no attempt got through within 150 ms (SocketClosedError)",
+    ]);
+    const host = new URL(router.url).host;
+    assert.ok(lines.every((line) => !line.includes(host)), `no line names the router: ${lines.join("\n")}`);
+  });
+
+  it("logs that it stopped dialling once the router says the conversation ended", async () => {
+    const [session, first] = await opened({ reconnect: { ...QUICK, windowMs: 60_000 } });
+    const logged = captureLogs();
+    router.refuseSockets(() => true);
+    router.serve("GET", "/v1/agents/sessions/sess_1", {
+      status: 404,
+      body: { error: { message: "no", type: "not_found", code: "not_found" } },
+    });
+    first.socket.terminate();
+    await session.wait();
+
+    const warned = logged.filter(({ level }) => level === "warn");
+    assert.deepEqual(messages(warned), ["[agents:session](sess_1): stopped reconnecting, the router says the conversation ended"]);
+  });
+
+  it("logs that it lets a socket go when detached, and nothing of a drop", async () => {
+    const [session] = await opened();
+    const logged = captureLogs();
+    await session.detach();
+
+    assert.deepEqual(messages(logged), ["[agents:session](sess_1): letting the socket go, as detached"]);
   });
 
   it("waits longer each time a link accepts and drops at once, rather than dialling at the first wait", async () => {

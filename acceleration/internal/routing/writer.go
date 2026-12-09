@@ -68,8 +68,10 @@ type Writer struct {
 	queueSize    int64
 
 	// queue is what the first stage counts, and prepared what the second writes.
-	queue    chan queued
-	prepared chan queued
+	// Pointer channels avoid pre-allocating ~25 MB of empty queued structs and scanning
+	// their idle pointers on every GC cycle.
+	queue    chan *queued
+	prepared chan *queued
 	// held is how many rows are kept to be written: queued, prepared or being written.
 	held atomic.Int64
 	// mu keeps an enqueue from sending on the queue once Close has closed it.
@@ -134,6 +136,15 @@ func NewWriter(options WriterOptions) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// A writer with neither store nor live counters records nothing (records() is false):
+	// skip allocating the queue buffers and starting idle goroutines.
+	if options.Store == nil && options.Live == nil {
+		return &Writer{
+			logger: logger,
+			gate:   options.Gate,
+			closed: true,
+		}
+	}
 	size := options.QueueSize
 	if size <= 0 {
 		size = defaultQueueSize
@@ -143,6 +154,10 @@ func NewWriter(options WriterOptions) *Writer {
 		timeout = defaultWriteTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	preparedSize := 0
+	if options.Store != nil {
+		preparedSize = size
+	}
 	w := &Writer{
 		store:        options.Store,
 		live:         options.Live,
@@ -152,8 +167,8 @@ func NewWriter(options WriterOptions) *Writer {
 		counted:      options.Counted,
 		writeTimeout: timeout,
 		queueSize:    int64(size),
-		queue:        make(chan queued, size),
-		prepared:     make(chan queued, size),
+		queue:        make(chan *queued, size),
+		prepared:     make(chan *queued, preparedSize),
 		ctx:          ctx,
 		cancel:       cancel,
 		done:         make(chan struct{}),
@@ -180,6 +195,9 @@ func NewWriter(options WriterOptions) *Writer {
 // What is written and not shipped by then waits in the shard for the sweeper.
 func (w *Writer) Close(ctx context.Context) {
 	w.closeOnce.Do(func() {
+		if !w.records() {
+			return
+		}
 		if deadline, ok := ctx.Deadline(); ok {
 			w.closeBy.Store(deadline.UnixNano())
 		}
@@ -201,6 +219,10 @@ func (w *Writer) Close(ctx context.Context) {
 			w.shipper.close(ctx)
 		}
 		writers.Delete(w)
+		w.mu.Lock()
+		w.queue = nil
+		w.prepared = nil
+		w.mu.Unlock()
 	})
 }
 
@@ -237,6 +259,9 @@ func (w *Writer) records() bool {
 // enqueue queues a row without waiting, and reports whether it will be written. A row past
 // QueueSize is still queued to be counted live, then lost.
 func (w *Writer) enqueue(row queued) bool {
+	if !w.records() {
+		return false
+	}
 	row.at = time.Now()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -249,7 +274,7 @@ func (w *Writer) enqueue(row queued) bool {
 		w.held.Add(-1)
 	}
 	select {
-	case w.queue <- row:
+	case w.queue <- &row:
 		return row.keep
 	default:
 		// Only Redis being slow holds the first stage back this far.
@@ -277,8 +302,8 @@ func (w *Writer) waited() time.Duration {
 }
 
 // takeBatch takes first and whatever else is waiting on rows, up to batchSize, without waiting.
-func takeBatch(first queued, rows <-chan queued) []queued {
-	batch := []queued{first}
+func takeBatch(first *queued, rows <-chan *queued) []*queued {
+	batch := []*queued{first}
 	for len(batch) < batchSize {
 		select {
 		case row, ok := <-rows:
@@ -318,7 +343,7 @@ func (w *Writer) count() {
 }
 
 // countLive adds the rows to the live counters and provider health in one round trip.
-func (w *Writer) countLive(batch []queued) {
+func (w *Writer) countLive(batch []*queued) {
 	if w.live == nil {
 		return
 	}
@@ -348,7 +373,7 @@ func (w *Writer) write() {
 }
 
 // writeBatch writes the rows until they are written or Close gives up on them.
-func (w *Writer) writeBatch(batch []queued) {
+func (w *Writer) writeBatch(batch []*queued) {
 	rows := make([]pending, len(batch))
 	for i, next := range batch {
 		rows[i] = pending{request: w.prepare(next.request), gate: next.gate}

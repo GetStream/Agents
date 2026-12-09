@@ -3,7 +3,7 @@ package io.getstream.agents.androidassistant
 import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.TurnUI
-import io.getstream.chat.android.ai.compose.generativeui.AIUIDocument
+import io.getstream.agents.android.ui.AIUIDocument
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull

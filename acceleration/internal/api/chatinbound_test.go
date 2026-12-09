@@ -109,7 +109,9 @@ func (s *ChatInboundRefusalSuite) TestAClientTokenIsRefused() {
 // The app's key is all a server-side caller of the app has; it signs nothing Stream sends.
 func (s *ChatInboundRefusalSuite) TestABareAPIKeyIsRefused() {
 	request := s.post(s.message(deliveryApp))
-	request.Header.Set(auth.APIKeyHeader, "the-apps-key")
+	q := request.URL.Query()
+	q.Set(auth.APIKeyParam, "the-apps-key")
+	request.URL.RawQuery = q.Encode()
 
 	s.Equal(http.StatusUnauthorized, s.send(request))
 }
@@ -442,7 +444,7 @@ func (s *ChatInboundRefusalSuite) authenticator() auth.Authenticator {
 		if r.Header.Get("Authorization") != "" {
 			return auth.Principal{AppID: "1257545", OrganizationID: "org-1", Kind: auth.KindAuthenticated, UserID: "sam"}, nil
 		}
-		if r.Header.Get(auth.APIKeyHeader) != "" {
+		if r.URL.Query().Get(auth.APIKeyParam) != "" {
 			return auth.Principal{AppID: "1257545", OrganizationID: "org-1", Kind: auth.KindServer, ServerSide: true}, nil
 		}
 		return auth.Principal{}, auth.ErrUnauthenticated

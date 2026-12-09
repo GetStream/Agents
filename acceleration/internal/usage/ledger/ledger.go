@@ -10,6 +10,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os"
 	"slices"
 	"time"
 
@@ -64,6 +65,10 @@ func Open(options Options) (*Ledger, error) {
 		options.Now = time.Now
 	}
 	sqldb := sql.OpenDB(pgdriver.NewConnector(pgdriver.WithDSN(options.DSN)))
+	if os.Getenv("ROUTER_ENV") == "testing" {
+		sqldb.SetMaxOpenConns(8)
+		sqldb.SetMaxIdleConns(8)
+	}
 	// A release rolled back past a migration that added a column still reads the row.
 	return &Ledger{db: bun.NewDB(sqldb, pgdialect.New(), bun.WithDiscardUnknownColumns()), dsn: options.DSN, mirror: options.Mirror, now: options.Now}, nil
 }

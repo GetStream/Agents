@@ -41,9 +41,9 @@ const maxCapacity = 1024
 //
 // Server-side only, and this is the clearest case of why: a worker is offered other
 // people's callers, so anything that can open this socket can answer for the whole app.
-// withServerSide already refuses a client-side caller in the middleware; the same question
-// is asked again here because this is the socket where being wrong is worst, and a second
-// check costs one comparison.
+// routes/api.go mounts this socket in the ServerOnly group, which already refuses a device.
+// The handler asks the same question again. This socket is the one where a wrong answer
+// costs most. A second check costs one comparison.
 func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 	customerID, ok := CustomerFrom(r.Context())
 	if !ok {
@@ -58,7 +58,7 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	registration, failure := registrationOf(r)
+	registration, failure := parseDispatchRegistration(r)
 	if failure != "" {
 		writeError(w, invalidRequest(failure))
 		return
@@ -188,13 +188,13 @@ func (s *Server) workerShards(ctx context.Context, customerID string) ([]string,
 	return s.shards.Allowed(policy), nil
 }
 
-// registrationOf reads what a worker says about itself off its query string, returning why
+// parseDispatchRegistration reads what a worker says about itself off its query string, returning why
 // it cannot be registered if anything in there is not something a worker can be.
 //
 // Saying `active` at all, even as zero, is what says the worker reports each piece of work
 // finished. A worker that says nothing is one built against an older router, which can only
 // be held to its queue.
-func registrationOf(r *http.Request) (dispatch.Registration, string) {
+func parseDispatchRegistration(r *http.Request) (dispatch.Registration, string) {
 	asked := r.URL.Query()
 	registration := dispatch.Registration{Capacity: defaultCapacity}
 
@@ -379,10 +379,7 @@ func (s *Server) readWorker(ctx context.Context, connection *websocket.Conn, wor
 		if large != nil {
 			s.largeFrame(worker, large.named())
 			select {
-			case replies <- frame{
-				"type": "error", "error": errLargeFrame.Message,
-				"code": errLargeFrame.Code, "error_type": errLargeFrame.Type,
-			}:
+			case replies <- errorFrame(errLargeFrame, nil):
 			case <-writerDone:
 				return nil
 			}
@@ -495,10 +492,10 @@ func readWorkerFrame(connection *websocket.Conn) ([]byte, *frameNames, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	return workerFrameOf(reader)
+	return parseWorkerFrame(reader)
 }
 
-func workerFrameOf(reader io.Reader) ([]byte, *frameNames, error) {
+func parseWorkerFrame(reader io.Reader) ([]byte, *frameNames, error) {
 	payload, err := io.ReadAll(io.LimitReader(reader, maxSocketMessage+1))
 	if err != nil || len(payload) <= maxSocketMessage {
 		return payload, nil, err

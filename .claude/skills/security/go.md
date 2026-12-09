@@ -9,11 +9,11 @@ How a caller is classified lives in `internal/auth/auth.go` (`keyed.Authenticate
 what the API does with that in `internal/api/server.go` (`ServerSideFrom`, `CallerFrom`,
 `KindFrom`, `OwnerFrom`). The model, in short:
 
-- **Server-side** is a backend: `Stream-Auth-Type: server` *and* a token with `server: true`
-  and no `user_id`. It may name the user it acts for in `X-Stream-User-Id`.
-- **Client-side** is an end user's device: a token naming a `user_id` (authenticated or
-  guest), or one naming nobody (anonymous). It reaches only operations marked
-  `x-client-accessible`, and only what it owns.
+- **Server-side** is a backend: a verified JWT with `kind: "server"`. It may name the user it acts
+  for in the JWT `user_id` claim.
+- **Client-side** is an end user's device: a verified JWT with `kind: "authenticated"` or
+  `kind: "guest"` (both require `user_id`), or `kind: "anonymous"` (forbids `user_id`). It reaches
+  only operations marked `x-client-accessible`, and only what it owns.
 - **Public** is an operation declaring `Security: []`: health, and hooks that prove their
   sender with a signature instead.
 
@@ -47,18 +47,11 @@ Every operation not marked `x-client-accessible` answers a client-side caller 40
   `server.go`), not by a list. Tested by
   `TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevice`.
 - The test calls with each client kind (`devices` in `posture_test.go`): an authenticated
-  user, a guest, an anonymous caller, and a server token presented with
-  `Stream-Auth-Type: jwt`, `anonymous` or no header at all, and with the `server` header a
-  user's token and a user's token that also says `server: true`. A new client kind is added
-  there.
-- `Stream-Auth-Type: server` with a user token, and a server token in a socket's query
-  string, are both client-side. Tested by `TestAPIKey` and
-  `TestAServerTokenInASocketsQueryStringIsNotABackend`.
-- The `stream-auth-type` query parameter (`auth.AuthTypeParam`) may only weaken a caller. It
-  is read only in `proxy` mode without declared kinds, where a caller that says nothing is a
-  backend, only when the header is absent, and only as `jwt` or `anonymous`. Report any path
-  that reads it in another mode, believes it over the header, or takes `server` from it.
-  Tested by `TestProxy` and `TestProxyThatDeclaresKinds`.
+  user, a guest, and an anonymous caller. A new client kind is added there.
+- A non-server JWT (`authenticated`, `guest`, `anonymous`) is always client-side, over both HTTP
+  and WebSockets. In `api_key` and `noauth` modes, WebSockets carry the JWT in
+  `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>` (never in query params); in `proxy`
+  mode, the proxy injects `Authorization: Bearer <jwt>` on both HTTP and WebSocket upgrades.
 - A new `x-client-accessible` mark is a decision, not a default. The PR has to say why an
   end user's device needs it, and come with ownership tests (rule 3). Flag any mark on an
   operation that writes configuration, keys, policies, agents, phone numbers, connectors
@@ -68,25 +61,28 @@ Every operation not marked `x-client-accessible` answers a client-side caller 40
 
 ### 2. Client endpoints need an API key and a token
 
-In `api_key` mode a client-side operation is reached with both the `X-Api-Key` and a valid
-token signed with that key's secret, or with neither and a 401.
+In `api_key` mode a client-side operation is reached with both `?api_key=<key_id>` and a valid
+HS256 JWT in `Authorization: Bearer <jwt>` (or `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>`
+on WebSockets) signed with that key's secret, or with neither and a 401.
 
 - Missing key, missing token, unknown key, malformed key, wrong secret, expired token, no
   `exp`, `alg: none`, and an algorithm other than HS256 are all a 401, and the same 401 body
   (`assertRefusedAlike`), so a caller cannot learn which keys exist.
-- Tested in `internal/auth/auth_test.go` (`TestAPIKey`) for the authenticator and in
+- Tested in `internal/auth/auth_test.go` (`TestAPIKeyModeHS256`) for the authenticator and in
   `PostureSuite` for the wire. `PostureSuite` asks every operation but the public ones, sockets
   included, with no credential, a key alone and a token alone.
-- Sockets take `api_key` and `token` as query parameters. Check that the socket
-  authenticates before upgrading and that a failed check never upgrades.
-- `noauth` and `proxy` trust headers. Check that nothing makes them the default and that a
-  deployment cannot fall into `noauth` by leaving a variable unset (`auth.ParseMode`).
+- Sockets take `?api_key=` and `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>`
+  (or `Authorization: Bearer <jwt>` in `proxy` mode). Check that the socket authenticates before
+  upgrading and that a failed check never upgrades.
+- `noauth` requires `DEVELOPMENT=true` and `proxy` requires `ROUTER_AUTH_SIGNING_KEYS`. Check that
+  nothing makes them the default and that a deployment cannot fall into `noauth` by leaving a
+  variable unset (`auth.ParseMode`).
 - An app turning away a level (anonymous, guest) is a 403 at the door, for every operation.
 
 ### 3. A client cannot pose as another user
 
-Who a client-side caller is comes from its verified token and nowhere else: never from the
-body, a query parameter, a path segment or `X-Stream-User-Id`.
+Who a client-side caller is comes from its verified JWT `user_id` claim and nowhere else: never from
+the body, a query parameter, a path segment, or any legacy header.
 
 - In handlers, the user is `CallerFrom(ctx).UserID` or `OwnerFrom(ctx)`. Flag any
   client-accessible handler that reads a `user_id`, `user`, `sender`, `owner`, `from`,
@@ -104,9 +100,8 @@ body, a query parameter, a path segment or `X-Stream-User-Id`.
   event — is attributed to the principal, not to a name in the payload. Test: a device sends
   a message naming another user, and the stored and broadcast message names the device's own
   user.
-- `X-Stream-User-Id` is believed only for a server-side caller. For an anonymous caller it is
-  a name kept apart from every verified user by its kind. Tested by
-  `TestClaimingAUsersNameWithoutATokenReachesNothing` and
+- A server JWT (`kind: "server"`) may set `user_id` to act for a user; anonymous callers forbid
+  `user_id`. Tested by `TestClaimingAUsersNameWithoutATokenReachesNothing` and
   `TestAGuestIsNotTheSignedInUserOfTheSameName`.
 - Ownership is checked on every read, write, list and socket of a resource a client can
   name by id, and a resource that is not theirs is a 404, not a 403
@@ -203,13 +198,10 @@ resolver, so never quote the egress error (`createEventDestination`, AI-3575).
   that shows deployment settings to a caller, or customer settings to a device. How to
   translate an error is in [errors.md «HTTP»](../go/errors.md#http).
 - Refused outbound URLs: see rule 6.
-- The ops key (`X-Ops-Key`) is compared in constant time and turns the paths off when empty.
-- The activity key (`X-Activity-Key`, `ROUTER_AUTH_ACTIVITY_KEY` and `_PREVIOUS`) is compared in
-  constant time, reaches only the operations under `activitySecurity` (`listActivity`,
-  `getOrganizationActivity`), is off when empty, and is never the ops or the manage key.
-- The manage key (`X-Manage-Key`) is compared in constant time, makes every `/v1/manage/*`
-  path a 400 `not_configured` when empty, is never the ops key, and every call with it must
-  name its actor in `X-Stream-Actor-Id` (`requireStaffKey`, `ManageSuite`).
+- Management API routes (`/v1/manage/*`) verify an HS256 JWT signed with `ROUTER_AUTH_MANAGE_KEYS`
+  (requiring `kid`, `iat`, `exp` <= 15m, `actor_id`, and an allowed `scope` such as `manage` or
+  `activity:read`). When `ROUTER_AUTH_MANAGE_KEYS` is empty, every `/v1/manage/*` route answers
+  400 `not_configured` (`RequireManage`, `ManageSuite`, `ManageOffSuite`, `ActivityKeySuite`).
 
 ### 8. Input that reaches SQL, the shell or the filesystem
 

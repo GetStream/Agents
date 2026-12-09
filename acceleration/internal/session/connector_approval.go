@@ -38,6 +38,8 @@ type approvals struct {
 	changed func(agent.Event)
 	// wait is how long a call waits, approvalWait when zero.
 	wait time.Duration
+	// poll is how often a held call checks whether its reply still waits, loginPoll when zero.
+	poll time.Duration
 
 	mu   sync.Mutex
 	held map[string]heldCall
@@ -119,7 +121,7 @@ func (a *approvals) hold(ctx context.Context, spec Spec, title, unavailable stri
 	defer expiry.Stop()
 	// The reply can end and leave its calls running, as an interruption that lets tools finish
 	// does (agent.stopTools); such a call stops waiting rather than run for nobody.
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(a.poll, loginPoll))
 	defer poll.Stop()
 	stopped := func() (bool, []llm.ContentPart, failure, error) {
 		return false, approvalText("stopped", fmt.Sprintf("The reply was stopped before the user allowed %s, so it was "+

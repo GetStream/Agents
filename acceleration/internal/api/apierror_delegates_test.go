@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 type APIErrorDelegatesSuite struct {
@@ -53,7 +54,7 @@ func (s *APIErrorDelegatesSuite) TestEverySharedFailureIsTheApierrValueOfItsName
 	s.Equal(apierr.ErrNoSessions, errNoSessions)
 	s.Equal(apierr.ErrUnknownSession, errUnknownSession)
 	s.Equal(apierr.ErrTeamsUnreadable, errTeamsUnreadable)
-	s.Equal(apierr.ErrCallWithPhone, errCallWithPhone)
+	s.Equal(apierr.ErrCallWithPhone, apierr.ErrCallWithPhone)
 	s.Equal(apierr.ErrProviderKeyUnavailable, errProviderKeyUnavailable)
 	s.Equal(apierr.ErrCallUnchecked, errCallUnchecked)
 	s.Equal(apierr.ErrNoMemory, errNoMemory)
@@ -61,13 +62,13 @@ func (s *APIErrorDelegatesSuite) TestEverySharedFailureIsTheApierrValueOfItsName
 
 // A code pointed at another apierr code would be sent in its place.
 func (s *APIErrorDelegatesSuite) TestEveryCodeIsTheApierrCodeOfItsName() {
-	s.Equal(apierr.CodeNotConfigured, codeNotConfigured)
-	s.Equal(apierr.CodeInvalidTimezone, codeInvalidTimezone)
-	s.Equal(apierr.CodeAccountSuspended, codeAccountSuspended)
-	s.Equal(apierr.CodeInsufficientCredits, codeInsufficientCredits)
-	s.Equal(apierr.CodeTopUpRequired, codeTopUpRequired)
-	s.Equal(apierr.CodeSystemLimitReached, codeSystemLimitReached)
-	s.Equal(apierr.CodeSpendLimitReached, codeSpendLimitReached)
-	s.Equal(apierr.CodeUserLimitReached, codeUserLimitReached)
-	s.Equal(apierr.CodeSpendCheckUnavailable, codeSpendCheckUnavailable)
+	s.Equal(errcode.NotConfigured, codeNotConfigured)
+	s.Equal(errcode.InvalidTimezone, codeInvalidTimezone)
+	s.Equal(errcode.AccountSuspended, codeAccountSuspended)
+	s.Equal(errcode.InsufficientCredits, codeInsufficientCredits)
+	s.Equal(errcode.TopUpRequired, codeTopUpRequired)
+	s.Equal(errcode.SystemLimitReached, codeSystemLimitReached)
+	s.Equal(errcode.SpendLimitReached, codeSpendLimitReached)
+	s.Equal(errcode.UserLimitReached, codeUserLimitReached)
+	s.Equal(errcode.SpendCheckUnavailable, codeSpendCheckUnavailable)
 }

@@ -71,10 +71,10 @@ type sideSite struct {
 	SFU, Location, DistanceKm string
 }
 
-// sitesOf reads each side's SFU out of a session's participant stats. The phone caller is
+// extractCallSites reads each side's SFU out of a session's participant stats. The phone caller is
 // told apart by its participant id; anyone else is the agent. A side keeps the first SFU
 // listed for it, as the tool keeps the agent's first joined row.
-func sitesOf(stats *getstream.QueryCallSessionParticipantStatsResponse) callSites {
+func extractCallSites(stats *getstream.QueryCallSessionParticipantStatsResponse) callSites {
 	sites := callSites{SFUsUsed: stats.Counts.SfusUsed}
 	for _, participant := range stats.Participants {
 		side := &sites.Agent
@@ -83,7 +83,7 @@ func sitesOf(stats *getstream.QueryCallSessionParticipantStatsResponse) callSite
 		}
 		for _, session := range participant.Sessions {
 			if side.SFU == "" && hasSFU(session) {
-				*side = siteOf(session)
+				*side = extractCallSite(session)
 			}
 		}
 	}
@@ -99,10 +99,10 @@ func hasSFU(session getstream.CallStatsParticipantSession) bool {
 	return session.CurrentSfu != nil && *session.CurrentSfu != ""
 }
 
-func siteOf(session getstream.CallStatsParticipantSession) sideSite {
+func extractCallSite(session getstream.CallStatsParticipantSession) sideSite {
 	site := sideSite{SFU: *session.CurrentSfu}
 	if place := session.Location; place != nil {
-		site.Location = joinPresent(textOf(place.City), textOf(place.Subdivision), textOf(place.CountryIsoCode))
+		site.Location = joinPresent(derefText(place.City), derefText(place.Subdivision), derefText(place.CountryIsoCode))
 	}
 	if km := session.DistanceToSfuKilometers; km != nil {
 		site.DistanceKm = strconv.FormatFloat(*km, 'f', 0, 64)
@@ -114,7 +114,7 @@ func siteOf(session getstream.CallStatsParticipantSession) sideSite {
 // an SFU, and no session is still without one. Stream fills them in some time after the
 // call ends, and may list one side before the other.
 func statsReady(stats *getstream.QueryCallSessionParticipantStatsResponse) bool {
-	sites := sitesOf(stats)
+	sites := extractCallSites(stats)
 	if sites.Agent.SFU == "" || sites.Caller.SFU == "" {
 		return false
 	}
@@ -146,7 +146,7 @@ func (site sideSite) addTo(details map[string]any, side string) {
 	}
 }
 
-func textOf(text *string) string {
+func derefText(text *string) string {
 	if text == nil {
 		return ""
 	}
@@ -211,7 +211,7 @@ func fetchCallSites(
 	if last == nil {
 		return callSites{}, lastErr
 	}
-	return sitesOf(last), nil
+	return extractCallSites(last), nil
 }
 
 // endedCall is a phone call that has just ended, and whose it was.
@@ -242,7 +242,7 @@ func (s *Server) endedPhoneCall(r *http.Request, origin hookOrigin, event callEv
 	}
 	if len(resources) > 0 {
 		call.customer, call.app = resources[0].CustomerID, resources[0].StreamAppPK
-	} else if rung, ok := customOf(event.Call.Custom)[phone.NumberKey]; ok {
+	} else if rung, ok := extractCustomFields(event.Call.Custom)[phone.NumberKey]; ok {
 		number, err := s.store.NumberRungInApp(r.Context(), origin.scope(), rung)
 		if err != nil {
 			// Not the error itself: it names the number.
@@ -297,7 +297,7 @@ func (s *Server) runLogCallSites(ctx context.Context, call endedCall, read readC
 	if call.sipHost != "" {
 		details["stream_sip_host"] = call.sipHost
 	}
-	logged := append([]any{"session_id", call.callID}, attributesOf(details)...)
+	logged := append([]any{"session_id", call.callID}, toLogAttributes(details)...)
 	if err != nil {
 		// The row is the customer's to read; the error, naming Stream's hosts, is the log's.
 		details["error_message"] = callSitesUnread
@@ -321,8 +321,8 @@ func (s *Server) fetchSites(ctx context.Context, call endedCall, read readCallSt
 	}, waits)
 }
 
-// attributesOf is details as log attributes, in key order so the line reads the same each time.
-func attributesOf(details map[string]any) []any {
+// toLogAttributes is details as log attributes, in key order so the line reads the same each time.
+func toLogAttributes(details map[string]any) []any {
 	var attributes []any
 	for _, key := range slices.Sorted(maps.Keys(details)) {
 		attributes = append(attributes, key, details[key])

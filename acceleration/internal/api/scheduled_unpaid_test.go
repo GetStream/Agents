@@ -27,6 +27,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
@@ -45,12 +46,18 @@ type TelnyxUnpaidSuite struct {
 }
 
 func TestTelnyxUnpaidSuite(t *testing.T) {
-	runSuite(t, new(TelnyxUnpaidSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(worker int) *TelnyxUnpaidSuite {
+		return &TelnyxUnpaidSuite{telnyxLine: telnyxLine{RouterSuite: RouterSuite{database: fmt.Sprintf("telnyx_unpaid_w%d", worker)}}}
+	})
 }
 
 // SetupSuite gives the suite a database of its own, as its tests start a scheduled-task worker.
 func (s *TelnyxUnpaidSuite) SetupSuite() {
-	s.database = "telnyx_unpaid"
+	if s.database == "" {
+		s.database = "telnyx_unpaid"
+	}
 	s.limited = true
 	s.sharing, s.holds = newRedisProxy(s.T())
 	s.transcripts = s.callTranscript
@@ -1848,7 +1855,7 @@ func (s *TelnyxUnpaidSuite) answeredOn(call ringing) {
 	}
 }
 
-// held checks that call is still held, not let go, for settleFor.
+// held checks that call is still held, not let go.
 func (s *TelnyxUnpaidSuite) held(call ringing) {
-	s.Never(func() bool { return len(call.done) > 0 }, settleFor, 20*time.Millisecond, "the call was let go before the user hung up")
+	s.Never(func() bool { return len(call.done) > 0 }, 300*time.Millisecond, 20*time.Millisecond, "the call was let go before the user hung up")
 }

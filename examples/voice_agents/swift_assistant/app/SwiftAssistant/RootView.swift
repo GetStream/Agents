@@ -1,4 +1,4 @@
-import StreamChatAI
+import StreamAgentsUI
 import SwiftUI
 
 /// The conversation in front, and the ones there were in a sidebar that slides over it.

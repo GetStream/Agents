@@ -66,13 +66,18 @@ type Manifest struct {
 	// environment.
 	Vars map[string]Var `yaml:"vars,omitempty" json:"vars,omitempty"`
 	// Endpoints are URL templates by role (authorize, token, revoke, issuer, api_base, mcp,
-	// resource). A placeholder is an input, a vars entry, or metadata.<name> for a captured
-	// value. resource is the RFC 8707 resource indicator an OAuth scheme sends when the
-	// manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// resource, credential_check). A placeholder is an input, a vars entry, or metadata.<name>
+	// for a captured value. resource is the RFC 8707 resource indicator an OAuth scheme sends
+	// when the manifest pins its endpoints and so discovers no RFC 9728 resource.
+	// credential_check (CredentialCheck) is a read a validate sends with the credential.
 	Endpoints map[string]string `yaml:"endpoints,omitempty" json:"endpoints,omitempty"`
 	// Schemes are the registered scheme names a connection may use.
 	Schemes []string     `yaml:"schemes" json:"schemes"`
 	Client  ClientPolicy `yaml:"client,omitempty" json:"client,omitzero"`
+	// ProviderApp holds the names and hints a dashboard shows for the customer's own provider app
+	// id and secret. Nothing that connects reads it. It is left out of the JSON when empty, so
+	// manifests stored before it marshal as they did.
+	ProviderApp ProviderAppText `yaml:"provider_app,omitempty" json:"provider_app,omitzero"`
 	// AuthorizeParams are added to the authorize URL as they are, such as access_type.
 	AuthorizeParams map[string]string `yaml:"authorize_params,omitempty" json:"authorize_params,omitempty"`
 	// TokenParams are added to the code exchange body as they are, such as expiring.
@@ -118,18 +123,24 @@ type Manifest struct {
 	BrokenRevisions []BrokenRevisions `yaml:"broken_revisions,omitempty" json:"broken_revisions,omitempty"`
 }
 
-// ReadsAsConnection reports whether a connection pinned to m reads what one pinned to other
-// does: whether the two differ only in fields no connection reads from its pinned revision.
-// Those are the revision's own number; broken_revisions, which the seeder alone reads;
-// category, description and setup, which only the catalog shows, from the connector's latest
-// revision (connectorOf, internal/api/connectors.go); and sensitive and each source's outbound
-// and read_only_tools and each http tool's read_only, which only the sensitive-connector check
-// and a connection's tools' read_only read, from the connector's latest revision whatever a
-// connection pins (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
-// internal/api/connection_tools.go); sandbox.reads, which a session reads from the connector's latest
-// revision (sandboxGrant, internal/session/sandbox_grants.go); and channel.reply.flags, which a
-// reply reads from the connector's latest revision (Bridge.send, internal/channelbridge). Any other field counts, the name
-// among them: a consent shows the pinned name (ConnectorConsents, internal/api/authorizations.go).
+// ReadsAsConnection reports whether a connection pinned to m reads the same as one pinned to
+// other: whether they differ only in fields that no connection reads from its pinned revision.
+// These fields do not count, each with what reads it instead:
+//   - the revision's own number, and broken_revisions: only the seeder reads them;
+//   - category, description, setup, provider_app, and each input's label and description: only
+//     the catalog shows them, from the connector's latest revision (connectorOf,
+//     internal/api/connectors.go);
+//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
+//     sensitive-connector check and a connection's tools read them from the latest revision
+//     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
+//     internal/api/connection_tools.go);
+//   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
+//     internal/session/sandbox_grants.go);
+//   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
+//     internal/channelbridge).
+//
+// Any other field counts, the name among them, since a consent shows the pinned name
+// (ConnectorConsents, internal/api/authorizations.go).
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
 	return reflect.DeepEqual(m.connectionReads(), other.connectionReads())
 }
@@ -137,7 +148,11 @@ func (m Manifest) ReadsAsConnection(other Manifest) bool {
 // connectionReads is m without the fields ReadsAsConnection leaves out.
 func (m Manifest) connectionReads() Manifest {
 	m.Revision, m.BrokenRevisions, m.Sensitive = 0, nil, false
-	m.Category, m.Description, m.Setup = "", "", Setup{}
+	m.Category, m.Description, m.Setup, m.ProviderApp = "", "", Setup{}, ProviderAppText{}
+	m.Inputs = slices.Clone(m.Inputs)
+	for i := range m.Inputs {
+		m.Inputs[i].Label, m.Inputs[i].Description = "", ""
+	}
 	m.ToolSources = slices.Clone(m.ToolSources)
 	for i := range m.ToolSources {
 		m.ToolSources[i].Outbound, m.ToolSources[i].ReadOnlyTools = nil, nil
@@ -193,13 +208,31 @@ type SetupStep struct {
 // Input is one value a connection is created with. It has an enum or a pattern, so what a
 // developer types can only land in an endpoint in a shape the manifest allowed.
 type Input struct {
-	Name string   `yaml:"name" json:"name"`
-	Enum []string `yaml:"enum,omitempty" json:"enum,omitempty"`
+	Name string `yaml:"name" json:"name"`
+	// Label and Description are how a dashboard names the input and says where a person finds
+	// its value. Nothing that connects reads them. Left out of the JSON when empty, so the JSON
+	// of every manifest stored before them stays as it was.
+	Label       string   `yaml:"label,omitempty" json:"label,omitempty"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+	Enum        []string `yaml:"enum,omitempty" json:"enum,omitempty"`
 	// Pattern is a Go regexp the whole value must match.
 	Pattern string `yaml:"pattern,omitempty" json:"pattern,omitempty"`
 	// Default is used when the connection gives no value. An input without one is
-	// required.
+	// required, unless it is optional.
 	Default string `yaml:"default,omitempty" json:"default,omitempty"`
+	// Optional lets a connection be created without the value, such as an id that only some
+	// features need. A connection without it has no such input, so no template, identity or
+	// vars entry may name one: each of them needs a value on every connection.
+	Optional bool `yaml:"optional,omitempty" json:"optional,omitempty"`
+}
+
+// ProviderAppText is how a dashboard names the provider app's id (provider_app_id on the OAuth
+// client record) and its secret (signing_secret), and says where a person finds each.
+type ProviderAppText struct {
+	IDLabel           string `yaml:"id_label,omitempty" json:"id_label,omitempty"`
+	IDDescription     string `yaml:"id_description,omitempty" json:"id_description,omitempty"`
+	SecretLabel       string `yaml:"secret_label,omitempty" json:"secret_label,omitempty"`
+	SecretDescription string `yaml:"secret_description,omitempty" json:"secret_description,omitempty"`
 }
 
 // Var is a fixed string per value of one enum input. Its values are written by the
@@ -317,6 +350,16 @@ func (r SourceRule) SendsOutTool(name string) bool {
 		!slices.ContainsFunc(r.HTTPTools, func(tool HTTPTool) bool { return tool.Name == name && tool.ReadOnly })
 }
 
+// EndpointTakesInput reports whether the endpoint of role names an input, so the value a
+// connection was created with, such as a host a person typed, decides where it points.
+func (m Manifest) EndpointTakesInput(role string) bool {
+	names, err := placeholderNames(m.Endpoints[role])
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(m.Inputs, func(in Input) bool { return slices.Contains(names, in.Name) })
+}
+
 // SendsOutTool reports whether a tool granted by the name name may send data out of the
 // conversation: whether any of m's sources may send it (SourceRule.SendsOutTool), as a grant
 // by name does not say which source the tool comes from. A manifest with no source sends none.
@@ -338,6 +381,13 @@ type ToolRule struct {
 
 // SourceKindMCP is the tool_sources[].kind of the mcp source.
 const SourceKindMCP = "mcp"
+
+// CredentialCheck is the endpoint role of a GET that a validate sends with the connection's
+// credential, for a connector whose sources send nothing with it (a channel). The provider
+// answers it 2xx only for a credential it takes; a 401, or an answer the scheme classifies as
+// a refused grant, refuses a token or key as a tool source's refusal does, and any other answer
+// fails the validate. It must only read: it is sent on every validate.
+const CredentialCheck = "credential_check"
 
 // MCPSource is the first mcp source of sources, or nil. The mcp source and a config save pick
 // the source whose tool rules leave a tool out through it, so they never pick different ones.
@@ -680,6 +730,10 @@ func (m Manifest) Validate() error {
 		}
 	}
 
+	if m.ProviderApp != (ProviderAppText{}) && (m.Channel == nil || m.Channel.Verifier.Secret != SecretProviderApp) {
+		fail("provider_app", "names a provider app, which only a channel.verifier.secret provider_app has")
+	}
+
 	inputs := map[string]Input{}
 	for i, in := range m.Inputs {
 		field := fmt.Sprintf("inputs[%d]", i)
@@ -704,6 +758,9 @@ func (m Manifest) Validate() error {
 			if err := in.check(in.Default); err != nil {
 				fail(field+".default", "%v", err)
 			}
+			if in.Optional {
+				fail(field+".optional", "input %q has a default, so it is never absent: remove optional or the default", in.Name)
+			}
 		}
 	}
 
@@ -720,6 +777,9 @@ func (m Manifest) Validate() error {
 		if !ok || len(from.Enum) == 0 {
 			fail(field+".from", "%q is not a declared enum input", v.From)
 			continue
+		}
+		if from.Optional {
+			fail(field+".from", "%q is optional, and a connection made without it has no value for this entry: remove optional or the entry", v.From)
 		}
 		for _, value := range from.Enum {
 			if _, ok := v.Values[value]; !ok {
@@ -787,9 +847,10 @@ func (m Manifest) Validate() error {
 	for i, name := range m.Identity {
 		field := fmt.Sprintf("identity[%d]", i)
 		rule, ok := captures[name]
-		if _, input := inputs[name]; !ok && !input {
+		in, input := inputs[name]
+		if !ok && !input {
 			fail(field, "%q is not an input or a captured name", name)
-		} else if rule.Optional {
+		} else if rule.Optional || in.Optional {
 			fail(field, "%q is optional, and an account id cannot be", name)
 		}
 		if slices.Index(m.Identity, name) != i {
@@ -963,9 +1024,9 @@ func (m Manifest) Validate() error {
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
-// applied, and the values captured when it was connected. An endpoint that needs a value
-// not captured yet, such as an API base read from the token response, is left out until
-// it is.
+// applied, and the values captured when it was connected. An optional input the connection
+// does not give is left out of its inputs. An endpoint that needs a value not captured yet,
+// such as an API base read from the token response, is left out until it is.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
 		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: scheme %q is not one of %v", m.ID, scheme, m.Schemes))
@@ -978,10 +1039,14 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 	}
 	for _, in := range m.Inputs {
 		value, ok := inputs[in.Name]
+		if !ok && in.Optional {
+			continue
+		}
 		if !ok {
 			value = in.Default
 		}
-		if value == "" {
+		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
+		if value == "" && !in.Optional {
 			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
 		}
 		if err := in.check(value); err != nil {
@@ -1182,10 +1247,13 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 		if extra != nil && (strings.HasPrefix(name, threadPrefix) || name == replyProviderUnitID) {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared thread key part or provider_unit_id", name))
 		}
-		_, input := inputs[name]
+		in, input := inputs[name]
 		_, isVar := m.Vars[name]
 		if !input && !isVar {
 			return stack.Wrap(fmt.Errorf("{%s} is not a declared input, a vars entry or a captured name", name))
+		}
+		if in.Optional {
+			return stack.Wrap(fmt.Errorf("{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name))
 		}
 		if match[0] == 0 {
 			return stack.Wrap(fmt.Errorf("{%s}: only a captured value with host_suffixes can be the whole origin; write https://{%s}", name, name))

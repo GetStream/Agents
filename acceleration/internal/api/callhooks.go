@@ -213,7 +213,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 	// another app rings somebody else's phone.
 	// A number attached today names each caller's call for the session answering it and
 	// puts itself on the call; one attached before that names a call of its own.
-	custom := customOf(event.Call.Custom)
+	custom := extractCustomFields(event.Call.Custom)
 	rung, fresh := custom[phone.NumberKey]
 	var number store.PhoneNumber
 	if fresh {
@@ -279,7 +279,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 	// session, however often or late this is delivered; a delivery another node handed over
 	// was opened there, unless it was handed to this node's shard before it was opened.
 	if s.phone != nil && (!node.Forwarded(r.Context()) || node.HandedToShard(r.Context())) {
-		caller := phoneCallerOf(event)
+		caller := extractPhoneCaller(event)
 		s.phone.OpenLeg(r.Context(), routing.Owner{
 			CustomerID:  number.CustomerID,
 			Attribution: routing.Attribution{APIKey: routing.OriginPhoneInbound},
@@ -344,7 +344,7 @@ func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, or
 		CallID:       callID,
 		CallType:     callType,
 		CalledNumber: number.E164,
-		CallerNumber: callerOf(event),
+		CallerNumber: extractCallEventCaller(event),
 		Custom:       custom,
 		At:           time.Now().UTC(),
 	}
@@ -523,19 +523,19 @@ func (s *Server) endCallEpisodes(r *http.Request, origin hookOrigin, event callE
 	}
 }
 
-// callerOf reads the calling number off the SIP participant the routing rule named.
+// extractCallEventCaller reads the calling number off the SIP participant the routing rule named.
 //
 // It is empty when the caller has not been added to the session yet, which is normal: the
 // call is dispatched the moment it starts, and the agent joining it will see the participant
 // whether or not this did.
-func callerOf(event callEvent) string {
-	return phoneCallerOf(event).number
+func extractCallEventCaller(event callEvent) string {
+	return extractPhoneCaller(event).number
 }
 
-// phoneNumberOf is phone.CallerNumber in E.164, as every other number in the API is, when the
+// parsePhoneNumber is phone.CallerNumber in E.164, as every other number in the API is, when the
 // carrier wrote it with 00 for the plus. One that does not say it is international is kept as
 // it came, since its country cannot be told.
-func phoneNumberOf(participantID string) (string, bool) {
+func parsePhoneNumber(participantID string) (string, bool) {
 	number, ok := phone.CallerNumber(participantID)
 	if person, err := omnichannel.Phone(number); ok && err == nil {
 		return person.Address, true
@@ -549,13 +549,13 @@ type phoneCaller struct {
 	UserSessionID string
 }
 
-// phoneCallerOf is the first phone among the participants an event lists, or nobody.
-func phoneCallerOf(event callEvent) phoneCaller {
+// extractPhoneCaller is the first phone among the participants an event lists, or nobody.
+func extractPhoneCaller(event callEvent) phoneCaller {
 	if event.Call.Session == nil {
 		return phoneCaller{}
 	}
 	for _, participant := range event.Call.Session.Participants {
-		if caller, ok := phoneNumberOf(participant.User.ID); ok {
+		if caller, ok := parsePhoneNumber(participant.User.ID); ok {
 			return phoneCaller{number: caller, UserSessionID: participant.UserSessionID}
 		}
 	}
@@ -586,7 +586,7 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	participant := event.Participant.UserSessionID
 	var err error
 	if eventType == getstream.EventTypeCallSessionParticipantJoined {
-		number, _ := phoneNumberOf(event.Participant.User.ID)
+		number, _ := parsePhoneNumber(event.Participant.User.ID)
 		err = s.phone.Connect(r.Context(), origin.scope(), callType, callID, event.SessionID, participant, number,
 			eventTime(event.CreatedAt))
 	} else {
@@ -600,12 +600,12 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	return true
 }
 
-// customOf narrows the call's custom data to the strings a worker can read.
+// extractCustomFields narrows the call's custom data to the strings a worker can read.
 //
 // Stream takes arbitrary JSON there, but everything this service puts on a call is a string,
 // and passing nested objects through the socket would make the field's type depend on who
 // set it.
-func customOf(custom map[string]any) map[string]string {
+func extractCustomFields(custom map[string]any) map[string]string {
 	if len(custom) == 0 {
 		return nil
 	}

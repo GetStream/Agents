@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -39,7 +40,7 @@ type AuditEntry struct {
 	Action       AuditAction       `json:"action"`
 	Source       AuditSource       `json:"source"`
 	ActorID      string            `json:"actor_id,omitempty" doc:"Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup."`
-	ActorName    string            `json:"actor_name,omitempty" doc:"Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names."`
+	ActorName    string            `json:"actor_name,omitempty" doc:"Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names."`
 	RequestID    string            `json:"request_id,omitempty" doc:"The X-Request-Id of the request that made it."`
 	Changes      []AuditChange     `json:"changes" nullable:"false" doc:"Every field that moved. A write that moved nothing is not recorded at all, so this is empty only on a synced entry, which marks the moment a directory and an agent agreed whether or not anything moved."`
 	CreatedAt    time.Time         `json:"created_at"`
@@ -60,8 +61,8 @@ func (AuditResourceType) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "AuditResourceType",
 		"What the change was made to. All of them are configuration: what an agent does while "+
 			"it runs is traffic, and is read from the sessions and the logs instead. price_list "+
-			"is the deployment's own, changed through the management API, and is never listed "+
-			"for an app. end_user is one of the app's end users whose id was forgotten in the "+
+			"and organization belong to the deployment, changed through the management API, and are "+
+			"never listed for an app. end_user is one of the app's end users whose id was forgotten in the "+
 			"usage records, named by the id that replaced it. limit is one of the organization's "+
 			"spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff "+
 			"made through the management API is kept under the organization's id. provider_key is a key the app keeps "+
@@ -69,7 +70,7 @@ func (AuditResourceType) Schema(registry huma.Registry) *huma.Schema {
 			"characters at most, never the key.",
 		store.AuditAgentConfig, store.AuditSkill, store.AuditKnowledge, store.AuditKnowledgeURL,
 		store.AuditRouterConfig, store.AuditPlugin, store.AuditPolicy, store.AuditResourcePriceList,
-		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey)
+		store.AuditEndUser, store.AuditSpendLimit, store.AuditProviderKey, store.AuditOrganization, store.AuditApp)
 }
 
 // AuditAction is what happened to it.
@@ -164,11 +165,9 @@ type agentChangesResponse struct {
 //
 // Both are server-side only. The log says who in the customer's organization changed what,
 // which is the app's business and never an end user's.
-func (s *Server) registerAudit(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerAudit(route *apirouting.Router) {
+	route.Post("/audit/query", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "queryAudit",
-		Method:      http.MethodPost,
-		Path:        "/v1/audit/query",
 		Summary:     "List the changes made to the app's configuration",
 		Description: "Every change somebody made to the app's configuration, newest first: the " +
 			"agents, their skills, the knowledge they read, the routers, the plugin logins and " +
@@ -182,11 +181,9 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of changes"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.queryAudit)
-	register(api, huma.Operation{
+	}, s.queryAudit))
+	route.Get("/agents/configs/{id}/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAgentChanges",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/configs/{id}/changes",
 		Summary:     "What was changed about an agent since its directory was last synced",
 		Description: "The edits a sync of the agent's directory would write over: everything " +
 			"changed about the agent, its skills and its knowledge since the last sync, newest " +
@@ -199,7 +196,7 @@ func (s *Server) registerAudit(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The changes since the last sync"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getAgentChanges)
+	}, s.getAgentChanges))
 }
 
 // queryAudit lists the customer's changes, a page at a time.
@@ -236,7 +233,7 @@ func (s *Server) queryAudit(ctx context.Context, request *queryAuditRequest) (*q
 		return nil, err
 	}
 	kept, more := page(found, store.AuditEntryLimit(sent.Limit))
-	listed := AuditPage{Items: auditEntriesOf(kept), HasMore: more}
+	listed := AuditPage{Items: toAuditEntries(kept), HasMore: more}
 	if more {
 		last := kept[len(kept)-1]
 		listed.NextCursor = encodeCursor(store.AuditPosition{CreatedAt: last.CreatedAt, ID: last.ID})
@@ -263,7 +260,7 @@ func (s *Server) getAgentChanges(ctx context.Context, request *agentChangesReque
 	if err != nil {
 		return nil, err
 	}
-	answer := AgentChanges{Items: auditEntriesOf(changes)}
+	answer := AgentChanges{Items: toAuditEntries(changes)}
 	if !syncedAt.IsZero() {
 		answer.SyncedAt = &syncedAt
 	}
@@ -322,7 +319,7 @@ func (s *Server) unsyncedChanges(ctx context.Context, customerID, configID, base
 // edited 200 times since its last sync has a bigger problem than a truncated list.
 const maxAuditEntryPage = 200
 
-func auditEntriesOf(rows []store.AuditEntry) []AuditEntry {
+func toAuditEntries(rows []store.AuditEntry) []AuditEntry {
 	listed := make([]AuditEntry, 0, len(rows))
 	for _, row := range rows {
 		entry := AuditEntry{
@@ -385,7 +382,7 @@ func detachedWrite(ctx context.Context) (context.Context, context.CancelFunc) {
 // auditAs is audit under customerID, for a change no customer's own request made, as staff's
 // through the management API.
 func (s *Server) auditAs(ctx context.Context, customerID string, record auditRecord) {
-	if s.store == nil || customerID == "" || (len(record.Changes) == 0 && record.Action != store.AuditSynced) {
+	if s.store == nil || (customerID == "" && !store.IsDeploymentAuditResource(record.ResourceType)) || (len(record.Changes) == 0 && record.Action != store.AuditSynced) {
 		return
 	}
 	agentID := record.AgentID
@@ -484,9 +481,9 @@ func auditValue(raw json.RawMessage) any {
 	return held
 }
 
-// auditFieldsOf is which fields a diff touched, for a caller deciding whether two changes
+// toAuditFields is which fields a diff touched, for a caller deciding whether two changes
 // are about the same thing.
-func auditFieldsOf(changes []store.AuditChange) []string {
+func toAuditFields(changes []store.AuditChange) []string {
 	fields := make([]string, 0, len(changes))
 	for _, change := range changes {
 		fields = append(fields, change.Field)

@@ -53,6 +53,7 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 	// before joining the call so TTS synthesis latency never skews conversation timing.
 	clips := make(map[string][][]int16, len(sc.Steps))
 	bgClips := make(map[string][]int16)
+	roomClips := make(map[string][]RoomEventSamples)
 	for _, step := range sc.Steps {
 		if len(step.Segments) > 0 {
 			segs := make([][]int16, len(step.Segments))
@@ -82,6 +83,26 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 				return ScenarioReport{}, fmt.Errorf("step %q bg: %w", step.ID, err)
 			}
 			bgClips[step.ID] = bgSamples
+		}
+		if len(step.Acoustics.RoomEvents) > 0 {
+			evs := make([]RoomEventSamples, len(step.Acoustics.RoomEvents))
+			for i, ev := range step.Acoustics.RoomEvents {
+				evVoice := firstNonEmpty(ev.Voice, "bg_female")
+				samples, err := opts.Cache.Load(ctx, ev.ClipFile, evVoice, ev.Speak)
+				if err != nil {
+					return ScenarioReport{}, fmt.Errorf("step %q room_event %d: %w", step.ID, i, err)
+				}
+				db := ev.DB
+				if db == 0 {
+					db = -12.0
+				}
+				evs[i] = RoomEventSamples{
+					StartFrame: ev.AtMs / 20,
+					Samples:    samples,
+					Gain:       dbToLinear(db),
+				}
+			}
+			roomClips[step.ID] = evs
 		}
 	}
 
@@ -212,6 +233,7 @@ func Run(ctx context.Context, sc Scenario, opts RunOptions) (ScenarioReport, err
 
 			p.mixer.SetAcoustics(step.Acoustics)
 			p.mixer.SetBackground(bgClips[step.ID], step.Acoustics.BgDB)
+			p.mixer.SetRoomEvents(roomClips[step.ID])
 			recordEvent(TraceEvent{AtMs: time.Since(t0).Milliseconds(), Kind: "step_start", Step: step.ID})
 			agentWasSpeaking := p.isSpeaking()
 			traceMu.Lock()

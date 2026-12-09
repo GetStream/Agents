@@ -8,7 +8,7 @@ import type { SpeechSnapshot } from "./speech.js";
 
 /*
  * The state every public object of this package holds, each in one `StateStore` as `state`. A
- * call's, `VoiceState`, is in `voice-session.ts`, so the main entry's types never reach for the
+ * call's, `VoiceSessionState`, is in `voice-session.ts`, so the main entry's types never reach for the
  * optional `@stream-io/video-client`.
  * A field renamed, retyped or given another meaning is a breaking release, so they are kept
  * together here, to be read as one contract.

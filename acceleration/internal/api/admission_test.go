@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
@@ -60,6 +59,7 @@ func TestAdmissionSuite(t *testing.T) {
 
 func (s *AdmissionSuite) SetupSuite() {
 	s.limited = true
+	s.withKnowledgeFiles = true
 	// The campaign dialer a test runs claims every running campaign in its database.
 	s.database = "admission"
 	s.sharing, s.holds = newRedisProxy(s.T())
@@ -449,7 +449,7 @@ func (s *AdmissionSuite) TestAUsersSpentLimitIsTooManyRequestsWithRetryAfter() {
 	s.Require().NoError(s.store.Limits.Insert(s.T().Context(), &limit, store.LimitAudit{CustomerID: s.customerID(), Source: store.AuditSourceAPI}))
 	spender := s.utils.uuid()
 	s.usage.Spend(s.T(), s.organization(), 1_000, func(event *usage.Event) { event.AppID, event.UserID = s.customerID(), spender })
-	asUser := s.signedIn(jwt.MapClaims{"user_id": spender}, auth.AuthTypeJWT, user, spender)
+	asUser := s.signedIn(auth.KindAuthenticated, spender, user)
 
 	var response *http.Response
 	s.Require().Eventually(func() bool {
@@ -472,7 +472,7 @@ func (s *AdmissionSuite) TestAUsersSpentLimitIsTooManyRequestsWithRetryAfter() {
 	s.Positive(retry)
 	s.LessOrEqual(retry, 86_400, "the day's window ends within a day")
 	another := s.utils.uuid()
-	status, _ := s.signedIn(jwt.MapClaims{"user_id": another}, auth.AuthTypeJWT, user, another).
+	status, _ := s.signedIn(auth.KindAuthenticated, another, user).
 		call(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
 	s.NotEqual(http.StatusTooManyRequests, status, "another user of the app spent nothing")
 }
@@ -488,7 +488,7 @@ func (s *AdmissionSuite) TestAUserSpentForTheDayAndTheMonthRetriesAfterTheMonth(
 	}
 	spender := s.utils.uuid()
 	s.usage.Spend(s.T(), s.organization(), 1_000, func(event *usage.Event) { event.AppID, event.UserID = s.customerID(), spender })
-	asUser := s.signedIn(jwt.MapClaims{"user_id": spender}, auth.AuthTypeJWT, user, spender)
+	asUser := s.signedIn(auth.KindAuthenticated, spender, user)
 
 	var response *http.Response
 	s.Require().Eventually(func() bool {
@@ -596,7 +596,7 @@ func (s *AdmissionSuite) TestTwoRoutersStopAnLLMSessionTogether() {
 	// One response of the counted model costs 1,000 micros.
 	s.usage.Credit(s.T(), s.organization(), 1_000_000)
 	other := s.otherRouter()
-	other.Join(s.T().Context(), s.customerID(), s.organization(), usage.DefaultTier)
+	other.Join(s.T().Context(), s.customerID(), s.organization())
 	answering := s.serverClient.opens("/v1/llm/stream")
 	s.Require().NoError(answering.WriteJSON(frame{"type": "start", "target": "counted/counted-model"}))
 	s.Equal("started", s.await(answering, "started")["type"])
@@ -1131,7 +1131,7 @@ func (s *AdmissionSuite) TestAScheduledDeliveryRefusedForMoneyIsRecordedUnderIts
 }
 
 func (s *AdmissionSuite) TestThePolicysCodesAreTheAPIs() {
-	for _, refusal := range []error{policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit, policy.ErrSpendCheckUnavailable} {
+	for _, refusal := range []error{policy.ErrSuspended, policy.ErrNoCredits, policy.ErrTopUpRequired, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit, policy.ErrSpendCheckUnavailable} {
 		answer, ok := moneyError(refusal)
 		s.Require().True(ok)
 		s.Equal(answer.Code, policy.Code(refusal), "a campaign records the code the API answers")

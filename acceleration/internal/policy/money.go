@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -49,19 +50,19 @@ var ErrSystemLimit = errors.New("policy: the organization's spend hard limit is 
 func Code(err error) string {
 	switch {
 	case errors.Is(err, ErrSuspended):
-		return "account_suspended"
+		return errcode.AccountSuspended
 	case errors.Is(err, ErrNoCredits):
-		return "insufficient_credits"
+		return errcode.InsufficientCredits
 	case errors.Is(err, ErrTopUpRequired):
-		return "top_up_required"
+		return errcode.TopUpRequired
 	case errors.Is(err, ErrSystemLimit):
-		return "system_limit_reached"
+		return errcode.SystemLimitReached
 	case errors.Is(err, ErrBudgetSpent):
-		return "spend_limit_reached"
+		return errcode.SpendLimitReached
 	case errors.Is(err, ErrUserLimit):
-		return "user_limit_reached"
+		return errcode.UserLimitReached
 	case errors.Is(err, ErrSpendCheckUnavailable):
-		return "spend_check_unavailable"
+		return errcode.SpendCheckUnavailable
 	}
 	return ""
 }

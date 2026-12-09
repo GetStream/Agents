@@ -492,7 +492,7 @@ func (c *Client) readPolicy(ctx context.Context) (Policy, error) {
 // Decide asks about audio under the moment turn. The agent is registered first if it is
 // new, and again if the server has forgotten it.
 func (c *Client) Decide(ctx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, error) {
-	answer, _, err := c.decide(ctx, agent, turn, audio, false)
+	answer, _, err := c.decide(ctx, nil, agent, turn, audio, false)
 	return answer, err
 }
 
@@ -505,6 +505,7 @@ func (c *Client) Decide(ctx context.Context, agent Agent, turn Turn, audio harne
 type Words struct {
 	Text     string
 	Language string
+	Speaker  string
 	Noise    string
 	Ms       float64
 	Err      error
@@ -527,10 +528,16 @@ func (t *transcriptJSON) words(ms float64) Words {
 // is, within ctx. The words follow on the channel, once and within wordsTimeout and the
 // audio's length, whatever has become of ctx by then.
 func (c *Client) DecideWords(ctx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, <-chan Words, error) {
-	return c.decide(ctx, agent, turn, audio, true)
+	return c.decide(ctx, context.WithoutCancel(ctx), agent, turn, audio, true)
 }
 
-func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harness.Audio, words bool) (Answer, <-chan Words, error) {
+// decideWordsFor behaves like DecideWords, except line-2 word reads inherit sessionCtx's
+// cancellation so closing a session immediately cancels in-flight transcription reads.
+func (c *Client) decideWordsFor(sessionCtx, decisionCtx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, <-chan Words, error) {
+	return c.decide(decisionCtx, sessionCtx, agent, turn, audio, true)
+}
+
+func (c *Client) decide(ctx, wordsCtx context.Context, agent Agent, turn Turn, audio harness.Audio, words bool) (Answer, <-chan Words, error) {
 	if len(audio.Data) == 0 {
 		return Answer{}, nil, stack.Wrap(errors.New("audiofloor: no audio heard yet"))
 	}
@@ -578,7 +585,7 @@ func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harne
 		var status int
 		sent := time.Now()
 		if words {
-			answer, said, status, err = c.decideWords(ctx, target+"&transcript=true", body, contentType, wordsTimeout+audio.Duration)
+			answer, said, status, err = c.decideWords(ctx, wordsCtx, target+"&transcript=true", body, contentType, wordsTimeout+audio.Duration)
 		} else {
 			var req *http.Request
 			if req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body)); err != nil {
@@ -612,9 +619,13 @@ func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harne
 }
 
 // decideWords asks for a decision and its words, and reads the words on after the decision
-// has come back: the request outlives ctx, which only bounds the decision.
-func (c *Client) decideWords(ctx context.Context, target string, body []byte, contentType string, timeout time.Duration) (Answer, <-chan Words, int, error) {
-	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+// has come back: the request outlives ctx (which bounds the decision), while still obeying
+// wordsCtx's cancellation (the session's lifetime).
+func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body []byte, contentType string, timeout time.Duration) (Answer, <-chan Words, int, error) {
+	if wordsCtx == nil {
+		wordsCtx = context.WithoutCancel(ctx)
+	}
+	asking, cancel := context.WithTimeout(wordsCtx, timeout)
 	stop := context.AfterFunc(ctx, cancel)
 	req, err := http.NewRequestWithContext(asking, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
@@ -658,7 +669,7 @@ func (c *Client) decideWords(ctx context.Context, target string, body []byte, co
 		return Answer{}, nil, resp.StatusCode, given(ctx.Err())
 	}
 	said := make(chan Words, 1)
-	goroutine.Go(ctx, func() {
+	goroutine.Go(wordsCtx, func() {
 		defer cancel()
 		defer resp.Body.Close()
 		var line struct {

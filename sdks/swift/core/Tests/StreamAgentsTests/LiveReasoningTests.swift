@@ -1,7 +1,7 @@
 import StreamCore
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// The windows of thinking the router puts on a reply's live updates, as `reasoningWindow` in
 /// `acceleration/internal/conversation/reasoning.go` writes them.

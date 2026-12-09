@@ -77,6 +77,7 @@ public class Responses internal constructor(
     public suspend fun create(
         text: String,
         images: List<ImageSource> = emptyList(),
+        audio: AudioSource? = null,
         maxOutputTokens: Int? = null,
         reasoningEffort: String? = null,
         uiAction: Map<String, Any?>? = null,
@@ -85,6 +86,7 @@ public class Responses internal constructor(
         val question = {
             CreateResponseRequest(
                 text = text,
+                audio = audio?.schema,
                 images = images.ifEmpty { null }?.map { it.schema },
                 maxOutputTokens = maxOutputTokens,
                 reasoningEffort = reasoningEffort,

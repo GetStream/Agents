@@ -204,6 +204,18 @@ func (s *WriterSuite) lock() (release func()) {
 	return release
 }
 
+// waitsOnTheLock waits until a write to requests is blocked on the lock.
+// Without this, an empty queue would look the same as a writer held back by the lock.
+func (s *WriterSuite) waitsOnTheLock() {
+	s.Require().Eventually(func() bool {
+		var waiting int
+		err := s.store.ShardDB().QueryRowContext(s.ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'
+			AND query ILIKE 'INSERT INTO "requests"%'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	}, 10*time.Second, 10*time.Millisecond, "a write to requests waits on the lock")
+}
+
 // risen waits until counter has gone up by at least by since it read before.
 func (s *WriterSuite) risen(counter prometheus.Collector, before, by float64) {
 	s.Require().Eventually(func() bool {
@@ -333,20 +345,41 @@ func (s *WriterSuite) TestAFailedBatchIsRetriedUntilWritten() {
 }
 
 func (s *WriterSuite) TestRecordNeverWaitsOnTheDatabase() {
-	writer := s.newWriter(nil)
+	// The writer's store has no lock or statement timeout and one connection, which its first write
+	// keeps: a query that a Record made would wait until the test lets go of the lock.
+	own, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "writer") + "&lock_timeout=0&statement_timeout=0&read_timeout=1m")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
+	own.ShardDB().DB.SetMaxOpenConns(1)
+	own.GlobalDB().DB.SetMaxOpenConns(1)
+	writer := s.newWriter(func(options *WriterOptions) { options.Store = own; options.WriteTimeout = time.Minute })
 	recorder := NewRecorderOn(STT, writer, nil, s.logger)
 	config := ProviderConfig{Provider: "deepgram", Model: "flux", Price: Price{PerAudioHour: 0.6}}
 	release := s.lock()
-
 	started := time.Now()
-	for range 1000 {
-		recorder.Record(config, Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true})
-	}
-	elapsed := time.Since(started)
+	stat := Stat{Owner: Owner{CustomerID: s.customer}, StartedAt: started, Usage: Usage{AudioMs: 1000}, Success: true}
+	s.Require().True(writer.enqueue(s.row(nil)))
+	s.waitsOnTheLock()
 
-	s.Less(elapsed, 10*time.Millisecond, "a thousand stats queued while Postgres is stuck")
+	recorded := make(chan struct{})
+	go func() {
+		defer close(recorded)
+		for range 1000 {
+			recorder.Record(config, stat)
+		}
+	}()
+	// The writer's store has no lock timeout, so a Record that waits on Postgres stays stuck until
+	// the test lets go of the lock. A second is over 200 times what the thousand take on a loaded
+	// runner, and a Record that waits even 3 ms each time takes longer.
+	select {
+	case <-recorded:
+	case <-time.After(time.Second):
+		s.FailNow("a thousand stats were not queued within a second while Postgres is stuck, so Record waits on it")
+	}
+
+	s.EqualValues(1001, writer.pending(), "every stat is held in memory, none written")
 	release()
-	s.written(1000)
+	s.written(1001)
 }
 
 func (s *WriterSuite) TestAFullQueueLosesTheRowLoudly() {

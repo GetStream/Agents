@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -133,6 +134,7 @@ func (s *SpeechRecordersSuite) TestAnUnknownTargetSpokenInlineStillFailsTheSpeec
 
 	s.Equal(RecordingStatusFailed, spoken.Status)
 	s.Equal(`routing: unknown target "nope/nope"`, value(spoken.Error))
+	s.Equal(errcode.InvalidRequest, value(spoken.ErrorCode), "the caller can correct this error")
 }
 
 func (s *SpeechRecordersSuite) TestAnUnknownTargetAsAJobIsStillQueued() {

@@ -303,7 +303,7 @@ func (s *dlcRegistration) SetupSuite() {
 // Every test is an app of its own, so what one spent of its sandbox is not another's.
 func (s *dlcRegistration) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *dlcRegistration) completeProfile() {
@@ -345,7 +345,7 @@ func (s *dlcRegistration) submitted() UseCase {
 
 func (s *dlcRegistration) review(id string, decision ReviewDecision, notes string) (int, UseCaseForReview) {
 	var reviewed UseCaseForReview
-	status := s.staff.do(http.MethodPost, "/v1/ops/use-cases/"+id+"/review",
+	status := s.staff.do(http.MethodPost, "/v1/manage/use-cases/"+id+"/review",
 		ReviewUseCaseRequest{Decision: decision, Notes: notes, Reviewer: "reviewer@getstream.io"}, &reviewed)
 	return status, reviewed
 }
@@ -1401,10 +1401,10 @@ func (s *DLCSuite) TestAUseCaseWhoseNumbersTheDatabaseFailsIsAnInternalError() {
 }
 
 func (s *DLCSuite) TestOnlyStreamStaffReviewUseCases() {
-	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, "/v1/ops/use-cases", nil, nil),
+	s.Equal(http.StatusUnauthorized, s.serverClient.do(http.MethodGet, "/v1/manage/use-cases", nil, nil),
 		"an app's own backend is not staff")
-	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {"guess"}}, kind: noCredential}
-	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, "/v1/ops/use-cases", nil, nil))
+	wrong := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer guess"}}, kind: noCredential}
+	s.Equal(http.StatusUnauthorized, wrong.do(http.MethodGet, "/v1/manage/use-cases", nil, nil))
 
 	sent := s.submitted()
 	// The queue is shared by every app on the database, so the use case may be on a later page.
@@ -1416,7 +1416,7 @@ func (s *DLCSuite) TestOnlyStreamStaffReviewUseCases() {
 		s.Require().Less(pages, maxQueuePages, "the staff queue does not end")
 		var queue ReviewQueue
 		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet,
-			"/v1/ops/use-cases?limit=200&cursor="+url.QueryEscape(cursor), nil, &queue))
+			"/v1/manage/use-cases?limit=200&cursor="+url.QueryEscape(cursor), nil, &queue))
 		for _, item := range queue.Items {
 			if item.Id == sent.Id {
 				found = true

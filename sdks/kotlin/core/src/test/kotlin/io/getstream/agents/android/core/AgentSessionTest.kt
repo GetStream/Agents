@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
@@ -24,7 +26,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.Duration.Companion.microseconds
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -122,10 +126,13 @@ class AgentSessionTest {
         val chat = agents.chat()
 
         val handshake = router.handshakes.single()
+        val expectedToken = Backend.unsignedToken("acme", "jlahey")
         assertEquals("/v1/agents/sessions/s1/events", handshake.path)
-        assertEquals("jwt", handshake.header("Stream-Auth-Type"))
-        assertEquals("acme", handshake.header("X-Customer-Id"))
-        assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
+        assertNull(handshake.header("Stream-Auth-Type"))
+        assertNull(handshake.header("X-Customer-Id"))
+        assertNull(handshake.header("X-Stream-User-Id"))
+        assertEquals("Bearer $expectedToken", handshake.header("Authorization"))
+        assertEquals("stream-agents.v1, stream-auth.$expectedToken", handshake.header("Sec-WebSocket-Protocol"))
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(
@@ -474,6 +481,29 @@ class AgentSessionTest {
         assertEquals(setOf("text", "request_id", "max_output_tokens", "reasoning_effort"), body.keys)
         assertEquals(JsonPrimitive(512), body["max_output_tokens"])
         assertEquals(JsonPrimitive("high"), body["reasoning_effort"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's own timeout is declared in milliseconds, and one without leaves it to the session`() = runBlocking {
+        val refund = AgentTool("issue_refund", "Refund an order.", timeout = 5.minutes) { "Refunded." }
+        val ping = AgentTool("ping", "Check the line.", timeout = 400.microseconds) { "pong" }
+        val lookup = AgentTool.typed<WeatherLookup>("weather_lookup", "Look up the weather.", timeout = 90.seconds) { "Sunny." }
+        val plain = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(refund, ping, lookup, plain)))
+
+        val declared = Json.parseToJsonElement(router.requests.single().body).jsonObject["tools"]!!.jsonArray
+            .associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["timeout_ms"] }
+        assertEquals(
+            mapOf(
+                "issue_refund" to JsonPrimitive(300_000),
+                // Under a millisecond is still a time of its own, not the router's default of 0.
+                "ping" to JsonPrimitive(1),
+                "weather_lookup" to JsonPrimitive(90_000),
+                "lookup_order" to null,
+            ),
+            declared,
+        )
         chat.close()
     }
 
@@ -1786,7 +1816,7 @@ class AgentSessionTest {
 
     @Test
     fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         val stop = async { chat.awaitStop() }
         delay(200)
@@ -1934,6 +1964,14 @@ class AgentSessionTest {
         assertEquals(
             listOf("Bearer token-1", "Bearer token-2"),
             router.handshakes.map { it.header("Authorization") },
+        )
+        assertEquals(
+            listOf("stream-agents.v1, stream-auth.token-1", "stream-agents.v1, stream-auth.token-2"),
+            router.handshakes.map { it.header("Sec-WebSocket-Protocol") },
+        )
+        assertEquals(
+            listOf(listOf("key"), listOf("key")),
+            router.handshakes.map { it.query["api_key"] },
         )
         chat.close()
         signedIn.close()
@@ -2934,7 +2972,7 @@ class AgentSessionTest {
     fun `attaching follows a session that is already open`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1")
+        val chat = agents.sessions.resume("s1")
 
         assertEquals("GET /v1/agents/sessions/s1", router.requests.single().let { "${it.method} ${it.path}" })
         until { router.handshakes.isNotEmpty() }
@@ -2946,7 +2984,7 @@ class AgentSessionTest {
     fun `attaching without starting comes back before the socket opens`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         assertEquals("s1", chat.id)
         assertTrue(router.handshakes.isEmpty())
@@ -2962,7 +3000,7 @@ class AgentSessionTest {
         router.answer = { Reply(200, SESSION) }
         router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
 
-        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.attach("s1") }
+        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.resume("s1") }
 
         assertEquals(403, refused.status)
         assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })

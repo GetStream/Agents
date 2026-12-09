@@ -116,7 +116,10 @@ impl Tools {
     /// The declaration's policies are checked first. `interruptible` lets the person
     /// talking over the agent cancel the call, `timeout_ms` bounds how long one call may
     /// take, here as well as at the router, and `approval` asks a person to allow each call,
-    /// with a title whose `{argument}` placeholders must name parameters.
+    /// with a title whose `{argument}` placeholders must name parameters. On a voice call the
+    /// agent asks out loud and waits 15 seconds for a yes; in writing a tool hosted through
+    /// dispatch runs without asking, so declare a tool that must never run unasked there on
+    /// the session, from the app, with an approval.
     pub fn register_with_tool_call_context<F, Fut, O, E>(
         &self,
         declaration: types::SessionTool,

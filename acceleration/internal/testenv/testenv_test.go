@@ -1,6 +1,8 @@
 package testenv
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,4 +47,26 @@ func (s *DatabaseSuite) TestTheLimitIsInBytesNotCharacters() {
 	s.Less(len([]rune(name)), 63)
 
 	s.Panics(func() { Database(dsnFor(name), "") })
+}
+
+func (s *DatabaseSuite) TestLoadDotEnvStopsAtRepoRoot() {
+	outer := s.T().TempDir()
+	s.Require().NoError(os.WriteFile(filepath.Join(outer, ".env"), []byte("TESTENV_OUTER_LEAK=leaked\n"), 0o600))
+	repo := filepath.Join(outer, "repo")
+	pkg := filepath.Join(repo, "acceleration", "internal", "pkg")
+	s.Require().NoError(os.MkdirAll(pkg, 0o755))
+	s.Require().NoError(os.WriteFile(filepath.Join(repo, ".git"), []byte("gitdir: /tmp/x\n"), 0o600))
+
+	s.T().Setenv("TESTENV_OUTER_LEAK", "")
+	s.Require().NoError(os.Unsetenv("TESTENV_OUTER_LEAK"))
+	loadDotEnvFrom(pkg)
+
+	s.Empty(os.Getenv("TESTENV_OUTER_LEAK"), "a .env above the repo root must not be loaded")
+
+	s.Require().NoError(os.WriteFile(filepath.Join(repo, ".env"), []byte("TESTENV_REPO_VAR=from-repo\n"), 0o600))
+	s.T().Setenv("TESTENV_REPO_VAR", "")
+	s.Require().NoError(os.Unsetenv("TESTENV_REPO_VAR"))
+	loadDotEnvFrom(pkg)
+
+	s.Equal("from-repo", os.Getenv("TESTENV_REPO_VAR"), "a .env inside the repo root is still loaded")
 }

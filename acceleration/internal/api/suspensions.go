@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -32,12 +33,12 @@ type SuspendTelephonyRequest struct {
 }
 
 type telephonySuspensionRequest struct {
-	CustomerID string `path:"customer_id" doc:"The app."`
+	AppID string `path:"app_id" doc:"The app."`
 }
 
 type suspendTelephonyRequest struct {
-	CustomerID string `path:"customer_id" doc:"The app."`
-	Body       SuspendTelephonyRequest
+	AppID string `path:"app_id" doc:"The app."`
+	Body  SuspendTelephonyRequest
 }
 
 type telephonySuspensionResponse struct {
@@ -49,7 +50,7 @@ func (s *Server) getTelephonySuspension(ctx context.Context, request *telephonyS
 	if s.store == nil {
 		return nil, errNoSuspensions
 	}
-	suspension, err := s.store.TelephonySuspensions.Get(ctx, request.CustomerID)
+	suspension, err := s.store.TelephonySuspensions.Get(ctx, request.AppID)
 	if errors.Is(err, store.ErrNotSuspended) {
 		return nil, errNotSuspended
 	}
@@ -65,7 +66,7 @@ func (s *Server) suspendTelephony(ctx context.Context, request *suspendTelephony
 		return nil, errNoSuspensions
 	}
 	suspension := store.TelephonySuspension{
-		CustomerID:  request.CustomerID,
+		CustomerID:  request.AppID,
 		Reason:      strings.TrimSpace(request.Body.Reason),
 		SuspendedBy: strings.TrimSpace(request.Body.SuspendedBy),
 	}
@@ -85,14 +86,14 @@ func (s *Server) liftTelephonySuspension(ctx context.Context, request *telephony
 	if s.store == nil {
 		return nil, errNoSuspensions
 	}
-	err := s.store.TelephonySuspensions.Delete(ctx, request.CustomerID)
+	err := s.store.TelephonySuspensions.Delete(ctx, request.AppID)
 	if errors.Is(err, store.ErrNotSuspended) {
 		return nil, errNotSuspended
 	}
 	if err != nil {
 		return nil, err
 	}
-	s.logger.Info("lifted an app's telephony suspension", "app_id", request.CustomerID)
+	s.logger.Info("lifted an app's telephony suspension", "app_id", request.AppID)
 	return nil, nil
 }
 
@@ -105,48 +106,41 @@ func telephonySuspension(suspension store.TelephonySuspension) TelephonySuspensi
 	}
 }
 
-// registerSuspensions declares Stream staff's suspension of an app's telephony, which takes
-// the ops key.
-func (s *Server) registerSuspensions(api huma.API) {
-	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
-	path := "/v1/ops/customers/{customer_id}/telephony-suspension"
-	register(api, huma.Operation{
+// registerSuspensions declares Stream staff's suspension of an app's telephony.
+func (s *Server) registerSuspensions(route *apirouting.Router) {
+	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
+	path := "/apps/{app_id}/telephony-suspension"
+	route.Get(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getTelephonySuspension",
-		Method:      http.MethodGet,
-		Path:        path,
 		Summary:     "Get why an app's telephony is suspended",
-		Description: "The suspension an app is under, or 404 when it is not suspended.\n\nStream staff only: it needs the ops key.",
+		Description: "The suspension an app is under, or 404 when it is not suspended.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
-		Security:    opsSecurity,
+		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:      staffErrors,
-	}, s.getTelephonySuspension)
-	register(api, huma.Operation{
+	}, s.getTelephonySuspension))
+	route.Put(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "suspendTelephony",
-		Method:      http.MethodPut,
-		Path:        path,
 		Summary:     "Suspend an app's telephony",
 		Description: "Stops an app using the phone, for abuse or fraud. While it is suspended the app " +
 			"buys no numbers, places no calls or transfers, answers no incoming call and starts no " +
 			"campaign, and its running campaigns pause at their next call. Calls already in " +
 			"progress are left alone. Suspending an app already suspended replaces the reason.\n\n" +
-			"Stream staff only: it needs the ops key.",
+			"Stream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The suspension"}},
 		Errors:    staffErrors,
-	}, s.suspendTelephony)
-	register(api, huma.Operation{
+	}, s.suspendTelephony))
+	route.Delete(path, apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "liftTelephonySuspension",
-		Method:        http.MethodDelete,
-		Path:          path,
 		Summary:       "Lift an app's telephony suspension",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Lets the app use the phone again. Its paused campaigns stay paused until the " +
-			"app starts them.\n\nStream staff only: it needs the ops key.",
+			"app starts them.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"204": {Description: "The suspension is lifted"}},
 		Errors:    staffErrors,
-	}, s.liftTelephonySuspension)
+	}, s.liftTelephonySuspension))
 }

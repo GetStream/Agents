@@ -52,6 +52,10 @@ type callerLine struct {
 }
 
 func (l *callerLine) say(ms int, voiced bool) {
+	l.sayPaced(ms, voiced, 5*time.Millisecond)
+}
+
+func (l *callerLine) sayPaced(ms int, voiced bool, pace time.Duration) {
 	const rate = 16000
 	for range ms / 20 {
 		frame := make([]int16, rate/50)
@@ -72,7 +76,7 @@ func (l *callerLine) say(ms int, voiced bool) {
 			}
 		}
 		l.s.edge.inbound <- InboundAudio{Participant: l.participant, Audio: audio.PcmData{Samples: frame, SampleRate: rate, Channels: 1}}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(pace)
 	}
 }
 
@@ -149,14 +153,18 @@ func (s *AgentSuite) TestActingWithAnotherTranscriberARunItEndsMidSentenceIsNoTu
 // answered after chorus-asr rules on the caller's pause, on the words as they stood when no
 // final came in finalWait.
 func (s *AgentSuite) TestActingWithAnotherTranscriberWordsHoldingStillAreNoPause() {
-	s.floorRules(endsAtOnce)
+	decided := s.floorRules(endsAtOnce)
 	s.join(true)
 	caller := stt.Participant{ID: "alice"}
 	line := &callerLine{s: s, participant: caller}
 	line.say(300, false)
 	line.say(600, true)
 	s.transcriberWrites(caller, 1, stt.ModeReplacement, "I'd like to book a table")
-	line.say(2400, true)
+	// 800 ms of voiced audio stays below audiofloor's noisy-room held-still bound (1100 ms),
+	// while real-time pacing (800 ms wall clock) exceeds cadence's gap (350 ms), proving cadence
+	// does not end the turn on words holding still while the caller is still talking.
+	line.sayPaced(800, true, 20*time.Millisecond)
+	s.Zero(decided.Load(), "chorus-asr was asked while the caller was talking")
 	s.Empty(s.model.turns(), "answered while the caller was talking")
 	line.say(600, false)
 
@@ -441,4 +449,32 @@ func (s *AgentSuite) TestEchoRunIsDroppedInConsumeSTTBeforeFloorCanSliceIt() {
 			return strings.Contains(strings.ToLower(line), "step rundown")
 		})
 	}, "sliced echo tail leaked past consumeSTT into Heard")
+}
+
+// A server-initiated Clean: true WebSocket close (RFC 6455 1000/1001) must still drop the
+// dead listener and flush buffered floor words so the participant is not left deaf.
+func (s *AgentSuite) TestCleanServerDisconnectDropsListenerAndReopensOnNextAudio() {
+	s.floorRules(endsAtOnce)
+	s.join(true)
+	participant := stt.Participant{ID: "alice"}
+
+	s.asksOverTheFloor(participant, "First turn")
+	s.eventually(func() bool { return len(s.model.turns()) == 1 }, "first turn never answered")
+
+	// Start a second utterance, then server closes the STT socket cleanly (1000/1001).
+	line := &callerLine{s: s, participant: participant}
+	line.say(300, true)
+	s.transcriberWrites(participant, 2, stt.ModeReplacement, "Buffered before clean close")
+
+	cut := s.ears
+	s.ears = newStubSTT()
+	cut.emitter.Send(stt.Disconnected{Provider: "stub", Model: "stub-model", Reason: "normal closure", Clean: true})
+
+	s.eventually(func() bool {
+		return slices.Contains(s.heardLines(), "Buffered before clean close")
+	}, "buffered words were not flushed on server-initiated clean close")
+
+	// Next audio must open the replacement STT session and answer normally.
+	s.asksOverTheFloor(participant, "Still listening")
+	s.eventually(func() bool { return len(s.model.turns()) == 3 }, "participant stayed deaf after clean disconnect")
 }

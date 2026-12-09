@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 // The tools the agent knows how to run. A tool the model asks for by any other name is
@@ -686,7 +687,11 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 		if a.toolHolds == nil {
 			a.toolHolds = map[string]*toolHold{}
 		}
-		a.toolHolds[requested.Call.ID] = &toolHold{}
+		if existing := a.toolHolds[requested.Call.ID]; existing != nil {
+			existing.cancels = false
+		} else {
+			a.toolHolds[requested.Call.ID] = &toolHold{}
+		}
 	} else if _, abandoned := a.abandoned[requested.TurnID]; abandoned {
 		cancel()
 	}
@@ -721,6 +726,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	hold := a.holdOnInterrupt(ctx, requested.Call)
 	var parts []llm.ContentPart
 	var files []sandbox.Attachment
+	var egressRefused *sandbox.Refusal
 	var left bool
 	var err error
 	// The tool as the call was offered it, so a change of tools since cannot take its
@@ -756,8 +762,6 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		parts = llm.TextParts(alreadyCalled + earlier)
 	} else if refused, again := refusedBefore(harness.WithoutNotes(a.History()), requested.Call); again {
 		parts = llm.TextParts(alreadyRefused + refused + tryOtherValues)
-	} else if key, value, known, unfound := unfoundID(record, requested.Call, toolNames(a.availableTools()), told); unfound {
-		parts = llm.TextParts(unfoundIDResult(key, value, known))
 	} else if blank := blankRequired(tool, requested.Call.Arguments); len(blank) > 0 && !telephonyTool(tool.Name) {
 		parts = llm.TextParts(fmt.Sprintf(leftBlank, requested.Call.Name, strings.Join(blank, ", ")))
 	} else if refused, unsourced := a.refusedTransfer(record, requested.Call, told); unsourced {
@@ -771,7 +775,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	} else if requested.Call.Name == sandbox.ToolName && a.runsCode() {
 		var said string
 		ran = true
-		said, files, err = a.runCode(ctx, requested.Call)
+		said, files, egressRefused, err = a.runCode(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if requested.Call.Name == GenerateImageTool && a.draws() {
 		var said string
@@ -779,7 +783,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		said, err = a.generateImage(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if question := a.approvalQuestion(tool); question != "" {
-		parts, asked = a.askApproval(requested.Call, question), true
+		parts, asked = a.askApproval(requested.Call, question)
 	} else {
 		ran = true
 		parts, left, err = a.callTool(ctx, requested.Call)
@@ -808,6 +812,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	result := llm.TextOf(parts)
 	a.mu.Lock()
+	closing := a.closed
 	if hold == nil {
 		hold = a.toolHolds[requested.Call.ID]
 	}
@@ -832,16 +837,21 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	}
 	a.logToolBack(requested.Call, fields, took, outcome, approval...)
 
-	a.emitter.Send(ToolRan{
-		ID:        requested.Call.ID,
-		TurnID:    requested.TurnID,
-		Tool:      requested.Call.Name,
-		Arguments: requested.Call.Arguments,
-		Result:    result,
-		Files:     files,
-		Err:       reported,
-		Asked:     asked,
-	})
+	// A tool aborted by Agent.Close() must not race with emitter.Close() to emit a failed
+	// ToolRan before the session's conversation releases and cancels or expires open steps.
+	if !(closing && err != nil && ctx.Err() != nil) {
+		a.emitter.Send(ToolRan{
+			ID:        requested.Call.ID,
+			TurnID:    requested.TurnID,
+			Tool:      requested.Call.Name,
+			Arguments: requested.Call.Arguments,
+			Result:    result,
+			Files:     files,
+			Refused:   egressRefused,
+			Err:       reported,
+			Asked:     asked,
+		})
+	}
 	// A native model is answered on its own session and carries on by itself; there is no
 	// follow-up turn to queue because the model speaks the moment it has the result.
 	if model := a.speech(); model != nil {
@@ -894,6 +904,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// A tool that left the call did so before the caller's speech cancelled ctx, so the
 	// agent still goes.
 	if ctx.Err() != nil && !left {
+		a.respondQueued()
 		return
 	}
 	if !left {
@@ -903,6 +914,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if follows {
 			a.queueToolReply()
 		}
+		a.respondQueued()
 		return
 	}
 	// Closing waits for the goroutine this is running on, so the agent cannot end its own
@@ -1260,23 +1272,23 @@ func (a *Agent) connected() []string {
 //
 // Code that ran and failed is described rather than returned as an error: the model can
 // only do something sensible about it if it is told how it failed.
-func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, error) {
+func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, *sandbox.Refusal, error) {
 	var arguments struct {
 		Code  string   `json:"code"`
 		Files []string `json:"files"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
+		return "", nil, nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
 	}
 	if err := a.writeSkillFiles(ctx); err != nil {
-		return "", nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
 	}
 	result, err := a.options.Sandbox.Run(ctx, arguments.Code, arguments.Files)
 	if err != nil {
-		return "", nil, fmt.Errorf("agent: could not run the code: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not run the code: %w", err)
 	}
 	said, files := harness.HandBack(ctx, a.options.Publish, result, a.logger)
-	return said, files, nil
+	return said, files, result.Refused, nil
 }
 
 // writeSkillFiles puts the files of each skill loaded so far that brought scripts into the
@@ -1378,30 +1390,78 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 
 	summary := strings.TrimSpace(arguments.Summary)
 	if summary == "" {
+		// Wait for the handover announcement spoken in this reply before leaving. Native
+		// providers can hold the turn open until the tool answer arrives, so only cascade
+		// waits here. Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 	if !a.awaitArrival(ctx, known) {
 		a.logger.Info("nobody answered the transfer in time, so the summary was not spoken",
 			"to", arguments.To)
+		// Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
 	turnID := handoffPrefix + turnStamp()
-	a.mu.Lock()
+	a.lockAfterAbandoningGenerating()
 	a.speakingTurn = turnID
+	a.clearTailHeardLocked()
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 
+	finishCtx := ctx
+	var cancelFinish context.CancelFunc
 	// A native model has no way to read the summary out, so it is asked to introduce the
 	// caller from it instead.
 	if model := a.speech(); model != nil {
+		// Mark awaiting before prompting so Finish waits for the prompted reply to start
+		// and play out rather than returning while turnPhase is still idle.
+		a.mu.Lock()
+		a.nativeAwaiting = true
+		a.mu.Unlock()
 		if err := model.Prompt("A colleague has just joined the call to take over. Introduce the caller to them from this summary, then stop: " + summary); err != nil {
+			a.mu.Lock()
+			a.nativeAwaiting = false
+			if a.speakingTurn == turnID {
+				a.speakingTurn = ""
+				a.saying = ""
+			}
+			a.mu.Unlock()
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
+		// Bound the wait so a provider that drops or rejects the prompt asynchronously
+		// cannot keep the agent on the call forever after the human has joined.
+		finishCtx, cancelFinish = context.WithTimeout(ctx, goodbyeLength)
+		defer cancelFinish()
 	} else if err := a.speakWhole(turnID, summary); err != nil {
-		return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if !errors.Is(err, ttsrouter.ErrInterrupted) {
+			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		}
 	}
-	if err := a.Finish(ctx); err != nil {
+	if err := a.Finish(finishCtx); err != nil {
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.nativeAwaiting = false
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
+			return "The caller has been transferred and you have left the call.", true, nil
+		}
 		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
@@ -1416,6 +1476,13 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 // A cancelled ctx is the caller's, however Finish returned.
 func (a *Agent) endCall(ctx context.Context) (string, bool, error) {
 	if a.Finish(ctx) != nil || ctx.Err() != nil {
+		return endCallCancelled, false, nil
+	}
+	return a.hangUp(ctx)
+}
+
+func (a *Agent) hangUp(ctx context.Context) (string, bool, error) {
+	if ctx.Err() != nil {
 		return endCallCancelled, false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endCallTimeout)
@@ -1461,21 +1528,48 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 	}()
 	start := time.NewTimer(goodbyeWait)
 	defer start.Stop()
+	timedOut := false
+	waitFinish := false
 	select {
 	case <-bye.started:
+		waitFinish = true
+	case <-start.C:
+		a.mu.Lock()
+		if bye.reply != "" {
+			// A goodbye started right as goodbyeWait elapsed; give it goodbyeLength.
+			waitFinish = true
+		} else {
+			// The model obeyed "say nothing more" so replyStarted never cleared
+			// nativeAwaiting; release it so Finish drains any pre-tool audio.
+			a.nativeAwaiting = false
+			// If a pre-tool same-turn response itself stalled, hang up directly rather
+			// than waiting forever on generating/utterances in Finish.
+			timedOut = a.generating || a.utterances > 0
+		}
+		a.mu.Unlock()
+	case <-ctx.Done():
+		return
+	}
+	if waitFinish {
 		finish := time.NewTimer(goodbyeLength)
 		defer finish.Stop()
 		select {
 		case <-bye.done:
 		case <-finish.C:
+			timedOut = true
 		case <-ctx.Done():
 			return
 		}
-	case <-start.C:
-	case <-ctx.Done():
-		return
 	}
-	_, left, err := a.endCall(ctx)
+	var left bool
+	var err error
+	if timedOut {
+		// The goodbye or pre-tool turn never completed within its bound, so hang up
+		// directly rather than waiting in Finish on the stalled state.
+		_, left, err = a.hangUp(ctx)
+	} else {
+		_, left, err = a.endCall(ctx)
+	}
 	if err != nil {
 		a.logger.Error("could not end the call", "error", err)
 	}
@@ -1642,6 +1736,9 @@ type toolHold struct {
 	answered bool
 	// resolved is set once its result went into the history.
 	resolved bool
+	// cancels marks a hold created solely to answer an open call before a new user turn
+	// (answerOpenCallsLocked), so interruption still cancels tools that asked to be cancelled.
+	cancels bool
 }
 
 // holdOnInterrupt returns the hold prepareTool registered for call, and answers the call
@@ -1651,19 +1748,41 @@ func (a *Agent) holdOnInterrupt(ctx context.Context, call llm.ToolCall) *toolHol
 	a.mu.Lock()
 	hold := a.toolHolds[call.ID]
 	a.mu.Unlock()
-	if hold != nil && a.options.ToolPolicy != nil && a.options.ToolPolicy(call.Name).Waits {
+	if hold != nil && !hold.cancels && a.options.ToolPolicy != nil && a.options.ToolPolicy(call.Name).Waits {
 		context.AfterFunc(ctx, func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			a.answerLocked(call.ID, hold)
+			a.answerLocked(call.ID, hold, call.Name)
 		})
 	}
 	return hold
 }
 
+// answerOpenCallsLocked answers any assistant tool calls left open at the end of a.history
+// with stillRunning before a new user turn is appended, preventing HTTP 400 errors from
+// providers that reject a user message directly after an unanswered tool call.
+// The caller holds a.mu.
+func (a *Agent) answerOpenCallsLocked() {
+	open := openCalls(a.history)
+	if len(open) == 0 {
+		return
+	}
+	if a.toolHolds == nil {
+		a.toolHolds = map[string]*toolHold{}
+	}
+	for _, call := range open {
+		hold := a.toolHolds[call.ID]
+		if hold == nil {
+			hold = &toolHold{cancels: true}
+			a.toolHolds[call.ID] = hold
+		}
+		a.answerLocked(call.ID, hold, call.Name)
+	}
+}
+
 // answerLocked answers a call whose tool is still running with stillRunning, so the next
 // turn replays it answered and is not held up by it. The caller holds the lock.
-func (a *Agent) answerLocked(callID string, hold *toolHold) {
+func (a *Agent) answerLocked(callID string, hold *toolHold, fallbackName string) {
 	if hold.resolved || hold.answered {
 		return
 	}
@@ -1672,7 +1791,7 @@ func (a *Agent) answerLocked(callID string, hold *toolHold) {
 		a.pendingTools--
 	}
 	a.history = append(a.history, llm.Message{
-		Role: llm.ToolResult, ToolCallID: callID, Content: stillRunningAnswer(a.toolsRunning[callID]),
+		Role: llm.ToolResult, ToolCallID: callID, Content: stillRunningAnswer(cmp.Or(a.toolsRunning[callID], fallbackName)),
 	})
 	if !callsOpen(a.history) {
 		a.history = append(a.history, a.lateResults...)
@@ -1686,8 +1805,8 @@ func (a *Agent) stopTools() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, cancel := range a.toolCancels {
-		if hold := a.toolHolds[id]; hold != nil {
-			a.answerLocked(id, hold)
+		if hold := a.toolHolds[id]; hold != nil && !hold.cancels {
+			a.answerLocked(id, hold, "")
 			continue
 		}
 		cancel()
@@ -1699,7 +1818,7 @@ func (a *Agent) stopTools() {
 // (toolHolds) to it. The caller holds the lock.
 func (a *Agent) cancelToolsLocked() {
 	for id, cancel := range a.toolCancels {
-		if a.toolHolds[id] == nil {
+		if hold := a.toolHolds[id]; hold == nil || hold.cancels {
 			cancel()
 		}
 	}
@@ -1721,6 +1840,8 @@ func (a *Agent) HoldTool(id string) bool {
 	}
 	if a.toolHolds[id] == nil {
 		a.toolHolds[id] = &toolHold{}
+	} else {
+		a.toolHolds[id].cancels = false
 	}
 	return true
 }
@@ -1731,16 +1852,33 @@ func (a *Agent) dropTool(name string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, running := range a.toolsRunning {
-		if running != name {
+		if !a.runsToolLocked(id, running, name) {
 			continue
 		}
 		if hold := a.toolHolds[id]; hold != nil {
-			a.answerLocked(id, hold)
+			a.answerLocked(id, hold, name)
 		}
 		if cancel := a.toolCancels[id]; cancel != nil {
 			cancel()
 		}
 	}
+}
+
+// runsToolLocked reports whether running tool call id is executing name, directly or via an
+// approved confirm_tool_call wrapper. The caller holds a.mu.
+func (a *Agent) runsToolLocked(id, running, name string) bool {
+	if running == name {
+		return true
+	}
+	if running != confirmTool {
+		return false
+	}
+	for _, run := range a.approvedRuns {
+		if run.confirmation == id && run.tool == name {
+			return true
+		}
+	}
+	return false
 }
 
 // heardSoFar is who the agent has opened a transcription session for, which is everyone it

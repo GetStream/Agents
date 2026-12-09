@@ -21,12 +21,12 @@ func TestRenderSuite(t *testing.T) {
 }
 
 // A state mapped to the wrong side would tell a caller that a session still running has ended, or the other way round.
-func (s *RenderSuite) TestSessionStateOfMapsLifecycleStatesToWireEnum() {
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Starting))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Live))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Retiring))
-	s.Equal(payload.SessionState("live"), sessionStateOf(session.Closing))
-	s.Equal(payload.SessionState("ended"), sessionStateOf(session.Ended))
+func (s *RenderSuite) TestToSessionStateMapsLifecycleStatesToWireEnum() {
+	s.Equal(payload.SessionState("live"), toSessionState(session.Starting))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Live))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Retiring))
+	s.Equal(payload.SessionState("live"), toSessionState(session.Closing))
+	s.Equal(payload.SessionState("ended"), toSessionState(session.Ended))
 }
 
 // Reading the team from the spec's own field would report a team that the session's usage is not counted under.
@@ -78,7 +78,7 @@ func (s *RenderSuite) TestEveryModelOverwriteReadsBackInItsOwnField() {
 		Llm: new("l/l"), Stt: new("s/s"), Tts: new("t/t"), Sts: new("ss/ss"), Search: new("se/se"),
 		Thinking: new(schema.ModelOverwritesThinkingHigh), Verbosity: new(schema.ModelOverwritesVerbosityLow),
 		Temperature: new(0.2), MaxOutputTokens: new(64),
-	}, ModelOverwritesFor(store.ModelOverwrites{
+	}, RenderModelOverwrites(store.ModelOverwrites{
 		LLM: "l/l", STT: "s/s", TTS: "t/t", STS: "ss/ss", Search: "se/se", Thinking: "high", Verbosity: "low",
 		Temperature: new(0.2), MaxOutputTokens: new(64),
 	}))
@@ -86,5 +86,5 @@ func (s *RenderSuite) TestEveryModelOverwriteReadsBackInItsOwnField() {
 
 // A missing check for an empty overwrite would send an empty model name for one the caller left alone.
 func (s *RenderSuite) TestAModelOverwriteThatWasNotGivenIsLeftOut() {
-	s.Equal(&schema.ModelOverwrites{}, ModelOverwritesFor(store.ModelOverwrites{}))
+	s.Equal(&schema.ModelOverwrites{}, RenderModelOverwrites(store.ModelOverwrites{}))
 }

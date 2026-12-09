@@ -360,3 +360,29 @@ func (s *SearchRouterSuite) TestTheDefaultRegistryHasEveryProviderTheConfigDecla
 			"%s is declared but nothing can build it", provider.Name())
 	}
 }
+
+func (s *SearchRouterSuite) TestTheDefaultRegistryProbesUnconfiguredProviders() {
+	s.T().Setenv("EXA_API_KEY", "")
+	s.T().Setenv("PERPLEXITY_API_KEY", "")
+	s.T().Setenv("TAVILY_API_KEY", "")
+
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	section, ok := config[routing.Search]
+	s.Require().True(ok)
+
+	registry := DefaultRegistry()
+	for _, provider := range section.Providers {
+		s.Error(registry.Ready(provider.Provider, provider.Model),
+			"%s without an API key must be probed unready", provider.Name())
+	}
+
+	router, err := New(Options{
+		Config:   section,
+		Registry: registry,
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError})),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	s.False(router.HasReady(), "no search provider is ready when no keys are configured")
+}

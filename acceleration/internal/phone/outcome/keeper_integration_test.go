@@ -47,7 +47,7 @@ func (s *KeeperSuite) SetupSuite() {
 		s.T().Skip("ROUTER_POSTGRES_DSN not set")
 	}
 	s.ctx = context.Background()
-	opened, err := store.Open(testenv.Database(dsn, "phone_outcome"))
+	opened, err := store.Open(testenv.Database(dsn, "phone_outcome_keeper"))
 	s.Require().NoError(err)
 	s.Require().NoError(opened.Migrate(s.ctx))
 	s.store = opened
@@ -450,7 +450,7 @@ func (s *KeeperSuite) TestATransfersLegOfAVendorTheKeeperDoesNotNameIsCountedAsO
 // TestAStoreThatFailsFailsTheEndAndCountsNothing catches an end on a failing store counted and
 // answered nil, for a placed, an arriving and a refused arriving call alike.
 func (s *KeeperSuite) TestAStoreThatFailsFailsTheEndAndCountsNothing() {
-	broken, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "phone_outcome"))
+	broken, err := store.Open(testenv.Database(os.Getenv("ROUTER_POSTGRES_DSN"), "phone_outcome_keeper"))
 	s.Require().NoError(err)
 	s.Require().NoError(broken.Close())
 	keeper := NewKeeper(broken, func() time.Time { return s.now }, []string{s.vendor}, slog.New(slog.DiscardHandler))

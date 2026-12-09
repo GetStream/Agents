@@ -32,6 +32,7 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -437,6 +438,9 @@ type Request struct {
 	// Spent adds up what the session's rows cost for the request or socket that opened it. A
 	// router takes it from the context it is opened with (SpentFrom).
 	Spent *Spent
+	// Purpose is stored on the rows the request itself records, such as a provider that failed
+	// to start, as Meter.Purpose is on the rows of its work. Empty names nothing.
+	Purpose string
 	// Target is a "provider/model" name or a capability shortcut.
 	Target string
 	// Providers is a priority list of where to try, in the order given, and it wins over
@@ -642,6 +646,21 @@ func (r *Router[P]) Quote(config ProviderConfig, used pricing.Quantities) pricin
 // anything, so a provider whose factory would fail (a missing key) still reports true. A
 // candidate with no factory is one Select passes over, as is one Ready refuses.
 func (r *Router[P]) Builds(provider string) bool { return r.registry.Has(provider) }
+
+// HasReady reports whether at least one configured provider has a factory registered and
+// can be built on this deployment (either ready on the deployment's own config or able to
+// run on a customer's own key).
+func (r *Router[P]) HasReady() bool {
+	for _, provider := range r.config.Providers {
+		if !r.registry.Has(provider.Provider) {
+			continue
+		}
+		if r.TakesCustomerKey(provider.Provider) || r.ready(provider) == nil {
+			return true
+		}
+	}
+	return false
+}
 
 // TakesCustomerKey reports whether work on the provider can be routed on a key the customer keeps
 // for their own account at it: its factory builds with an instance's own key. A provider with no
@@ -1199,9 +1218,10 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	if err != nil {
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    time.Now().UTC(),
 			Success:      false,
-			ErrorCode:    "build_failed",
+			ErrorCode:    errcode.BuildFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err
@@ -1225,10 +1245,11 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 		provider.Close()
 		r.recorder.Record(candidate.Config, Stat{
 			Owner:        request.Owner(),
+			Purpose:      request.Purpose,
 			StartedAt:    startedAt.UTC(),
 			LatencyMs:    MsSince(startedAt),
 			Success:      false,
-			ErrorCode:    "start_failed",
+			ErrorCode:    errcode.StartFailed,
 			ErrorMessage: err.Error(),
 		})
 		return zero, err

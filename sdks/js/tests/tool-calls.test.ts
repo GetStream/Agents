@@ -3,9 +3,13 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { createElement } from "react";
 
+import { activeToolCalls } from "../src/agent-messages.js";
+import type { AIToolCall } from "../src/agent-session-state.js";
+import type { Turn } from "../src/conversation.js";
 import { Client, Session, toolCallTitle, turnToolCalls, type Schemas, type SessionEvent, type SessionState } from "../src/index.js";
 import { useStateStore, useToolCall, useTurnToolCalls } from "../src/react.js";
 import { SessionFold } from "../src/session-state.js";
+import type { ToolCall } from "../src/state-types.js";
 import { mounted } from "./mounted.js";
 import { TestRouter, type Connection } from "./router.js";
 
@@ -224,5 +228,40 @@ describe("session.state and session.on", () => {
       await shown.unmount();
     }
     await session.close();
+  });
+});
+
+describe("activeToolCalls", () => {
+  it("keeps when each call of the latest answer began, and forgets the calls of earlier answers", () => {
+    const call = (id: string, turn: string): ToolCall => ({
+      type: "tool_call.started",
+      tool_call_id: id,
+      tool: "look_up_order",
+      turn_id: turn,
+      status: "in_progress",
+      started_at: "2026-11-18T12:00:00Z",
+      duration_ms: 400,
+      summary: "",
+    });
+    const agent = (id: string, callId: string): Turn => ({ id, speaker: "agent", text: "", at: 0, steps: [{ kind: "tool_call", id: callId }] });
+    const activity = { kind: "responding", skills: [] } as const;
+    const startedAt = new Map<string, number>();
+    const made = new Map<string, { readonly from: ToolCall; readonly call: AIToolCall }>();
+
+    activeToolCalls({ turns: [agent("t1", "c1")], toolCalls: new Map([["c1", call("c1", "t1")]]), activity }, startedAt, made, 1_000);
+    assert.deepEqual([...startedAt], [["c1", 600]], "as long ago as it has run");
+
+    const asked: Turn = { id: "p1", speaker: "participant", text: "And the other one?", at: 0 };
+    const toolCalls = new Map([
+      ["c1", call("c1", "t1")],
+      ["c2", call("c2", "t2")],
+    ]);
+    const shown = activeToolCalls({ turns: [agent("t1", "c1"), asked, agent("t2", "c2")], toolCalls, activity }, startedAt, made, 2_000);
+    assert.deepEqual(
+      shown.map((each) => each.id),
+      ["c2"],
+    );
+    assert.deepEqual([...startedAt.keys()], ["c2"], "the earlier answer's call is forgotten");
+    assert.deepEqual([...made.keys()], ["c2"]);
   });
 });

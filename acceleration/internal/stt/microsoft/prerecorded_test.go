@@ -3,6 +3,7 @@ package microsoft
 import (
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -249,6 +251,19 @@ func (s *MicrosoftPrerecordedSuite) TestNon200ResponseReturnsAnErrorWithStatusAn
 	s.ErrorContains(err, "400 Bad Request")
 	s.ErrorContains(err, "unsupported model")
 	s.Equal("audio.flac", s.last.audioFilename)
+}
+
+// Defect: a failed transcription job says that the router failed when Azure refused the audio.
+func (s *MicrosoftPrerecordedSuite) TestARefusalOfAzureIsAFailureOfTheVendor() {
+	s.mu.Lock()
+	s.status = http.StatusInternalServerError
+	s.response = []byte(`{"code":"InternalServerError","message":"internal"}`)
+	s.mu.Unlock()
+
+	_, err := s.newPrerecorded(PrerecordedOptions{}).Transcribe(s.T().Context(), stt.Recording{Audio: []byte("fLaCdata")})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }
 
 func (s *MicrosoftPrerecordedSuite) TestInvalidRecordingIsRefusedBeforeDialing() {

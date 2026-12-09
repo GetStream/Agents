@@ -179,7 +179,11 @@ impl Client {
         let team = team.filter(|team| !team.is_empty());
         let categories = checked_categories(team, usage_categories)?;
         sign_for(
-            with_usage(json!({"user_id": user_id}), team, &categories),
+            with_usage(
+                json!({"kind": "authenticated", "user_id": user_id}),
+                team,
+                &categories,
+            ),
             &backend.api_secret,
             validity_seconds,
         )
@@ -202,18 +206,30 @@ impl Client {
     }
 
     /// This client's own credential, speaking for `user_id` without minting a token for them.
-    pub(crate) fn acting_for(&self, user_id: &str) -> Client {
+    ///
+    /// A token handed in is sent as it is, so a client holding one cannot act for another user.
+    pub(crate) fn acting_for(&self, user_id: &str) -> Result<Client> {
+        if !user_id.is_empty()
+            && !self.inner.backend.api_key.is_empty()
+            && !self.inner.backend.token.is_empty()
+        {
+            return Err(Error::configuration(
+                "a token handed in is sent as it is, so it cannot act for another user; mint the \
+                 token for that user with Client::user_token, or hold the secret and leave the \
+                 token off",
+            ));
+        }
         let mut backend = self.inner.backend.clone();
         backend.user_id = String::new();
         backend.acting_for = user_id.into();
-        Client {
+        Ok(Client {
             inner: Arc::new(Inner {
                 backend,
                 http: self.inner.http.clone(),
                 tools: self.inner.tools.clone(),
                 logging: self.inner.logging.clone(),
             }),
-        }
+        })
     }
 
     /// A client acting for a guest: a guest is a user with a token.
@@ -339,6 +355,10 @@ impl Client {
             .request(method, format!("{}{path}", self.url()));
         for (name, value) in self.inner.backend.headers()? {
             request = request.header(name, value);
+        }
+        if !self.inner.backend.api_key.is_empty() {
+            request =
+                request.query(&[(crate::backend::API_KEY_PARAM, &self.inner.backend.api_key)]);
         }
         if let Some(query) = query {
             request = request.query(query);

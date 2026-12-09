@@ -47,7 +47,7 @@ func (s *TwilioHookSuite) underDataKeys(kms *appkeystest.KMS, password string) {
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: "default"}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: "twilio"}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		err := tx.SaveTrunk(store.StreamTrunk{
+		err := tx.UpsertTrunk(store.StreamTrunk{
 			ID: attachment.TrunkID, BridgeURI: "sip:" + s.e164 + "@y", BridgeUsername: "x", BridgePasswordSealed: appkeystest.Seal(s.T(), key, []byte(password), aad), BridgePasswordDataKeyVersion: &version,
 			Own: true,
 		})

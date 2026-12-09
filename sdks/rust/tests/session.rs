@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::http::Method;
 use serde_json::{Value, json};
-use support::{Accepted, Server, item, refusal, response, session};
+use support::{Accepted, Server, claims, item, refusal, response, session};
 use vision_agents::{Error, Query, Session, ToolCallContext, Tools, WatchOptions, types};
 
 fn weather() -> Tools {
@@ -43,7 +43,8 @@ async fn a_session_declares_its_tools_and_watches_its_events() {
 
     assert_eq!(socket.path, "/v1/agents/sessions/s1/events");
     assert_eq!(socket.query, "decisions=false");
-    assert_eq!(socket.header("x-customer-id"), "examples");
+    assert_eq!(socket.header("x-customer-id"), "");
+    assert_eq!(claims(socket.header("authorization"))["app_id"], "examples");
     let sent = server.request(Method::POST, "/v1/agents/sessions").body;
     assert_eq!(sent["tools"][0]["name"], "weather");
     assert_eq!(

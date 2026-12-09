@@ -10,7 +10,7 @@ export type Authorization = Schemas["Authorization"];
 /** Whose connection a call is about. */
 export interface ConnectionUser {
   /**
-   * The end user whose connection it is, sent as the owner and as `X-Stream-User-Id`. Left out or
+   * The end user whose connection it is, sent as the owner and signed into the token as the user the call acts for. Left out or
    * empty, it is the app's own connection, and the call adds no user (a client built with a
    * `userId` of its own still sends that one, as on its other calls). Only a server holding the
    * API secret may name one: a device or page gets a `ConfigurationError`.
@@ -31,6 +31,8 @@ export interface AuthorizationOptions extends ConnectionUser {
    * `status` added to its query. Left out, it goes back to the dashboard.
    */
   readonly returnUrl?: string;
+  /** Optional owner email checked against connector domain rules. */
+  readonly email?: string;
 }
 
 /** Which connections `list` reads. */
@@ -48,8 +50,8 @@ const PAGE = 200;
  * token with a 403 `server_side_only`.
  *
  * The user is a parameter of each call, never a client of its own. With `userId` the call is
- * about that user's connections: the user goes to the router as the owner and as
- * `X-Stream-User-Id` alike, on reads too, so the two never differ. Without it the call is about
+ * about that user's connections: the user goes to the router as the owner and in the
+ * token alike, on reads too, so the two never differ. Without it the call is about
  * the app's own connections. An app's connection is reached whatever `userId` a call names; a
  * user's only with that user's id, and for anybody else it is not found, the same as one that
  * does not exist.
@@ -85,9 +87,13 @@ export class Connections {
    * origin and post it `handoff_token`; the attempt ends at `expires_at`.
    */
   async authorize(id: string, options: AuthorizationOptions = {}): Promise<Authorization> {
+    const body = {
+      ...(options.returnUrl ? { return_url: options.returnUrl } : {}),
+      ...(options.email ? { email: options.email } : {}),
+    };
     return this.as(options.userId).post("/v1/agents/connections/{id}/authorizations", {
       path: { id: named(id) },
-      ...(options.returnUrl ? { body: { return_url: options.returnUrl } } : {}),
+      ...(Object.keys(body).length > 0 ? { body } : {}),
     });
   }
 

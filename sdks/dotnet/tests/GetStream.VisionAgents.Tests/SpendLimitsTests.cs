@@ -279,7 +279,7 @@ public sealed class SpendLimitsTests
             Assert.Equal("""["cost-center.7","project:onboarding"]""", claims["usage_categories"]!.ToJsonString());
         }
         Assert.Equal("user-42", Fixtures.Claims(user.Headers["Authorization"]).Text("user_id"));
-        Assert.Equal("cost-center.7,project:onboarding,team:finance", server.Headers[UsageCategories.Header]);
+        Assert.False(server.Headers.ContainsKey(UsageCategories.Header));
         Assert.False(user.Headers.ContainsKey(UsageCategories.Header));
     }
 
@@ -295,7 +295,9 @@ public sealed class SpendLimitsTests
         await untagged.Teams.ListAsync(cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.To("GET", "/v1/teams");
-        Assert.Equal("team:finance", seen[0].Headers[UsageCategories.Header]);
+        Assert.Equal("finance", Fixtures.Claims(seen[0].Headers["Authorization"]).Text("team"));
+        Assert.Null(Fixtures.Claims(seen[1].Headers["Authorization"])["team"]);
+        Assert.False(seen[0].Headers.ContainsKey(UsageCategories.Header));
         Assert.False(seen[1].Headers.ContainsKey(UsageCategories.Header));
     }
 

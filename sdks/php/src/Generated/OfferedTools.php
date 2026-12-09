@@ -19,6 +19,9 @@ final readonly class OfferedTools
         // Every tool, in the order the model is offered them.
         /** @var list<OfferedTool> */
         public array $tools,
+        // The names of the tools a connected worker hosted when the session opened that the model is not offered, bec...
+        /** @var list<string>|null */
+        public ?array $ungroupedWorkerTools = null,
     ) {
     }
 
@@ -30,6 +33,7 @@ final readonly class OfferedTools
         return new self(
             tokens: Json::int($data, 'tokens'),
             tools: array_map(OfferedTool::fromArray(...), Json::objects($data, 'tools')),
+            ungroupedWorkerTools: array_key_exists('ungrouped_worker_tools', $data) && $data['ungrouped_worker_tools'] !== null ? Json::strings($data, 'ungrouped_worker_tools') : null,
         );
     }
 
@@ -43,6 +47,9 @@ final readonly class OfferedTools
         $out = [];
         $out['tokens'] = $this->tokens;
         $out['tools'] = array_map(static fn (OfferedTool $each): array => $each->toArray(), $this->tools);
+        if ($this->ungroupedWorkerTools !== null) {
+            $out['ungrouped_worker_tools'] = $this->ungroupedWorkerTools;
+        }
         return $out;
     }
 }

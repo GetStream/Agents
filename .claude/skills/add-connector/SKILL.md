@@ -60,6 +60,10 @@ Start from the closest existing file:
    `revision: 1`. Fill `name`, `category`, `description`, `endpoints`, `schemes`, `client`
    (`registration`: `operator`, `customer`, `managed`, `dcr`, `cimd`), `scopes`, `refresh`,
    `rate_limit` and `tool_sources`. Add a `channel` block only if the provider sends messages.
+   An entry in `inputs` is a value a connection is created with, such as a region, and has an
+   `enum` or a `pattern`. It is required unless it has a `default` or `optional: true`. An
+   optional input cannot be named in a template, `identity` or `vars`, since a connection may
+   not have it (`whatsapp.yaml`'s `waba_id`).
    Set `sensitive: true` if the connector reads private data, and `outbound: false` on a
    source whose tools only read (`providers/AGENTS.md`), or list the tools that only read in
    its `read_only_tools` when others write (`google_drive.yaml`); left out, a tool counts as
@@ -70,6 +74,10 @@ Start from the closest existing file:
    A source's `headers` are fixed request headers sent on every request, such as GitHub's
    `X-MCP-Toolsets` (`github.yaml`); a header the credential, the connection or MCP writes
    is refused.
+   What a dashboard shows a person: `setup` (a provider page and the steps taken there), each
+   input's `label` and `description`, and, for a channel verified with the customer's own app
+   (`channel.verifier.secret: provider_app`), `provider_app` with `id_label`, `id_description`,
+   `secret_label` and `secret_description` (`whatsapp.yaml` revision 7).
 2. **Cite every vendor fact.** Put a comment beside each value with the vendor page and the
    date you opened it. A value with no source gets `# unverified`, and the PR lists it.
 3. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set
@@ -100,7 +108,9 @@ Start from the closest existing file:
   consent (OAuth) or token save. So a new field, such as `api_base`, reaches old connections
   only then. The API shows them `outdated` only when the new revision changes what they read
   (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound` or
-  `read_only_tools` leaves them `current`, since the config check reads those from the latest.
+  `read_only_tools` leaves them `current`, since the config check reads those from the latest,
+  as does one that changes only what the catalog shows (`category`, `description`, `setup`,
+  `provider_app`, an input's `label` and `description`).
   `channel.reply.flags` reaches every connection at once: a reply reads it from the latest
   revision, and a revision that changes only it leaves them `current`.
 - **To retire a broken revision**, the new revision lists it in `broken_revisions` with a

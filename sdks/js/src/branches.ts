@@ -364,10 +364,10 @@ function held(channel: unknown): Held[] {
 }
 
 /**
- * A message's `created_at` in milliseconds: a Date in stream-chat 9, unix nanoseconds in 10, or
- * the string either was given. NaN for anything else.
+ * @internal A message's `created_at` in milliseconds: a Date in stream-chat 9, unix nanoseconds
+ * in 10, or the string either was given. NaN for anything else.
  */
-function millisecondsOf(at: unknown): number {
+export function millisecondsOf(at: unknown): number {
   if (at instanceof Date) {
     return at.getTime();
   }

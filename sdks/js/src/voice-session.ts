@@ -25,7 +25,7 @@ const VOICE_DETECTION_MS = 1_500;
 export type VoiceStatus = "connecting" | "idle" | "listening" | "thinking" | "speaking";
 
 /** A call with an agent, as one value: `voice.state`. */
-export type VoiceState = {
+export type VoiceSessionState = {
   /** The call this device is on, once it has joined. */
   readonly call: Call | undefined;
   /** The `StreamVideoClient` the call was joined on, for `<StreamVideo client>`. */
@@ -67,7 +67,7 @@ export type VoiceState = {
  * `state` is the call as one value, to follow with `subscribeWithSelector`, or in React:
  *
  * ```ts
- * const shown = ({ call, isMuted, status }: VoiceState) => ({ call, isMuted, status });
+ * const shown = ({ call, isMuted, status }: VoiceSessionState) => ({ call, isMuted, status });
  * const { call, isMuted, status } = useStateStore(voice.state, shown);
  * ```
  */
@@ -85,7 +85,7 @@ export class VoiceSession {
    * why joining, muting or the camera last failed: each of those still rejects, this is the
    * same error kept for a page to show, and the next of them that works clears it.
    */
-  readonly state = new StateStore<VoiceState>(
+  readonly state = new StateStore<VoiceSessionState>(
     Object.freeze({
       call: undefined,
       client: undefined,
@@ -178,6 +178,11 @@ export class VoiceSession {
       );
     }
     return new VoiceSession(session, "watching");
+  }
+
+  /** `attach`, under the name the Swift and Kotlin SDKs give it. */
+  static resume(client: Client, sessionId: string, options: { readonly interim?: boolean } = {}): Promise<VoiceSession> {
+    return VoiceSession.attach(client, sessionId, options);
   }
 
   /**
@@ -619,7 +624,7 @@ export class VoiceSession {
   }
 
   /** Applies `patch` and works `status` out again, publishing only if anything moved. */
-  private change(patch: Partial<Omit<VoiceState, "status">>): void {
+  private change(patch: Partial<Omit<VoiceSessionState, "status">>): void {
     const merged = { ...this.state.getLatestValue(), ...patch };
     publishChanged(this.state, { ...merged, status: this.status(merged.call !== undefined) });
   }

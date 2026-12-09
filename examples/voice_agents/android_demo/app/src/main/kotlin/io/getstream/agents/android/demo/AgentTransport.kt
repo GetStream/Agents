@@ -29,6 +29,7 @@ import io.getstream.agents.android.core.chat
 import io.getstream.agents.android.core.read
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -55,7 +56,6 @@ import kotlinx.coroutines.launch
 class AgentTransport private constructor(
     val session: AgentSession,
     private val channel: StateFlow<ChannelState?>,
-    private val scope: CoroutineScope,
 ) : AIConversationTransport<AgentMessage> {
     private val thinking = MutableStateFlow(0)
     private var subscription: Disposable? = null
@@ -63,24 +63,24 @@ class AgentTransport private constructor(
     /** Each reply's thinking in full, from its live updates. A stored step only keeps its opening. */
     private val reasoning = LiveReasoning()
 
-    override fun connect(feed: AIConversationFeed<AgentMessage>) {
+    override suspend fun follow(feed: AIConversationFeed<AgentMessage>): Unit = coroutineScope {
         // The channel's messages, oldest first, each reply with the whole of its thinking. A new
         // list each time more thinking arrives, so the conversation redraws it.
-        scope.launch {
+        launch {
             val messages = channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
                 .map { messages -> messages.filter { it.deletedAt == null } }
             combine(messages, thinking) { messages, version -> messages.map { AgentMessage(it, reasoning, version) } }
-                .collect { if (feed.isConnected) feed.update(messages = it) }
+                .collect { feed.update(messages = it) }
         }
-        scope.launch {
+        launch {
             channel.flatMapLatest { it?.endOfOlderMessages?.map { end -> !end } ?: flowOf(false) }
-                .collect { if (feed.isConnected) feed.update(hasOlderMessages = it) }
+                .collect { feed.update(hasOlderMessages = it) }
         }
         // What the agent is doing, from the session's socket rather than Stream's AI indicator
         // events, which Stream Chat cannot read as the router sends them. A reply that fails ends
         // with nothing written to the channel; only the socket says so, as an error of the model's,
         // which holds until the next reply starts.
-        scope.launch {
+        launch {
             val failed = session.events().scan(false) { failed, event ->
                 when {
                     event.isFailedReply -> true
@@ -90,7 +90,7 @@ class AgentTransport private constructor(
             }
             combine(session.conversation, failed) { conversation, failed ->
                 if (failed) AIAgentActivity(AIAgentActivity.State.Error) else conversation.activity
-            }.distinctUntilChanged().collect { if (feed.isConnected) feed.update(activity = it) }
+            }.distinctUntilChanged().collect { feed.update(activity = it) }
         }
     }
 
@@ -113,7 +113,7 @@ class AgentTransport private constructor(
         session.close()
     }
 
-    private suspend fun follow(context: Context) {
+    private suspend fun subscribe(context: Context) {
         // The client's events rather than the channel's state for the thinking: each live update
         // carries its own window of it, and the state folds them into one, losing all but the last.
         subscription = session.chat(context).subscribe(::receive)
@@ -130,8 +130,8 @@ class AgentTransport private constructor(
 
         /** Opens the session's channel and starts following it. */
         suspend fun open(context: Context, session: AgentSession, scope: CoroutineScope): AgentTransport {
-            val transport = AgentTransport(session, session.channelState(context, scope, PAGE_SIZE), scope)
-            transport.follow(context)
+            val transport = AgentTransport(session, session.channelState(context, scope, PAGE_SIZE))
+            transport.subscribe(context)
             return transport
         }
     }

@@ -15,7 +15,7 @@ public sealed class ConnectionsTests
         var cancel = TestContext.Current.CancellationToken;
 
         var created = await connections.CreateAsync("linear", new NewConnectionOptions { Label = "work", UserId = "alice" }, cancel);
-        var consent = await connections.AuthorizeAsync(created.Id, new AuthorizeOptions { ReturnUrl = "https://app.example.com/settings", UserId = "alice" }, cancel);
+        var consent = await connections.AuthorizeAsync(created.Id, new AuthorizeOptions { ReturnUrl = "https://app.example.com/settings", Email = "alice@example.com", UserId = "alice" }, cancel);
         var got = await connections.GetAsync(created.Id, "alice", cancel);
         var listed = await connections.ListAsync(new ConnectionFilter { ConnectorId = "linear", UserId = "alice" }, cancel);
         await connections.DeleteAsync(created.Id, "alice", cancel);
@@ -24,10 +24,14 @@ public sealed class ConnectionsTests
         Assert.Equal(("https://router.example.com/launch", "handoff-1"), (consent.LaunchUrl, consent.HandoffToken));
         Assert.Equal(["conn-1"], listed.Select(connection => connection.Id));
         Assert.Equal(5, router.Requests.Count);
-        Assert.All(router.Requests, seen => Assert.Equal(("alice", "examples"), (seen.Headers[Header], seen.Headers["X-Customer-Id"])));
+        Assert.All(router.Requests, seen =>
+        {
+            var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+            Assert.Equal(("alice", "examples", "server"), (claims.Text("user_id"), claims.Text("app_id"), claims.Text("kind")));
+        });
         Assert.Equal("""{"connector_id":"linear","label":"work","owner":{"type":"user","user_id":"alice"}}""",
             router.Only("POST", "/v1/agents/connections").Body!.ToJsonString());
-        Assert.Equal("""{"return_url":"https://app.example.com/settings"}""",
+        Assert.Equal("""{"email":"alice@example.com","return_url":"https://app.example.com/settings"}""",
             router.Only("POST", "/v1/agents/connections/conn-1/authorizations").Body!.ToJsonString());
         Assert.Equal(("user", "linear", "200"), Query(router.Only("GET", "/v1/agents/connections")));
         router.Only("GET", "/v1/agents/connections/conn-1");
@@ -51,7 +55,7 @@ public sealed class ConnectionsTests
         await connections.DeleteAsync("conn-1", userId, cancel);
 
         Assert.Equal(5, router.Requests.Count);
-        Assert.All(router.Requests, seen => Assert.False(seen.Headers.ContainsKey(Header)));
+        Assert.All(router.Requests, seen => Assert.Null(Fixtures.Claims(seen.Headers["Authorization"])["user_id"]));
         Assert.Equal("""{"connector_id":"linear","owner":{"type":"app"}}""", router.Only("POST", "/v1/agents/connections").Body!.ToJsonString());
         Assert.Equal("{}", router.Only("POST", "/v1/agents/connections/conn-1/authorizations").Body!.ToJsonString());
         Assert.Equal(("app", "", "200"), Query(router.Only("GET", "/v1/agents/connections")));
@@ -70,13 +74,12 @@ public sealed class ConnectionsTests
         await proxied.Connections.GetAsync("conn-1", "alice", cancel);
 
         var (direct, behindProxy) = (router.Requests[0], router.Requests[1]);
-        Assert.Equal(("alice", "server"), (direct.Headers[Header], direct.Headers["Stream-Auth-Type"]));
-        Assert.Equal(("alice", "jwt"), (behindProxy.Headers[Header], behindProxy.Headers["stream-auth-type"]));
         foreach (var seen in new[] { direct, behindProxy })
         {
+            Assert.Equal("key", seen.Query["api_key"]);
             var claims = Fixtures.Claims(seen.Headers["Authorization"]);
-            Assert.True(claims["server"]!.GetValue<bool>());
-            Assert.Null(claims["user_id"]);
+            Assert.Equal("server", claims.Text("kind"));
+            Assert.Equal("alice", claims.Text("user_id"));
         }
     }
 
@@ -101,7 +104,7 @@ public sealed class ConnectionsTests
         var pages = router.To("GET", "/v1/agents/connections");
         Assert.Equal(2, pages.Count);
         Assert.Equal("after-2", pages[1].Query["cursor"]);
-        Assert.All(pages, page => Assert.Equal(("user", "linear", "200", "alice"), (page.Query["owner_type"], page.Query["connector_id"], page.Query["limit"], page.Headers[Header])));
+        Assert.All(pages, page => Assert.Equal(("user", "linear", "200", "alice"), (page.Query["owner_type"], page.Query["connector_id"], page.Query["limit"], Fixtures.Claims(page.Headers["Authorization"]).Text("user_id"))));
     }
 
     [Theory]
@@ -149,7 +152,7 @@ public sealed class ConnectionsTests
         await ada.Connections.GetAsync("conn-1", "", cancel);
         await ada.Connections.GetAsync("conn-1", cancellationToken: cancel);
 
-        Assert.Equal(["alice", "ada", "ada"], router.Requests.Select(seen => seen.Headers[Header]));
+        Assert.Equal(["alice", "ada", "ada"], router.Requests.Select(seen => Fixtures.Claims(seen.Headers["Authorization"]).Text("user_id")));
     }
 
     [Fact]
@@ -170,14 +173,12 @@ public sealed class ConnectionsTests
         await ada.Connections.GetAsync("conn-1", cancellationToken: cancel);
 
         var (naming, plain) = (router.Requests[0], router.Requests[1]);
-        Assert.Equal(("alice", "jwt"), (naming.Headers[Header], naming.Headers["stream-auth-type"]));
         var named = Fixtures.Claims(naming.Headers["Authorization"]);
-        Assert.True(named["server"]!.GetValue<bool>());
-        Assert.Null(named["user_id"]);
-        Assert.False(plain.Headers.ContainsKey(Header));
+        Assert.Equal("server", named.Text("kind"));
+        Assert.Equal("alice", named.Text("user_id"));
         var own = Fixtures.Claims(plain.Headers["Authorization"]);
-        Assert.Equal("ada", own["user_id"]!.GetValue<string>());
-        Assert.Null(own["server"]);
+        Assert.Equal("authenticated", own.Text("kind"));
+        Assert.Equal("ada", own.Text("user_id"));
     }
 
     [Theory]
@@ -232,7 +233,8 @@ public sealed class ConnectionsTests
         Assert.Equal(2, router.Requests.Count);
         Assert.All(router.Requests, seen =>
         {
-            Assert.Equal(("Bearer ada-token", "jwt", "key"), (seen.Headers["Authorization"], seen.Headers["Stream-Auth-Type"], seen.Headers["X-Api-Key"]));
+            Assert.Equal(("Bearer ada-token", "key"), (seen.Headers["Authorization"], seen.Query["api_key"]));
+            Assert.False(seen.Headers.ContainsKey("Stream-Auth-Type"));
             Assert.False(seen.Headers.ContainsKey(Header));
         });
     }
@@ -248,8 +250,8 @@ public sealed class ConnectionsTests
         await ada.Connections.GetAsync("conn-1", "alice", cancel);
 
         var seen = router.Only("GET", "/v1/agents/connections/conn-1");
-        Assert.Equal(("alice", "examples"), (seen.Headers[Header], seen.Headers["X-Customer-Id"]));
-        Assert.False(seen.Headers.ContainsKey("Authorization"));
+        var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+        Assert.Equal(("alice", "examples", "server"), (claims.Text("user_id"), claims.Text("app_id"), claims.Text("kind")));
     }
 
     [Fact]

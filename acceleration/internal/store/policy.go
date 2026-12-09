@@ -156,8 +156,8 @@ func (r *Policies) Get(ctx context.Context, scope PolicyScope, id string) (Polic
 	})
 }
 
-// AppPolicies is what decides an app's requests: its own document, the organization it was
-// last seen under (AppOrganizations), empty for none, and that organization's document.
+// AppPolicies is what decides an app's requests: its own document, the organization the app
+// belongs to (apps.organization_id), empty for none, and that organization's document.
 type AppPolicies struct {
 	App            PolicyDocument `bun:"app" json:"app"`
 	OrganizationID string         `bun:"organization_id" json:"organization_id"`
@@ -175,10 +175,10 @@ func (r *Policies) OfApp(ctx context.Context, appID string) (AppPolicies, error)
 		err := r.store.global.NewSelect().
 			TableExpr("(SELECT ?::text AS app_id) AS a", appID).
 			Join("LEFT JOIN policies AS app ON app.scope = ? AND app.scope_id = a.app_id", ScopeApp).
-			Join("LEFT JOIN app_organizations AS ao ON ao.app_id = a.app_id").
-			Join("LEFT JOIN policies AS org ON org.scope = ? AND org.scope_id = ao.organization_id", ScopeOrganization).
+			Join("LEFT JOIN apps AS ap ON ap.id = a.app_id").
+			Join("LEFT JOIN policies AS org ON org.scope = ? AND org.scope_id = ap.organization_id", ScopeOrganization).
 			ColumnExpr("COALESCE(app.document, '{}') AS app").
-			ColumnExpr("COALESCE(ao.organization_id, '') AS organization_id").
+			ColumnExpr("COALESCE(ap.organization_id, '') AS organization_id").
 			ColumnExpr("COALESCE(org.document, '{}') AS organization").
 			Scan(ctx, &read)
 		if err != nil {
@@ -285,18 +285,18 @@ func (r *Policies) HasUsers(ctx context.Context, appID string) (bool, error) {
 }
 
 // keys are what every replica cached of a scope's document. An organization's is in the
-// AppPolicies of every app seen under it, listed after the write committed: an app seen under
-// it since drops its own (AppOrganizations.Upsert). A listing that fails is logged, as a
+// AppPolicies of every app in it, listed after the write committed: an app moved into it
+// since drops its own (Apps.Upsert). A listing that fails is logged, as a
 // deletion that fails is (Store.forget), and the TTL covers it.
 func (r *Policies) keys(ctx context.Context, scope PolicyScope, id string) []string {
 	keys := policyKeys(scope, id)
 	if scope == ScopeOrganization && r.store.cache != nil {
 		// Detached, as the write it follows outlives its request, but bounded: a lock held on
-		// app_organizations would otherwise keep the write's caller waiting on this list.
+		// apps would otherwise keep the write's caller waiting on this list.
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.store.writeTimeout)
 		defer cancel()
 		var apps []string
-		err := r.store.global.NewSelect().Model((*AppOrganization)(nil)).Column("app_id").
+		err := r.store.global.NewSelect().Model((*App)(nil)).Column("id").
 			Where("organization_id = ?", id).Scan(ctx, &apps)
 		if err != nil {
 			slog.Default().Error("could not list the apps whose cached policies an organization's changed", "organization", id, "error", err)

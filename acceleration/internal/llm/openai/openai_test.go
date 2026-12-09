@@ -487,6 +487,27 @@ func (s *OpenAISuite) TestEveryResponseIsSentWithStoreFalse() {
 	s.False(*request.Store)
 }
 
+func (s *OpenAISuite) TestPromptCacheKeyIsNotSent() {
+	// OpenAI already routes automatic prefix caching across its pool; sending a shared
+	// prompt_cache_key pins all sessions for an agent to one shard and causes queuing spikes.
+	provider, err := New(Options{APIKey: "k", Model: "gpt-6-luna"})
+	s.Require().NoError(err)
+
+	s.False(provider.Capabilities().PromptCacheKey)
+	s.False(CapabilitiesFor("some-future-model").PromptCacheKey)
+
+	raw, err := json.Marshal(provider.params(llm.ResponseParams{
+		Instructions:   "You are Ashley.",
+		Input:          []llm.Message{{Role: llm.User, Content: "hello"}},
+		PromptCacheKey: "agent-config-1",
+	}))
+	s.Require().NoError(err)
+
+	var body map[string]any
+	s.Require().NoError(json.Unmarshal(raw, &body))
+	s.NotContains(body, "prompt_cache_key")
+}
+
 // sendMessage is Slack's MCP slack_send_message input schema as its server listed it on
 // 2026-10-08: two required properties and four optional ones (AI-969).
 var sendMessage = llm.Tool{

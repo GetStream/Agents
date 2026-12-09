@@ -32,7 +32,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
@@ -102,6 +101,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
@@ -121,7 +121,7 @@ import (
 
 // suiteActivityInterval is how often a suite's activity record is written: a router writes it
 // once a minute, which no test waits for.
-const suiteActivityInterval = 50 * time.Millisecond
+const suiteActivityInterval = 250 * time.Millisecond
 
 // suiteConnections caps each suite's pool, so ten suites at once stay well inside the
 // hundred connections Postgres allows.
@@ -151,16 +151,24 @@ func migrate(ctx context.Context, db *store.Store, dsn string) error {
 	return nil
 }
 
-// redisDB hands each suite a Redis database of its own, so the queues one suite works
-// through are not read by another. Redis serves sixteen; the first is left to whatever
-// else is on the machine.
-var redisDB atomic.Int32
+// queueSeq and queueRun give each suite's Asynq queues a name unique across suites and
+// concurrent test processes, so everything stays isolated on Redis database 0.
+var (
+	queueSeq atomic.Int32
+	queueRun = uuid.NewString()[:8]
+)
 
 // runSuite runs a suite beside the others. Every suite has its own router, sessions,
 // queues and connections, and shares only Postgres, where every row a test makes has an id
 // of its own.
 func runSuite(t *testing.T, s suite.TestingSuite) {
 	t.Parallel()
+	runSerialSuite(t, s)
+}
+
+// runSerialSuite runs a suite before any parallel suites start, for suites that assert
+// exact counts on process-wide Prometheus counters that parallel suites also increment.
+func runSerialSuite(t *testing.T, s suite.TestingSuite) {
 	// Registered first, so it runs once every other cleanup has.
 	t.Cleanup(func() { forgetCleanups(t) })
 	suite.Run(t, s)
@@ -217,11 +225,15 @@ const (
 	suiteStreamApp = 1
 )
 
-// suiteOpsKey is what Stream staff's review paths are reached with.
-const suiteOpsKey = "suite-ops-key"
-
-// suiteManageKey is what the management API, /v1/manage, is reached with.
-const suiteManageKey = "suite-manage-key"
+// suiteManageKey and suitePreviousManageKey are the HS256 keys that sign management API JWTs.
+const (
+	suiteManageKeyID         = "m1"
+	suiteManageKey           = "suite-manage-key-32-bytes-long!!"
+	suitePreviousManageKeyID = "m0"
+	suitePreviousManageKey   = "suite-prev-manage-key-32-bytes!!"
+	suiteProxyKeyID          = "p1"
+	suiteProxySigningKey     = "suite-proxy-signing-key-32bytes!"
+)
 
 // RouterSuite runs the whole router against Postgres and Redis with real API key auth, for
 // suites to embed. A suite picks the app its clients call in its SetupTest:
@@ -271,6 +283,9 @@ type RouterSuite struct {
 	// appRefuses turns app mode's fallback off, so a customer with no app of its own is
 	// written nowhere.
 	appRefuses bool
+	// refusedMintApps lists Stream app IDs that the suite's fake gatewayMint refuses with 404,
+	// simulating an app that has no Stream app of its own.
+	refusedMintApps sync.Map
 	// proxied authenticates as a router behind Stream's proxy does, believing the headers it
 	// writes, so a test names its caller with proxiedClient rather than a key.
 	proxied bool
@@ -461,6 +476,11 @@ type RouterSuite struct {
 	// knowledgeLimits is how documents are cut, for a suite about knowledge limits to set
 	// before it starts the harness. Zero is ingest.DefaultLimits.
 	knowledgeLimits ingest.Limits
+	// withKnowledgeURLs and withKnowledgeFiles opt a suite into the asynq-backed background
+	// workers for URL crawling and uploaded file ingestion. Suites that do not exercise those
+	// endpoints leave them off to avoid spinning up idle Redis polling workers per suite.
+	withKnowledgeURLs  bool
+	withKnowledgeFiles bool
 	// eventSecrets and bridge are the connector events endpoint's secrets and channel
 	// bridge, for a suite about connector events to set before it starts the harness. Nil
 	// takes no events and drops messages, as a deployment without them does.
@@ -599,13 +619,11 @@ type RouterSuite struct {
 	detachedGrace time.Duration
 	// registrar10DLC is the router's 10DLC service, for a suite to poll and bill with.
 	registrar10DLC *dlc.Service
-	// manageOff builds the router with no manage key, as a deployment that never set
-	// ROUTER_AUTH_MANAGE_KEY has, for a suite about that to set before it starts the harness.
+	// manageOff builds the router with no management keys, as a deployment that never set
+	// ROUTER_AUTH_MANAGE_KEYS has, for a suite about that to set before it starts the harness.
 	manageOff bool
-	// activityKey and previousActivityKey are what the activity paths take in X-Activity-Key,
-	// as ROUTER_AUTH_ACTIVITY_KEY and its _PREVIOUS are, for a suite about them to set before it
-	// starts the harness. Empty, as a deployment that never set them has.
-	activityKey, previousActivityKey string
+	// manageKeySet overrides the default suite management keyset when non-empty.
+	manageKeySet string
 	// pricedFromDatabase seeds the price list from the embedded vendor list, as a router's
 	// first start does, and prices the LLM router's rows and the API from it, read every
 	// priceReload, for a suite about the price list to set before it starts the harness.
@@ -640,11 +658,12 @@ func testDatabase(t *testing.T, dsn string) string {
 	return own
 }
 
-// testApp is an app with an organization and an API key to call it with.
+// testApp is an app with an organization and an HS256 API key to call it with.
 type testApp struct {
 	organization store.Organization
 	app          store.App
-	key, secret  string
+	key          string
+	secret       string
 }
 
 func (s *RouterSuite) SetupSuite() {
@@ -665,13 +684,22 @@ func (s *RouterSuite) SetupSuite() {
 
 	// A shard database and Redis run the suite as a hosted shard runs: the shared rows in one
 	// place and the calls, sessions and requests in another.
-	options := store.Options{DSN: testDatabase(s.T(), dsn), Redis: store.Redis{Address: redisAddr},
-		ShardRedis: store.Redis{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")}}
+	baseDSN := testDatabase(s.T(), dsn)
+	options := store.Options{
+		DSN:          baseDSN,
+		Redis:        store.Redis{Address: redisAddr},
+		ShardRedis:   store.Redis{Address: os.Getenv("ROUTER_REDIS_SHARD_ADDR")},
+		MaxOpenConns: suiteConnections,
+		MaxLockConns: 4,
+	}
 	if s.channelProvider != nil && s.database == "" {
 		s.T().Fatal("a suite with the real channel bridge needs a database of its own: its inbound worker takes every queued message there")
 	}
 	if s.database != "" {
-		options.DSN = testenv.Database(options.DSN, s.database)
+		freshDSN, err := storetest.FreshDatabase(ctx, baseDSN, s.database)
+		s.Require().NoError(err)
+		options.DSN = freshDSN
+		forgetFixtures(s.database)
 	}
 	if shardDSN := os.Getenv("ROUTER_POSTGRES_SHARD_DSN"); shardDSN != "" {
 		options.ShardDSN = testDatabase(s.T(), shardDSN)
@@ -680,8 +708,9 @@ func (s *RouterSuite) SetupSuite() {
 	s.storeOptions = options
 	pgStore, err := store.OpenShards(options)
 	s.Require().NoError(err)
-	pgStore.GlobalDB().SetMaxOpenConns(suiteConnections)
-	s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	if s.database == "" {
+		s.Require().NoError(migrate(ctx, pgStore, options.DSN))
+	}
 	s.store = pgStore
 	s.failing = &failingQueries{}
 	s.failing.hook(pgStore)
@@ -694,7 +723,10 @@ func (s *RouterSuite) SetupSuite() {
 		otherOptions := options
 		otherOptions.Shard = s.otherShard
 		if s.otherShardApart {
-			otherOptions.ShardDSN = testenv.Database(options.DSN, "othershard")
+			suiteTag := strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(s.T().Name(), "Test"), "Suite"))
+			otherDSN, err := storetest.MigratedShardDatabase(ctx, baseDSN, "other_"+suiteTag)
+			s.Require().NoError(err)
+			otherOptions.ShardDSN = otherDSN
 		}
 		s.otherStore, err = store.OpenShards(otherOptions)
 		s.Require().NoError(err)
@@ -824,7 +856,10 @@ func (s *RouterSuite) SetupSuite() {
 	// After the forwarder, which the bridge hands the deliveries of the messages it gives up,
 	// as cmd/router builds them.
 	if s.channelProvider != nil {
-		s.bridge = s.channelBridge(logger)
+		bridge := s.channelBridge(logger)
+		s.bridge = bridge
+		// As cmd/router hands it the sessions, which send a WhatsApp thread's templates through it.
+		sessions.SetWhatsAppTemplates(bridge)
 	}
 
 	if s.mcpEventsOn {
@@ -858,9 +893,14 @@ func (s *RouterSuite) SetupSuite() {
 	if s.connectorsOff {
 		connectorSecrets, serverTransports, connectorLimiter = nil, nil, nil
 	}
-	manageKey := suiteManageKey
-	if s.manageOff {
-		manageKey = ""
+	var manageKeys auth.KeySet
+	if !s.manageOff {
+		raw := s.manageKeySet
+		if raw == "" {
+			raw = suiteManageKeyID + ":" + suiteManageKey + "," + suitePreviousManageKeyID + ":" + suitePreviousManageKey
+		}
+		manageKeys, err = auth.ParseKeySet(raw)
+		s.Require().NoError(err)
 	}
 	// Every suite keeps an activity record, as cmd/router does, written often enough for a test
 	// to wait for. Closed before the store and after the server, so it writes what it held.
@@ -869,41 +909,45 @@ func (s *RouterSuite) SetupSuite() {
 	s.activity.Start()
 	s.T().Cleanup(s.activity.Close)
 	knowledgeBase := s.knowledgeWriter(policies)
+	var knowledgeURLs *urls.Service
+	if s.withKnowledgeURLs {
+		knowledgeURLs = s.pages(redisAddr)
+	}
+	var knowledgeFiles *files.Service
+	if s.withKnowledgeFiles {
+		knowledgeFiles = s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR)
+	}
 	server := s.newNode(s.shard, logger, Options{
-		Routers:   s.modalities,
-		Pricer:    s.serverPricer(logger),
-		Prices:    s.prices,
-		Streams:   streams,
-		Directory: directory,
-		Sessions:  sessions,
-		Store:     pgStore,
-		Activity:  s.activity,
-		Live:      liveClient,
-		Auth:      s.authenticator(),
-		AuthMode:  s.authMode(),
-		// App mode is served only behind a gateway that declares kinds.
-		ProxyDeclaresKind: s.appMode,
-		ShardRouting:      s.shardRouting,
-		Shards:            s.shards,
-		Phone:             s.telephony(logger),
-		Simulations:       s.simulations(sessions, streams, logger),
-		Channels:          s.inbound,
-		DLC:               s.registrations(listener, logger),
-		Gate:              s.gate,
-		OpsKey:            suiteOpsKey,
-		ManageKey:         manageKey,
-		ActivityKeys:      []string{s.activityKey, s.previousActivityKey},
-		Secrets:           s.sealer,
-		Knowledge:         knowledgeBase,
-		KnowledgeLimits:   s.knowledgeLimits,
-		KnowledgeURLs:     s.pages(redisAddr),
-		KnowledgeFiles:    s.knowledgeFiles(redisAddr, knowledgeBase, streams.OCR),
-		Voices:            s.voiceService(policies),
-		VoiceLibrary:      s.library,
-		Dispatch:          s.dispatch,
-		Policies:          policies,
-		Documents:         s.documentReader(),
-		Connectors:        s.connectors,
+		Routers:         s.modalities,
+		Pricer:          s.serverPricer(logger),
+		Prices:          s.prices,
+		Streams:         streams,
+		Directory:       directory,
+		Sessions:        sessions,
+		Store:           pgStore,
+		Activity:        s.activity,
+		Live:            liveClient,
+		Auth:            s.authenticator(),
+		AuthMode:        s.authMode(),
+		ShardRouting:    s.shardRouting,
+		Shards:          s.shards,
+		Phone:           s.telephony(logger),
+		Simulations:     s.simulations(sessions, streams, logger),
+		Channels:        s.inbound,
+		DLC:             s.registrations(listener, logger),
+		Gate:            s.gate,
+		ManageKeys:      manageKeys,
+		Secrets:         s.sealer,
+		Knowledge:       knowledgeBase,
+		KnowledgeLimits: s.knowledgeLimits,
+		KnowledgeURLs:   knowledgeURLs,
+		KnowledgeFiles:  knowledgeFiles,
+		Voices:          s.voiceService(policies),
+		VoiceLibrary:    s.library,
+		Dispatch:        s.dispatch,
+		Policies:        policies,
+		Documents:       s.documentReader(),
+		Connectors:      s.connectors,
 		// Connector consents and credentials seal under the suite's key.
 		ConnectorSecrets:   connectorSecrets,
 		ConnectorDataKeys:  dataKeys,
@@ -1095,10 +1139,18 @@ func (s *RouterSuite) failedOnce() {
 	}, settleFor, 5*time.Millisecond, "no attempt failed")
 }
 
+// requireOwnDatabase refuses DDL in the database suites share. DDL on a table waits for every
+// lock on it, a row lock another suite holds included, and every query of every suite on that
+// table then queues behind it until lock_timeout (3s) cancels it.
+func (s *RouterSuite) requireOwnDatabase() {
+	s.Require().NotEmpty(s.database, "DDL runs only in a suite with a database of its own: set database")
+}
+
 // trigger runs body before each op on table for a row where when holds, until the test ends or
 // drop. The table is in the suite's own database (database), and when names the test's
 // customer, so no other test's rows meet it.
 func (s *RouterSuite) trigger(name, table, op, when, body string) (drop func()) {
+	s.requireOwnDatabase()
 	db := s.store.GlobalDB()
 	_, err := db.ExecContext(context.Background(), "CREATE OR REPLACE FUNCTION "+name+"() RETURNS trigger AS $$ BEGIN IF "+when+" THEN "+body+
 		" END IF; RETURN COALESCE(NEW, OLD); END $$ LANGUAGE plpgsql")
@@ -1128,6 +1180,14 @@ func (s *RouterSuite) failQueries(value string) {
 // failFirstQueries makes the first n queries that contain value fail, and the ones after them
 // pass, until the test ends.
 func (s *RouterSuite) failFirstQueries(value string, n int64) {
+	s.failQueriesAfter(value, 0, n)
+}
+
+// failQueriesAfter lets the first skip queries that contain value pass, makes the n after them
+// fail, and lets the rest pass, until the test ends. It reaches a read that runs the same query
+// as the reads before it.
+func (s *RouterSuite) failQueriesAfter(value string, skip, n int64) {
+	s.failing.skip.Store(skip)
 	s.failing.left.Store(n)
 	s.failing.value.Store(&value)
 	s.T().Cleanup(func() { s.failing.value.Store(nil) })
@@ -1138,12 +1198,13 @@ func (s *RouterSuite) failFirstQueries(value string, n int64) {
 // in time.
 type failingQueries struct {
 	value atomic.Pointer[string]
+	skip  atomic.Int64
 	left  atomic.Int64
 }
 
 func (f *failingQueries) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	value := f.value.Load()
-	if value == nil || !strings.Contains(event.Query, *value) || f.left.Add(-1) < 0 {
+	if value == nil || !strings.Contains(event.Query, *value) || f.skip.Add(-1) >= 0 || f.left.Add(-1) < 0 {
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Time{})
@@ -1189,6 +1250,8 @@ func (s *RouterSuite) channelBridgeOptions(logger *slog.Logger) channelbridge.Op
 		// A photo whose download stalls is cut in 2 s, not the production 10 s, well inside
 		// the settleFor a test waits for its caption's answer.
 		DownloadTimeout: 2 * time.Second,
+		// The confirmations of a delivery wait for a Graph that does not answer for this long, not the production 20 s.
+		ConfirmTimeout: confirmTimeout,
 	}
 	if s.forwarder != nil {
 		options.Unhandled = s.forwarder.Unhandled()
@@ -1844,16 +1907,22 @@ func (s *RouterSuite) shippingWriter(gate routing.Gate, logger *slog.Logger) *ro
 	return writer
 }
 
-// authenticator resolves a key the way a deployment in api_key mode does: the row is read
-// from Postgres and its secret unsealed, so the credentials a test holds are real ones.
+// authenticator resolves credentials the way the configured mode does: HS256 signing secret
+// lookup in api_key mode, HS256 signing keys in proxy mode, or unsigned JWTs in noauth mode.
 func (s *RouterSuite) authenticator() auth.Authenticator {
 	if s.proxied {
-		return auth.NewProxy(auth.ProxyOptions{DeclaresKind: true})
+		keys, err := auth.ParseKeySet(suiteProxyKeyID + ":" + suiteProxySigningKey)
+		s.Require().NoError(err)
+		authenticator, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
+		s.Require().NoError(err)
+		return authenticator
 	}
 	if s.byCustomer {
-		return auth.NewProxy(auth.ProxyOptions{})
+		authenticator, err := auth.New(auth.Options{Mode: auth.NoAuth, Development: true})
+		s.Require().NoError(err)
+		return authenticator
 	}
-	authenticator, err := auth.New(auth.APIKey, s.configs.APIKeys.Lookup(s.sealer))
+	authenticator, err := auth.New(auth.Options{Mode: auth.APIKey, Lookup: s.configs.APIKeys.Lookup(s.sealer)})
 	s.Require().NoError(err)
 	return authenticator
 }
@@ -1958,18 +2027,18 @@ func (s *RouterSuite) schedulingModel(routing.Spec) (llmrouter.Provider, error) 
 	return model, nil
 }
 
-// pages keeps the knowledge bases filled from pages published elsewhere. Its queue is in a
-// Redis database of its own, so neither another suite nor a router running against the
-// same Redis takes the jobs for itself.
+// pages keeps the knowledge bases filled from pages published elsewhere. Its queue is named
+// uniquely per suite and process on Redis database 0, so neither another suite nor a router
+// running against the same Redis takes the jobs for itself.
 func (s *RouterSuite) pages(redisAddr string) *urls.Service {
-	// Sixteen Redis databases do not go round every suite running at once, so the queue is
-	// also named for the suite: one suite's worker taking another's read loses it.
-	n := redisDB.Add(1)
+	n := queueSeq.Add(1)
+	redisOpt := asynq.RedisClientOpt{Addr: redisAddr}
+	queue := fmt.Sprintf("knowledge-%s-%d", queueRun, n)
 	s.pageKnowledge = newKnowledgeBase()
 	service, err := urls.New(urls.Options{
 		Store:         s.store,
-		Redis:         asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1},
-		Queue:         fmt.Sprintf("knowledge-%d", n),
+		Redis:         redisOpt,
+		Queue:         queue,
 		Reader:        pageReader{},
 		PublicURL:     exampleOrPublic,
 		Knowledge:     metered.NewKnowledge(s.pageKnowledge, s.metering, nil),
@@ -1978,7 +2047,12 @@ func (s *RouterSuite) pages(redisAddr string) *urls.Service {
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(service.Start())
-	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
+	s.T().Cleanup(func() {
+		s.Require().NoError(service.Close())
+		inspector := asynq.NewInspector(redisOpt)
+		_ = inspector.DeleteQueue(queue+":"+string(tasks.QueueKnowledge), true)
+		_ = inspector.Close()
+	})
 	return service
 }
 
@@ -2001,9 +2075,9 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 	s.T().Cleanup(func() { s.Require().NoError(bucket.Close()) })
 	s.knowledgeBucket = bucket
 
-	n := redisDB.Add(1)
-	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr, DB: int(n)%15 + 1}
-	prefix := fmt.Sprintf("knowledge-files-%d", n)
+	n := queueSeq.Add(1)
+	s.knowledgeRedis = asynq.RedisClientOpt{Addr: redisAddr}
+	prefix := fmt.Sprintf("knowledge-files-%s-%d", queueRun, n)
 	// The service uses Queue as a prefix and queues the reads on "<prefix>:knowledge-files", so the
 	// suite has to wait on that queue: a queue named only for the prefix never exists.
 	s.knowledgeQueue = prefix + ":" + string(tasks.QueueKnowledgeFiles)
@@ -2020,7 +2094,12 @@ func (s *RouterSuite) knowledgeFiles(redisAddr string, base *metered.Knowledge, 
 	})
 	s.Require().NoError(err)
 	s.Require().NoError(service.Start())
-	s.T().Cleanup(func() { s.Require().NoError(service.Close()) })
+	s.T().Cleanup(func() {
+		s.Require().NoError(service.Close())
+		inspector := asynq.NewInspector(s.knowledgeRedis)
+		_ = inspector.DeleteQueue(s.knowledgeQueue, true)
+		_ = inspector.Close()
+	})
 	return service
 }
 
@@ -2112,25 +2191,24 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		everyWorker = s.deploymentWorkers(workers, directory, s.workBus(logger))
 	}
 	options := Options{
-		Routers:           s.modalities,
-		Streams:           s.streams,
-		Sessions:          sessions,
-		Directory:         directory,
-		ShardRouting:      s.shardRouting,
-		Shards:            s.shards,
-		Dispatch:          workers,
-		Workers:           everyWorker,
-		Store:             s.otherStore,
-		Activity:          s.activity,
-		Live:              s.live,
-		Auth:              s.authenticator(),
-		AuthMode:          s.authMode(),
-		ProxyDeclaresKind: s.appMode,
-		Stream:            s.stream,
-		HookSecret:        suiteStreamSecret,
-		ChatInboundKeys:   s.chatInboundKeys,
-		Secrets:           keyring,
-		Channels:          s.inbound,
+		Routers:         s.modalities,
+		Streams:         s.streams,
+		Sessions:        sessions,
+		Directory:       directory,
+		ShardRouting:    s.shardRouting,
+		Shards:          s.shards,
+		Dispatch:        workers,
+		Workers:         everyWorker,
+		Store:           s.otherStore,
+		Activity:        s.activity,
+		Live:            s.live,
+		Auth:            s.authenticator(),
+		AuthMode:        s.authMode(),
+		Stream:          s.stream,
+		HookSecret:      suiteStreamSecret,
+		ChatInboundKeys: s.chatInboundKeys,
+		Secrets:         keyring,
+		Channels:        s.inbound,
 		// The node's phone service is the suite's: the call hook a peer hands over answers
 		// the same database.
 		Phone:  s.router.phone,
@@ -2376,7 +2454,7 @@ func (s *RouterSuite) credited(micros int64) {
 	organization := s.app.organization.ID
 	s.usage.Credit(s.T(), organization, micros)
 	// As every request of the app joins it, naming no tier, so its account is read.
-	s.enforcer.Join(context.Background(), s.customerID(), organization, "")
+	s.enforcer.Join(context.Background(), s.customerID(), organization)
 	owner := routing.Owner{CustomerID: s.customerID(), Attribution: routing.Attribution{OrganizationID: organization}}
 	s.Require().Eventually(func() bool {
 		// A read from before the credit holds none of it, so a positive balance is the credit read,
@@ -2469,7 +2547,7 @@ func (s *RouterSuite) useApp(app testApp) {
 	s.anonymousClient = s.data.createAnonymous()
 	s.guestClient = s.data.createGuest()
 	s.client = s.data.createUser()
-	s.serverClient = s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	s.serverClient = s.signedIn(auth.KindServer, "", server)
 }
 
 // customerID is the tenant the suite's clients are, which is the app an API key belongs
@@ -2516,27 +2594,96 @@ func (s *RouterSuite) sessionCall(id string, into *Call) int {
 	return http.StatusOK
 }
 
-// signedFor is a token for an end user signed with secret, for a test presenting one that
-// was signed with the wrong one.
+// signedFor is an HS256 token for an end user signed with another key's secret, for a test
+// presenting one that was signed with the wrong one.
 func (s *RouterSuite) signedFor(secret string) string {
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
-		"user_id": s.utils.uuid(), "exp": time.Now().Add(time.Hour).Unix(),
-	}).SignedString([]byte(secret))
+	token, err := auth.SignTokenHS256("", secret, auth.TokenClaims{
+		Kind:      auth.KindAuthenticated,
+		UserID:    s.utils.uuid(),
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
 	s.Require().NoError(err)
 	return token
 }
 
-// signedIn is a client holding the app's key and a token signed with its secret.
-func (s *RouterSuite) signedIn(claims jwt.MapClaims, authType string, kind callerKind, userID string) *testClient {
-	claims["exp"] = time.Now().Add(time.Hour).Unix()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.app.secret))
+// manageToken signs a Management API HS256 JWT with the given key id, secret, scope and actor.
+func (s *RouterSuite) manageToken(kid, secret, scope, actorID, actorName string) string {
+	tok, err := auth.SignManageToken(kid, secret, auth.ManageClaims{
+		Scope:     scope,
+		ActorID:   actorID,
+		ActorName: actorName,
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(10 * time.Minute),
+	})
+	s.Require().NoError(err)
+	return tok
+}
+
+// manageClient returns a testClient authenticating against /v1/manage/* with a valid Manage JWT.
+func (s *RouterSuite) manageClient(scope, actorID, actorName string) *testClient {
+	tok := s.manageToken(suiteManageKeyID, suiteManageKey, scope, actorID, actorName)
+	return &testClient{
+		suite:   s,
+		header:  http.Header{"Authorization": {"Bearer " + tok}},
+		kind:    noCredential,
+		token:   tok,
+		actorID: actorID,
+	}
+}
+
+// staffClient returns a testClient with full manage scope.
+func (s *RouterSuite) staffClient() *testClient {
+	return s.manageClient(auth.ScopeManage, "staff:"+s.utils.uuid(), "Staff")
+}
+
+// signedIn is a client holding the app's HS256 key and a JWT signed with its secret.
+func (s *RouterSuite) signedIn(authKind auth.Kind, userID string, kind callerKind) *testClient {
+	token, err := auth.SignTokenHS256("", s.app.secret, auth.TokenClaims{
+		Kind:      authKind,
+		UserID:    userID,
+		IssuedAt:  time.Now(),
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
 	s.Require().NoError(err)
 
 	header := http.Header{}
-	header.Set(auth.APIKeyHeader, s.app.key)
 	header.Set("Authorization", "Bearer "+token)
-	header.Set(auth.AuthTypeHeader, authType)
-	return &testClient{suite: s, header: header, kind: kind, userID: userID, token: token}
+	return &testClient{suite: s, header: header, apiKey: s.app.key, secret: s.app.secret, kind: kind, userID: userID, token: token}
+}
+
+// signedInClaims signs a custom set of JWT claims with the suite app's HS256 secret.
+func (s *RouterSuite) signedInClaims(claims auth.TokenClaims, kind callerKind) *testClient {
+	if claims.IssuedAt.IsZero() {
+		claims.IssuedAt = time.Now()
+	}
+	if claims.ExpiresAt.IsZero() {
+		claims.ExpiresAt = time.Now().Add(time.Hour)
+	}
+	token, err := auth.SignTokenHS256("", s.app.secret, claims)
+	s.Require().NoError(err)
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+token)
+	return &testClient{suite: s, header: header, apiKey: s.app.key, secret: s.app.secret, kind: kind, userID: claims.UserID, token: token}
+}
+
+// proxiedToken signs an HS256 proxy JWT using the suite's proxy signing key.
+func (s *RouterSuite) proxiedToken(claims auth.TokenClaims) string {
+	if claims.AppID == "" {
+		claims.AppID = s.customerID()
+	}
+	if claims.OrganizationID == "" {
+		claims.OrganizationID = s.app.organization.ID
+	}
+	if claims.IssuedAt.IsZero() {
+		claims.IssuedAt = time.Now()
+	}
+	if claims.ExpiresAt.IsZero() {
+		claims.ExpiresAt = time.Now().Add(time.Hour)
+	}
+	tok, err := auth.SignTokenHS256(suiteProxyKeyID, suiteProxySigningKey, claims)
+	s.Require().NoError(err)
+	return tok
 }
 
 // testClient calls the router with one set of credentials. Its helpers expect the call to
@@ -2544,21 +2691,42 @@ func (s *RouterSuite) signedIn(claims jwt.MapClaims, authType string, kind calle
 type testClient struct {
 	suite  *RouterSuite
 	header http.Header
+	apiKey string
+	secret string
 	kind   callerKind
 	// userID is who the client acts for, empty for the backend and the unauthenticated.
 	userID string
-	// token is what signs for the client, which a socket sends in its query string.
+	// token is the JWT presented in Authorization: Bearer (HTTP) or Sec-WebSocket-Protocol (WS).
 	token string
+	// actorID is the actor_id claim embedded in a Management API JWT.
+	actorID string
 	// address is the node the client sends to, empty for the suite's own.
 	address string
+	// claimedUser is a user the client names in ?user_id=, which the router does not read.
+	claimedUser string
 }
 
 // actingFor is the backend naming user as who it acts for, so what it opens is theirs.
+// On a non-server (device) client it keeps the device's own token and only attaches a
+// spoofed legacy X-Stream-User-Id header, so tests proving devices cannot impersonate
+// another user still authenticate as the device.
 func (c *testClient) actingFor(user *testClient) *testClient {
 	named := *c
 	named.header = c.header.Clone()
-	named.header.Set(auth.UserHeader, user.userID)
 	named.userID = user.userID
+	if c.kind == server && c.secret != "" {
+		token, err := auth.SignTokenHS256("", c.secret, auth.TokenClaims{
+			Kind:      auth.KindServer,
+			UserID:    user.userID,
+			IssuedAt:  time.Now(),
+			ExpiresAt: time.Now().Add(time.Hour),
+		})
+		c.suite.Require().NoError(err)
+		named.token = token
+		named.header.Set("Authorization", "Bearer "+token)
+	} else {
+		named.header.Set("X-Stream-User-Id", user.userID)
+	}
 	return &named
 }
 
@@ -2599,6 +2767,30 @@ func (c *testClient) do(method, path string, body, into any) int {
 	return status
 }
 
+// requestURL appends ?api_key=... when the client holds one and the path does not already carry it.
+func (c *testClient) requestURL(base, path string) string {
+	full := base + path
+	if c.apiKey == "" {
+		return full
+	}
+	u, err := url.Parse(full)
+	if err != nil {
+		return full
+	}
+	if !u.Query().Has(auth.APIKeyParam) {
+		param := auth.APIKeyParam + "=" + url.QueryEscape(c.apiKey)
+		if u.RawQuery == "" {
+			u.RawQuery = param
+		} else {
+			u.RawQuery += "&" + param
+		}
+	}
+	if c.claimedUser != "" {
+		u.RawQuery += "&user_id=" + url.QueryEscape(c.claimedUser)
+	}
+	return u.String()
+}
+
 // call is do without decoding, for a test reading the error it was answered with.
 // raw is a request's whole answer, headers and all, its body already read.
 func (c *testClient) raw(method, path string, body any) *http.Response {
@@ -2609,7 +2801,7 @@ func (c *testClient) raw(method, path string, body any) *http.Response {
 		require.NoError(err)
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, c.base()+path, payload)
+	request, err := http.NewRequest(method, c.requestURL(c.base(), path), payload)
 	require.NoError(err)
 	request.Header = c.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -2630,7 +2822,7 @@ func (c *testClient) call(method, path string, body any) (int, []byte) {
 		require.NoError(err)
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, c.base()+path, payload)
+	request, err := http.NewRequest(method, c.requestURL(c.base(), path), payload)
 	require.NoError(err)
 	request.Header = c.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -2694,24 +2886,18 @@ func (c *testClient) dial(path string) (*websocket.Conn, *http.Response, error) 
 
 // dialWith is dial through dialer.
 func (c *testClient) dialWith(dialer *websocket.Dialer, path string) (*websocket.Conn, *http.Response, error) {
-	address := "ws" + strings.TrimPrefix(c.base(), "http") + path
-	query := url.Values{}
-	if key := c.header.Get(auth.APIKeyHeader); key != "" {
-		query.Set(auth.APIKeyParam, key)
-		query.Set(auth.TokenParam, c.token)
+	wsBase := "ws" + strings.TrimPrefix(c.base(), "http")
+	address := c.requestURL(wsBase, path)
+	headers := c.header.Clone()
+	d := *dialer
+	if c.token != "" && !c.suite.proxied {
+		// In api_key and noauth modes, WebSocket auth travels in Sec-WebSocket-Protocol.
+		headers.Del("Authorization")
+		d.Subprotocols = []string{auth.WSProtocol, auth.WSAuthProtocolPrefix + c.token}
+	} else if len(d.Subprotocols) == 0 {
+		d.Subprotocols = []string{auth.WSProtocol}
 	}
-	if c.kind == anonymous && c.userID != "" {
-		query.Set(auth.UserParam, c.userID)
-	}
-	if len(query) > 0 {
-		if strings.Contains(address, "?") {
-			address += "&" + query.Encode()
-		} else {
-			address += "?" + query.Encode()
-		}
-	}
-
-	return dialer.Dial(address, c.header.Clone())
+	return d.Dial(address, headers)
 }
 
 // handshaking starts opening the socket at path and returns what gives it up: its connection is
@@ -2873,18 +3059,17 @@ func (d testData) createAppAdmitting(settings store.AppSettings) testApp {
 	return d.keyed(organization, app)
 }
 
-// keyed mints a credential for an app and stores it sealed, the way the router's own keys
-// are held.
+// keyed mints an HS256 credential for an app and stores its sealed secret.
 func (d testData) keyed(organization store.Organization, app store.App) testApp {
 	s, ctx := d.suite, context.Background()
 	s.own(app.ID)
 	key, secret, err := auth.NewCredential(auth.Test)
 	s.Require().NoError(err)
-	sealed, err := s.sealer.Seal(secret)
+	sealed, err := s.sealer.SealWithAAD(secret, store.APIKeyAAD(app.ID, key))
 	s.Require().NoError(err)
 	s.Require().NoError(s.store.APIKeys.Insert(ctx, &store.APIKey{
 		ID: key, AppID: app.ID, Name: "router suite", Env: string(auth.Test),
-		Sealed: sealed, KEKVersion: auth.KEKVersion, Last4: auth.Last4(secret), CreatedBy: "router suite",
+		Sealed: sealed, KEKVersion: s.sealer.CurrentVersion(), Last4: auth.Last4(secret), CreatedBy: "router suite",
 	}))
 	return testApp{organization: organization, app: app, key: key, secret: secret}
 }
@@ -2935,25 +3120,30 @@ func (d testData) createUser() *testClient {
 
 // signedInAs is a client signed in as the end user id.
 func (d testData) signedInAs(id string) *testClient {
-	return d.suite.signedIn(jwt.MapClaims{"user_id": id}, auth.AuthTypeJWT, user, id)
+	return d.suite.signedIn(auth.KindAuthenticated, id, user)
 }
 
 // createGuest is a client signed in as a new guest, a user Stream issued a temporary account.
 func (d testData) createGuest() *testClient {
 	id := d.suite.utils.uuid()
-	return d.suite.signedIn(jwt.MapClaims{"user_id": id, "role": "guest"}, auth.AuthTypeJWT, guest, id)
+	return d.suite.signedIn(auth.KindGuest, id, guest)
 }
 
-// createAnonymous is a client going by a new name, with a token that proves nothing about it.
+// createAnonymous is an anonymous client going by a name of its own, as one device does.
 func (d testData) createAnonymous() *testClient {
-	return d.claiming(d.suite.utils.uuid())
+	return d.suite.signedIn(auth.KindAnonymous, d.suite.utils.uuid(), anonymous)
 }
 
-// claiming is an anonymous client going by name, whoever else goes by it.
+// claiming is an anonymous client going by the name given, which nothing checked. It also names
+// the user the ways the router no longer reads: X-Stream-User-Id on a request and ?user_id= on a
+// socket. A test that says this caller reaches nothing of the user's proves that neither the name in
+// an anonymous token nor those old ways make it that user. An empty name is a device that names nobody.
 func (d testData) claiming(name string) *testClient {
-	client := d.suite.signedIn(jwt.MapClaims{}, auth.AuthTypeAnonymous, anonymous, name)
-	client.header.Set(auth.UserHeader, name)
-	client.userID = name
+	client := d.suite.signedIn(auth.KindAnonymous, name, anonymous)
+	if name != "" {
+		client.header.Set("X-Stream-User-Id", name)
+		client.claimedUser = name
+	}
 	return client
 }
 
@@ -2963,7 +3153,7 @@ func (d testData) backendOfAnotherApp() *testClient {
 	s := d.suite
 	mine := s.app
 	s.app = d.createApp()
-	stranger := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	stranger := s.signedIn(auth.KindServer, "", server)
 	s.app = mine
 	return stranger
 }
@@ -3089,11 +3279,13 @@ func (s *RouterSuite) setApps(customer string, change func(*suiteApps)) {
 	s.stream.Invalidate(customer)
 }
 
-// authMode is the mode the suite's router says it runs in: proxy in app mode, which only a
-// gateway serves, though the suite's callers still sign with the app's key.
+// authMode is the mode the suite's router runs in.
 func (s *RouterSuite) authMode() auth.Mode {
-	if s.appMode || s.proxied || s.byCustomer {
+	if s.appMode || s.proxied {
 		return auth.Proxy
+	}
+	if s.byCustomer {
+		return auth.NoAuth
 	}
 	return auth.APIKey
 }

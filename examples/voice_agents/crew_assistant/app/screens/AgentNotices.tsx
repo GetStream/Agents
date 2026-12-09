@@ -1,23 +1,33 @@
 import { Pressable, StyleSheet, Text } from 'react-native';
 
-import type { SessionState } from '@stream-io/stream-agents';
-import { useAgentChatSessionState } from '@stream-io/stream-agents/react';
+import type { AgentSessionStateValue } from '@stream-io/stream-agents/chat';
+import { useStateStore } from '@stream-io/stream-agents/react';
+import {
+  DefaultSessionFooter,
+  type DefaultSessionFooterProps,
+} from '@stream-io/stream-agents-react-native';
 
-import type { Chat } from '../agent/conversation';
 import { useAppContext } from '../contexts/AppContext';
 
-const failureSelector = ({ failure }: SessionState) => ({ failure });
+const shownOf = ({ messages, status }: AgentSessionStateValue) => ({
+  asked: messages.some((message) => message.role === 'user'),
+  status,
+});
 
 /**
- * Why the open conversation's agent couldn't answer, above the composer, with a way to ask again.
- * A call that asks first is asked on its step in the conversation, with the approver.
+ * What shows under the latest turn, as the SDK shows it: what the agent is working on, and why it
+ * couldn't answer a question, with a way to ask again. The agent not answering the event the
+ * conversation was opened about, which the SDK can't ask again, has the backend told of it again.
+ * A call that asks first is asked on its step in the conversation.
  */
-export const AgentNotices = ({ chat }: { chat: Chat }) => {
-  const { retry } = useAppContext();
-  const failure = useAgentChatSessionState(chat, failureSelector)?.failure;
-  if (!failure) return null;
+export const AgentNotices = (props: DefaultSessionFooterProps) => {
+  const { event, retellEvent } = useAppContext();
+  const { asked, status } = useStateStore(props.state.state, shownOf);
+  if (!event || asked || status.kind !== 'error' || status.canRetry) {
+    return <DefaultSessionFooter {...props} />;
+  }
   return (
-    <Pressable accessibilityRole='button' onPress={retry} style={styles.failure}>
+    <Pressable accessibilityRole='button' onPress={retellEvent} style={styles.failure}>
       <Text style={styles.failureText}>Crew couldn&apos;t answer that. The model may be busy.</Text>
       <Text style={styles.retryText}>Try again</Text>
     </Pressable>

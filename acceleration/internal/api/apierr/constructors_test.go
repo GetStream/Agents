@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // A constructor that takes another type's code or status would send a client down the wrong branch.
@@ -65,18 +67,18 @@ func (s *APIErrSuite) TestAnInternalFailureSaysNothingOfWhatFailed() {
 // A client branches on these strings, so a changed one is an API change.
 func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
 	for want, code := range map[string]string{
-		"missing_customer":        codeMissingCustomer,
-		"not_configured":          CodeNotConfigured,
-		"invalid_timezone":        CodeInvalidTimezone,
-		"call_unanswered":         CodeCallUnanswered,
-		"tool_not_configured":     codeToolNotConfigured,
-		"account_suspended":       CodeAccountSuspended,
-		"insufficient_credits":    CodeInsufficientCredits,
-		"top_up_required":         CodeTopUpRequired,
-		"system_limit_reached":    CodeSystemLimitReached,
-		"spend_limit_reached":     CodeSpendLimitReached,
-		"user_limit_reached":      CodeUserLimitReached,
-		"spend_check_unavailable": CodeSpendCheckUnavailable,
+		"missing_customer":        errcode.MissingCustomer,
+		"not_configured":          errcode.NotConfigured,
+		"invalid_timezone":        errcode.InvalidTimezone,
+		"call_unanswered":         errcode.CallUnanswered,
+		"tool_not_configured":     errcode.ToolNotConfigured,
+		"account_suspended":       errcode.AccountSuspended,
+		"insufficient_credits":    errcode.InsufficientCredits,
+		"top_up_required":         errcode.TopUpRequired,
+		"system_limit_reached":    errcode.SystemLimitReached,
+		"spend_limit_reached":     errcode.SpendLimitReached,
+		"user_limit_reached":      errcode.UserLimitReached,
+		"spend_check_unavailable": errcode.SpendCheckUnavailable,
 	} {
 		s.Equal(want, code)
 	}

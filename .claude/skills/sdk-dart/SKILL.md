@@ -1,6 +1,6 @@
 ---
 name: sdk-dart
-description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents (its core, chat or rtc area), the Flutter demo's use of Stream's AI components, or before adding a Dart client for a new endpoint.
+description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents_core, stream_agents_ui, or stream_agents_voice, the Flutter demo's use of Stream's AI components, or before adding a Dart client for a new endpoint.
 ---
 
 # Dart SDK conventions
@@ -13,52 +13,55 @@ Folder sync, dispatch and writing configs are backend work and stay out.
 Dart 3.12 and Flutter 3.44 are the floors, because Stream Chat 10.4's are; Stream Video 1.6's
 are lower.
 
-## The package
+## The packages
 
-One Flutter package, `stream_agents` in `sdks/dart/stream_agents`. Inside it, three areas:
+A three-package Dart pub workspace in `sdks/dart`:
 
 ```
-lib/src/core  generated client, socket, conversation state; Flutter only to watch the device
-lib/src/chat  pure Dart: the conversation's Stream Chat channel   -> core
-lib/src/rtc   joining the call over Stream Video                  -> core
+sdks/dart/stream_agents_core   Pure Dart: generated client, socket, conversation state, tools,
+                               guests, sessions, search router (zero Flutter/WebRTC deps)
+sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_core):
+                               lib/src/chat     Stream Chat channel sync, AIMessage, Photos
+                               lib/src/flutter  app lifecycle, connectivity, FileGuestStore
+                               lib/src/state    AgentSessionController, MessageComposerController,
+                                                AIConversationListController
+                               lib/src/ui       AgentSessionView, MessageList, MessageComposer,
+                                                AgentSessionBuilder, AITheme
+                               (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
+                                stream_core_flutter deps; exposes minimal lib/internal.dart)
+sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents_ui):
+                               lib/src/rtc      VoiceSession over Stream Video, camera shots,
+                                                speaker/presence/caption trackers
+                               lib/src/state    VoiceController & AgentSessionVoice (session.voice)
+                               lib/src/ui       VoiceView, VoiceIndicator, VoiceControls,
+                                                VoiceBuilder, VoiceGlow, VoiceWave,
+                                                VoiceCameraPreview, VoiceCaptions,
+                                                VoiceToolApprovalCard, VoiceTheme
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
-in from another area is one import. `test/area_boundaries_test.dart` enforces it:
+in from another area is its barrel. `test/pure_dart_test.dart` (in `stream_agents_core`) and
+`test/area_boundaries_test.dart` (in `stream_agents_ui` and `stream_agents_voice`) enforce:
 
-1. `core` imports only its own files, `dart:async`, `collection`, `convert`, `math`,
-   `typed_data`, `http`, `meta` and `web_socket`: an allowlist, so a dependency added for `rtc`
-   cannot slip in. `device_watch.dart` alone also takes `flutter` and `connectivity_plus`.
-   `chat` adds `stream_chat` and `core`'s barrel to that list.
-2. `chat` and `rtc` reach `core` only, never each other.
-3. Across areas, only through the area's barrel (`package:stream_agents/src/core/core.dart`);
-   inside one, relative imports.
-4. `stream_chat` is `chat`'s alone; `stream_video_flutter` and `image` are `rtc`'s.
-5. A test under `test/<area>` imports its own area (barrel or internals), the barrels its area
-   reaches, or, in `rtc` only, `package:stream_agents/stream_agents.dart`. `test/core` and
-   `test/chat` import no Flutter. Every test but the boundary test is under an area.
-
-`lib/stream_agents.dart` is the only public library and exports the three barrels. A new public
-type goes in its area's barrel.
-
-- `core` has no Stream dependency. It uses Flutter only in `device_watch.dart`, to hear the app
-  go to the background and the device lose its network (`AppLifecycleListener`,
-  `connectivity_plus`), and runs without either: with no binding, as in a test of core or a
-  background isolate, nothing is heard. `dart:io` stays out of `lib/`, so it runs on the web:
-  `package:http` and `package:web_socket` pick the platform themselves.
-- `rtc` keeps Stream Video's types out of `core`. `VoiceSession.call` is the one Stream type it
-  exposes, because rendering video needs it.
-- **No conversation views.** The views are Stream Chat's AI components,
-  `stream_chat_flutter_ai`, which the app adds itself, as the Swift SDK leaves them to
-  `StreamChatAI`; see [Views](#views). There was a `ui` package with widgets of its own; it went
-  the way Swift's did, so the two SDKs stay one shape.
-- `chat` depends on `stream_chat`, which is pure Dart, so the area stays pure Dart.
-- Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
-  `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
-  pinned to one version would refuse every app on another patch. Raising a floor is a
-  deliberate change: read the changelog, rerun the rtc tests, and check the APIs used (listed
-  below) in the new source. The examples pin exact versions, as apps may.
-- `pubspec.lock` is gitignored: a library leaves resolving to the app.
+1. `stream_agents_core` has zero Flutter, `dart:io`, or Stream SDK imports.
+2. `stream_agents_ui` has zero WebRTC / `stream_video_flutter` / `stream_agents_voice` dependencies
+   in `pubspec.yaml`, `lib/`, `test/`, and `example/`. Inside `stream_agents_ui`, `chat` and
+   `flutter` reach no sibling areas; `state` reaches `chat` and `flutter`; `ui` reaches `chat`,
+   `flutter`, and `state`.
+3. `stream_agents_voice` only reaches `stream_agents_ui` and `stream_agents_core` via their public
+   barrels or `internal.dart` (never `src/`). Inside `stream_agents_voice`, `rtc` reaches no
+   sibling areas; `state` reaches `rtc`; `ui` reaches `rtc` and `state`.
+4. Across areas, only through the area's barrel (`package:<pkg>/src/<area>/<area>.dart`); inside
+   one, relative imports.
+5. `stream_chat` is `stream_agents_ui/chat`'s; `connectivity_plus` is `stream_agents_ui/flutter`'s;
+   `image` is `stream_agents_ui/chat`'s and `stream_agents_voice/rtc`'s; `stream_video_flutter`
+   lives exclusively in `stream_agents_voice`.
+6. Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
+   `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
+   pinned to one version would refuse every app on another patch. Raising a floor is a
+   deliberate change: read the changelog, rerun the rtc tests, and check the APIs used (listed
+   below) in the new source. The examples pin exact versions, as apps may.
+7. `pubspec.lock` is gitignored in `sdks/dart`: a library leaves resolving to the app.
 
 Stream Video's singleton: use `StreamVideo.create`, never the `StreamVideo(...)` factory, which
 installs a process-wide instance and collides with a host that has its own.
@@ -93,7 +96,8 @@ through their store. `Backend.forgetGuest` clears the store and forgets its gues
 after it keeps the token they came with, and a renewal for a guest set before it writes nothing
 back. `Backend.give` holds the app's own client by kind, kept whoever signs in, which `disconnect()`
 never touches. Beside a `customerId` the key is Stream's alone and the router is reached by customer
-id.
+id, with an unsigned token (`Backend.unsignedToken`: `kind`, `app_id`, `user_id`) that only a
+router in `noauth` mode with `DEVELOPMENT=true` reads.
 
 - `chat`: `agents.useChat(client)` and `session.chat()`, which answers the
   conversation's `Channel`, unwatched. A session with no conversation is a `ConfigurationException`.
@@ -139,7 +143,11 @@ call of it was not stopped, since Dart alone knows that no reply follows then. A
 interrupted one; any other context, or none (the router refusing a frame it could not read),
 ends nothing. `failure` clears only on a question or a `responding`. `left` still ends the
 conversation: the router drops the `left` of an agent a switch of voice moved off
-(`acceleration/internal/session/session.go`, `consume`). `Conversation.isOnCall` (read as
+(`acceleration/internal/session/session.go`, `consume`). A `joined` with `on_call` false, after
+one that said true, ends every owed reply with no call running or waiting: on a call each
+`responded` is owed while it is spoken, and nothing carries it on once the call ends.
+`VoiceController` stops voice on leaving only while `isOnCall`, as Swift's and Kotlin's voice
+state do. `Conversation.isOnCall` (read as
 `AgentSession.isOnCall`) starts from `session.callId` and follows `joined`'s `on_call`; an answer
 to `startVoice`, `stopVoice` or `update` sent before a `joined` read since does not undo it
 (`onCallReports`, `onCallAnswering`). A reconnected socket's `resumed` with `complete` false
@@ -166,8 +174,10 @@ happens inside `AgentSession`'s own read loop.
   no other code below 3000 from a client, as a browser does, and the router reads 1000 and 1001
   from a client alike.
 - A handshake carries none of the SDK's headers, neither `X-Stream-Client` nor `User-Agent`
-  (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers,
-  so a socket's credentials, and `X-Stream-Client`, are all in its query.
+  (off the web, dart:io sends its own `Dart/<version>`): `package:web_socket` takes no headers.
+  The token goes as the `stream-auth.<token>` subprotocol beside `stream-agents.v1`
+  (`Backend.socketProtocols`), never in the URL; `api_key` and `X-Stream-Client` are in the
+  query. No `Authorization` header, as JS sends one only from a backend holding the secret.
 - **A dropped socket is opened again.** Every socket asks for `resumable=true` and
   `healthcheck=true`; `AgentSession` keeps the last frame's `cursor` and reopens with it and the
   `request_id` of the last question asked through `responses`, so the router replays what was
@@ -198,7 +208,8 @@ happens inside `AgentSession`'s own read loop.
   listeners kept) and `start()` tries again. A refused upgrade is dialled once more
   first, with the token it sent dropped, unless the session was closed meanwhile: with no
   status to read (see Errors), every refusal is taken for an expired token, as Kotlin takes a
-  401. A socket of a customer-id router, which sends no token, is dialled once.
+  401. A socket by customer id, whose unsigned token a fresh one would not change, is dialled
+  once.
 - A tool result echoes `request_id` and `turn_id` only when the call carried a `request_id`; a
   bare `turn_id` routes to a path that fails for a persisted session.
 - `Sessions.attach` returns once the socket is open, and throws if it cannot;
@@ -319,19 +330,19 @@ by `close()` when the SDK made it) and mints guests itself (`Backend.guest`), wh
 
 ## Views
 
-The SDK ships no widgets, as Swift and Kotlin ship no views: the call's controls and its video
-are the app's, drawn over `voice.isMuted`, `voice.isCameraEnabled`, `voice.failure` and
-`voice.call`. A conversation is shown with Stream Chat's AI components, and
-[`flutter_demo`](../../../examples/voice_agents/flutter_demo) is where that composition lives and
-is kept working. What the router writes is what it renders:
+`stream_agents_ui` and `stream_agents_voice` ship self-contained Material 3 Flutter widgets and
+headless builders (`AgentSessionBuilder`, `VoiceBuilder`) with zero dependency on
+`stream_chat_flutter_ai` or `stream_core_flutter`. `AgentSessionController` syncs directly with the
+session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`, exposing reactive
+`ValueListenable`s for `AIMessage`s, composer state, tool calls, and approvals:
 
 - A text session's reply is a message marked `ai_generated`, with `generating` true until done.
-- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `AIMessagePart.parseAll`
+- Its steps are `ai_reasoning` and `ai_tool_call` attachments, in order: `MessagePart.parseAll`
   over `(type: attachment.rawType, payload: {'id': attachment.id, ...attachment.extraData})`.
 - A reasoning step stores only its opening. The whole of it comes a window at a time on the
-  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and the demo's
+  `message.updated` events; `LiveReasoning` in `chat` puts it back together, and
   `AIMessage.reasoningText` reads it.
-- A tool that asks first is answered by an `AIToolApprover` whose `decide` asks
+- A tool that asks first is answered directly via `AgentSessionController.decideTool`, which asks
   `session.shownToolCall(messages, id)` for the reply showing the call `awaiting_approval` and
   calls `session.decideShown` with it, or `session.decide` for a call only the session holds.
   `shownToolCall` (in `chat`) reads only a reply whose author is `Session.agentId`, and a step
@@ -340,7 +351,8 @@ is kept working. What the router writes is what it renders:
   `targetUserId`) and throws a `ConfigurationException` before sending anything, as it does when
   `Session.agentId` is empty. "This user" is
   `backend.user?.id`, never `Session.userId`: the router fills that with the name the agent joined
-  the call as (`vision-agent` by default), for a text session too; on a call, by an `AIToolApprovalCard` over `session.approvals`. A call the
+  the call as (`vision-agent` by default), for a text session too; on a call, by an
+  `VoiceToolApprovalCard` / `ToolApprovalCard` over `session.approvals`. A call the
   router holds itself (a connector's under `require_approval`, the agent's scheduling tools for a repeating task, #2533) never
   reaches `approvals`, so only `decideShown` answers it.
 - An incognito session has no channel, and `chat()` throws. `Conversation` folds
@@ -349,12 +361,12 @@ is kept working. What the router writes is what it renders:
   Kotlin's do: a call's state lives only in its turn (`ToolCallStep.call`, `Turn.toolCalls`), with
   no session-wide map. `session.turnMessages` gives the channel's message shape (`display_title`,
   progress as `summary` only while it runs, `duration_ms` once finished), and a waiting call asks
-  `backend.user?.id`, not `Session.userId` (the agent's name on the call).
-  `flutter_demo`'s `AgentChat.unkept` shows it.
+  `backend.user?.id`, not `Session.userId` (the agent's name on the call). `AIChannelSync` reads
+  it directly into `AIMessage.fromTurn`.
 - `said` (a line the agent says as written, a call's greeting) is a finished agent turn; an
   `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
-- `AIConversationView` lays the channel out in turns, `ChatComposer` asks and stops, and
-  `AIVoiceGlowView` / `AIVoiceWaveView` show the agent on a call.
+- `AgentSessionView` / `MessageList` lay the channel out in turns, `MessageComposer` asks and stops,
+  and `VoiceView` / `VoiceGlow` / `VoiceWave` show the agent on a call.
 
 ## rtc
 
@@ -410,7 +422,7 @@ and what Stream Video throws a `TransportException` there.
 
 ## Tests
 
-`package:test` in core and chat, `flutter_test` in rtc, all run by `flutter test`. Never mock; assert on state and outputs,
+`package:test` in core and the channel's tests, `flutter_test` in rtc and the transport's, all run by `flutter test`. Never mock; assert on state and outputs,
 never on a call happening.
 
 1. **The state machine**, on real frames, with no network.
@@ -439,26 +451,28 @@ Docker only, pub's cache in the named volume `va-dart-pub`:
 
 ```bash
 docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && dart format --set-exit-if-changed . && flutter analyze && dart run tool/generate.dart --check && flutter test'
+  -w /repo/sdks/dart ghcr.io/cirruslabs/flutter:3.44.0 \
+  sh -c 'flutter pub get && (cd stream_agents_core && dart format --set-exit-if-changed . && dart analyze && dart run tool/generate.dart --check && dart test) && (cd stream_agents_ui && dart format --set-exit-if-changed . && flutter analyze && flutter test) && (cd stream_agents_voice && dart format --set-exit-if-changed . && flutter analyze && flutter test)'
 # live, against a router on the host
 docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
   -e VISION_AGENTS_URL=http://host.docker.internal:8080 -e VISION_AGENTS_CUSTOMER_ID=examples \
-  -e VISION_AGENTS_AGENT=simple_voice_ai -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 flutter test -t live
+  -e VISION_AGENTS_AGENT=simple_voice_ai -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 dart test -t live
 ```
 
 ## Releasing
 
-`.github/workflows/release-sdk-dart.yml` publishes the version `pubspec.yaml` names, by hand or
-with every other SDK (see the `release-sdks` skill); by hand it is `flutter pub publish` from
-`sdks/dart/stream_agents`, after the CI dry run passes. A release
-sets `sdkVersion` in `lib/src/core/backend.dart` with the `version` in `pubspec.yaml`, since a
-package cannot read its own pubspec when it runs: it is the release `X-Stream-Client` and
-`User-Agent` name, and a test fails until the two match. A browser sends no `User-Agent` of
-the SDK's (`userAgent` is null there), since neither CORS list allows it. The first
-release of `stream_agents` also discontinues `stream_agents_core`, `stream_agents_chat` and
-`stream_agents_rtc` on pub.dev, each with `stream_agents` as its replacement (the package's
-admin page, "Mark as discontinued"), so an app on 0.1.0 is pointed at the one package.
+`.github/workflows/release-sdk-dart.yml` publishes `stream_agents_core`, `stream_agents_ui`, and
+`stream_agents_voice` in dependency order at the version their `pubspec.yaml` files name, by hand
+or with every other SDK (see the `release-sdks` skill); by hand it is `dart pub publish` from
+`sdks/dart/stream_agents_core` followed by `flutter pub publish` from `sdks/dart/stream_agents_ui`
+and `sdks/dart/stream_agents_voice`, after the CI dry runs pass. A release sets `sdkVersion` in
+`sdks/dart/stream_agents_core/lib/src/backend.dart` with the `version` in all three `pubspec.yaml`
+files, since a package cannot read its own pubspec when it runs: it is the release
+`X-Stream-Client` and `User-Agent` name, and a test fails until the two match. A browser sends no
+`User-Agent` of the SDK's (`userAgent` is null there), since neither CORS list allows it. On
+pub.dev, mark the legacy `stream_agents` package as Discontinued pointing to `stream_agents_ui`
+(same manual admin page step used for the old 0.1.0 `stream_agents_chat` and `stream_agents_rtc`
+packages).
 
 ## Reviewing a change
 
@@ -473,5 +487,6 @@ Reject it if it:
   a question again beyond the one `interrupted` re-ask;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- adds a widget to the SDK, rather than leaving it to the app or Stream Chat's AI components;
+- imports `stream_chat_flutter_ai`, `stream_core_flutter`, or WebRTC into `stream_agents_ui` (or
+  `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice`);
 - mocks, or asserts that a method was called.

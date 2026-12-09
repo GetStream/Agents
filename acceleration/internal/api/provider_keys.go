@@ -11,6 +11,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -50,7 +51,7 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 	rows, more := page(rows, limit)
 	listed := ProviderKeyPage{Items: make([]ProviderKey, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, providerKeyOf(row))
+		listed.Items = append(listed.Items, toProviderKey(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -104,7 +105,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		record.Changes = []store.AuditChange{{Field: "api_key", Before: maskedKey(was.KeyHint), After: maskedKey(sealed.KeyHint)}}
 	}
 	s.audit(ctx, record)
-	return &putProviderKeyResponse{Body: providerKeyOf(sealed)}, nil
+	return &putProviderKeyResponse{Body: toProviderKey(sealed)}, nil
 }
 
 // deleteProviderKey forgets the key the calling customer keeps for a provider in a region. Work
@@ -182,8 +183,8 @@ func auditedProviderKey(key store.ProviderKey) map[string]string {
 	return map[string]string{"provider": key.Provider, "region": key.Region, "api_key": maskedKey(key.KeyHint)}
 }
 
-// providerKeyOf renders a key for the wire. The key itself never goes back out.
-func providerKeyOf(key store.ProviderKey) ProviderKey {
+// toProviderKey renders a key for the wire. The key itself never goes back out.
+func toProviderKey(key store.ProviderKey) ProviderKey {
 	return ProviderKey{
 		Provider:  key.Provider,
 		Region:    key.Region,
@@ -194,11 +195,9 @@ func providerKeyOf(key store.ProviderKey) ProviderKey {
 }
 
 // registerProviderKeys declares the operations served in provider_keys.go.
-func (s *Server) registerProviderKeys(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerProviderKeys(route *apirouting.Router) {
+	route.Get("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviderKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/provider-keys",
 		Summary:     "The keys the calling customer keeps for their own accounts at the vendors",
 		Description: "Each key's provider, region, last four characters and when it was put. A key itself is " +
 			"never returned.\nServer-side only: it needs a server-side token, so it cannot be reached from an " +
@@ -207,11 +206,9 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"200": {Description: "The customer's keys, by provider and then region"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listProviderKeys)
-	register(api, huma.Operation{
+	}, s.listProviderKeys))
+	route.Put("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putProviderKey",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/provider-keys",
 		Summary:     "Keep a key for the customer's own account at a vendor",
 		Description: "Bring your own key (BYOK). The key replaces the one kept for the provider in the region, " +
 			"and is stored sealed and never returned. From the next request, each model of that provider in " +
@@ -228,11 +225,9 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"200": {Description: "The key is kept"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.putProviderKey)
-	register(api, huma.Operation{
+	}, s.putProviderKey))
+	route.Delete("/agents/provider-keys/{provider}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteProviderKey",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/provider-keys/{provider}",
 		Summary:     "Forget a key the customer keeps for a vendor",
 		Description: "Work is routed on the deployment's own keys from the next request. A knowledge base kept " +
 			"in the customer's own turbopuffer account is refused until a key for its region is put back: it " +
@@ -243,7 +238,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"204": {Description: "The key is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteProviderKey)
+	}, s.deleteProviderKey))
 }
 
 type listProviderKeysRequest struct {

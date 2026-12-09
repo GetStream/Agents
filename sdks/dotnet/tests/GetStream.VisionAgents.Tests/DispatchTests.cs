@@ -53,6 +53,30 @@ public sealed class DispatchTests
     }
 
     [Fact]
+    public async Task TheWorkersSocketCarriesItsTokenInTheSubprotocolAndItsKeyInTheQuery()
+    {
+        await using var router = await TestRouter.StartAsync();
+        router.OnSocket("/v1/dispatch", async peer =>
+        {
+            await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
+            await peer.CloseAsync();
+        });
+        using var client = new VisionAgentsClient(new VisionAgentsOptions { Url = router.Url, ApiKey = "key", ApiSecret = Fixtures.Secret });
+        var dispatch = new Dispatch(new DispatchOptions { Client = client });
+        dispatch.WaitForCall(_ => Task.CompletedTask);
+
+        await dispatch.RunAsync(TestContext.Current.CancellationToken);
+
+        var seen = router.Only("GET", "/v1/dispatch");
+        Assert.Equal("key", seen.Query["api_key"]);
+        var offered = seen.Headers["Sec-WebSocket-Protocol"].Split(',', StringSplitOptions.TrimEntries);
+        Assert.Equal("stream-agents.v1", offered[0]);
+        Assert.StartsWith("stream-auth.", offered[1]);
+        var claims = Fixtures.Claims("Bearer " + offered[1]["stream-auth.".Length..]);
+        Assert.Equal("server", claims.Text("kind"));
+    }
+
+    [Fact]
     public async Task AMessageNoHandlerAnswersIsDoneWithAnError()
     {
         await using var router = await TestRouter.StartAsync();
@@ -122,8 +146,9 @@ public sealed class DispatchTests
         Assert.Equal("r1", response.Id);
         var seen = router.Only("POST", "/v1/agents/sessions/s1/responses");
         Assert.Equal(("what does it cost?", "req-1"), (seen.Body.Text("text"), seen.Body.Text("request_id")));
-        Assert.Equal(("ada", "server"), (seen.Headers["X-Stream-User-Id"], seen.Headers["Stream-Auth-Type"]));
-        Assert.True(Fixtures.Claims(seen.Headers["Authorization"])["server"]!.GetValue<bool>());
+        var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+        Assert.Equal(("ada", "server"), (claims.Text("user_id"), claims.Text("kind")));
+        Assert.Equal("key", seen.Query["api_key"]);
     }
 
     [Fact]
@@ -242,10 +267,10 @@ public sealed class DispatchTests
 
         var seen = router.Only("POST", "/v1/agents/sessions/s1/responses");
         Assert.Matches("^[0-9a-f]{32}$", seen.Body.Text("request_id"));
-        Assert.Equal("ada", seen.Headers["X-Stream-User-Id"]);
         var claims = Fixtures.Claims(seen.Headers["Authorization"]);
-        Assert.True(claims["server"]!.GetValue<bool>());
-        Assert.Null(claims["user_id"]);
+        Assert.Equal("server", claims.Text("kind"));
+        Assert.Equal("ada", claims.Text("user_id"));
+        Assert.Equal("key", seen.Query["api_key"]);
     }
 
     [Fact]

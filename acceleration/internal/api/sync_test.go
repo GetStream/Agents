@@ -52,6 +52,7 @@ func TestSyncSuite(t *testing.T) {
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
 	s.speechToSpeech = true
+	s.withKnowledgeURLs = true
 	s.between = &beforeQuery{}
 	s.queryHooks = append(s.queryHooks, s.between)
 	s.RouterSuite.SetupSuite()
@@ -165,6 +166,19 @@ func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Empty(s.configsNamed("concierge"))
+}
+
+// TestASyncLeavingToolsOutNamesTheStoredToolGroup: a sync that leaves tools out keeps the stored
+// groups, so a binding naming one of their tools is refused saying so, as an update's is.
+func (s *SyncSuite) TestASyncLeavingToolsOutNamesTheStoredToolGroup() {
+	name := "weather-" + s.utils.uuid()
+	s.sync(map[string]any{"name": name, "hash": "v1", "tools": weatherGroup})
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v2", "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answered.Message, `"weather_lookup" is a tool of tool group "weather"`)
 }
 
 func (s *SyncSuite) TestSyncingAnAgentStoresItsScheduling() {
@@ -917,7 +931,7 @@ func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Si
 }
 
 // configsNamed lists the app's configs called name.
-func (s *SyncSuite) configsNamed(name string) []AgentConfig {
+func (s *RouterSuite) configsNamed(name string) []AgentConfig {
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/configs?name="+name, nil, &listed))
