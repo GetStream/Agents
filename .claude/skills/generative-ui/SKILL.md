@@ -9,8 +9,8 @@ An agent can answer with a card instead of text: a restaurant with its tables, a
 The model writes the card as a program in a fenced block, the router splits it off its words as it
 streams, and the apps render it with their own renderer (`AIUIHost` in
 `@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `AIUIHost` in
-`@stream-io/stream-agents-react-native`, with its `./a2ui` entry, `stream_agents_ui`,
-`StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
+`@stream-io/stream-agents-react-native`, with its `./a2ui` entry, `AIUIHost` in `stream_agents_ui`
+with the `stream_agents_a2ui` and `stream_agents_openui` packages, `StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
 text.
 
 ```
@@ -174,8 +174,7 @@ remove one with `name = null` (a `$variable` set to `null` stays). `MergeOpenUIS
 - Card blanks or jumps between turns: check the `LiveUI` rules above against the message's
   `support_runtime.turn_id`, `generating` and `ai_ui.status`.
 - A component the model places but the app can't render: compare the agent's `ui/components.json`
-  and `keep` with what the app's renderer registers. Flutter's `OpenUIRenderer` doesn't render
-  every built-in yet.
+  and `keep` with what the app's renderer registers.
 
 ## Known gaps
 

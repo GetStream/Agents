@@ -1,11 +1,10 @@
-# A2UI for Stream Chat AI Flutter components
+# A2UI for Stream Agents
 
-Show the interactive UI an AI agent writes in [A2UI](https://a2ui.org) 1.0: cards, forms, lists, buttons and more,
-drawn with your app's Stream design system, in light and dark.
+Show the interactive UI an agent writes in [A2UI](https://a2ui.org) 1.0 in its replies: cards, forms, lists, buttons and
+more, drawn in your app's `AITheme`, in light and dark.
 
-This package is a renderer for the generative UI of
-[`stream_chat_flutter_ai`](https://github.com/GetStream/stream-chat-flutter-ai/tree/main/packages/stream_chat_flutter_ai).
-When the person taps a button, the host gets an `AIUIAction`; forward it to your agent.
+This package is a renderer for the generative UI of [`stream_agents_ui`](../stream_agents_ui). When the person taps a
+button, the agent gets it as their next message.
 
 - [Installation](#installation)
 - [Quickstart](#quickstart)
@@ -24,40 +23,31 @@ When the person taps a button, the host gets an `AIUIAction`; forward it to your
 
 ```yaml
 dependencies:
-  stream_chat_flutter_ai: ^0.3.0
-  stream_agents_a2ui: ^0.3.0
+  stream_agents_ui: ^0.9.0
+  stream_agents_a2ui: ^0.9.0
 ```
 
-Both packages are released together, with the same version.
+The Stream Agents packages are released together, with the same version.
 
 ## Quickstart
 
-Add an `A2UIRenderer` to the conversation's `AIUIHost`, and give the host a `send` function for what the person does:
+Set `format: a2ui` under the `ui:` key of the agent's `agent.yaml`, so it answers with A2UI when a card helps. In the
+app, add an `A2UIRenderer` to an `AIUIHost` and give the host to the conversation's view:
 
 ```dart
 final ui = AIUIHost(
   renderers: [A2UIRenderer()],
-  send: (action) async {
-    // Forward the action to your agent as the person's next message.
-    print('${action.label}: ${action.toJson()}');
-  },
+  send: controller.sendUIAction,
 );
 
-AIConversationView(messages: messages, ui: ui);
+AgentSessionView(controller: controller, ui: ui);
 ```
 
-A reply shows its A2UI when the message carries a document in the A2UI format:
+`controller` is your `AgentSessionController`. The host keeps each reply's state, so keep it as long as the screen and
+`dispose()` it with the controller. `VoiceView` in `stream_agents_voice` takes the same `ui:`.
 
-```dart
-final reply = AIUIDocument(
-  format: AIUIFormat.a2ui,
-  version: A2UIRenderer.version,
-  content: a2uiMessages, // The agent's A2UI messages, one JSON object per line.
-);
-```
-
-The `AIMessage` that holds it returns it as its `uiDocument`. Your agent writes the messages inside a fenced block
-(see [What the agent is told](#what-the-agent-is-told)); you take them out of the reply and put them in the document.
+A reply shows its A2UI when its message carries a document in the A2UI format, which the router stores for a reply the
+agent wrote one in: the `AIMessage` returns it as its `uiDocument`.
 
 What the person sees:
 
@@ -65,15 +55,15 @@ What the person sees:
   arrives.
 - A reply shows its surfaces in place of its text. They keep what the person entered while the host keeps the reply, so
   a form survives scrolling.
-- A tap on a button sends the host an action.
+- A tap on a button sends the host an action, which `sendUIAction` sends to the agent once its reply is written.
 
 ## Renderer options
 
 | Option | What it does | Default | Change it to |
 | --- | --- | --- | --- |
 | `catalog` | The builder for each component type. | `A2UICatalog.basic` | Draw a component your way, or [remove one](#customising). |
-| `catalogId` | The id the agent names your catalog by. It goes to the agent in the host's `capabilities`, and a surface that names no catalog gets this one. | `A2UIRenderer.defaultCatalogId` | Match the id your backend or prompt already uses. |
-| `instructions` | Text the agent's model reads before A2UI's own instructions. | none | Say which answers to write as UI, or how to use your components. |
+| `catalogId` | The id the agent names your catalog by. A surface that names no catalog gets this one. | `A2UIRenderer.defaultCatalogId` (`getstream.io:app-catalog`, the one `agent.yaml`'s `ui:` tells the agent) | Match the id your own prompt uses. |
+| `instructions` | Text placed before A2UI's own instructions in the host's `capabilities`. | none | Say which answers to write as UI, for a backend that writes its own prompt. |
 | `theme` | Overrides for the look of every surface. | none | Brand colors, fonts or corners; see [Theming](#theming). |
 | `mediaUrl` | Gives the URL each image, video and audio clip loads from, or `null` to not load it. | `A2UIRenderer.webUrl`: web links only | Load from your own CDN or proxy, or allow other schemes. |
 | `onError` | Receives the problems with a reply's A2UI. | debug builds only | Log or report them; see [Errors](#errors). |
@@ -95,63 +85,68 @@ final renderer = A2UIRenderer(
 - `payload` holds `surfaceId`, `sourceComponentId`, `context` (the values the agent asked for), the agent's
   `userMessage` when it wrote one, and the surface's `dataModel` when the agent asked for it.
 
-`toJson()` gives the action for your backend. `toCustomData()` wraps it under the `ai_ui_action` key, for a chat
-message's custom data:
+`AgentSessionController.sendUIAction` sends `label` as the person's message and `toJson()` as its `ui_action`. An
+action larger than the router takes (`AIUIAction.maxBytes`) is not sent, and the controller reports it.
 
-```dart
-send: (action) => channel.sendMessage(Message(text: action.label, extraData: action.toCustomData())),
-```
+**Links.** A link a button's action opens goes to the host's `open`, and only when the host's `canOpen` lets it: a
+link of one of the host's `linkSchemes`, web and email links by default. Give the host your own `open` to open links
+in your app.
 
-**Links.** A link a button's action opens goes to the host's `open`, which by default opens only web and email
-links. Only `http`, `https`, `mailto` and `tel` links reach it, so if you give the host your own `open`, check each
-link before you open it.
-
-**Tools.** A function the agent's UI calls that no catalog has runs as one of the host's `tools`. A read-only tool runs
-whenever the UI calls it; any other only from the person's tap.
+**Tools.** A function the agent's UI calls that no catalog has runs as one of the host's `tools`, the app's
+`AgentTool`s. A tool the host's `readOnlyTools` names runs whenever the UI calls it; any other only from the person's
+tap.
 
 ## What the agent is told
 
-Send the host's `capabilities` to your backend, so the model knows what it can write. The renderer's part holds:
+The agent's `agent.yaml` tells it: `ui: {format: a2ui}` compiles A2UI's protocol and the basic catalog into its
+prompt, `keep` names the basic components to offer, and `components` (`ui/components.json`) describes your own. Keep
+those in step with what your catalog draws and the host's `components`.
+
+The host's `capabilities` hold the same for a backend that writes its own prompt. The renderer's part holds:
 
 - `fence`: the fenced block the agent writes a reply's A2UI in (`A2UIRenderer.fence`).
 - `catalog_id`: the id it names your catalog by.
 - `instructions`: Markdown that explains the protocol, lists the host's `tools`, and describes the components as JSON
   Schema: the basic ones your `catalog` draws, and your own.
 
-Your `instructions` come first. A component you take out of the catalog is left out of what the agent is told, and
-one the agent writes anyway is reported to `onError` as a component the catalog doesn't have.
+Your `instructions` come first. A component you take out of the catalog is left out of the `capabilities`, and one the
+agent writes anyway is reported to `onError` as a component the catalog doesn't have.
 
 ## Components
 
 `A2UICatalog.basic` draws all 18 components of A2UI's basic catalog. The
-[component reference](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md)
+[component reference](doc/components.md)
 lists each one's properties, what it writes to the surface's data model, how it is checked and drawn, and its edge
 cases.
 
 | Component | Shows | Writes to the data model | Runs an action |
 | --- | --- | --- | --- |
-| [`Text`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#text) | Markdown text, in a body or caption style | | |
-| [`Image`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#image) | An image, in a box sized by its variant | | |
-| [`Icon`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#icon) | A named icon, or a shape drawn from an SVG path | | |
-| [`Video`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#video) | A poster; plays the video when tapped | | |
-| [`AudioPlayer`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#audioplayer) | A play button and a caption | | |
-| [`Row`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#row), [`Column`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#column) | Children side by side, or one below the other, with weights | | |
-| [`List`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#list) | Children in a column, or in a row that scrolls; may be a template over a list | | |
-| [`Card`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#card) | One child on the surface color | | |
-| [`Divider`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#divider) | A horizontal or vertical line | | |
-| [`Tabs`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#tabs) | Tab titles over the selected tab's child | | |
-| [`Modal`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#modal) | A trigger that opens a sheet with its content | | Its trigger's, if a `Button` |
-| [`Button`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#button) | A button, disabled while one of its checks fails | | Yes |
-| [`TextField`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#textfield) | A text field: short, long, number or secret | The text | |
-| [`CheckBox`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#checkbox) | A check box with a label | `true` or `false` | |
-| [`ChoicePicker`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#choicepicker) | Options to pick one or several of, as rows or chips, filterable | The picked values | |
-| [`Slider`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#slider) | A slider over a range, with optional steps | The number | |
-| [`DateTimeInput`](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md#datetimeinput) | A date, a time, or both, picked in the device's pickers | An ISO 8601 date or time | |
+| [`Text`](doc/components.md#text) | Markdown text, in a body or caption style | | |
+| [`Image`](doc/components.md#image) | An image, in a box sized by its variant | | |
+| [`Icon`](doc/components.md#icon) | A named icon, or a shape drawn from an SVG path | | |
+| [`Video`](doc/components.md#video) | A poster; plays the video when tapped | | |
+| [`AudioPlayer`](doc/components.md#audioplayer) | A play button and a caption | | |
+| [`Row`](doc/components.md#row), [`Column`](doc/components.md#column) | Children side by side, or one below the other, with weights | | |
+| [`List`](doc/components.md#list) | Children in a column, or in a row that scrolls; may be a template over a list | | |
+| [`Card`](doc/components.md#card) | One child on the surface color | | |
+| [`Divider`](doc/components.md#divider) | A horizontal or vertical line | | |
+| [`Tabs`](doc/components.md#tabs) | Tab titles over the selected tab's child | | |
+| [`Modal`](doc/components.md#modal) | A trigger that opens a sheet with its content | | Its trigger's, if a `Button` |
+| [`Button`](doc/components.md#button) | A button, disabled while one of its checks fails | | Yes |
+| [`TextField`](doc/components.md#textfield) | A text field: short, long, number or secret | The text | |
+| [`CheckBox`](doc/components.md#checkbox) | A check box with a label | `true` or `false` | |
+| [`ChoicePicker`](doc/components.md#choicepicker) | Options to pick one or several of, as rows or chips, filterable | The picked values | |
+| [`Slider`](doc/components.md#slider) | A slider over a range, with optional steps | The number | |
+| [`DateTimeInput`](doc/components.md#datetimeinput) | A date, a time, or both, picked in the device's pickers | An ISO 8601 date or time | |
 
 ## Theming
 
-A reply is drawn with your app's Stream theme, so it follows light and dark mode. Override any value with an
-`A2UIThemeData`; what you leave unset still comes from the Stream theme.
+A reply is drawn from your app's `AITheme`, so it follows its brand and light and dark mode with no setup:
+`A2UIThemeData.fromAITheme` takes the accent from `primaryColor`, text, surfaces, borders and the error, success and
+warning colors from the `AITheme` colors of the same name, the body text from `assistantTextStyle` and the other text
+styles from the Material `TextTheme`.
+
+Override any value with an `A2UIThemeData`; what you leave unset still comes from the `AITheme`.
 
 ```dart
 final renderer = A2UIRenderer(theme: A2UIThemeData(accent: const Color(0xFFE65100), cornerRadius: 8));
@@ -163,53 +158,12 @@ builds. `A2UITheme.merge` layers over an enclosing one:
 ```dart
 A2UITheme(
   data: A2UIThemeData(cornerRadius: 8),
-  child: AIConversationView(messages: messages, ui: ui),
+  child: AgentSessionView(controller: controller, ui: ui),
 )
 ```
 
-### Restyle with your design system
-
-Most input components are drawn by
-[`stream_core_flutter`](https://pub.dev/packages/stream_core_flutter)'s components. Register a builder for one with
-`StreamComponentFactory`, and it draws that component in A2UI replies too, as it does everywhere else in your app. Your
-component themes apply as well.
-
-```dart
-final builders = StreamComponentBuilders(
-  button: (context, props) {
-    final button = FilledButton(
-      onPressed: props.onPressed,
-      style: FilledButton.styleFrom(shape: const StadiumBorder()),
-      // A button of only an icon has no `child`: its icon is `iconLeft`.
-      child: props.child ?? props.iconLeft ?? const SizedBox.shrink(),
-    );
-    final tooltip = props.tooltip;
-    return tooltip == null ? button : Tooltip(message: tooltip, child: button);
-  },
-);
-
-MaterialApp(
-  builder: (context, child) => StreamComponentFactory(builders: builders, child: child!),
-  home: const ChatScreen(),
-);
-```
-
-| A2UI component | Drawn by the builder |
-| --- | --- |
-| `Button`, and a button of only an `Icon` | `button` |
-| `CheckBox` | `checkbox` |
-| `ChoicePicker` with `multipleSelection` as rows | `checkbox` |
-| `TextField`, and a `ChoicePicker`'s `filterable` search field | `textInput` |
-| `Image`, and a `Video`'s poster | `networkImage` |
-
-A `Modal`'s sheet takes the app's sheet theme, and your builders apply inside it. The other components, and a
-`ChoicePicker` with a single choice or as chips, are drawn by this package from the A2UI theme.
-
-A secret field (`TextField` with the `obscured` variant) never reaches your `textInput` builder, so it can't show the
-secret. It is drawn in the same style.
-
-The full list of builders and their props is in
-[`stream_core_flutter`](https://pub.dev/packages/stream_core_flutter).
+Buttons, fields, check boxes and sheets are Material 3 controls styled from this theme. To draw one another way,
+replace its builder in the catalog, below.
 
 ## Customising
 
@@ -388,12 +342,11 @@ class DutchA2UITranslations implements A2UITranslations {
 }
 ```
 
-Register them per locale with an `A2UITranslationsDelegate`, next to the core package's `AITranslationsDelegate`:
+Register them per locale with an `A2UITranslationsDelegate`:
 
 ```dart
 MaterialApp(
   localizationsDelegates: const [
-    AITranslationsDelegate({'nl': DutchTranslations()}),
     A2UITranslationsDelegate({'nl': DutchA2UITranslations()}),
     GlobalMaterialLocalizations.delegate,
     GlobalWidgetsLocalizations.delegate,
@@ -409,7 +362,14 @@ reaches the sheet a `Modal` opens.
 
 ## More
 
-- [Example app](https://github.com/GetStream/stream-chat-flutter-ai/tree/main/packages/stream_agents_a2ui/example):
-  a streaming conversation, a page of examples for each component, and the examples published with A2UI's basic
-  catalog. Each lists the actions the agent would get and the links that would open.
-- [Component reference](https://github.com/GetStream/stream-chat-flutter-ai/blob/main/packages/stream_agents_a2ui/doc/components.md).
+- [Component reference](doc/components.md): each component's properties, what it writes to the data model, how it is
+  checked and drawn, and its edge cases.
+- [`flutter_assistant`](https://github.com/GetStream/Agents/tree/main/examples/voice_agents/flutter_assistant): an
+  assistant whose agent answers with cards.
+- The A2UI conformance suites run against this package in the repository's unpublished
+  `stream_agents_a2ui_conformance` package.
+
+## License
+
+Apache License 2.0; see [LICENSE](LICENSE). It implements A2UI, whose notices are in
+[THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

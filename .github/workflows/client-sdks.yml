@@ -152,8 +152,10 @@ jobs:
           changed=$(git status --porcelain -- core/src/main/kotlin/io/getstream/agents/android/core/generated)
           if [ -n "$changed" ]; then echo "$changed"; git diff; exit 1; fi
 
-  # sdks/dart is a Dart pub workspace with three packages: pure-Dart stream_agents_core, Flutter
-  # text/chat stream_agents_ui (zero WebRTC), and Flutter voice/camera stream_agents_voice.
+  # sdks/dart is a Dart pub workspace: pure-Dart stream_agents_core, Flutter text/chat
+  # stream_agents_ui (zero WebRTC), the generated-UI renderers stream_agents_a2ui and
+  # stream_agents_openui, Flutter voice/camera stream_agents_voice, and the renderers' unpublished
+  # conformance packages.
   dart:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.dart == 'true'
@@ -199,6 +201,36 @@ jobs:
           flutter analyze
           flutter test
           flutter pub publish --dry-run
+
+      - name: Check and test stream_agents_a2ui
+        working-directory: sdks/dart/stream_agents_a2ui
+        run: |
+          dart format --set-exit-if-changed .
+          flutter analyze
+          flutter test
+          flutter pub publish --dry-run
+
+      - name: Check and test stream_agents_openui
+        working-directory: sdks/dart/stream_agents_openui
+        run: |
+          dart format --set-exit-if-changed .
+          flutter analyze
+          flutter test
+          flutter pub publish --dry-run
+
+      # Tests only, never published: the A2UI and OpenUI Lang conformance suites against the
+      # renderers above.
+      - name: Check and test stream_agents_a2ui_conformance
+        working-directory: sdks/dart/stream_agents_a2ui_conformance
+        run: |
+          flutter analyze
+          flutter test --tags conformance
+
+      - name: Check and test stream_agents_openui_conformance
+        working-directory: sdks/dart/stream_agents_openui_conformance
+        run: |
+          flutter analyze
+          flutter test --tags conformance
 
       # stream_agents_voice layers WebRTC voice and camera support on top of stream_agents_ui.
       - name: Check and test stream_agents_voice

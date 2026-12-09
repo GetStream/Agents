@@ -200,6 +200,31 @@ MaterialApp(
 );
 ```
 
+### Generative UI
+
+An agent whose `agent.yaml` has a `ui:` key can answer with a card. Pass an `AIUIHost` as `ui:` to
+`AgentSessionView` (or `MessageList`, `AssistantMessageItem`, and `VoiceView` in
+`stream_agents_voice`), with the renderer of each format the agent writes, from
+[`stream_agents_a2ui`](../stream_agents_a2ui) and [`stream_agents_openui`](../stream_agents_openui):
+
+```dart
+final ui = AIUIHost(
+  renderers: [A2UIRenderer(), OpenUIRenderer()],
+  components: const [PlaceCardComponent()], // the app's own widgets the agent can place
+  send: session.sendUIAction, // what the person taps, as their next message
+);
+
+AgentSessionView(controller: session, ui: ui);
+```
+
+The host keeps each reply's state, such as a form's values, so keep it as long as the screen and
+call `ui.dispose()` with the controller. `tools` and `readOnlyTools` give a card the app's
+`AgentTool`s to run; `linkSchemes` and `open` decide which links it opens (web and email by
+default). Cards take their look from `AITheme`.
+
+`uiBuilder` is asked first: a widget it returns replaces the reply's text, and `null` falls through
+to `ui`, then to the reply's markdown.
+
 ---
 
 ## Client Tools & Approvals

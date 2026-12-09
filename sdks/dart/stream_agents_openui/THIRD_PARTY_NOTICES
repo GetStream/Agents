@@ -5,8 +5,10 @@ This package ports OpenUI (https://github.com/thesysdev/openui) to Dart. The lan
 specification. The component library definitions, their prompt examples and rules, and the system
 prompt text (lib/src/core/library) are derived from the @openuidev/react-ui and @openuidev/lang-core
 packages. The Flutter components (lib/src/library/components) follow the renderers of
-@openuidev/react-ui. The icon table maps lucide icon names (https://lucide.dev, ISC license)
-to the icons of the Stream design system; no lucide artwork is included.
+@openuidev/react-ui. The icon table (lib/src/library/support/openui_icon_map.dart) maps lucide icon
+names (https://lucide.dev, ISC license) to Material icons; no lucide artwork is included. The
+conformance suites of the unpublished stream_agents_openui_conformance package use the OpenUI Lang
+1.0 specification and its fixtures, and fixtures generated with @openuidev/lang-core.
 OpenUI is distributed under the following license:
 
 --------------------------------------------------------------------------------

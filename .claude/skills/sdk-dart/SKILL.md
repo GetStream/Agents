@@ -1,6 +1,6 @@
 ---
 name: sdk-dart
-description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents_core, stream_agents_ui, or stream_agents_voice, the Flutter demo's use of Stream's AI components, or before adding a Dart client for a new endpoint.
+description: How to build and extend the Flutter SDK in sdks/dart. Read this before changing stream_agents_core, stream_agents_ui, stream_agents_voice, the generative-UI host or the A2UI and OpenUI renderers (stream_agents_a2ui, stream_agents_openui), or before adding a Dart client for a new endpoint.
 ---
 
 # Dart SDK conventions
@@ -15,7 +15,8 @@ are lower.
 
 ## The packages
 
-A three-package Dart pub workspace in `sdks/dart`:
+A Dart pub workspace in `sdks/dart`: five published packages, all at one version, and two
+unpublished conformance packages:
 
 ```
 sdks/dart/stream_agents_core   Pure Dart: generated client, socket, conversation state, tools,
@@ -26,9 +27,15 @@ sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_c
                                lib/src/state    AgentSessionController, MessageComposerController,
                                                 AIConversationListController
                                lib/src/ui       AgentSessionView, MessageList, MessageComposer,
-                                                AgentSessionBuilder, AITheme
+                                                AgentSessionBuilder, AITheme;
+                                                generative_ui/: the host (AIUIHost, AIUIView)
                                (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
                                 stream_core_flutter deps; exposes minimal lib/internal.dart)
+sdks/dart/stream_agents_a2ui   A2UI 1.0 renderer (A2UIRenderer), on stream_agents_ui and a2ui_core
+sdks/dart/stream_agents_openui OpenUI Lang 1.0 renderer (OpenUIRenderer), on stream_agents_ui;
+                               its chart components in lib/src/chart (fl_chart)
+sdks/dart/stream_agents_a2ui_conformance    unpublished: A2UI's upstream suites @ b3ac429
+sdks/dart/stream_agents_openui_conformance  unpublished: OpenUI Lang's spec and generated fixtures
 sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_agents_ui):
                                lib/src/rtc      VoiceSession over Stream Video, camera shots,
                                                 speaker/presence/caption trackers
@@ -40,8 +47,8 @@ sdks/dart/stream_agents_voice  Flutter voice & camera SDK (re-exports stream_age
 ```
 
 Each area is self-contained: `lib/src/<area>` and `test/<area>` hold all of it, and the only way
-in from another area is its barrel. `test/pure_dart_test.dart` (in `stream_agents_core`) and
-`test/area_boundaries_test.dart` (in `stream_agents_ui` and `stream_agents_voice`) enforce:
+in from another area is its barrel. `dart run tool/check_boundaries.dart` (from `sdks/dart`, run by
+CI and the release) enforces:
 
 1. `stream_agents_core` has zero Flutter, `dart:io`, or Stream SDK imports.
 2. `stream_agents_ui` has zero WebRTC / `stream_video_flutter` / `stream_agents_voice` dependencies
@@ -53,15 +60,21 @@ in from another area is its barrel. `test/pure_dart_test.dart` (in `stream_agent
    sibling areas; `state` reaches `rtc`; `ui` reaches `rtc` and `state`.
 4. Across areas, only through the area's barrel (`package:<pkg>/src/<area>/<area>.dart`); inside
    one, relative imports.
-5. `stream_chat` is `stream_agents_ui/chat`'s; `connectivity_plus` is `stream_agents_ui/flutter`'s;
+5. Each renderer (and its conformance package) reaches `stream_agents_ui` only through its barrel
+   and `internal.dart`, and never imports `stream_chat_flutter_ai*`, `stream_core_flutter`,
+   `stream_core`, `stream_chat`, `stream_video_flutter`, `stream_agents_voice` or the other
+   renderer. `a2ui_core` and `json_schema_builder` are `stream_agents_a2ui/core`'s; `fl_chart` is
+   `stream_agents_openui/chart`'s, an area that imports nothing else from its package, so it can
+   move to `stream_agents_ui` later without a breaking change.
+6. `stream_chat` is `stream_agents_ui/chat`'s; `connectivity_plus` is `stream_agents_ui/flutter`'s;
    `image` is `stream_agents_ui/chat`'s and `stream_agents_voice/rtc`'s; `stream_video_flutter`
    lives exclusively in `stream_agents_voice`.
-6. Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
+7. Stream's packages take a caret range from a tested floor (`stream_video_flutter: ^1.6.0`,
    `stream_chat: ^10.4.0`), as Swift's `from:` and JavaScript's `^` do: a published package
    pinned to one version would refuse every app on another patch. Raising a floor is a
    deliberate change: read the changelog, rerun the rtc tests, and check the APIs used (listed
    below) in the new source. The examples pin exact versions, as apps may.
-7. `pubspec.lock` is gitignored in `sdks/dart`: a library leaves resolving to the app.
+8. `pubspec.lock` is gitignored in `sdks/dart`: a library leaves resolving to the app.
 
 Stream Video's singleton: use `StreamVideo.create`, never the `StreamVideo(...)` factory, which
 installs a process-wide instance and collides with a host that has its own.
@@ -368,6 +381,65 @@ session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`,
 - `AgentSessionView` / `MessageList` lay the channel out in turns, `MessageComposer` asks and stops,
   and `VoiceView` / `VoiceGlow` / `VoiceWave` show the agent on a call.
 
+## Generative UI
+
+An agent's reply can carry a card in A2UI or OpenUI (see the `generative-ui` skill for how it gets
+there). `AgentSessionView(ui: host)`, and `MessageList`, `AssistantMessageItem` and `VoiceView`,
+draw it with an `AIUIHost`; `uiBuilder` stays and is asked first, then the host, then markdown.
+
+```dart
+final host = AIUIHost(
+  renderers: [A2UIRenderer(), OpenUIRenderer()],
+  components: TripComponents.all,
+  send: controller.sendUIAction,   // waits until the turn is idle
+);
+AgentSessionView(controller: controller, ui: host);
+```
+
+The host lives in `stream_agents_ui/lib/src/ui/generative_ui/`, exported from the `ui` barrel, as
+Swift keeps it in `StreamAgentsUI` and Kotlin in `:ui`. `AIUIDocument`, `AIUIAction` and
+`AIUIFormat` are `chat`'s. Its members and behaviour are Swift's and Kotlin's; the wire JSON
+(`capabilities`, actions, component and tool definitions) is identical:
+
+| Dart | Kotlin | Swift |
+|---|---|---|
+| `abstract interface class AIUIHosting`, `final class AIUIHost implements AIUIHosting` | `AIUIHost` | `AIUIHosting`, `AIUIHost` |
+| `AIUIRenderer.createEngine(host)` | `makeEngine` | `makeEngine` |
+| `AIUIEngine.view(document, messageId)` (`null` shows the text), `dispose()` | `content` | `view(for:messageID:)` |
+| `send: Future<void> Function(AIUIAction)`, sent in order | `(AIUIAction) -> Unit` | `async throws` |
+| `runTool(name, {arguments, userInitiated})`, throws `AIUIToolException` | same | same |
+| `canOpen(Uri)`, `open(Uri)`; `linkSchemes` (web and email by default) | same | no `linkSchemes` |
+| `AIUIComponent<T>`: `readArguments`, `build(context, T, AIUIComponentContext)` | `Content` | `body(arguments:context:)` |
+| `AIUIComponentContext.openUrl(Uri)` | same | none |
+| `AIUIToolDefinition(name, description, inputSchema, isReadOnly)` | same | same |
+| `AIUIView(host:, document:, messageId:)`, `AIUIEntrance` | `AIUIContent`, `AIUIEntrance` | `AIUIView`, `aiUIEntrance()` |
+
+Dart adds `dispose()` on the engine and the host, since Flutter frees no controller, focus node or
+player by leaving the tree. `lib/internal.dart` shares `AINetworkImage` and `isOpenableLink` with
+the renderers, as Kotlin's `ui.internal` does; nothing else of `src/` is theirs to reach.
+
+**The renderers** are file-for-file copies of Stream Chat's `stream_chat_flutter_ai_a2ui` and
+`stream_chat_flutter_ai_openui` 0.3.0 (`GetStream/stream-chat-flutter-ai` at `01fa8b1f`), made by
+`tool/copy_genui_sources.sh`, with their public names unchanged. Each package's `DEVELOPMENT.md`
+names the source commit and lists every file that differs from it and why (host rewiring, the
+control kit, the theme); a change to a copied file adds it there. The Stream design system is gone:
+each renderer has a private Material 3 control kit (described in its `DEVELOPMENT.md`), and the two
+share nothing with each other. Golden tests were removed on purpose.
+
+**Theme.** A card takes its look from `AITheme`: `A2UIThemeData.fromAITheme(AITheme, ThemeData)`
+and `OpenUIThemeData.fromAITheme(...)`, the counterparts of Swift's `A2UITheme+AIAppearance` and
+`OpenUITheme(appearance:)`, fill every field, and an `A2UITheme` / `OpenUITheme` (or the renderer's
+`theme:`) overrides what it sets. Accent and on-accent are `primaryColor` / `onPrimaryColor`; text,
+secondary and tertiary text, surface, subtle surface, border, error, success and warning are the
+`AITheme` colours of the same name; the body is `assistantTextStyle`, the other styles the Material
+`TextTheme`; radii and spacing are those of `stream_agents_ui`'s own cards. Dark mode follows.
+
+**Conformance.** `stream_agents_a2ui_conformance` (A2UI's upstream suites at `b3ac429`) and
+`stream_agents_openui_conformance` (the OpenUI Lang spec and 3.4 MB of generated fixtures) are
+packages of their own, unlike Kotlin's, because pub ships `test/` in the published archive. Their
+fixtures are used unchanged; a case that does not run is skipped with its reason in the package's
+skip list. Run them with `flutter test --tags conformance`.
+
 ## rtc
 
 The Stream Video 1.6 surface used: `StreamVideo.create(apiKey, user: User.regular(...),
@@ -447,12 +519,12 @@ Flutter 3.50 deprecates `package:flutter/material.dart`. Each import of it carri
 `// ignore: deprecated_member_use` rather than a global ignore, so any other deprecation still
 fails the analyzer.
 
-Docker only, pub's cache in the named volume `va-dart-pub`:
+Docker only, pub's cache in the named volume `va-dart-pub`, with `CI=true`:
 
 ```bash
-docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
+docker run --rm -e CI=true -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
   -w /repo/sdks/dart ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && (cd stream_agents_core && dart format --set-exit-if-changed . && dart analyze && dart run tool/generate.dart --check && dart test) && (cd stream_agents_ui && dart format --set-exit-if-changed . && flutter analyze && flutter test) && (cd stream_agents_voice && dart format --set-exit-if-changed . && flutter analyze && flutter test)'
+  sh -c 'flutter pub get && dart run tool/check_boundaries.dart && (cd stream_agents_core && dart format --set-exit-if-changed . && dart analyze && dart run tool/generate.dart --check && dart test) && for p in stream_agents_ui stream_agents_a2ui stream_agents_openui stream_agents_voice; do (cd $p && dart format --set-exit-if-changed . && flutter analyze && flutter test) || exit 1; done && for p in stream_agents_a2ui_conformance stream_agents_openui_conformance; do (cd $p && flutter analyze && flutter test --tags conformance) || exit 1; done'
 # live, against a router on the host
 docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
   -e VISION_AGENTS_URL=http://host.docker.internal:8080 -e VISION_AGENTS_CUSTOMER_ID=examples \
@@ -461,13 +533,16 @@ docker run --rm -v "$PWD":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cach
 
 ## Releasing
 
-`.github/workflows/release-sdk-dart.yml` publishes `stream_agents_core`, `stream_agents_ui`, and
-`stream_agents_voice` in dependency order at the version their `pubspec.yaml` files name, by hand
-or with every other SDK (see the `release-sdks` skill); by hand it is `dart pub publish` from
-`sdks/dart/stream_agents_core` followed by `flutter pub publish` from `sdks/dart/stream_agents_ui`
-and `sdks/dart/stream_agents_voice`, after the CI dry runs pass. A release sets `sdkVersion` in
-`sdks/dart/stream_agents_core/lib/src/backend.dart` with the `version` in all three `pubspec.yaml`
-files, since a package cannot read its own pubspec when it runs: it is the release
+`.github/workflows/release-sdk-dart.yml` publishes `stream_agents_core`, `stream_agents_ui`,
+`stream_agents_a2ui`, `stream_agents_openui` and `stream_agents_voice`, in that order, at the one
+version their `pubspec.yaml` files name, by hand or with every other SDK (see the `release-sdks`
+skill); by hand it is `dart pub publish` from `sdks/dart/stream_agents_core` followed by
+`flutter pub publish` from each of the others, in the same order, after the CI dry runs pass. The
+conformance packages are `publish_to: none`. The first version of `stream_agents_a2ui` and
+`stream_agents_openui` is published by hand, then automated publishing is enabled on their pub.dev
+admin pages, as for the other three. A release sets `sdkVersion` in
+`sdks/dart/stream_agents_core/lib/src/backend.dart` with the `version` in all five `pubspec.yaml`
+files (and the renderers' `stream_agents_ui` constraint), since a package cannot read its own pubspec when it runs: it is the release
 `X-Stream-Client` and `User-Agent` name, and a test fails until the two match. A browser sends no
 `User-Agent` of the SDK's (`userAgent` is null there), since neither CORS list allows it. On
 pub.dev, mark the legacy `stream_agents` package as Discontinued pointing to `stream_agents_ui`
@@ -488,5 +563,7 @@ Reject it if it:
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
 - imports `stream_chat_flutter_ai`, `stream_core_flutter`, or WebRTC into `stream_agents_ui` (or
-  `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice`);
+  `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice` or a renderer);
+- changes a renderer's copied file without listing it in that package's `DEVELOPMENT.md`, or
+  shares a control between the two renderers;
 - mocks, or asserts that a method was called.

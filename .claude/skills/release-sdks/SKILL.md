@@ -21,7 +21,7 @@ own workflow, so one can also be released alone, between releases of the repo.
 | JS | `@stream-io/stream-agents` | npm | `release-sdk-js.yml` | its own, from `sdk-js` commits | `sdk-js-v*` |
 | React | `@stream-io/stream-agents-react` | npm | `release-sdk-react.yml` | its own, from `sdk-react` commits | `sdk-react-v*` |
 | React Native | `@stream-io/stream-agents-react-native` | npm | `release-sdk-react-native.yml` | its own, from `sdk-react-native` commits | `sdk-react-native-v*` |
-| Dart | `stream_agents_core`, `stream_agents_ui`, `stream_agents_voice` | pub.dev | `release-sdk-dart.yml` | the one in `pubspec.yaml` | `sdk-dart-v*` |
+| Dart | `stream_agents_core`, `stream_agents_ui`, `stream_agents_a2ui`, `stream_agents_openui`, `stream_agents_voice` | pub.dev | `release-sdk-dart.yml` | the one in `pubspec.yaml` | `sdk-dart-v*` |
 | Go | `github.com/GetStream/Vision-Agents/sdks/go` | the Go proxy | `release-sdk-go.yml` (verifies) | nothing: tagged by hand | `sdks/go/v*` |
 
 ## What publishing a GitHub release starts
@@ -56,15 +56,16 @@ What the version does not move:
   with their scope. Their `@stream-io/stream-agents` peer range is one core minor (`~0.9.0`),
   because a breaking core change moves only the minor: move it in a `sdk-react` or
   `sdk-react-native` commit when the views take a new core minor.
-- **Dart** releases the version committed in `sdks/dart/stream_agents_core/pubspec.yaml`,
-  `sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`, if
-  it has no `sdk-dart-v*` tag yet. To have a release of the repo include Dart, its CHANGELOG pull
-  request also sets `version` in all three `pubspec.yaml` files (plus matching inter-package
-  constraints) and `sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`
-  and adds the packages' `CHANGELOG.md` entries. pub.dev takes a package only from a run on a tag,
-  so the run from `main` tags the commit and starts a second run of `release-sdk-dart.yml` on that
-  tag, which publishes all three in dependency order. If that run fails, run the workflow again
-  from the tag.
+- **Dart** releases the version committed in the `pubspec.yaml` of `stream_agents_core`,
+  `stream_agents_ui`, `stream_agents_a2ui`, `stream_agents_openui` and `stream_agents_voice` (all
+  under `sdks/dart`), which must all be the same, if it has no `sdk-dart-v*` tag yet. To have a
+  release of the repo include Dart, its CHANGELOG pull request also sets `version` in all five
+  `pubspec.yaml` files (plus matching inter-package constraints, the renderers' `stream_agents_ui`
+  included) and `sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`
+  and adds the packages' `CHANGELOG.md` entries. The two conformance packages are not published.
+  pub.dev takes a package only from a run on a tag, so the run from `main` tags the commit and
+  starts a second run of `release-sdk-dart.yml` on that tag, which publishes core, ui, a2ui,
+  openui and voice in that order. If that run fails, run the workflow again from the tag.
 - **Go** is tagged by hand, with `Version` in `stream/backend.go` set first (the `sdk-go` skill).
 
 After publishing a release, check the "Release all SDKs" run beside the checks in step 6 of the
@@ -160,8 +161,14 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
   (`owner/name`) and, in the `registry-publish` environment, the secret `SDK_PHP_SPLIT_TOKEN`
   (a token that may push to that repository).
 - **pub.dev**: on each package's admin page (`stream_agents_core`, `stream_agents_ui`,
-  `stream_agents_voice`), enable publishing from GitHub Actions: tag pattern
-  `sdk-dart-v{{version}}`, `workflow_dispatch` events allowed.
+  `stream_agents_a2ui`, `stream_agents_openui`, `stream_agents_voice`), enable publishing from
+  GitHub Actions: tag pattern `sdk-dart-v{{version}}`, `workflow_dispatch` events allowed. pub.dev
+  offers this only for a package that exists, so the first version of each is published by hand.
+  `stream_agents_a2ui` and `stream_agents_openui` still need theirs: at the first release that
+  includes them, once `stream_agents_core` and `stream_agents_ui` of that version are on pub.dev
+  (the renderers need the `AIUIHost` of that `stream_agents_ui`), run `flutter pub publish` from
+  each directory, enable automated publishing, then rerun the publishing run from the tag for
+  `stream_agents_voice`.
 
 ## When a publish fails
 

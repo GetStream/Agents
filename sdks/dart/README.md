@@ -24,12 +24,14 @@ Dart 3.12 and Flutter 3.44 or later. Runs on iOS, Android, web and desktop.
 
 ## Packages
 
-Each package re-exports the ones below it.
+Each package re-exports the ones below it. The two renderers are added beside `stream_agents_ui`.
 
 | Package | What it provides |
 | --- | --- |
 | [`stream_agents_voice`](stream_agents_voice) | Real-time voice and camera over Stream Video: `VoiceController` (`session.voice`), `VoiceView`, `VoiceGlow`, `VoiceWave`. Re-exports `stream_agents_ui`. |
-| [`stream_agents_ui`](stream_agents_ui) | Drop-in Material 3 chat: `AgentSessionView`, `MessageList`, `MessageComposer`, reasoning, tool call and approval cards, `AITheme`, and `AgentSessionController`. No WebRTC. |
+| [`stream_agents_a2ui`](stream_agents_a2ui) | `A2UIRenderer`: draws the cards an agent writes in A2UI 1.0. |
+| [`stream_agents_openui`](stream_agents_openui) | `OpenUIRenderer`: draws the cards an agent writes in OpenUI Lang 1.0, charts included. |
+| [`stream_agents_ui`](stream_agents_ui) | Drop-in Material 3 chat: `AgentSessionView`, `MessageList`, `MessageComposer`, reasoning, tool call and approval cards, `AITheme`, `AgentSessionController`, and `AIUIHost`, which draws generated UI with the renderers. No WebRTC. |
 | [`stream_agents_core`](stream_agents_core) | The client (`StreamAgents`), sessions, tools (`AgentTool`) and the conversation state, in pure Dart: no Flutter, so it runs in a CLI, on a server or in tests. |
 
 ## Installation
@@ -39,6 +41,9 @@ dependencies:
   stream_agents_ui: ^0.9.0
   # Only for real-time voice. Leave it out for chat with no WebRTC.
   stream_agents_voice: ^0.9.0
+  # Only for an agent that answers with cards: the format its agent.yaml `ui:` names.
+  stream_agents_a2ui: ^0.9.0
+  stream_agents_openui: ^0.9.0
 ```
 
 For voice, declare the microphone and camera: `NSMicrophoneUsageDescription` and `NSCameraUsageDescription` in `Info.plist`, and `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `CAMERA`, `BLUETOOTH_CONNECT`, `INTERNET` and `ACCESS_NETWORK_STATE` in the Android manifest.
@@ -167,6 +172,33 @@ late final _session = AgentSessionController(
 ```
 
 Pass `approval` to have the person allow each call before it runs. See [Client-side tools](https://getstream.io/agents/docs/tool-calling-and-dispatch/?client=flutter#client-side-tools).
+
+### 5. Show the agent's cards
+
+An agent whose `agent.yaml` has a `ui:` key answers with a card when one helps: a form, a list of places, a chart. Give `AgentSessionView` an `AIUIHost` with the renderer of that format, and what the person taps goes back to the agent as their next message:
+
+```dart
+import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
+
+// In _AgentChatScreenState
+late final _ui = AIUIHost(
+  renderers: [OpenUIRenderer(), A2UIRenderer()],
+  send: _session.sendUIAction,
+);
+
+@override
+void dispose() {
+  _ui.dispose();
+  _session.dispose();
+  super.dispose();
+}
+
+// In build
+AgentSessionView(controller: _session, ui: _ui)
+```
+
+Cards take their colors and type from `AITheme`. See [Generative UI](https://getstream.io/agents/docs/ui/?client=flutter).
 
 ## What else is in the box
 

@@ -4,15 +4,18 @@ How the package is built, tested and released, and what it depends on. Using it 
 
 ## Package areas
 
-Inside `stream_agents_ui` and `stream_agents_voice`, internal areas are strictly separated under
-`lib/src/<area>/` and checked by `test/area_boundaries_test.dart`:
+Inside each package, internal areas are strictly separated under `lib/src/<area>/` and checked by
+`tool/check_boundaries.dart`:
 
 | Package & Area | Role |
 | --- | --- |
 | `stream_agents_ui` / `chat` | Direct Stream Chat channel sync (`session.chat()`), `AIMessage`, `MessagePart`, `AISource`, `AIUIDocument`, `ComposerAttachment`, `ChatOption`, `LiveReasoning`, and `LiveUI` |
 | `stream_agents_ui` / `flutter` | Flutter app-lifecycle + connectivity reconnection (`StreamAgentsFlutter.ensureInitialized()`) and `FileGuestStore` |
 | `stream_agents_ui` / `state` | Unified Flutter state holders (`AgentSessionController`, `AIConversationListController`, `MessageComposerController`) |
-| `stream_agents_ui` / `ui` | Self-contained Material 3 chat UI: `AgentSessionView`, `MessageList`, `MessageComposer`, `AgentSessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `ToolApprovalCard`, `ToolAuthorizationCard`, `ToolCallsPanel`, `SuggestionsView`, `SourcesRow`, `SessionErrorState`, `OfflineBanner`, and `AITheme` |
+| `stream_agents_ui` / `ui` | Self-contained Material 3 chat UI: `AgentSessionView`, `MessageList`, `MessageComposer`, `AgentSessionBuilder`, `AIMarkdownBody`, `CodeBlockView`, `AIMathView`, `StreamingMessageView`, `StreamingReasoningView`, `ToolApprovalCard`, `ToolAuthorizationCard`, `ToolCallsPanel`, `SuggestionsView`, `SourcesRow`, `SessionErrorState`, `OfflineBanner`, and `AITheme`; in `generative_ui/`, the host of generated UI (`AIUIHost`, `AIUIView`, `AIUIComponent`, `AIUIRenderer`) |
+| `stream_agents_a2ui` | The A2UI 1.0 renderer (`A2UIRenderer`, `A2UICatalog`, `A2UITheme`): a copy of Stream Chat's Flutter A2UI package; `core` alone uses `a2ui_core`. See its [DEVELOPMENT.md](stream_agents_a2ui/DEVELOPMENT.md) |
+| `stream_agents_openui` | The OpenUI Lang 1.0 renderer (`OpenUIRenderer`, `OpenUILibrary`, `OpenUITheme`): a copy of Stream Chat's Flutter OpenUI package; `chart` alone uses `fl_chart` and imports nothing else from the package. See its [DEVELOPMENT.md](stream_agents_openui/DEVELOPMENT.md) |
+| `stream_agents_a2ui_conformance`, `stream_agents_openui_conformance` | Unpublished: the upstream conformance suites, run against the renderers |
 | `stream_agents_voice` / `rtc` | Stream Video call lifecycle (`VoiceSession`), camera capture, smoothed speaker detection, `VoiceAgentState`, `VoicePresence`, and paced `VoiceCaptionTracker` |
 | `stream_agents_voice` / `state` | Unified voice state holder (`VoiceController`) and `session.voice` (`AgentSessionVoice`) handoff |
 | `stream_agents_voice` / `ui` | Drop-in voice screen (`VoiceView`), GLSL visualizers (`VoiceGlow`, `VoiceWave`), headless builder (`VoiceBuilder`), voice theming (`VoiceTheme`), and building blocks (`VoiceIndicator`, `VoiceControls`, `VoiceCameraPreview`, `VoiceCaptions`, `VoiceToolApprovalCard`) |
@@ -33,7 +36,20 @@ flutter pub get
 
 # Flutter voice package (Stream Video / WebRTC): static analysis and full widget/unit/boundary tests
 (cd stream_agents_voice && flutter analyze && flutter test)
+
+# The generated-UI renderers: as CI runs them, publish dry run included
+(cd stream_agents_a2ui && flutter analyze && flutter test && flutter pub publish --dry-run)
+(cd stream_agents_openui && flutter analyze && flutter test && flutter pub publish --dry-run)
+
+# Their conformance suites (unpublished packages)
+(cd stream_agents_a2ui_conformance && flutter analyze && flutter test --tags conformance)
+(cd stream_agents_openui_conformance && flutter analyze && flutter test --tags conformance)
+
+# Area and dependency boundaries of every package
+dart run tool/check_boundaries.dart
 ```
+
+Run them in Docker as the `sdk-dart` skill shows, with `-e CI=true`.
 
 ### Regenerating the OpenAPI Client
 
