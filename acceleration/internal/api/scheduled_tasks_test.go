@@ -5705,40 +5705,37 @@ func (s *ScheduledTasksSuite) TestARunOfABackendsTaskContinuesAGuestsSessionWith
 	s.Equal(string(Daytona), s.heldSession(opened.Id).Spec().Sandbox)
 }
 
-// A run of a guest's task continues the guest's session as the guest would. It is checked, so it
-// reads no config and still runs when the config was deleted, without the config's scheduling.
-func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
+// A guest's session of a config that is then deleted. A task of the given kind carries it on, and
+// the run is delivered. It returns the session's id.
+func (s *ScheduledTasksSuite) deletedConfigRun(kind auth.Kind) string {
 	config := s.agentWithScheduling(nil)
 	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
-	task := s.taskInto(s.guestClient, string(auth.KindGuest), config, opened.Id)
+	task := s.taskInto(s.guestClient, string(kind), config, opened.Id)
 	s.endHere(opened.Id)
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
 
 	_, err := s.deliverNow(task, time.Now(), "")
-
 	s.Require().NoError(err)
-	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
-	s.Empty(unreadConfigLines(s.logged, opened.Id))
+	return opened.Id
+}
+
+// A run of a guest's task continues the guest's session as the guest would. It is checked, so it
+// reads no config and still runs when the config was deleted, without the config's scheduling.
+func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
+	id := s.deletedConfigRun(auth.KindGuest)
+
+	s.False(s.heldSession(id).Spec().Scheduling.Enabled)
+	s.Empty(unreadConfigLines(s.logged, id))
 }
 
 // The router logs a session's unreadable config once a minute for each app, not once for all of them:
 // a second app's line is not held back by the first app's.
 func (s *ScheduledTasksSuite) TestAnUnreadConfigIsLoggedOnceAMinuteForEachApp() {
 	s.router.restoreLogs = quota.Throttle{}
-	run := func() string {
-		config := s.agentWithScheduling(nil)
-		opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
-		task := s.taskInto(s.guestClient, string(auth.KindServer), config, opened.Id)
-		s.endHere(opened.Id)
-		s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
-		_, err := s.deliverNow(task, time.Now(), "")
-		s.Require().NoError(err)
-		return opened.Id
-	}
 
-	first := run()
+	first := s.deletedConfigRun(auth.KindServer)
 	s.useApp(s.data.createApp())
-	second := run()
+	second := s.deletedConfigRun(auth.KindServer)
 
 	s.Len(unreadConfigLines(s.logged, first), 1)
 	s.Len(unreadConfigLines(s.logged, second), 1)
