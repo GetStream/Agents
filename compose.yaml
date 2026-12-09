@@ -61,6 +61,8 @@ services:
       # priced and shipped. This variable wins over limits.mode in a mounted config file, so
       # set ROUTER_LIMITS_MODE=enforce (or shadow) in .env to test limits.
       ROUTER_LIMITS_MODE: "${ROUTER_LIMITS_MODE:-off}"
+      # Enforce, as the tests run, so a refusal shows here; production defaults to shadow only until its logs show who would be refused.
+      ROUTER_PERMISSIONS_MODE: "${ROUTER_PERMISSIONS_MODE:-enforce}"
     ports:
       - "${ROUTER_PUBLISH_ADDRESS:-127.0.0.1}:${ROUTER_PUBLISH_PORT:-8080}:8080"
     depends_on:

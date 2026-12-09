@@ -32,6 +32,11 @@ func Forbidden(message string) APIError {
 	return New(ErrorTypePermission, message)
 }
 
+// PermissionDenied refuses a device that lacks the permissions the message names.
+func PermissionDenied(message string) APIError {
+	return APIError{Type: ErrorTypePermission, Code: errcode.PermissionDenied, Message: message}
+}
+
 // PaymentRequired is work refused for money: the code says whose money and why.
 func PaymentRequired(code, message string) APIError {
 	return APIError{Type: ErrorTypePaymentRequired, Code: code, Message: message}
@@ -71,9 +76,10 @@ func Unavailable(message string) APIError {
 }
 
 // NotConfigured is a feature this deployment does not offer: the caller asked for it, so
-// it is the request that cannot be served, whatever it says.
-func NotConfigured(message string) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.NotConfigured, Message: message}
+// it is the request that cannot be served, whatever it says. feature is the name of the missing
+// feature in snake_case (billing, sip_trunks). A caller uses it to select its behavior.
+func NotConfigured(feature, message string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: errcode.NotConfigured, Feature: feature, Message: message}
 }
 
 // ToolNotConfigured is a function a session under an agent config was asked to offer that

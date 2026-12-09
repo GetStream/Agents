@@ -104,7 +104,11 @@ def sync_detailed(
 
      Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials
     the human and the answered leg is routed into the same Stream call, after which the agent can leave.
-    The caller is never moved, so nothing is lost if nobody answers.
+    The caller is never moved, so nothing is lost if nobody answers. A number that the router does not
+    call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a
+    sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A
+    transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the
+    call. Do not transfer again at once.
 
     Args:
         body (TransferCallRequest):
@@ -137,7 +141,11 @@ def sync(
 
      Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials
     the human and the answered leg is routed into the same Stream call, after which the agent can leave.
-    The caller is never moved, so nothing is lost if nobody answers.
+    The caller is never moved, so nothing is lost if nobody answers. A number that the router does not
+    call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a
+    sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A
+    transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the
+    call. Do not transfer again at once.
 
     Args:
         body (TransferCallRequest):
@@ -165,7 +173,11 @@ async def asyncio_detailed(
 
      Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials
     the human and the answered leg is routed into the same Stream call, after which the agent can leave.
-    The caller is never moved, so nothing is lost if nobody answers.
+    The caller is never moved, so nothing is lost if nobody answers. A number that the router does not
+    call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a
+    sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A
+    transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the
+    call. Do not transfer again at once.
 
     Args:
         body (TransferCallRequest):
@@ -196,7 +208,11 @@ async def asyncio(
 
      Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials
     the human and the answered leg is routed into the same Stream call, after which the agent can leave.
-    The caller is never moved, so nothing is lost if nobody answers.
+    The caller is never moved, so nothing is lost if nobody answers. A number that the router does not
+    call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a
+    sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A
+    transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the
+    call. Do not transfer again at once.
 
     Args:
         body (TransferCallRequest):

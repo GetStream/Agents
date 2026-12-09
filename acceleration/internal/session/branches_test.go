@@ -167,7 +167,8 @@ func (s *BranchesSuite) SetupTest() {
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
 		Conversations: s.service, Memory: metered.NewMemory(s.memory, nil),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return attendedEdge{newQuietEdge()}, nil

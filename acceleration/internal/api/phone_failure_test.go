@@ -76,7 +76,7 @@ func TestAFailedCallIsNotAnsweredWithTryAgain(t *testing.T) {
 
 	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 	answer := answered(t, response.Body.Bytes())
-	require.Equal(t, "phone_vendor_failed", answer.Code)
+	require.Equal(t, "call_not_confirmed", answer.Code)
 	require.Equal(t, "The phone vendor did not confirm the call, so it can still ring. "+
 		"Do not place it again at once. Contact support if this keeps happening.", answer.Message)
 	require.NotContains(t, response.Body.String(), "Try again")

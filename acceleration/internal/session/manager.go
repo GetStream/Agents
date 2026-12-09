@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
@@ -34,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/outcome"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
@@ -191,6 +193,9 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
+	// Permissions decides the features of a session an end user's device opened, and of one a
+	// scheduled run opened for a device's task.
+	Permissions *permission.Checker
 }
 
 // defaultDetachedGrace is long enough to finish a connector login in another tab, or to leave
@@ -274,6 +279,10 @@ func (m *Manager) SetSchedulerKick(kick func()) {
 
 // NewManager validates the options and returns a Manager. It starts nothing.
 func NewManager(options ManagerOptions) (*Manager, error) {
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
+	if options.Permissions == nil {
+		return nil, errors.New("session: a permission checker is required")
+	}
 	if options.SandboxBroker == egress.BrokerName && options.SandboxProxy.Store == nil {
 		return nil, errors.New("session: the proxy sandbox broker needs the store the egress proxy reads")
 	}
@@ -482,6 +491,14 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	spec.Attribution.UsageCategories = categories
 	spec.Attribution.SessionID = spec.ID
+	// The check reads the merged spec, and Spec.features tells the features of the agent config
+	// from all the others.
+	if spec.Reopened.IsZero() {
+		spec.BackendOpened = !DeviceKind(spec.CallerKind)
+	}
+	if err := m.checkPermissions(ctx, &spec); err != nil {
+		return nil, err
+	}
 	// Refuse unsupported voice modes before opening a call or persistent resource.
 	if spec.Native() && m.options.STS == nil {
 		return nil, stack.Wrap(notConfigured(errors.New("session: this deployment routes no speech-to-speech model")))
@@ -889,6 +906,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		scheduling.approvals.changed = created.trackToolCall
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
 		scheduling.approvals.poll = m.options.Connectors.LoginPoll
+		scheduling.approvals.permissions = m.options.Permissions
 		created.scheduling = scheduling
 	}
 	templates, offered, err := m.templateRunner(ctx, spec, tools, conv)
@@ -3085,13 +3103,69 @@ func threadShaped(folded string) bool {
 	return err == nil && len(rest) == 36
 }
 
-// endUserKind reports whether spec was opened by an end user's device rather than the customer's
-// backend. A spec the router opens itself names no kind.
-func endUserKind(spec Spec) bool {
-	if spec.Caller.ServerSide {
-		return false
+// checkPermissions refuses a session that has a feature the device asked for and may not have.
+// A feature that only the agent config turned on is taken out of the session instead. In shadow
+// mode it only logs.
+func (m *Manager) checkPermissions(ctx context.Context, spec *Spec) error {
+	return m.checkFeatures(ctx, spec, guardedFeatures)
+}
+
+// checkFeatures is checkPermissions on a given table, so a test can give it a table that the
+// production rows never make.
+func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guardedFeature) error {
+	// A permission the carried-on session already used is not checked again. Permissions are not
+	// stored, so a fork of that session is checked in full (see Forked).
+	inherited := spec.inherited()
+	spec.checkedSkills = nil
+	caller, run := spec.Caller, spec.runForDevice()
+	if run {
+		caller.ServerSide = false
 	}
-	kind := spec.CallerKind
+	set := permission.For(spec.CallerKind, caller)
+	// Reading the skills costs a store query, so only a caller that may lose session.video pays it, and never in off mode.
+	// A device that carries on a backend's session keeps its config's features, so it is not checked.
+	mode := m.options.Permissions.Mode(spec.CustomerID)
+	if mode != config.PermissionsOff && (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+		captures, checked, err := m.capturing(ctx, *spec)
+		// A skill that cannot be read counts as capturing video only in enforce, where that drops the camera. In shadow
+		// it would report a camera that a session without a subagent never had.
+		spec.configCaptures, spec.checkedSkills = captures || err != nil && mode == config.PermissionsEnforce, checked
+	}
+	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
+		return feature.served != nil && !feature.served(m, *spec)
+	})
+	asked, configured := spec.featuresIn(served)
+	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
+	if !run && !endUserKind(*spec) {
+		return nil
+	}
+	if run {
+		// The run acts for the router, so it is never refused. A device's task can send turns into
+		// the session, so the session drops the features that device may not use.
+		asked = permission.Features{}
+	}
+	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
+	if err := spec.dropIn(table, result.Drop()); err != nil {
+		return stack.Wrap(err)
+	}
+	return stack.Wrap(result.Err())
+}
+
+// endUserKind reports whether the caller is an end user's device and not the customer's backend or
+// a scheduled task run.
+func endUserKind(spec Spec) bool {
+	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
+}
+
+// runForDevice reports whether a scheduled run opened this session for a device's task. Only a
+// scheduled run has a server-side caller with a device's kind.
+func (s Spec) runForDevice() bool {
+	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
+}
+
+// DeviceKind reports whether kind belongs to an end user. Spec.BackendOpened uses it, since the row
+// keeps only the kind, so a carry-on and a restart give the same answer.
+func DeviceKind(kind auth.Kind) bool {
 	return kind == auth.KindAuthenticated || kind == auth.KindGuest || kind == auth.KindAnonymous
 }
 

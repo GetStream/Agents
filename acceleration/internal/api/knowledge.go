@@ -29,11 +29,11 @@ const MaxKnowledgeBody = 8 << 20
 // which a document or recording near its limit outlasts on an ordinary connection.
 const uploadReadTimeout = 2 * time.Minute
 
-var errNoKnowledge = notConfigured("knowledge is not available: no provider configured")
+var errNoKnowledge = notConfigured("knowledge", "knowledge is not available: no provider configured")
 
 // errNoKnowledgeDocuments is what the document paths say on a deployment that cannot list
 // them: it takes a database to remember one and a knowledge base to remove it from.
-var errNoKnowledgeDocuments = notConfigured("knowledge documents are not available: no database or no knowledge provider configured")
+var errNoKnowledgeDocuments = notConfigured("knowledge_documents", "knowledge documents are not available: no database or no knowledge provider configured")
 
 // errUnknownKnowledgeDocument is what a caller is told about a document that is not theirs,
 // which is the same thing they are told about one that never existed.

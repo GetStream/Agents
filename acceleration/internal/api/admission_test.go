@@ -1164,7 +1164,8 @@ func (s *AdmissionSuite) tierLimitReached(answers map[string]ErrorDetail, limit,
 	for name, failure := range answers {
 		s.Equal(ErrorTypeInvalidRequest, failure.Type, name)
 		s.Equal("tier_limit_reached", failure.Code, name)
-		s.Equal(limit, failure.Limit, name)
+		s.Require().NotNil(failure.Context, name)
+		s.Equal(limit, failure.Context.Limit, name)
 		s.Contains(failure.Message, message, name)
 		s.NotContains(failure.Message, "+1555", "%s: the refusal does not name the number", name)
 	}
@@ -1190,7 +1191,7 @@ func (s *AdmissionSuite) TestACallOverTheTiersCallsAtOnceIsATierLimitReached() {
 		"the default tier allows 0 calls at once")
 }
 
-func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillForbidden() {
+func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsACallRefused() {
 	s.Require().NoError(s.store.OptOuts.Insert(context.Background(), &store.OptOut{
 		CustomerID: s.customerID(), Recipient: "+15550001111", Channel: dlc.Voice, Source: "keyword",
 	}))
@@ -1198,8 +1199,8 @@ func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsStillForbidden() {
 	answers := s.refusedTelephony(usage.ChannelLimits{})
 
 	for name, failure := range answers {
-		s.Equal("forbidden", failure.Code, name)
-		s.Empty(failure.Limit, name)
+		s.Equal("call_refused", failure.Code, name)
+		s.Nil(failure.Context, name)
 		s.Contains(failure.Message, "opted out", name)
 	}
 }

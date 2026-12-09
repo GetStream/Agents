@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // RelayedSessionSuite covers the events socket when it does not land on the node running
@@ -84,6 +87,37 @@ func (s *RelayedSessionSuite) TestADeviceOnTheOtherNodeCannotMakeTheAgentSpeak()
 	refused := s.await(watching, "error")
 	s.Equal("command", refused["context"])
 	s.Contains(refused["error"], "server-side only")
+}
+
+// A guest the router minted holds a token of kind authenticated. The node running the session must
+// find out itself that the caller is a guest, or it lets the guest answer approvals.
+func (s *RelayedSessionSuite) TestAMintedGuestOnTheOtherNodeIsRefusedAToolApproval() {
+	var minted GuestUser
+	s.Require().Equal(http.StatusCreated, s.anonymousClient.do(http.MethodPost, "/v1/agents/guests", nil, &minted))
+	guest := s.signedIn(auth.KindAuthenticated, minted.Id, user)
+	watching := guest.on(s.other).opens("/v1/agents/sessions/" + guest.createSession(CreateSessionRequest{}).Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+
+	refused := s.await(watching, "error")
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(refused["error"], `"tool.approve"`)
+}
+
+// The control: a signed-in user's tool_approval from the other node is not refused, so the guest check
+// does not treat every socket from the other node as a guest's.
+func (s *RelayedSessionSuite) TestASignedInUsersToolApprovalFromTheOtherNodeIsAnswered() {
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + s.client.createSession(CreateSessionRequest{}).Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+
+	s.Equal("call-1", s.await(watching, "tool_approval_ignored")["tool_call_id"])
+}
+
+// A refused frame's error goes to the socket that sent it and to no other socket. This holds for a socket
+// on another node as for one on the node that runs the session.
+func (s *RelayedSessionSuite) TestARefusedFrameFromTheOtherNodeIsAnsweredOnlyToTheSocketThatSentIt() {
+	s.refusedOnlyToTheSender(s.guestClient.on(s.other))
 }
 
 func (s *RelayedSessionSuite) TestAVerbatimUpdateFromADeviceOnTheOtherNodeIsTakenAsNotVerbatim() {

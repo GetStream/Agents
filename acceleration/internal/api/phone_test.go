@@ -1453,14 +1453,14 @@ func (s *CallStatusSuite) TestACallCannotBeRoutedIntoACallDispatchedToAnotherCus
 	s.Contains(payload, "session_id is taken")
 }
 
-// A call to a vendor nothing answers is phone_vendor_failed: one let past the router's own checks.
+// A call to a vendor nothing answers is call_not_confirmed: one let past the router's own checks.
 func (s *CallStatusSuite) TestACallMayBeRoutedIntoACallDispatchedToTheCaller() {
 	s.useApp(s.data.createApp())
 
 	status, payload := s.callInto(s.arrivedFor(s.customerID()))
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 // An incognito session has no row, so only the node running it says whose its call is.
@@ -1486,7 +1486,7 @@ func (s *CallStatusSuite) TestACallMayBeRoutedIntoTheCallersSessionOnAnotherNode
 	status, payload := s.callInto(opened.ID())
 
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 }
 
 func (s *CallStatusSuite) TestASessionCannotBeCreatedOnACallDispatchedToAnotherCustomer() {
@@ -1816,7 +1816,8 @@ func (s *CallStatusSuite) TestADirectoryThatDoesNotAnswerHoldsUpNoSession() {
 func (s *CallStatusSuite) sessionsWith(directory *node.Directory) *session.Manager {
 	logger := slog.New(slog.NewTextHandler(s.logged, nil))
 	sessions, err := session.NewManager(session.ManagerOptions{
-		LLM: s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         s.streams.LLM, Conversations: s.conversations, Stream: s.stream, Store: s.store, AgentLog: s.agentLog(s.store, logger), Directory: directory, Logger: logger,
 		Writer: s.routerWriter(s.store, s.live, nil, logger),
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil

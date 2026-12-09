@@ -78,6 +78,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/siptrunk"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -880,6 +881,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	// and app, so a deployment without a database enforces none of them, and may run only
 	// with limits off. Money is read from the usage service, and from Postgres without one.
 	warnLimits(settings, logger)
+	permissions := permission.NewChecker(settings.Permissions, logger)
 	warnKnowledgeLimits(settings, logger)
 	// Checked here as well as where the backends are built, since a router that cannot build
 	// them serves without knowledge rather than failing.
@@ -1390,7 +1392,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		defer agentLog.Close()
 	}
 	sessions, err := buildSessions(settings, streams, pgStore, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
-		sessionConnectors, prices, policies, customerKeys, drawings, agentLog, logger)
+		sessionConnectors, prices, policies, customerKeys, drawings, agentLog, permissions, logger)
 	if err != nil {
 		return err
 	}
@@ -1625,6 +1627,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		ConnectorDataKeys:     connectorDataKeys,
 		TrustedProxies:        trustedProxies,
 		AuthMode:              authMode,
+		Permissions:           permissions,
 		DataRetention:         settings.DataMove.Retention,
 		PrivateModelEndpoints: settings.Models.PrivateEndpoints,
 		PublicURL:             settings.PublicURL,
@@ -2378,6 +2381,7 @@ func buildSessions(
 	keys routing.CustomerKeys,
 	drawings *imagejobs.Service,
 	agentLog *session.AgentLog,
+	permissions *permission.Checker,
 	logger *slog.Logger,
 ) (*session.Manager, error) {
 	if streams.LLM == nil {
@@ -2445,6 +2449,7 @@ func buildSessions(
 	options.Sandboxes = newSandboxes(settings, usageWriter, prices, keys, policies, logger)
 	options.SandboxLimits = policies
 	options.ResumeHistories = policies
+	options.Permissions = permissions
 	return session.NewManager(options)
 }
 

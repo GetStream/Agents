@@ -15,6 +15,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
@@ -979,6 +980,31 @@ func (s *ConnectorsSuite) TestAConnectorAConfigBindsIsRefusedNamingTheBinding() 
 
 	s.Equal(http.StatusConflict, status)
 	s.Equal(id+` is used by agent config bindings "`+config.Name+`" as crm: delete or unbind them first, or delete with force=true`, failure)
+}
+
+func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseReturnsEveryConnectionAndBinding() {
+	id := s.create(s.customConnector(s.customID())).ID
+	var connections []apierr.ConnectorUseConnection
+	for range usesNamed + 1 {
+		var connection Connection
+		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &connection))
+		connections = append(connections, apierr.ConnectorUseConnection{ID: connection.ID})
+	}
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+
+	status, failure := s.serverClient.failureDetail(http.MethodDelete, "/v1/agents/connectors/"+id, nil)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("conflict", failure.Code)
+	s.Contains(failure.Message, " and 1 more and by agent config bindings")
+	s.Require().NotNil(failure.Context)
+	s.Require().NotNil(failure.Context.Uses)
+	s.ElementsMatch(connections, failure.Context.Uses.Connections)
+	s.Equal([]apierr.ConnectorUseBinding{{ConfigName: config.Name, Binding: "crm"}}, failure.Context.Uses.Bindings)
 }
 
 func (s *ConnectorsSuite) TestARefusalNamesTenUsersOfEachKindAndCountsTheRest() {

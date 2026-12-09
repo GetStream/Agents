@@ -64,6 +64,8 @@ func TestRouteFilesWirePrefixesAndAuthFromDeps(t *testing.T) {
 				}
 				return false
 			},
+			// This test is about which routes sit behind auth; permissions are PermissionsSuite's.
+			RefuseWithoutPermission: func(http.ResponseWriter, *http.Request, string) bool { return false },
 		},
 		ManageAuth: &apiauth.ManageAuth{
 			Authenticator: manageStub{},

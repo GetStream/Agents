@@ -24,10 +24,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channels"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -410,7 +412,8 @@ func toldModel(params llm.ResponseParams) string {
 // when one comes due.
 type ScheduledTasksSuite struct {
 	RouterSuite
-	sink *channelSink
+	logged *lockedLog
+	sink   *channelSink
 	// runReads counts what the router reads of scheduled_task_runs while on.
 	runReads *runReads
 	// slowRead holds up the router's next read of the task a test names.
@@ -461,6 +464,22 @@ func TestScheduledTasksSuite(t *testing.T) {
 	})
 }
 
+// ShadowScheduledTasksSuite reruns the tests of ScheduledTasksSuite that check a guest or an anonymous caller, with
+// ROUTER_PERMISSIONS_MODE=shadow. Enforce answers those with a 403 first.
+type ShadowScheduledTasksSuite struct{ ScheduledTasksSuite }
+
+func TestShadowScheduledTasksSuite(t *testing.T) {
+	runSuite(t, &ShadowScheduledTasksSuite{ScheduledTasksSuite{RouterSuite: RouterSuite{
+		database: "scheduled_tasks_shadow", permissionsMode: config.PermissionsShadow,
+	}}})
+}
+
+func (s *ShadowScheduledTasksSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestADeviceNamingNobodyListsNoTasks", "TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced",
+		"TestAMintedGuestsTaskStillRunsInSessionsThatOfferThemNoSchedulingTools", "TestARunOpensTheSessionOfAMintedGuestsTaskWithoutScheduling")
+	s.ScheduledTasksSuite.BeforeTest(suiteName, testName)
+}
+
 func (s *ScheduledTasksSuite) SetupSuite() {
 	s.sink = &channelSink{sent: map[string][]string{}, media: map[string][]string{}}
 	s.daytona = daytonatest.Start(s.T())
@@ -476,6 +495,8 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
 	s.slowRead = &slowTaskRead{delay: 200 * time.Millisecond}
 	s.queryHooks = append(s.queryHooks, s.runReads, s.slowRead)
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 }
 
@@ -4023,18 +4044,25 @@ func (s *ScheduledTasksSuite) TestATitleOrInstructionsOfOnlySpacesAreRefused() {
 }
 
 // A device that names nobody has no tasks of its own, so it lists none: an empty user id
-// must not read as every user. A verified user still lists their own, and a backend
-// naming nobody still lists the customer's.
+// must not read as every user. In enforce it is refused task.read before that; in shadow, the
+// default, it still lists, and must see nothing. A verified user still lists their own, and a
+// backend naming nobody still lists the customer's.
 func (s *ScheduledTasksSuite) TestADeviceNamingNobodyListsNoTasks() {
 	config := s.agentWithScheduling(nil)
 	user, other := s.data.createUser(), s.data.createUser()
 	mine := s.createTask(user, taskRequest(config))
 	theirs := s.createTask(other, taskRequest(config))
 
-	var nameless ScheduledTaskPage
-	s.Require().Equal(http.StatusOK, s.signedIn(auth.KindAnonymous, "", anonymous).
-		do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &nameless))
-	s.Empty(nameless.Items)
+	nameless := s.signedIn(auth.KindAnonymous, "", anonymous)
+	if s.enforced() {
+		status, failure := nameless.failure(http.MethodGet, "/v1/agents/scheduled-tasks", nil)
+		s.Equal(http.StatusForbidden, status)
+		s.Contains(failure, `"task.read"`)
+	} else {
+		var listed ScheduledTaskPage
+		s.Require().Equal(http.StatusOK, nameless.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &listed))
+		s.Empty(listed.Items)
+	}
 
 	var own ScheduledTaskPage
 	s.Require().Equal(http.StatusOK, user.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &own))
@@ -5659,4 +5687,56 @@ func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
 	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
 		ServerSide: true}, reqctx.IdentityFrom(owned))
 	s.Equal("jane", CallerFrom(owned).UserID)
+}
+
+// A run of a backend's task continues the guest's session that ended here with the config's
+// features, as the backend's own continue does. The guest's session had lost them.
+func (s *ScheduledTasksSuite) TestARunOfABackendsTaskContinuesAGuestsSessionWithTheConfigsFeatures() {
+	config := s.agentWithScheduling(func(request *AgentConfigRequest) { request.Sandbox = pointerTo(Daytona) })
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Empty(s.heldSession(opened.Id).Spec().Sandbox)
+	s.endHere(opened.Id)
+
+	_, err := s.deliverNow(s.taskInto(s.guestClient, string(auth.KindServer), config, opened.Id), time.Now(), "")
+
+	s.Require().NoError(err)
+	s.True(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Equal(string(Daytona), s.heldSession(opened.Id).Spec().Sandbox)
+}
+
+// A guest's session of a config that is then deleted. A task of the given kind carries it on, and
+// the run is delivered. It returns the session's id.
+func (s *ScheduledTasksSuite) deletedConfigRun(kind auth.Kind) string {
+	config := s.agentWithScheduling(nil)
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	task := s.taskInto(s.guestClient, string(kind), config, opened.Id)
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
+
+	_, err := s.deliverNow(task, time.Now(), "")
+	s.Require().NoError(err)
+	return opened.Id
+}
+
+// A run of a guest's task continues the guest's session as the guest would. It is checked, so it
+// reads no config and still runs when the config was deleted, without the config's scheduling.
+func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
+	id := s.deletedConfigRun(auth.KindGuest)
+
+	s.False(s.heldSession(id).Spec().Scheduling.Enabled)
+	s.Empty(unreadConfigLines(s.logged, id))
+}
+
+// The router logs a session's unreadable config once a minute for each app, not once for all of them:
+// a second app's line is not held back by the first app's.
+func (s *ScheduledTasksSuite) TestAnUnreadConfigIsLoggedOnceAMinuteForEachApp() {
+	s.router.restoreLogs = quota.Throttle{}
+
+	first := s.deletedConfigRun(auth.KindServer)
+	s.useApp(s.data.createApp())
+	second := s.deletedConfigRun(auth.KindServer)
+
+	s.Len(unreadConfigLines(s.logged, first), 1)
+	s.Len(unreadConfigLines(s.logged, second), 1)
 }

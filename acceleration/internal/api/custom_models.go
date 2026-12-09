@@ -18,11 +18,11 @@ import (
 )
 
 // errNoCustomModels is what the model paths say on a deployment without a database.
-var errNoCustomModels = notConfigured("models of your own are not available: no database configured")
+var errNoCustomModels = notConfigured("custom_models", "models of your own are not available: no database configured")
 
 // errNoModelKeys is a model given an api key on a deployment that could only store it in
 // the clear.
-var errNoModelKeys = notConfigured("a model's api key cannot be stored: no key encryption key configured")
+var errNoModelKeys = notConfigured("model_keys", "a model's api key cannot be stored: no key encryption key configured")
 
 // errUnknownCustomModel is what a caller is told about a model that is not theirs, or not there.
 var errUnknownCustomModel = notFound("there is no such model")
@@ -31,7 +31,7 @@ var errUnknownCustomModel = notFound("there is no such model")
 var errModelNameTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeNameTaken,
 	Message: "a model with this name already exists",
-}
+}.WithExceptionFields(map[string]string{"name": "a model with this name already exists"})
 
 // listCustomModels returns a page of the calling customer's own models, newest first.
 func (s *Server) listCustomModels(ctx context.Context, request *listCustomModelsRequest) (*listCustomModelsResponse, error) {

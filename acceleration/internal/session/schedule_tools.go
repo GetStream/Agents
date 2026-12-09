@@ -198,6 +198,10 @@ func (r *scheduleRunner) approveRepeating(ctx context.Context, title string, cal
 	if agent.ScheduledCall(ctx) {
 		return false, refusal(scheduledTurnCode, armedByTask), nil
 	}
+	if !r.approvals.mayApprove(ctx, r.spec, false) {
+		parts, _ := cannotApprove(call)
+		return false, parts, nil
+	}
 	allowed, parts, _, err := r.approvals.hold(ctx, r.spec, title, repeatingScheduleUnavailable, call)
 	return allowed, parts, err
 }

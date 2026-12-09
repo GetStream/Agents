@@ -219,6 +219,9 @@ from .connector_setup_step import ConnectorSetupStep
 from .connector_source import ConnectorSource
 from .connector_source_kind import ConnectorSourceKind
 from .connector_tool_grant import ConnectorToolGrant
+from .connector_use_binding import ConnectorUseBinding
+from .connector_use_connection import ConnectorUseConnection
+from .connector_uses import ConnectorUses
 from .contact import Contact
 from .contact_attempt import ContactAttempt
 from .contact_counts import ContactCounts
@@ -283,7 +286,9 @@ from .endpointing import Endpointing
 from .episode_cards_mode import EpisodeCardsMode
 from .equals_or_in_type_1 import EqualsOrInType1
 from .equals_type_1 import EqualsType1
+from .error_context import ErrorContext
 from .error_detail import ErrorDetail
+from .error_detail_exception_fields import ErrorDetailExceptionFields
 from .error_response import ErrorResponse
 from .error_type import ErrorType
 from .file_source import FileSource
@@ -916,6 +921,9 @@ __all__ = (
     "ConnectorSource",
     "ConnectorSourceKind",
     "ConnectorToolGrant",
+    "ConnectorUseBinding",
+    "ConnectorUseConnection",
+    "ConnectorUses",
     "Contact",
     "ContactAttempt",
     "ContactCounts",
@@ -980,7 +988,9 @@ __all__ = (
     "EpisodeCardsMode",
     "EqualsOrInType1",
     "EqualsType1",
+    "ErrorContext",
     "ErrorDetail",
+    "ErrorDetailExceptionFields",
     "ErrorResponse",
     "ErrorType",
     "FileSource",
