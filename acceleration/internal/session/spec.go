@@ -1100,8 +1100,9 @@ var guardedFeatures = []guardedFeature{
 		drop:       func(s *Spec) { s.Sandbox = "" },
 	},
 	{
+		// Only a text session offers generate_image, since a voice caller would not hear of a picture.
 		name:       permission.ImageGenerate,
-		configured: func(s Spec) bool { return s.ImageTarget != "" },
+		configured: func(s Spec) bool { return s.Text && s.ImageTarget != "" },
 		drop:       func(s *Spec) { s.ImageTarget = "" },
 		served:     func(m *Manager, _ Spec) bool { return m.options.Drawings != nil },
 	},

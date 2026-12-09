@@ -1043,6 +1043,20 @@ func (s *SpecSuite) TestAGuestCarryingOnABackendsSessionKeepsItsCapture() {
 	s.True(s.captures(manager, spec))
 }
 
+// A voice session never offers generate_image, so shadow must not count the config's image model as
+// dropped from it.
+func (s *SpecSuite) TestAGuestsVoiceSessionDoesNotCountTheImageModel() {
+	manager := &Manager{options: ManagerOptions{Permissions: shadowPermissions, Drawings: &imagejobs.Service{}}}
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.ImageGenerate))
+	before := testutil.ToFloat64(counted)
+	spec := FromConfig(store.AgentConfig{Models: store.AgentModels{Image: "image-fast"}})
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Zero(testutil.ToFloat64(counted) - before)
+}
+
 // A deployment that draws no pictures offers no drawing tool. If shadow counted the config's image
 // model, every guest session would show a drawing it never had.
 func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
