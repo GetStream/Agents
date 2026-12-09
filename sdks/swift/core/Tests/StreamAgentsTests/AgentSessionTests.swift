@@ -39,7 +39,8 @@ import os
   }
 
   /// A call of a tool answered here waits as long as the tool's own timeout, or else the
-  /// session's. How long the router waits for any other tool is the router's to know.
+  /// session's. How long the router waits for any other tool is the router's to know, and so is
+  /// a call on a voice call, which the router asks about out loud before its timeout starts.
   @Test func aCallWaitsForItsToolsOwnTimeoutOrElseTheSessions() throws {
     let url = try #require(URL(string: "http://127.0.0.1:9"))
     let location = AgentTool(name: "get_location", description: "Where the phone is", timeout: 60) { _ in "Amsterdam" }
@@ -47,14 +48,17 @@ import os
 
     let limited = AgentSession(
       backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [location, unset], toolTimeout: 20)
-    #expect(limited.toolTimeout(for: "get_location") == 60)
-    #expect(limited.toolTimeout(for: "reserve_table") == 20)
-    #expect(limited.toolTimeout(for: "github_search_issues") == nil, "a connector's call is the router's to time")
+    #expect(limited.toolTimeout(for: "get_location", onCall: false) == 60)
+    #expect(limited.toolTimeout(for: "reserve_table", onCall: false) == 20)
+    #expect(
+      limited.toolTimeout(for: "github_search_issues", onCall: false) == nil, "a connector's call is the router's to time")
+    #expect(limited.toolTimeout(for: "get_location", onCall: true) == nil)
+    #expect(limited.toolTimeout(for: "reserve_table", onCall: true) == nil)
 
     let unlimited = AgentSession(
       backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [location, unset], toolTimeout: 0)
-    #expect(unlimited.toolTimeout(for: "get_location") == 60)
-    #expect(unlimited.toolTimeout(for: "reserve_table") == nil, "the router's default is not assumed here")
+    #expect(unlimited.toolTimeout(for: "get_location", onCall: false) == 60)
+    #expect(unlimited.toolTimeout(for: "reserve_table", onCall: false) == nil, "the router's default is not assumed here")
   }
 
   /// The router never replaces a tool the session has, so the handler answering that tool's

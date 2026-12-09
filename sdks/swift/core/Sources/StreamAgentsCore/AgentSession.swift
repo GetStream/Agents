@@ -659,9 +659,10 @@ public final class AgentSession: ObservableObject {
 
     /// How long the router waits for a call of tool `name` before it fails it, when this device
     /// knows: the tool's own `AgentTool.timeout`, or else the session's `toolTimeout`. Nil for a
-    /// tool that is not answered here, whose timeout is the router's to know.
-    func toolTimeout(for name: String) -> TimeInterval? {
-        guard let tool = tools[name] else { return nil }
+    /// tool that is not answered here, whose timeout is the router's to know, and `onCall`, where
+    /// the router asks out loud first and the timeout starts only once the person said yes.
+    func toolTimeout(for name: String, onCall: Bool) -> TimeInterval? {
+        guard !onCall, let tool = tools[name] else { return nil }
         if let own = tool.timeout, own > 0 { return own }
         guard let toolTimeout, toolTimeout > 0 else { return nil }
         return toolTimeout

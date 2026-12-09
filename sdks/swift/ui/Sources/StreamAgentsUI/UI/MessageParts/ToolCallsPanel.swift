@@ -24,8 +24,9 @@ public extension EnvironmentValues {
 
 /// Renders tool call status rows, each a raised card, with live ticking elapsed timers for running
 /// calls, frozen final durations once finished, "Waiting for you" for a call that waits for the
-/// person, with the seconds left when its `ToolCall.deadline` is known, and a retry action when a
-/// connector sign-in expired or failed, or when a call failed and `onTryAgain` is given.
+/// person, with the seconds left when its `ToolCall.deadline` is known, and Try again in place of
+/// the duration when a connector sign-in expired or failed, or when a call failed and `onTryAgain`
+/// is given.
 ///
 /// Visibility follows `showToolCalls` (defaulting to `@Environment(\.showToolCalls)`).
 @available(iOS 15.0, macOS 12.0, *)
@@ -102,7 +103,8 @@ private struct ToolCallStatusRow: View {
                 Text(call.title)
                     .font(tokenFonts.footnote.weight(.medium))
                     .foregroundStyle(Color(colors.toolCallTitle))
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if call.deadline != nil {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         statusLine(at: context.date)
