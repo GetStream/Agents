@@ -1116,6 +1116,8 @@ func (s *RouterSuite) refusedOnlyToTheSender(guest *testClient) {
 	sender := guest.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
 	from, _ := s.await(sender, "resumed")["cursor"].(string)
 	s.Require().NotEmpty(from)
+	sameGuest := guest.opens("/v1/agents/sessions/" + opened.Id + "/events?resumable=true")
+	s.await(sameGuest, "resumed")
 
 	s.Require().NoError(sender.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
 	refused := s.await(sender, "error")
@@ -1124,6 +1126,7 @@ func (s *RouterSuite) refusedOnlyToTheSender(guest *testClient) {
 	s.Equal(errcode.PermissionDenied, refused["code"])
 	s.NotContains(refused, "cursor", "the refusal is kept for a reconnect")
 	s.awaitWithoutError(backend, "responded")
+	s.awaitWithoutError(sameGuest, "responded")
 	reconnected := guest.opens("/v1/agents/sessions/" + opened.Id + "/events?cursor=" + url.QueryEscape(from))
 	s.awaitWithoutError(reconnected, "responded")
 }
