@@ -785,6 +785,23 @@ func (s *SpecSuite) TestAGuestsScheduledRunGoesWithoutTheSandboxImagesChildAgent
 	s.False(s.captures(manager, spec), "the vision skill's camera")
 }
 
+// A session the router opens with no person behind it (a phone call, a campaign, a thread) is not
+// checked, so it keeps every feature of its config.
+func (s *SpecSuite) TestARouterSessionWithNoPersonKeepsItsConfigsFeatures() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions, Drawings: &imagejobs.Service{}}}
+	spec := FromConfig(store.AgentConfig{Sandbox: store.AgentSandbox{Provider: daytonaProvider},
+		Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}},
+		Scheduling: store.AgentScheduling{Enabled: true}})
+	spec.Origin, spec.Text = OriginRouter, true
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Equal(daytonaProvider, spec.Sandbox)
+	s.NotEmpty(spec.ImageTarget)
+	s.NotEmpty(spec.Agents)
+	s.True(spec.Scheduling.Enabled)
+}
+
 // asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
 func asGuestsRun(spec *Spec) {
 	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
