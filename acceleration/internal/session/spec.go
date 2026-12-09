@@ -145,8 +145,8 @@ type Spec struct {
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
 	BackendOpened bool
-	// inheritedPermissions are the permissions the check does not make again: those the ended
-	// session used, for a carry-on, and those the route checked already (CheckedBefore).
+	// inheritedPermissions are the permissions Create does not check again. A carry-on inherits those the
+	// ended session used, and CheckedBefore adds those the route checked.
 	inheritedPermissions []permission.Name
 	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
 	// caller is of the same kind, and inherited() compares them with the current tools.

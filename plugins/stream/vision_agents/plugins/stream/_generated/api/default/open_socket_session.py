@@ -89,7 +89,7 @@ def sync_detailed(
     (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
     (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
-    speech-to-speech conversation that spends it closes. A user who may not hold a voice session, such
+    speech-to-speech conversation that spends it closes. A user who may not open a voice session, such
     as a guest, is refused the handshake with 403 and the code `permission_denied`.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
     conversation. A conversation that ends closes the socket.
@@ -137,7 +137,7 @@ def sync(
     (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
     (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
-    speech-to-speech conversation that spends it closes. A user who may not hold a voice session, such
+    speech-to-speech conversation that spends it closes. A user who may not open a voice session, such
     as a guest, is refused the handshake with 403 and the code `permission_denied`.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
     conversation. A conversation that ends closes the socket.
@@ -181,7 +181,7 @@ async def asyncio_detailed(
     (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
     (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
-    speech-to-speech conversation that spends it closes. A user who may not hold a voice session, such
+    speech-to-speech conversation that spends it closes. A user who may not open a voice session, such
     as a guest, is refused the handshake with 403 and the code `permission_denied`.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
     conversation. A conversation that ends closes the socket.
@@ -227,7 +227,7 @@ async def asyncio(
     (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached`
     (`payment_required`).
     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a
-    speech-to-speech conversation that spends it closes. A user who may not hold a voice session, such
+    speech-to-speech conversation that spends it closes. A user who may not open a voice session, such
     as a guest, is refused the handshake with 403 and the code `permission_denied`.
     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the
     conversation. A conversation that ends closes the socket.

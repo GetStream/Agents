@@ -182,9 +182,10 @@ func documentHandWritten(api huma.API) {
 			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` " +
 			"is server-side only. From an end user's device the socket answers with an `error` " +
 			"(`context` `command`), says nothing and stays open. " +
-			"From an end user's device, `respond`, `close` and `tool_approval` need the permissions of " +
-			"`createResponse`, `stopSession` and `answerConversationToolApproval`. If the user does not " +
-			"have them, the socket answers with an `error` with the code `permission_denied` and stays open. " +
+			"From an end user's device, `respond` and `interrupt` need the permissions of `createResponse`, " +
+			"`close` those of `stopSession`, and `tool_approval` those of `answerConversationToolApproval`. " +
+			"A frame whose permissions the user lacks is answered with an `error` with the code `permission_denied`, " +
+			"and the socket stays open. " +
 			"A user who may not read the session is refused the handshake with 403 and the code " +
 			"`permission_denied`. A " +
 			"session's instructions are its agent config's, so there is no command to change them. " +
@@ -343,7 +344,7 @@ func documentHandWritten(api huma.API) {
 			"`system_limit_reached` or `spend_limit_reached` (`payment_required`).\n" +
 			"A caller who has spent their daily quota is refused the handshake with 429 and " +
 			"`Retry-After`, and a speech-to-speech conversation that spends it closes. " +
-			"A user who may not hold a voice session, such as a guest, is refused the handshake with " +
+			"A user who may not open a voice session, such as a guest, is refused the handshake with " +
 			"403 and the code `permission_denied`.\n" +
 			"The session lasts as long as the socket. Closing the socket, or sending `stop`, ends " +
 			"the conversation. A conversation that ends closes the socket.",

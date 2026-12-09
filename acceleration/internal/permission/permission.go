@@ -144,9 +144,9 @@ func deniedCaller(kind auth.Kind) string {
 	}
 }
 
-// The router checks these operations by id outside Huma: two sockets are served by hand, and a
-// frame on the events socket needs the permissions of the operation that does the same over HTTP.
-// Their declarations and checks share these constants.
+// The router checks these operations by id outside Huma: two sockets are served by hand, and each frame of
+// the events socket uses the id of the HTTP operation that does the same. The declarations and the checks
+// use the same constants.
 const (
 	WatchSession                   = "watchSession"
 	OpenSocketSession              = "openSocketSession"

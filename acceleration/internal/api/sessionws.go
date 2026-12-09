@@ -530,7 +530,7 @@ func refuseUnreadable(connection *websocket.Conn) {
 //
 // seat is who the socket's caller is and what it runs; sender is the same caller, whose day
 // a turn it sends is counted on. What a command starts outlives the socket that sent it.
-// closing is set before a close command that ends the session is applied (closesSession).
+// closing tells the socket that the client's own close ended the session. It is set before the close is applied.
 func (s *Server) applyCommand(
 	ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand,
 	closing *atomic.Bool,
@@ -717,13 +717,13 @@ type frameCheck struct {
 // frameChecks has a row for every frame type applyCommand takes. applyCommand answers a type with
 // no row as unknown, so a new frame type cannot skip the check.
 var frameChecks = map[string]frameCheck{
-	// A watcher answers only the calls its seat runs.
-	"tool_result":   {operation: permission.WatchSession},
-	"tool_hold":     {operation: permission.WatchSession},
-	"tool_update":   {operation: permission.WatchSession},
+	// These frames answer a tool call, and a watcher answers only the calls its seat runs, so the socket's permissions are enough.
+	"tool_result": {operation: permission.WatchSession},
+	"tool_hold":   {operation: permission.WatchSession},
+	"tool_update": {operation: permission.WatchSession},
+	// say is refused for every device in its own case, so this table needs no more than the socket's permissions.
+	"say":           {operation: permission.WatchSession},
 	"tool_approval": {operation: permission.AnswerConversationToolApproval, context: "tool"},
-	// say has its own refusal for every device.
-	"say": {operation: permission.WatchSession},
 	// A refused respond is reported as a failed reply, so a client stops waiting for one.
 	"respond": {operation: permission.CreateResponse, context: "llm"},
 	// interrupt stops the agent's reply, so it needs what starting one needs.
