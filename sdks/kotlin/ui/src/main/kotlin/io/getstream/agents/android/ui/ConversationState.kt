@@ -85,6 +85,8 @@ internal class ChatEngine(
     val decideTool: (String, Boolean) -> Unit,
     val connectTool: (String, String) -> Unit,
     val declineToolAuthorization: (String) -> Unit,
+    /** Whether the latest stored message carries its reply's tool steps ([carriesToolSteps]). */
+    val latestCarriesToolSteps: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
 private data class PendingAttempt(
@@ -136,6 +138,7 @@ internal suspend fun connectChatEngine(
     val suppressedStopFlow = MutableStateFlow(false)
     val stoppedMessageIdFlow = MutableStateFlow<String?>(null)
     val pendingDecisionsFlow = MutableStateFlow<Map<String, ToolDecisionState>>(emptyMap())
+    val latestCarriesToolStepsFlow = MutableStateFlow(false)
 
     var pendingAnchor: String? = null
     var lastAttempt: PendingAttempt? = null
@@ -227,6 +230,15 @@ internal suspend fun connectChatEngine(
             channel.flatMapLatest { it?.endOfOlderMessages?.map { end -> !end } ?: flowOf(false) }
                 .distinctUntilChanged()
                 .collect { hasOlderMessagesFlow.value = it }
+        }
+
+        scope.launch {
+            channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
+                .map { list ->
+                    list.lastOrNull { it.deletedAt == null }?.let { carriesToolSteps(it.extraData) } == true
+                }
+                .distinctUntilChanged()
+                .collect { latestCarriesToolStepsFlow.value = it }
         }
 
         scope.launch {
@@ -580,6 +592,7 @@ internal suspend fun connectChatEngine(
         decideTool = ::doDecideTool,
         connectTool = ::doConnectTool,
         declineToolAuthorization = ::doDeclineToolAuthorization,
+        latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }
 

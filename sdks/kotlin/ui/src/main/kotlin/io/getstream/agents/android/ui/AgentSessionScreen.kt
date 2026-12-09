@@ -219,9 +219,8 @@ internal fun DefaultConversationFooter(
 @Composable
 private fun PendingThinkingToolCalls(state: AgentSessionState) {
     val activeToolCalls by state.activeToolCalls.collectAsStateWithLifecycle()
-    val session by state.session.collectAsStateWithLifecycle()
-    val isPersistent = session?.session?.conversationId?.isNotEmpty() == true
-    if (activeToolCalls.isEmpty() || isPersistent) return
+    val latestCarriesToolSteps by state.latestCarriesToolSteps.collectAsStateWithLifecycle()
+    if (activeToolCalls.isEmpty() || latestCarriesToolSteps) return
 
     val latestRenderedToolIdsFlow = remember(state) {
         state.messages
@@ -230,8 +229,8 @@ private fun PendingThinkingToolCalls(state: AgentSessionState) {
     }
     val latestRenderedToolIds by latestRenderedToolIdsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
 
-    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds, isPersistent) {
-        footerToolCalls(activeToolCalls, latestRenderedToolIds, isPersistent)
+    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds, latestCarriesToolSteps) {
+        footerToolCalls(activeToolCalls, latestRenderedToolIds, latestCarriesToolSteps)
     }
 
     if (pendingThinkingToolCalls.isNotEmpty()) {

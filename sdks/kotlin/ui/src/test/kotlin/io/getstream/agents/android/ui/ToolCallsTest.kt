@@ -442,19 +442,32 @@ class ToolCallsTest {
     }
 
     @Test
-    fun `a conversation kept in Chat shows no live tool calls under its replies`() {
-        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "get_local_context"))
+    fun `no live tool calls show under a reply that carries its own steps`() {
+        val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "search"))
 
-        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = emptySet(), isPersistent = true))
-        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = setOf("c1"), isPersistent = true))
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = emptySet(), latestCarriesToolSteps = true))
+        assertEquals(emptyList(), footerToolCalls(calls, renderedToolIds = setOf("c2"), latestCarriesToolSteps = true))
     }
 
     @Test
-    fun `an incognito conversation shows the live tool calls its latest reply does not`() {
+    fun `live tool calls the latest reply does not show yet show when it carries no steps`() {
         val calls = listOf(ToolCall(id = "c1", name = "load_skill"), ToolCall(id = "c2", name = "get_local_context"))
 
-        assertEquals(calls, footerToolCalls(calls, renderedToolIds = emptySet(), isPersistent = false))
-        assertEquals(listOf(calls[1]), footerToolCalls(calls, renderedToolIds = setOf("c1"), isPersistent = false))
+        assertEquals(calls, footerToolCalls(calls, renderedToolIds = emptySet(), latestCarriesToolSteps = false))
+        assertEquals(
+            listOf(calls[1]),
+            footerToolCalls(calls, renderedToolIds = setOf("c1"), latestCarriesToolSteps = false),
+        )
+    }
+
+    @Test
+    fun `only a message the agent's conversation wrote carries tool steps`() {
+        val written = mapOf<String, Any?>("support_runtime" to mapOf("role" to "assistant", "state" to "thinking"))
+        val spoken = mapOf<String, Any?>("source" to "agent", "turn_id" to "t1", "generating" to true)
+
+        assertEquals(true, carriesToolSteps(written))
+        assertEquals(false, carriesToolSteps(spoken))
+        assertEquals(false, carriesToolSteps(emptyMap()))
     }
 
     @Test

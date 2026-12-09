@@ -587,20 +587,26 @@ internal fun latestReplyToolIds(messages: List<AIMessage>): Set<String> {
 }
 
 /**
- * The live tool calls the conversation footer shows under the latest reply.
- *
- * A conversation kept in Stream Chat shows none: its replies show the steps Chat keeps, which are
- * the calls the agent config shows people, as they run. A call only the session's socket reports
- * would show in the footer, move under the reply once it appears, and go when the reply is done,
- * since Chat never keeps it. An incognito conversation shows the calls its latest reply does not
+ * Whether a stored message was written by the agent's conversation, which puts the steps of the
+ * calls its agent config shows on the reply as they start, before the reply has any text, and
+ * leaves the rest off. A reply said on a call carries no steps.
+ */
+internal fun carriesToolSteps(extraData: Map<String, Any?>): Boolean = extraData["support_runtime"] is Map<*, *>
+
+/**
+ * The live tool calls the conversation footer shows under the latest reply: those it does not
  * show yet.
+ *
+ * None when the latest stored message [carriesToolSteps]: its reply shows the calls the agent
+ * config shows as they run, and the session reports every call, so the footer would show the
+ * hidden ones, move them under the reply once it appears, and drop them when it is done.
  */
 internal fun footerToolCalls(
     activeToolCalls: List<ToolCall>,
     renderedToolIds: Set<String>,
-    isPersistent: Boolean,
+    latestCarriesToolSteps: Boolean,
 ): List<ToolCall> = when {
-    isPersistent -> emptyList()
+    latestCarriesToolSteps -> emptyList()
     renderedToolIds.isEmpty() -> activeToolCalls
     else -> activeToolCalls.filter { it.id !in renderedToolIds }
 }
