@@ -633,6 +633,20 @@ func (s *SpecSuite) TestRestoreDroppedGivesBackEachFeatureTheConfigTurnsOn() {
 	}
 }
 
+// The config's video may have changed since the session opened. The restored video is then the
+// config's new one, so a later check still counts it as the config's and not as one the caller asked for.
+func (s *SpecSuite) TestRestoreDroppedTakesAnEditedVideoAsTheConfigs() {
+	spec := Spec{VideoSource: "camera", configVideo: "camera"}
+	s.Require().NoError(spec.dropIn(guardedFeatures, []permission.Name{permission.SessionVideo}))
+
+	spec.RestoreDropped(Spec{VideoSource: "screen", configVideo: "screen"})
+
+	asked, configured := spec.features()
+	s.Equal("screen", spec.VideoSource)
+	s.NotContains(asked, permission.SessionVideo)
+	s.Contains(configured, permission.SessionVideo)
+}
+
 // A fork's memory is taken out with no config behind it, so there is nothing to give back.
 func (s *SpecSuite) TestRestoreDroppedLeavesAFeatureWithNoRestore() {
 	spec := Spec{Memory: MemorySpec{UserID: "u"}}

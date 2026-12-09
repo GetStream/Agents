@@ -1359,3 +1359,23 @@ func (s *PermissionsSuite) TestADeviceCarryingOnItsSessionEndedHereStillLosesThe
 		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled, name+" after the backend")
 	}
 }
+
+// A backend that continues a guest's session gets the config's video as the config has it now. When
+// the guest continues the session after that, the video is still the config's, so it is taken out
+// again and not refused as one the guest asked for.
+func (s *PermissionsSuite) TestAGuestContinuingAfterItsBackendGotAnEditedVideoBackIsLetIn() {
+	configID := s.videoConfig()
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+configID,
+		map[string]any{"video": map[string]any{"source": "screen"}}, nil))
+
+	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(s.guestClient).do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+	s.Equal("screen", s.heldSession(opened.Id).Spec().VideoSource)
+	s.endHere(opened.Id)
+	status, payload := s.guestClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	s.Empty(s.heldSession(opened.Id).Spec().VideoSource)
+}

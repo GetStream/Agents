@@ -1065,7 +1065,7 @@ var guardedFeatures = []guardedFeature{
 		},
 		// Manager.skills reads droppedFeatures to stop the skills from capturing.
 		drop:       func(s *Spec) { s.VideoSource, s.configCaptures = "", false },
-		restore:    func(s *Spec, config Spec) { s.VideoSource = config.VideoSource },
+		restore:    func(s *Spec, config Spec) { s.VideoSource, s.configVideo = config.VideoSource, config.configVideo },
 		forkCopies: true,
 	},
 	// Manager.Run sets runIncognito itself, so only a device's request counts.
