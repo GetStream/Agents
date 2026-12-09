@@ -68,8 +68,8 @@ type Config struct {
 	PublicURL string `koanf:"public_url"`
 	// RegionPublicURL is the public address of this region's routers only, such as
 	// https://region-1.router.example.com. Telephony vendors get it for a call's callbacks and a
-	// Twilio number's webhook, so they call back the region that placed the call. Empty means
-	// vendors get PublicURL.
+	// Twilio number's webhook, so they call back the region that placed the call. Empty means vendors
+	// get PublicURL, and a request through a foreign gateway is served.
 	RegionPublicURL string `koanf:"region_public_url"`
 	LogLevel        string `koanf:"log_level"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
