@@ -284,6 +284,23 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientLeavesAConnectionReconnec
 	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
 }
 
+// A caller who hangs up while the app's client is removed does not stop the revoked connections
+// from being marked: the provider ended their grants whatever the caller does.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksEachRevokedConnectionAfterTheCallerHangsUp() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.provider.BeforeRevoke(cancel)
+	defer s.provider.BeforeRevoke(nil)
+
+	s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"/oauth-client")
+
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+	}
+}
+
 // A caller who hangs up while a forced delete waits to read the first grant does not stop it:
 // every grant is still revoked, and the connector and its connections are deleted.
 func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpWhileTheFirstGrantIsReadRevokesEveryGrant() {
@@ -308,7 +325,7 @@ func (s *AuthorizationsSuite) assertAHangUpWhileAGrantIsReadRevokesEveryGrant(in
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan int, 1)
-	go func() { answered <- s.serveForcedDelete(ctx, connector) }()
+	go func() { answered <- s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"?force=true") }()
 
 	s.awaitCredentialWaiter()
 	cancel()
@@ -331,7 +348,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpDuringTheStoreD
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	answered := make(chan int, 1)
-	go func() { answered <- s.serveForcedDelete(ctx, connector) }()
+	go func() { answered <- s.serveDelete(ctx, "/v1/agents/connectors/"+connector+"?force=true") }()
 
 	s.deleteWaitingOn(tx)
 	cancel()
@@ -465,13 +482,12 @@ func (s *AuthorizationsSuite) deleteConnectorForced(ctx context.Context, connect
 	return response.StatusCode, nil
 }
 
-// serveForcedDelete sends the app's forced delete of connector to the router's handler itself, on
-// ctx, and is the status it answered. The handler's context ends as soon as the test cancels ctx,
-// which a request over the network only does once the server notices the hang-up.
-func (s *AuthorizationsSuite) serveForcedDelete(ctx context.Context, connector string) int {
+// serveDelete sends the app's DELETE of path to the router's handler itself, on ctx, and is the
+// status it answered. The handler's context ends as soon as the test cancels ctx, which a request
+// over the network only does once the server notices the hang-up.
+func (s *AuthorizationsSuite) serveDelete(ctx context.Context, path string) int {
 	client := s.serverClient
-	request := httptest.NewRequestWithContext(ctx, http.MethodDelete,
-		client.requestURL(client.base(), "/v1/agents/connectors/"+connector+"?force=true"), nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, client.requestURL(client.base(), path), nil)
 	request.Header = client.header.Clone()
 	recorder := httptest.NewRecorder()
 	s.server.Config.Handler.ServeHTTP(recorder, request)
