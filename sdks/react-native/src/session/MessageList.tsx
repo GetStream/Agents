@@ -1,5 +1,5 @@
 import type { AgentSessionState, AgentSessionStateValue, AIMessage } from "@stream-io/stream-agents/chat";
-import { useStateStore } from "@stream-io/stream-agents/react";
+import { isAnswering, useStateStore } from "@stream-io/stream-agents/react";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { createContext, memo, useCallback, useContext, useMemo, useState } from "react";
 import { type LayoutChangeEvent, StyleSheet, View } from "react-native";
@@ -24,7 +24,7 @@ import {
   useComponentFactory,
 } from "./AgentSessionComponentFactory";
 import { EditingComposerContext } from "./editing";
-import { hasOtherReplyVersions, isAnswering, type MessageListEntry, uiPartOf } from "./entries";
+import { hasOtherReplyVersions, type MessageListEntry, uiPartOf } from "./entries";
 import { AIChatList } from "./list/AIChatList";
 import { type MessageListRow, type RowPosition, useMessageListRows } from "./rows";
 

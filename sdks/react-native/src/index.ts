@@ -24,7 +24,6 @@ export {
   type MessageListActions,
   type MessageListProps,
 } from "./session/MessageList";
-export { isAnswering } from "./session/entries";
 export {
   DefaultSessionConnectingState,
   DefaultSessionEmptyState,
@@ -125,3 +124,11 @@ export {
   useAgentTheme,
 } from "./theme";
 export { type AIIcon, type AIIconProps, type AIIcons, defaultAIIcons, useAIIcons } from "./icons";
+
+// What this package hands on from the views' shared core, one file per area.
+export * from "./shared/session";
+export * from "./shared/reasoning";
+export * from "./shared/message";
+export * from "./shared/tools";
+export * from "./shared/generative-ui";
+export * from "./shared/composer";

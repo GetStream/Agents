@@ -1,10 +1,6 @@
 // What the generated UI layer and its renderers share. Free of React and of any renderer's
 // packages.
 
-/** Whether `value` is a JSON object, rather than an array, `null` or a scalar. */
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
 /** How many bytes `text` takes as UTF-8, as the agent's backend counts it. */
 export const utf8ByteLength = (text: string) => {
   let bytes = 0;

@@ -1,7 +1,6 @@
-import type { AIMessage, MessageAttachment, MessagePart, ThinkingStatus, UIPart } from "@stream-io/stream-agents/chat";
+import type { AIMessage, MessageAttachment, MessagePart, UIPart } from "@stream-io/stream-agents/chat";
+import { isToolCallFinished, randomUUID } from "@stream-io/stream-agents/react";
 
-import { generateUUIDv4 } from "../internal/uuid";
-import { isToolCallFinished } from "../tools/AIToolCallView";
 
 /** The person's question on its way, shown until the conversation has its copy. */
 export type AIPendingMessage = {
@@ -126,7 +125,7 @@ export class AIPendingMessageTracker {
       this.pendingId = undefined;
       return { messages, pending: undefined };
     }
-    const id = this.pendingId?.text === last.text ? this.pendingId.id : `pending-${generateUUIDv4()}`;
+    const id = this.pendingId?.text === last.text ? this.pendingId.id : `pending-${randomUUID()}`;
     this.pendingId = { text: last.text, id };
     return { messages: messages.slice(0, -1), pending: { id, text: last.text, attachments: last.attachments, message: last } };
   }
@@ -226,5 +225,3 @@ export class AIPendingMessageTracker {
   }
 }
 
-/** Whether the agent is answering: thinking about the latest question, or writing its reply. */
-export const isAnswering = (status: ThinkingStatus): boolean => status.kind === "thinking" || status.kind === "streaming";

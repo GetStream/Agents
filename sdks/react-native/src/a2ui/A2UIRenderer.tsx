@@ -8,6 +8,7 @@ import {
   MessageProcessor,
   type SurfaceModel,
 } from "@a2ui/web_core";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import { A2UIEngineContext, A2UIReplyContext } from "./A2UIContexts";
 import { A2UIPlaceholder } from "./A2UIPlaceholder";
@@ -33,7 +34,6 @@ import {
 } from "./secrets";
 
 import type { AIUIDocument } from "../generative-ui/AIUIDocument";
-import { isRecord } from "../generative-ui/AIUIHelpers";
 import type { AIUIHost } from "../generative-ui/AIUIHost";
 import {
   aiUIMediaSource,

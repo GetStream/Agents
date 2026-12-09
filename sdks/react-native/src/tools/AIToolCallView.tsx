@@ -1,18 +1,12 @@
 import type { AIToolCall } from "@stream-io/stream-agents/chat";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
+import { formatCallDuration, isToolCallFinished, isToolCallWaiting } from "@stream-io/stream-agents/react";
 
 import { useAIIcons } from "../icons";
-import { formatCallDuration } from "../internal/format";
 import { Shimmer } from "../internal/Shimmer";
 import { primitives } from "../internal/tokens";
 import { type AgentStrings, useAgentStrings } from "../strings";
 import { useAgentTheme } from "../theme";
-
-/** Whether a tool call is over, one way or another. */
-export const isToolCallFinished = (call: AIToolCall): boolean =>
-  call.status === "completed" || call.status === "failed" || call.status === "cancelled";
-
-const isWaiting = (call: AIToolCall) => call.status === "awaiting_approval" || call.status === "awaiting_authorization";
 
 /** What a tool call's row says under its title: its own detail, else its status in words. */
 export const toolCallDetail = (call: AIToolCall, strings: AgentStrings): string | undefined => {
@@ -69,7 +63,7 @@ export const AIToolCallView = ({ part }: AIToolCallViewProps) => {
     <View style={[styles.container, messageParts?.toolCall?.container]} testID="ai-tool-call">
       <View style={styles.icon}>{icon}</View>
       <View style={styles.text}>
-        <Shimmer active={isWaiting(part)} style={styles.titleShimmer}>
+        <Shimmer active={isToolCallWaiting(part)} style={styles.titleShimmer}>
           <Text style={[styles.title, { color: colors.black }, messageParts?.toolCall?.title]}>{part.title}</Text>
         </Shimmer>
         {detail ? (

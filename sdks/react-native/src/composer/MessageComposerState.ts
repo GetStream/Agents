@@ -1,6 +1,6 @@
 import { type ReactNode, useSyncExternalStore } from "react";
+import { randomUUID } from "@stream-io/stream-agents/react";
 
-import { generateUUIDv4 } from "../internal/uuid";
 
 /**
  * A way to ask that the person picks for their next questions, such as "Think harder", which
@@ -109,7 +109,7 @@ export class MessageComposerState {
 
   /** Adds the photos or files the person picked. */
   addAttachments(attachments: Iterable<Omit<ComposerAttachment, "id">>): void {
-    const added = [...attachments].map((attachment) => Object.freeze({ ...attachment, id: generateUUIDv4() }));
+    const added = [...attachments].map((attachment) => Object.freeze({ ...attachment, id: randomUUID() }));
     if (added.length) {
       this.update({ attachments: [...this.value.attachments, ...added] });
     }

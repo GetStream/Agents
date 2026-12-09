@@ -1,4 +1,4 @@
-import { isRecord } from "./AIUIHelpers";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 /** A JSON Schema, as a component's parameters are described to the agent. */
 export type AIUIJSONSchema = Record<string, unknown>;

@@ -1,6 +1,6 @@
 import type { ComponentApi, SurfaceModel } from "@a2ui/web_core";
+import { isRecord } from "@stream-io/stream-agents/react";
 
-import { isRecord } from "../generative-ui/AIUIHelpers";
 
 /**
  * `value` without the person's secrets, such as a password they typed into an obscured TextField:

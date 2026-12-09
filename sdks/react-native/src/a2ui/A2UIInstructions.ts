@@ -1,9 +1,10 @@
 // What an agent is told to write A2UI with, and what checks it.
+import { isRecord } from "@stream-io/stream-agents/react";
+
 import { A2UI_VERSION } from "./A2UIStream";
 
 import type { AIUIComponent } from "../generative-ui/AIUIComponent";
 import type { AIUIComponentDefinition } from "../generative-ui/AIUIComponentDefinition";
-import { isRecord } from "../generative-ui/AIUIHelpers";
 import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools";
 
 /**

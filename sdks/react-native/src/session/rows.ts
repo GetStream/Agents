@@ -1,12 +1,12 @@
 import type { AIMessage, ThinkingStatus } from "@stream-io/stream-agents/chat";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isAnswering } from "@stream-io/stream-agents/react";
 
 import { AIThinkingClock } from "../reasoning/thinkingClock";
 import {
   AIPendingMessageTracker,
   type CanShowUI,
   hasFinishedSteps,
-  isAnswering,
   type MessageListEntry,
   type MessageListTurn,
   turnsOf,

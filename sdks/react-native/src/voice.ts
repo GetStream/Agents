@@ -12,3 +12,6 @@ export { VoiceCaptions, type VoiceCaptionsProps } from "./voice/VoiceCaptions";
 export { VoiceControls, type VoiceControlsProps } from "./voice/VoiceControls";
 export { VoiceToolApprovalCard, type VoiceToolApprovalCardProps } from "./voice/VoiceToolApprovalCard";
 export { phaseLabel, troubleText, visualizationState } from "./voice/presence";
+
+// What this package hands on from the views' shared core.
+export * from "./shared/voice";

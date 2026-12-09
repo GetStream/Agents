@@ -6,8 +6,8 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useStableCallback } from "@stream-io/stream-agents/react";
 
-import { useStableCallback } from "../internal/hooks/useStableCallback";
 import { AIMarkdown } from "../markdown/AIMarkdown";
 import type { MarkdownRules } from "../markdown/types";
 import { generateMarkdownText } from "../markdown/utils/generate-markdown-text";

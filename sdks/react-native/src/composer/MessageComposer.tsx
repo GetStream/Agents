@@ -1,6 +1,6 @@
 import type { ImageSource } from "@stream-io/stream-agents";
 import type { AgentSessionState, AgentSessionStateValue } from "@stream-io/stream-agents/chat";
-import { useStateStore } from "@stream-io/stream-agents/react";
+import { isAnswering, useStateStore } from "@stream-io/stream-agents/react";
 import { useStateStore as useDictationStore } from "@stream-io/state-store/react-bindings";
 import { type ComponentType, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, TextInput, type TextInputInstance, View } from "react-native";
@@ -12,7 +12,6 @@ import { CircleStop } from "../internal/icons/CircleStop";
 import { SendUp } from "../internal/icons/SendUp";
 import { dismissKeyboard, KeyboardStickyView } from "../internal/keyboard";
 import { primitives } from "../internal/tokens";
-import { isAnswering } from "../session/entries";
 import { useAgentStrings } from "../strings";
 import { useAgentTheme } from "../theme";
 import { type ComposerPickerParams, MessageComposerPickerView, SelectedChatOptionChip } from "./ChatOptions";

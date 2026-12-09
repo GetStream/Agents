@@ -22,6 +22,7 @@ import {
 import Svg, { Path } from "react-native-svg";
 
 import type { ComponentContext } from "@a2ui/web_core";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import { DateTimeInputView } from "./DateTimeInput";
 import { A2UI_ICON_PATHS } from "./iconPaths";
@@ -29,7 +30,6 @@ import { MediaLink } from "./Media";
 
 import type { A2UIComponentProps, A2UIComponents } from "./types";
 
-import { isRecord } from "../../generative-ui/AIUIHelpers";
 import { primitives } from "../../internal/tokens";
 import { AIMarkdown } from "../../markdown/AIMarkdown";
 import { useAgentStrings } from "../../strings";

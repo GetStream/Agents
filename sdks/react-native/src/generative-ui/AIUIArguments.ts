@@ -1,6 +1,7 @@
+import { isRecord } from "@stream-io/stream-agents/react";
+
 import type { AIUIJSONSchema, AIUIParameter } from "./AIUIComponentDefinition";
 import { aiUIParametersOf } from "./AIUIComponentDefinition";
-import { isRecord } from "./AIUIHelpers";
 
 // Thrown inside decoding only, so a value that does not fit stops it at once.
 class DoesNotFit extends Error {}

@@ -9,6 +9,7 @@ import {
   MessageProcessor,
   RELAXED_VALIDATION,
 } from "@a2ui/web_core";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import {
   A2UI_PROTOCOL_OVERVIEW,
@@ -29,7 +30,6 @@ import { basicCatalogDefinitions } from "./catalogs";
 
 import type { AIUIComponent } from "../generative-ui/AIUIComponent";
 import type { AIUIComponentDefinition } from "../generative-ui/AIUIComponentDefinition";
-import { isRecord } from "../generative-ui/AIUIHelpers";
 import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools";
 
 type Entry = ComponentApi;

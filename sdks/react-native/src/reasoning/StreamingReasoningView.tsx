@@ -19,9 +19,9 @@ import Animated, {
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
+import { formatMinutesAndSeconds, useNow } from "@stream-io/stream-agents/react";
 
 import { useAIIcons } from "../icons";
-import { formatMinutesAndSeconds, useNow } from "../internal/format";
 import { Shimmer } from "../internal/Shimmer";
 import { primitives } from "../internal/tokens";
 import { AIMarkdown } from "../markdown/AIMarkdown";

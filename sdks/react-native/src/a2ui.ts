@@ -17,3 +17,6 @@ export { a2uiInstructions, a2uiProblems } from "./a2ui/instructions";
 export { A2UIChild, A2UIChildren } from "./a2ui/A2UISurface";
 export { A2UI_BASIC_COMPONENTS } from "./a2ui/components/basicComponents";
 export type { A2UIComponentProps, A2UIComponents, A2UIIcon, A2UIIcons } from "./a2ui/components/types";
+
+// What this package hands on from the views' shared core.
+export * from "./shared/a2ui";

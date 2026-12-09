@@ -3,12 +3,11 @@ import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { ZoomIn, ZoomOut } from "react-native-reanimated";
 
 import { useStateStore } from "@stream-io/state-store/react-bindings";
+import { randomUUID, useStableCallback } from "@stream-io/stream-agents/react";
 
 import { dictationStore, type DictationStoreState } from "../dictation/store";
 import { useDictation } from "../dictation/useDictation";
-import { useStableCallback } from "../internal/hooks/useStableCallback";
 import { Mic } from "../internal/icons/Mic";
-import { generateUUIDv4 } from "../internal/uuid";
 import { isDictationAvailable, warnIfDictationUnavailable } from "../native/dictation";
 import type { DictationError } from "../native-specs/NativeStreamAgentsDictation";
 import { useAgentStrings } from "../strings";
@@ -62,7 +61,7 @@ const AvailableSpeechToTextButton = ({
 
   // This button's own dictation: a new source each time it mounts, so it never picks up what an
   // earlier one, or a voice mode, heard.
-  const [source] = useState(() => `speech-to-text-${generateUUIDv4()}`);
+  const [source] = useState(() => `speech-to-text-${randomUUID()}`);
   const options = useMemo(() => (lang ? { ...DEFAULT_OPTIONS, language: lang } : DEFAULT_OPTIONS), [lang]);
   const { cancel, start, stop } = useDictation(options, { source });
   const { isRecording, source: listeningFor } = useStateStore(dictationStore, selector);
