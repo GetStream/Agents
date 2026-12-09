@@ -93,8 +93,9 @@ def sync_detailed(
     """Add a custom connector
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
-    id the app already has stores its next revision, which connections pick up when they reconnect;
-    sending the same definition again changes nothing. A built-in cannot be changed this way.
+    id the app already has stores its next revision; sending the same definition again changes nothing.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
+    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -129,8 +130,9 @@ def sync(
     """Add a custom connector
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
-    id the app already has stores its next revision, which connections pick up when they reconnect;
-    sending the same definition again changes nothing. A built-in cannot be changed this way.
+    id the app already has stores its next revision; sending the same definition again changes nothing.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
+    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -160,8 +162,9 @@ async def asyncio_detailed(
     """Add a custom connector
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
-    id the app already has stores its next revision, which connections pick up when they reconnect;
-    sending the same definition again changes nothing. A built-in cannot be changed this way.
+    id the app already has stores its next revision; sending the same definition again changes nothing.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
+    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -194,8 +197,9 @@ async def asyncio(
     """Add a custom connector
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
-    id the app already has stores its next revision, which connections pick up when they reconnect;
-    sending the same definition again changes nothing. A built-in cannot be changed this way.
+    id the app already has stores its next revision; sending the same definition again changes nothing.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
+    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 

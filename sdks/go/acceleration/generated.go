@@ -14728,7 +14728,7 @@ type ClientInterface interface {
 
 	// CreateConnectorWithBody Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14739,7 +14739,7 @@ type ClientInterface interface {
 
 	// CreateConnector Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -18989,7 +18989,7 @@ func (c *Client) ListConnectors(ctx context.Context, params *ListConnectorsParam
 
 // CreateConnectorWithBody Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -19010,7 +19010,7 @@ func (c *Client) CreateConnectorWithBody(ctx context.Context, contentType string
 
 // CreateConnector Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -38514,7 +38514,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithBodyWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38525,7 +38525,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -70762,7 +70762,7 @@ func (c *ClientWithResponses) ListConnectorsWithResponse(ctx context.Context, pa
 
 // CreateConnectorWithBodyWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70779,7 +70779,7 @@ func (c *ClientWithResponses) CreateConnectorWithBodyWithResponse(ctx context.Co
 
 // CreateConnectorWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //

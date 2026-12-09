@@ -940,3 +940,23 @@ func (s *SessionConnectorsSuite) TestASensitiveCustomConnectorWhoseLaterRevision
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(refused.Message, `connector binding "records" can send data out with no person's approval`)
 }
+
+// read_only_tools is read from the newest revision too: a session opened while the sensitive
+// connector listed the granted tool as one that only reads, and refused once a later revision
+// leaves it out, with no reconnect between them.
+func (s *SessionConnectorsSuite) TestASensitiveCustomConnectorWhoseLaterRevisionDropsAReadOnlyToolOpensNoSession() {
+	id := "custom_records" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	connector := map[string]any{"id": id, "name": "Records", "endpoint": "https://8.8.8.8/mcp", "schemes": []string{bearer.Name},
+		"sensitive": true, "read_only_tools": []string{"lookup", "search"}}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", connector, nil))
+	config := s.config(sessionGranting(id, "records", "lookup"))
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+	connector["read_only_tools"] = []string{"search"}
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connectors", connector, nil))
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(refused.Message, `connector binding "records" can send data out with no person's approval`)
+}
