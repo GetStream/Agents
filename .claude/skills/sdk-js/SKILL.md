@@ -25,6 +25,7 @@ problem. One package, with these entry points:
 ./video       src/video.ts        voice calls, over the optional peer @stream-io/video-client
 ./react       src/react.ts        the hooks, and the logic the React and React Native views share
 ./react/a2ui  src/react/a2ui.ts   the A2UI runtime both views draw with, over the optional peer @a2ui/web_core
+./react/a2ui-engine  src/react/a2ui-engine.ts  the A2UI engine, renderer core, ids and errors, without @a2ui/web_core
 ```
 
 `node:fs` is the *only* thing that earns a place in `./node`. `Dispatch` stays in the main
@@ -62,8 +63,9 @@ re-exports what it takes, so an app imports only the views. Code there:
 - uses no dynamic `import()`: React Native's Jest, an app's included, can't run one. Where the
   web loads something late, as it loads `@a2ui/web_core` only once a reply shows A2UI, the core
   takes it as a parameter (`A2UIEngine.engineKit()`, `createA2UIRendererCore`'s
-  `writeInstructions`) and the web package does the `import()` (`tests/entries.test.ts` checks
-  that the engine and what it loads at once never load `@a2ui/web_core`).
+  `writeInstructions`) and the web package does the `import()`. What the web imports up front
+  comes from `./react/a2ui-engine`, which never reaches `@a2ui/web_core` (`tests/entries.test.ts`;
+  the web's `tests/a2ui-entry.test.ts` follows its own public `./a2ui` entry the same way).
 
 `entries.test.ts` checks the imports and the load-time rule. A change there reaches React Native's
 Metro only after `yarn build`.
