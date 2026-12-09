@@ -35,21 +35,31 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
   `{"expected_revision": <its revision>}`, with no `values`. The same empty write moves it to
   the connector's latest revision later, as a token saved again moves a `bearer` connection.
 - A custom connector can turn on the protections a built-in manifest has. The catalog read
-  returns each one as it was sent.
+  returns them: `read_only` and `read_only_tools` on its tool source, the others at the top
+  level.
   - `sensitive: true`: its tools read private data. A config that binds it cannot grant a tool
-    that may send data out, unless that binding has `require_approval`.
+    that may send data out, unless that binding has `require_approval`. The check runs when a
+    config is saved and when a session opens. A config saved before you turn it on is kept, but
+    no session opens with it until you change it.
   - `read_only: true` says every tool of the MCP server only reads. `read_only_tools` names the
     ones that only read, for a server that also has tools that write. Send one of them, and only
-    with `endpoint`. Without them, `sensitive` also refuses the connector's own tools.
+    with `endpoint`. Without them, `sensitive` also refuses the connector's own tools. The router
+    trusts every tool the server lists, now and later, so set them only for a server you control.
   - `owner_email: true`: a user's first consent must sign in with the email your backend gave
-    for that user. `identity` lists claims of the id_token that make the account id, for example
-    `["sub"]`. A reconnect to another account is then refused. Both need `oauth2_code` in
-    `schemes` and `openid` in `scopes`.
+    for that user. The check trusts the provider to verify emails: an id_token without
+    `email_verified` is accepted. `identity` lists claims of the id_token that make the account
+    id, for example `["sub"]`. A reconnect to another account is then refused. Both need
+    `oauth2_code` in `schemes` and `openid` in `scopes`.
   - `revoke_on_delete: true` revokes the grant at the provider's `revocation_endpoint` when the
-    connection is deleted. `refresh_ttl_seconds` is how long a refresh token lives. Both need
-    `oauth2_code`.
-  - `rate_limit_per` (`app`, `tenant` or `user`) holds the calls with the same key after the
-    provider answers 429, until its `Retry-After` passes.
+    connection, its user, the app's OAuth client or the connector is deleted. `refresh_ttl_seconds`
+    is how long a refresh token lives. Both need `oauth2_code`.
+  - `rate_limit_per` says which calls pause after the provider answers 429: `app` pauses every
+    connection of the app, `tenant` every connection with the same first `identity` claim, `user`
+    every connection of the same account. They stay paused until the `Retry-After` time passes.
+  - A protection added in a later revision reaches an existing connection only once the
+    connection moves to that revision, at its next consent or credentials write: until then it
+    reads the revision it connected on. `sensitive` is the exception, since its check reads the
+    newest revision.
 - Then add a connection to it and bind it to an agent, as for any connector.
 - Delete answers 409 while an agent config binds it. The message names the bindings. Force
   deletes it anyway and leaves those bindings broken.
