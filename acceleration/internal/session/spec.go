@@ -148,6 +148,9 @@ type Spec struct {
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
 	BackendOpened bool
+	// personKind is the caller kind of the person the router's own session answers (ForPerson).
+	// Only the permission check reads it, so the session stays the router's and no device owns it.
+	personKind auth.Kind
 	// inheritedPermissions are the permissions Create does not check again. A carry-on inherits those the
 	// ended session used, and CheckedBefore adds those the route checked.
 	inheritedPermissions []permission.Name
@@ -1234,6 +1237,21 @@ func (s *Spec) RestoreDropped(config Spec) {
 // connections count as the backend's choice, so checkPermissions drops them and does not refuse them.
 func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
+}
+
+// ForPerson gives the router's own session the caller kind of the person it answers, for the
+// permission check only. The session's owner, CallerKind, stays empty.
+func (s *Spec) ForPerson(kind auth.Kind) {
+	s.personKind = kind
+}
+
+// checkedKind is the caller kind the permission check reads: the caller's, or else the kind of the
+// person the router's session answers.
+func (s Spec) checkedKind() auth.Kind {
+	if s.CallerKind != "" {
+		return s.CallerKind
+	}
+	return s.personKind
 }
 
 // Origin is who opens a session. It decides how the permissions of its caller kind are checked.

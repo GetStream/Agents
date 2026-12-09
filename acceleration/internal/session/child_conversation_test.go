@@ -240,6 +240,11 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 			spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 			keepsChildren(spec)
 		},
+		"the router's session for a Chat guest": func(spec *Spec) {
+			spec.Caller, spec.CallerKind, spec.Origin = routing.Caller{}, "", OriginRouter
+			spec.ForPerson(auth.KindGuest)
+			keepsChildren(spec)
+		},
 		"minted guest": func(spec *Spec) {
 			spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated
 			spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)

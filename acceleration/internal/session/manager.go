@@ -3126,7 +3126,7 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	if run {
 		caller.ServerSide = false
 	}
-	set := permission.For(spec.CallerKind, caller)
+	set := permission.For(spec.checkedKind(), caller)
 	// Reading the skills costs a store query, so only a caller that may lose session.video pays it, and never in off mode.
 	// A device that carries on a backend's session keeps its config's features, so it is not checked.
 	mode := m.options.Permissions.Mode(spec.CustomerID)
@@ -3173,7 +3173,7 @@ func (s Spec) runForDevice() bool {
 // routerForPerson reports whether the router opened this session for a person whose caller kind it
 // knows, such as a guest that writes in a Chat channel.
 func (s Spec) routerForPerson() bool {
-	return s.Origin == OriginRouter && DeviceKind(s.CallerKind)
+	return s.Origin == OriginRouter && DeviceKind(s.checkedKind())
 }
 
 // OriginOf returns the origin for a request's caller. A caller that is not a device is the backend.
