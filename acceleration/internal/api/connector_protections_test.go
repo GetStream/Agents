@@ -439,6 +439,122 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseGrantReadFailsInsideItsBound
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
+// A forced delete whose reads of the connections' definition fail inside the bound refuses before
+// it revokes anything: a connection it could not read would lose its tokens to the delete and keep
+// its grant at the provider. The answer is a 500 with nothing of the cause, which the log holds
+// once, with its stack and every connection it could not read.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseDefinitionReadFailsChangesNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failFirstQueries("(id = '"+connector+"') AND (revision = 1) LIMIT 1", 2)
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.assertForcedDeleteFailedInternally(answer, connector, "read whether the grant of connection "+ids[0]+" is revoked",
+		"read whether the grant of connection "+ids[1]+" is revoked")
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
+// A forced delete that cannot open the tokens of one of two connections, as when they are sealed
+// under a key version the router does not hold, refuses before it revokes the grant it could read.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseTokensCannotBeOpenedChangesNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.sealUnderUnknownKey(ids[1])
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.assertForcedDeleteFailedInternally(answer, connector, "read the tokens of connection "+ids[1])
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
+// A forced delete that waits for one of the app's credential lock slots, all held by reads of
+// other connections, until its bound runs out is the wait a stuck refresh is: a 503 to try again,
+// with nothing revoked or deleted.
+func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForALockSlotPastItsBoundIsUnavailable() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	other := s.customAtFake(func(*core.CustomConnector) {})
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.boundForcedDelete(300 * time.Millisecond)
+	for range 4 {
+		release := s.holdCredentials(s.appConnection(other))
+		defer release()
+	}
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusServiceUnavailable, answer.Code)
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Len(s.giveUpLines(connector), 1)
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
+// A connection whose own delete runs while a forced delete reads the grants is not a read that
+// failed: its delete revoked its grant, so the forced delete revokes the other one and deletes the
+// connector.
+func (s *AuthorizationsSuite) TestAForcedDeleteGoesOnWhenAConnectionIsDeletedWhileItReadsTheGrants() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	s.beforeQueryOnce("(id = '"+connector+"') AND (revision = 1) LIMIT 1", func() {
+		s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+ids[1], nil, nil))
+	})
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, ids)
+}
+
+// sealUnderUnknownKey says connection id's tokens are sealed under a key version the router does
+// not hold, so they cannot be opened.
+func (s *AuthorizationsSuite) sealUnderUnknownKey(id string) {
+	_, err := s.store.GlobalDB().NewUpdate().Table("connector_connections").Set("credentials_kek_version = 9999").
+		Where("customer_id = ?", s.customerID()).Where("id = ?", id).Exec(context.Background())
+	s.Require().NoError(err)
+}
+
+// assertForcedDeleteFailedInternally is answer a 500 with nothing of the cause, and the log's one
+// line with the cause, its stack and each of also.
+func (s *AuthorizationsSuite) assertForcedDeleteFailedInternally(answer *httptest.ResponseRecorder, connector, cause string, also ...string) {
+	s.Equal(http.StatusInternalServerError, answer.Code)
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.NotContains(answer.Body.String(), "connection")
+	s.Empty(s.giveUpLines(connector))
+	var lines []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, cause) {
+			lines = append(lines, line)
+		}
+	}
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "stack=")
+	for _, part := range also {
+		s.Contains(lines[0], part)
+	}
+}
+
+// assertForcedDeleteChangedNothing is no revoke since before, and connector and each of its
+// connections ids still there and connected.
+func (s *AuthorizationsSuite) assertForcedDeleteChangedNothing(connector string, ids []string, before int) {
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
+// beforeQueryOnce runs run before the first query that contains value, until the test ends.
+func (s *AuthorizationsSuite) beforeQueryOnce(value string, run func()) {
+	s.beforeQuery.step.Store(&queryStep{marker: value, run: run})
+	s.T().Cleanup(func() { s.beforeQuery.step.Store(nil) })
+}
+
 // grantReads runs act on the context of each read of a custom connector's granted connections,
 // while it is set, so a test holds that read or fails it.
 type grantReads struct {

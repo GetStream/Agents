@@ -693,11 +693,16 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 			}
 			return nil, err
 		}
-		held = s.revocableGrants(reads, granted)
-		// A grant left unread would lose its tokens to the delete and stay live at the provider.
+		var unread error
+		held, unread = s.readRevocableGrants(reads, granted)
+		// A grant left unread would lose its tokens to the delete and stay live at the provider,
+		// so the delete is refused before it revokes anything.
 		// The driver can fail a read at the deadline before reads says it is done.
 		if s.forcedDeleteRanOut(ctx, reads, request.ID) {
 			return nil, errForcedDeleteWait(request.ID)
+		}
+		if unread != nil {
+			return nil, unread
 		}
 		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}

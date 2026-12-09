@@ -67,6 +67,24 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsEndsEachOfTheirGrants
 	s.assertRefusedAtTheProvider(secondStored, secondManifest)
 }
 
+// A grant whose tokens cannot be opened does not stop the user delete, as it stops a forced
+// delete of a connector: it is logged, and the grant that was read is still revoked.
+func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsRevokesTheGrantItCouldRead() {
+	alice := s.data.createUser()
+	first := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	firstStored, firstManifest := s.held(first)
+	s.sealUnderUnknownKey(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+second, nil, nil))
+	s.Contains(s.logged.String(), "read the tokens of connection "+second)
+}
+
 // A revoke the provider refuses is logged, and the user's connections are deleted all the same.
 func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillDeletesTheUsersConnections() {
 	alice := s.data.createUser()
