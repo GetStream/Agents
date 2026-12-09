@@ -1436,3 +1436,15 @@ var everyConfiguredFeature = store.AgentConfig{
 	Scheduling: store.AgentScheduling{Enabled: true}, Sandbox: store.AgentSandbox{Provider: "daytona"},
 	Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}},
 }
+
+// No device waits for the router's session for a person, so it refuses nothing. What its spec asks
+// for is dropped like what its config turned on, or a guest would keep memory and tools it may not use.
+func (s *SpecSuite) TestTheRoutersSessionForAGuestDropsWhatItsSpecAsksFor() {
+	spec := Spec{Origin: OriginRouter, Text: true, SearchTarget: noSearch, Memory: MemorySpec{UserID: "g"}, Tools: []harness.Tool{{Name: "t"}}}
+	spec.ForPerson(auth.KindGuest)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.Memory.UserID, "memory")
+	s.Empty(spec.Tools, "tools")
+}
