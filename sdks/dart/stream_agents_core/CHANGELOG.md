@@ -2,7 +2,8 @@
 
 ✅ Added
 
-- `AgentTool.timeout` and `SessionOptions.toolTimeout`, to give a tool, or a session's tools, longer than the router's 30 seconds, such as a tool that waits for a person's approval.
+- `AgentTool.timeout` and `SessionOptions.toolTimeout`, to give a tool, or a session's tools,
+  longer than the router's 30 seconds, such as a tool that waits for a person's approval.
 
 ## 0.9.0
 
