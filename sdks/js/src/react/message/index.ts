@@ -2,14 +2,12 @@
 export {
   attachmentDetails,
   attachmentDisplayName,
-  extensionOf,
-  formatFileSize,
   type FileTypeIcon,
   fileTypeIcon,
   isImageAttachment,
 } from "./attachments.js";
 export { type CopiedFlag, useCopiedFlag } from "./copied.js";
-export { type AttachmentUrlAllowance, hostOf, linkScheme, safeAttachmentUrl, safeLinkUrl } from "./links.js";
+export { type AttachmentUrlAllowance, hostOf, safeAttachmentUrl, safeLinkUrl } from "./links.js";
 export {
   type ShownPart,
   shownParts,

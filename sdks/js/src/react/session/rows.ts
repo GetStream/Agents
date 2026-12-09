@@ -52,6 +52,16 @@ export type TailRow = {
 export type MessageListRow = EntryRow | TailRow;
 
 /**
+ * A turn as a list that lays turns out as blocks shows it, such as the web's, which pins a new
+ * question to the top of what is visible: its messages' rows, then, for the latest, what ends it.
+ */
+export type MessageListTurnRows = {
+  readonly id: string;
+  readonly rows: readonly EntryRow[];
+  readonly tail: TailRow | undefined;
+};
+
+/**
  * What `useMessageListRows` tells of the latest turn's thinking, so its first round of reasoning
  * can take over the seconds it was seen thinking: the views' `AIThinkingClock`.
  */
@@ -86,7 +96,13 @@ export type MessageListRows = {
   readonly anchorKey: string | undefined;
   /** The rows to list: each message, then what ends the latest turn while there is any. */
   readonly rows: MessageListRow[];
+  /** The same rows by turn, oldest first. A turn whose rows are unchanged keeps its object. */
+  readonly turns: MessageListTurnRows[];
 };
+
+// Whether a turn can be kept as it was: its rows and what ends it are the same objects.
+const isSameTurn = (turn: MessageListTurnRows, rows: readonly EntryRow[], tail: TailRow | undefined) =>
+  turn.tail === tail && turn.rows.length === rows.length && turn.rows.every((row, index) => row === rows[index]);
 
 /**
  * The conversation as rows for a list: its messages grouped into turns, the person's question on
@@ -187,7 +203,28 @@ export const useMessageListRows = ({
   );
   const rows = useMemo<MessageListRow[]>(() => (tailRow ? [...entryRows, tailRow] : entryRows), [entryRows, tailRow]);
 
-  return { anchorKey: lastTurnKey, rows };
+  // The rows by turn, from the same walk: entry rows come in turn order.
+  const turnCache = useRef(new Map<string, MessageListTurnRows>());
+  const turnRows = useMemo(() => {
+    const grouped: { id: string; rows: EntryRow[] }[] = [];
+    for (const row of entryRows) {
+      const turn = grouped[grouped.length - 1];
+      if (turn?.id === row.turnKey) turn.rows.push(row);
+      else grouped.push({ id: row.turnKey, rows: [row] });
+    }
+    const cache = new Map<string, MessageListTurnRows>();
+    const next = grouped.map(({ id, rows: turnRows }) => {
+      const tail = id === tailRow?.turnKey ? tailRow : undefined;
+      const previous = turnCache.current.get(id);
+      const turn = previous && isSameTurn(previous, turnRows, tail) ? previous : { id, rows: turnRows, tail };
+      cache.set(id, turn);
+      return turn;
+    });
+    turnCache.current = cache;
+    return next;
+  }, [entryRows, tailRow]);
+
+  return { anchorKey: lastTurnKey, rows, turns: turnRows };
 };
 
 /** Whether a reply is being written out, and how its view says so: what `useReplyWriting` answers. */

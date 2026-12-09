@@ -8,14 +8,13 @@ import {
   AIThinkingTurnContext,
   coreAgentStrings,
   headingsAsBold,
-  opensByDefault,
   type ReasoningState,
   type ReasoningStateProps,
-  reasoningTitle,
   splitReasoningParagraphs,
   useReasoningState,
   useTextReveal,
 } from "../src/react.js";
+import { opensByDefault, reasoningTitle } from "../src/react/reasoning/reasoning.js";
 import { hooked } from "./hooked.js";
 import { mounted } from "./mounted.js";
 

@@ -5,14 +5,14 @@ import type { AIToolCall, ThinkingStatus } from "../src/agent-session-state.js";
 import {
   createMergedContext,
   formatCallDuration,
-  formatMinutesAndSeconds,
   isAnswering,
   isRecord,
   isToolCallFinished,
   isToolCallWaiting,
-  useNow,
   useStableCallback,
 } from "../src/react.js";
+import { formatMinutesAndSeconds } from "../src/react/internal/format.js";
+import { useNow } from "../src/react/internal/hooks.js";
 import { hooked } from "./hooked.js";
 import { mounted } from "./mounted.js";
 

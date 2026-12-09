@@ -1,10 +1,8 @@
 // What the React views share for session: the rows of a conversation, what a list offers for them,
 // its footer, its failure, and when it loads older messages.
 export {
-  AIPendingMessageTracker,
   type AIPendingMessage,
   type CanShowUI,
-  hasFinishedSteps,
   hasOtherReplyVersions,
   type MessageListEntry,
   type MessageListTurn,
@@ -12,10 +10,9 @@ export {
   uiPartOf,
 } from "./entries.js";
 export { type SessionFailure, sessionFailureText } from "./failure.js";
-export { footerShown, type SessionFooter, unrenderedActiveToolCalls, useSessionFooter } from "./footer.js";
+export { type SessionFooter, useSessionFooter } from "./footer.js";
 export {
   branchSwitchOf,
-  firstStepOf,
   messageListShown,
   type MessageListAction,
   type MessageListActions,
@@ -33,6 +30,7 @@ export {
   type EntryRow,
   type MessageListRow,
   type MessageListRows,
+  type MessageListTurnRows,
   type ReplyWriting,
   type RowPosition,
   type TailRow,

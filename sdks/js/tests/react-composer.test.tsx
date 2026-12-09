@@ -3,12 +3,10 @@ import { describe, it } from "node:test";
 
 import { AgentSessionState } from "../src/agent-session-state.js";
 import {
-  afterDraft,
   type ChatOption,
   fitWithin,
   LONGEST_PHOTO_SIDE,
   MessageComposerState,
-  sameChatOptions,
   thinkHarderChatOptionWith,
   toggledChatOption,
   useComposerSend,
@@ -16,6 +14,8 @@ import {
   useMessageComposerState,
 } from "../src/react.js";
 import type { ImageSource } from "../src/responses.js";
+import { afterDraft } from "../src/react/composer/dictation.js";
+import { sameChatOptions } from "../src/react/composer/state.js";
 import { hooked } from "./hooked.js";
 
 /** A photo as a view holds it: a name in place of the platform's file. */

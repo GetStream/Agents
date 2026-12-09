@@ -34,9 +34,9 @@ import {
   parseAIUIComponentDefinition,
   requiredAIUIParameter,
   useAIUIHostRefresh,
-  utf8ByteLength,
 } from "../src/react.js";
 import { aiUICamelCase, aiUIDate } from "../src/react/generative-ui/arguments.js";
+import { utf8ByteLength } from "../src/react/generative-ui/helpers.js";
 import { hooked } from "./hooked.js";
 import { mounted } from "./mounted.js";
 

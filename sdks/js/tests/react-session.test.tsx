@@ -15,7 +15,6 @@ import {
 } from "../src/agent-session-state.js";
 import type { AgentHandle } from "../src/handle.js";
 import {
-  AIPendingMessageTracker,
   branchSwitchOf,
   type ChatOption,
   MessageComposerState,
@@ -26,7 +25,6 @@ import {
   sessionFailureText,
   turnsOf,
   type TurnThinkingClock,
-  unrenderedActiveToolCalls,
   useAgentSessionState,
   useAgentSessionView,
   useLoadOlderScheduler,
@@ -35,6 +33,8 @@ import {
   useSessionFooter,
 } from "../src/react.js";
 import { coreAgentStrings } from "../src/react/strings.js";
+import { AIPendingMessageTracker } from "../src/react/session/entries.js";
+import { unrenderedActiveToolCalls } from "../src/react/session/footer.js";
 import { hooked } from "./hooked.js";
 import { mounted } from "./mounted.js";
 
@@ -266,6 +266,24 @@ describe("useMessageListRows", () => {
     });
     assert.deepEqual(view.current.rows.map(shapeOf), ["q1:turn:q1", "a1:message:q1", "q2:turn:q2", "a2:message:q2", "tail:q2"]);
     assert.equal(view.current.anchorKey, "q2");
+    await view.unmount();
+  });
+
+  it("groups the same rows by turn, keeping a turn whose rows didn't change", async () => {
+    const first = [user("q1", "One?"), reply("a1", "One.")];
+    const view = render({ messages: [...first, user("q2", "Two?"), reply("a2", "Tw", { isGenerating: true })], status: STREAMING });
+    const turnShape = () =>
+      view.current.turns.map((turn) => [turn.id, turn.rows.map((row) => row.key), turn.tail?.key ?? null]);
+    assert.deepEqual(turnShape(), [
+      ["q1", ["q1", "a1"], null],
+      ["q2", ["q2", "a2"], "ai-message-list-tail"],
+    ]);
+    const [older, latest] = view.current.turns;
+
+    // The latest reply grows: its turn is new, the older one is the same object.
+    view.rerender({ messages: [...first, user("q2", "Two?"), reply("a2", "Two.", { isGenerating: true })], status: STREAMING });
+    assert.equal(view.current.turns[0], older);
+    assert.notEqual(view.current.turns[1], latest);
     await view.unmount();
   });
 

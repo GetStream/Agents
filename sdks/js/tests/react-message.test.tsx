@@ -13,12 +13,9 @@ import type {
 import {
   attachmentDetails,
   attachmentDisplayName,
-  extensionOf,
   fileTypeIcon,
-  formatFileSize,
   hostOf,
   isImageAttachment,
-  linkScheme,
   safeAttachmentUrl,
   safeLinkUrl,
   shownParts,
@@ -29,6 +26,8 @@ import {
   type UseStreamingMessageProps,
   visibleToolParts,
 } from "../src/react.js";
+import { extensionOf, formatFileSize } from "../src/react/message/attachments.js";
+import { linkScheme } from "../src/react/message/links.js";
 import { hooked } from "./hooked.js";
 
 /** Moves the clock on by `ms`, with what React does for the timers that fire, at once. */

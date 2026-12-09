@@ -14,32 +14,27 @@ import {
   withoutSecretValues,
 } from "../src/react.js";
 import {
-  A2UI_BASIC_CATALOG_ID,
   A2UI_DEFAULT_CATALOG_ID,
   A2UI_LEGACY_CATALOG_ID,
   A2UI_PROTOCOL_OVERVIEW,
-  A2UI_TOOL_TIMEOUT_MS,
   a2uiAccessibilityOf,
-  a2uiAppCatalogDocument,
-  a2uiAppCatalogIds,
   a2uiBasicCatalogDocument,
-  a2uiCatalogsOf,
   A2UIEngine,
   a2uiEngineKit,
   a2uiInstructions,
   A2UIInstructionsError,
-  a2uiMessagesIn,
   a2uiProblems,
-  a2uiTypeName,
   choiceOptionsOf,
   createA2UIRendererCore,
-  errorOf,
-  normalizeA2UIMessage,
-  supportsA2UIVersion,
-  withoutPaths,
 } from "../src/react/a2ui.js";
 import { A2UI_PROTOCOL } from "../src/generated/a2ui.js";
 import { compileA2UIPrompt } from "../src/ui-a2ui.js";
+import { a2uiAppCatalogDocument, a2uiAppCatalogIds, a2uiTypeName } from "../src/react/a2ui/app-catalog.js";
+import { A2UI_BASIC_CATALOG_ID } from "../src/react/a2ui/basic-catalog.js";
+import { A2UI_TOOL_TIMEOUT_MS, a2uiCatalogsOf } from "../src/react/a2ui/catalogs.js";
+import { errorOf } from "../src/react/a2ui/errors.js";
+import { withoutPaths } from "../src/react/a2ui/secrets.js";
+import { a2uiMessagesIn, normalizeA2UIMessage, supportsA2UIVersion } from "../src/react/a2ui/stream.js";
 
 // The Swift assistant's "Plan a weekend in Ohrid" example, as its `a2ui/prompt.json` and
 // `UIComponents.json` write it: the views' test data, built here again for the core's own tests.

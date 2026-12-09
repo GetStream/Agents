@@ -1,9 +1,14 @@
 // What the React views share for generative UI: the host, the formats' common types and checks,
 // and the parts of a reply's UI that draw nothing of their own.
-export { AI_UI_ACTION_MAX_BYTES, type AIUIAction, type AIUIActionJSON, aiUIActionJSON, aiUIActionProblem } from "./action.js";
+export {
+  AI_UI_ACTION_MAX_BYTES,
+  type AIUIAction,
+  type AIUIActionJSON,
+  aiUIActionJSON,
+  aiUIActionProblem,
+} from "./action.js";
 export { decodeAIUIArguments } from "./arguments.js";
 export {
-  attemptOf,
   type AIUIComponent,
   type AIUIComponentContext,
   type AIUIComponentProps,
@@ -30,12 +35,11 @@ export {
   aiUITypeName,
   aiUIWords,
   isWebOrEmailLink,
-  utf8ByteLength,
   withoutSecretValues,
 } from "./helpers.js";
 export { AIUIHost, type AIUIHostOptions, useAIUIHostRefresh } from "./host.js";
 export { aiUIMediaSource, aiUIPublicMediaURL, type AIUIMediaURL, isPublicWebURL } from "./media.js";
-export { type AIUIEngine, type AIUIRenderer, aiUIRendererReads } from "./renderer.js";
+export { type AIUIEngine, type AIUIRenderer } from "./renderer.js";
 export { AIUICascade, type AIUIStage, AIUIStageContext } from "./stage.js";
 export {
   type AIUIClientTool,
