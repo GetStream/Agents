@@ -1293,6 +1293,7 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 				ServerSide: principal.ServerSide,
 				Verified:   principal.UserID != "" && principal.Kind.Verified(),
 			})
+			ctx = routing.WithClient(ctx, s.clientOf(r))
 			ctx = context.WithValue(ctx, actorContextKey{}, actorOf(r, principal.ServerSide))
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)

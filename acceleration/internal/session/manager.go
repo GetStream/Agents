@@ -151,6 +151,8 @@ type ManagerOptions struct {
 	// other nodes can forward what only this one can answer. Nil keeps a session
 	// reachable on this node alone.
 	Directory *node.Directory
+	// TurnLog logs one line for each turn a session takes (TurnLine). Nil logs none.
+	TurnLog *TurnLogOptions
 	// Connectors is what a session opens its agent config's connector bindings with. Zero,
 	// as on a deployment with connectors off, opens none: a required binding fails the
 	// session, and an optional one is reported unavailable.
@@ -195,7 +197,9 @@ type Manager struct {
 	hookPinsMu sync.Mutex
 	hookPins   map[string]hookPinned
 
-	logs          *logRecorder
+	logs *logRecorder
+	// turnLog is how each session logs its turns. Nil logs none.
+	turnLog       *TurnLogOptions
 	conversations *persistent.Service
 	options       ManagerOptions
 	logger        *slog.Logger
@@ -281,6 +285,13 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 	}
 	if options.Conversations != nil && options.Store != nil {
 		keepBranches(options.Conversations, options.Store)
+	}
+	if options.TurnLog != nil {
+		turnLog, err := options.TurnLog.normalized()
+		if err != nil {
+			return nil, err
+		}
+		manager.turnLog = &turnLog
 	}
 	// Once, here, rather than for each session it would have ruled: the router runs, and the
 	// flow controller rules every floor that chose nothing, as it would with no default.
@@ -393,6 +404,9 @@ func (m *Manager) newSession(spec Spec, conv *persistent.Conversation, skills ha
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
 	}
+	if m.turnLog != nil {
+		created.turnLog = newTurnLog(*m.turnLog, scopeOf(held), created.Voicing)
+	}
 	return created
 }
 
@@ -426,6 +440,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if spec.Attribution.APIKey == "" {
 		spec.Attribution = routing.AttributionFrom(ctx)
 	}
+	spec.opener, _ = routing.ClientFrom(ctx)
 	categories, err := usage.WithTeam(spec.Attribution.UsageCategories, spec.Team)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("session: counting the session under team %q: %w", spec.Team, err))

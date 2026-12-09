@@ -168,7 +168,7 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	// requires: two goroutines writing to one socket interleave frames.
 	gone := make(chan error, 1)
 	go func() {
-		gone <- s.readCommands(connection, found, seat, CallerFrom(r.Context()))
+		gone <- s.readCommands(connection, found, seat, CallerFrom(r.Context()), s.clientOf(r))
 	}()
 	s.writeEvents(connection, events, watching(r), gone, endingOf(resuming, found.Halted))
 }
@@ -357,7 +357,7 @@ type watcherCommand struct {
 //
 // It returns nil once a command closed the session, errUnreadableFrame for a frame that is not
 // a command, and the read's own error when the connection ended.
-func (s *Server) readCommands(connection *websocket.Conn, found *session.Session, seat session.Seat, sender routing.Caller) error {
+func (s *Server) readCommands(connection *websocket.Conn, found *session.Session, seat session.Seat, sender routing.Caller, client routing.Client) error {
 	connection.SetReadDeadline(time.Now().Add(pongWait))
 	connection.SetPongHandler(func(string) error {
 		return connection.SetReadDeadline(time.Now().Add(pongWait))
@@ -377,7 +377,7 @@ func (s *Server) readCommands(connection *websocket.Conn, found *session.Session
 			return errUnreadableFrame
 		}
 
-		if !s.applyCommand(found, seat, sender, command) {
+		if !s.applyCommand(found, seat, sender, client, command) {
 			return nil
 		}
 	}
@@ -418,8 +418,8 @@ func refuseUnreadable(connection *websocket.Conn) {
 // here on the bus, and a watcher on either node must be able to do the same things.
 //
 // seat is who the socket's caller is and what it runs; sender is the same caller, whose day
-// a turn it sends is counted on.
-func (s *Server) applyCommand(found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand) bool {
+// a turn it sends is counted on, and client the device it sends from, as the turn log records it.
+func (s *Server) applyCommand(found *session.Session, seat session.Seat, sender routing.Caller, client routing.Client, command watcherCommand) bool {
 	owner := seat.Owner
 	if command.CommandID == "" {
 		command.CommandID = command.LegacyCommandID
@@ -516,12 +516,12 @@ func (s *Server) applyCommand(found *session.Session, seat session.Seat, sender 
 			return true
 		}
 		if command.CommandID != "" && found.Durable() {
-			if _, _, err := found.RespondCommand(routing.WithCaller(context.Background(), sender), command.CommandID, command.Text, "", images, options.LLM{}); err != nil {
+			if _, _, err := found.RespondCommand(routing.WithClient(routing.WithCaller(context.Background(), sender), client), command.CommandID, command.Text, "", images, options.LLM{}); err != nil {
 				found.Report(err, "llm")
 			}
 			return true
 		}
-		if _, err := found.Respond(routing.WithCaller(context.Background(), sender), command.Text, images, options.LLM{}, images...); err != nil {
+		if _, err := found.Respond(routing.WithClient(routing.WithCaller(context.Background(), sender), client), command.Text, images, options.LLM{}, images...); err != nil {
 			found.Report(err, "llm")
 		}
 

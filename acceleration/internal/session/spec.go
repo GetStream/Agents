@@ -125,6 +125,9 @@ type Spec struct {
 	// anonymous caller may go by any name, so the name alone cannot be what one person's
 	// conversation is kept from another by. The API fills it in from the credential.
 	CallerKind auth.Kind
+	// opener is the device the session was opened from (routing.ClientFrom on Create), which
+	// the turn log puts a turn nobody typed down to.
+	opener routing.Client
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
 	// own id. Create takes it from the context it is given when the spec names no key, which

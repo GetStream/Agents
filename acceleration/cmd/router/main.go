@@ -60,6 +60,7 @@ import (
 	dlctelnyx "github.com/GetStream/Vision-Agents/acceleration/internal/dlc/telnyx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/geoip"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
@@ -2145,7 +2146,32 @@ func buildSessions(
 	options.Sandboxes = newSandboxes(settings, usageWriter, prices, keys, logger)
 	options.SandboxLimits = policies
 	options.ResumeHistories = policies
+	turnLog, err := turnLogFor(settings, logger)
+	if err != nil {
+		return nil, err
+	}
+	options.TurnLog = turnLog
 	return session.NewManager(options)
+}
+
+// turnLogFor is how sessions log each turn they take, nil when the deployment logs none. The
+// lines go through the router's logger, so they are redacted like every other line and reach
+// ClickHouse's app_logs, where logs.agent_turns is filled from them. The geoip databases are
+// kept current for the life of the process.
+func turnLogFor(settings config.Config, logger *slog.Logger) (*session.TurnLogOptions, error) {
+	if !settings.TurnLog.Enabled {
+		return nil, nil
+	}
+	places, err := geoip.Start(geoip.Options{
+		CityDB: settings.GeoIP.CityDB, ASNDB: settings.GeoIP.ASNDB, Refresh: settings.GeoIP.Refresh, Logger: logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if places == nil {
+		logger.Info("no geoip database (ROUTER_GEOIP_CITY_DB, ROUTER_GEOIP_ASN_DB): the turn log records addresses without a place")
+	}
+	return &session.TurnLogOptions{Logger: logger, Geo: places, Content: settings.TurnLog.Content}, nil
 }
 
 // buildKnowledgeURLs wires the control plane for pages a knowledge base is kept filled

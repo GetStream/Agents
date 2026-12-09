@@ -161,7 +161,9 @@ type ToolConversation struct {
 
 // Session is one conversation this process is running on somebody's behalf.
 type Session struct {
-	logs    *logRecorder
+	logs *logRecorder
+	// turnLog logs each turn once it is over (TurnLine). Nil when the deployment logs none.
+	turnLog *turnLog
 	id      string
 	spec    Spec
 	created time.Time
@@ -1877,6 +1879,7 @@ func (s *Session) close() error {
 	// closed here, after the fan-out has drained, so a conversation read back later has no
 	// turn that appears to still be thinking.
 	s.abandonTurns()
+	s.turnLog.close()
 
 	for i := len(s.closers) - 1; i >= 0; i-- {
 		s.closers[i]()
@@ -1929,6 +1932,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)
+		s.turnLog.observe(event)
 		s.broadcast(event)
 		s.name(event)
 	}

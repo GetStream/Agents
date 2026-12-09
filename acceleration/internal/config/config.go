@@ -122,6 +122,8 @@ type Config struct {
 	Usage       Usage       `koanf:"usage"`
 	Knowledge   Knowledge   `koanf:"knowledge"`
 	Limits      Limits      `koanf:"limits"`
+	TurnLog     TurnLog     `koanf:"turn_log"`
+	GeoIP       GeoIP       `koanf:"geoip"`
 	// Retired says, of each setting the deployment set that is no longer read, what took its
 	// place. The router warns of each once at start, and neither refuses to start over one
 	// nor acts on it.
@@ -280,6 +282,44 @@ type Shutdown struct {
 	// finish its calls sets this to the longest one it will wait for.
 	Drain time.Duration `koanf:"drain"`
 }
+
+// TurnLog is the line the router logs for each turn an agent takes ("agent turn"), which
+// ClickHouse keeps in logs.agent_turns so abuse can be looked for by app, organization and
+// customer tier.
+type TurnLog struct {
+	// Enabled logs the line. On by default.
+	Enabled bool `koanf:"enabled"`
+	// Content is how much of what was said the line carries: excerpt, the start of the
+	// prompt and of the reply, or off, their lengths and the prompt's hash alone. Empty is
+	// excerpt. An incognito session's line carries none either way.
+	Content string `koanf:"content"`
+}
+
+// Turn log contents, session.TurnContentExcerpt and session.TurnContentOff, which this
+// package does not import.
+const (
+	turnContentExcerpt = "excerpt"
+	turnContentOff     = "off"
+)
+
+// GeoIP is where the turn log places a caller's address. Both empty places nothing.
+//
+// Each database is a path or an object URL (gs://, s3://, file://), read into memory and read
+// again when the copy there changes, so a router that runs for weeks keeps the one chat's
+// refresh-maxmind-db workflow last published.
+type GeoIP struct {
+	// CityDB is a MaxMind City database (GeoLite2-City.mmdb): country, region and city.
+	CityDB string `koanf:"city_db"`
+	// ASNDB is a MaxMind ASN database (GeoLite2-ASN.mmdb): the network an address is in,
+	// and so whether it is a cloud provider's.
+	ASNDB string `koanf:"asn_db"`
+	// Refresh is how often each is checked for a newer copy.
+	Refresh time.Duration `koanf:"refresh"`
+}
+
+// minGeoIPRefresh keeps the check from becoming a stream of bucket requests: MaxMind
+// publishes twice a week.
+const minGeoIPRefresh = time.Minute
 
 // Auth decides who the router believes a caller is.
 type Auth struct {
@@ -594,6 +634,11 @@ var variables = map[string]string{
 	"node.listen":          "ROUTER_NODE_LISTEN",
 	"listen_fd":            "ROUTER_LISTEN_FD",
 	"shutdown.drain":       "ROUTER_SHUTDOWN_DRAIN",
+	"turn_log.enabled":     "ROUTER_TURN_LOG",
+	"turn_log.content":     "ROUTER_TURN_LOG_CONTENT",
+	"geoip.city_db":        "ROUTER_GEOIP_CITY_DB",
+	"geoip.asn_db":         "ROUTER_GEOIP_ASN_DB",
+	"geoip.refresh":        "ROUTER_GEOIP_REFRESH",
 	"auth.mode":            "ROUTER_AUTH_MODE",
 	"auth.kek":             "ROUTER_AUTH_KEK",
 	"auth.kms_key":         "ROUTER_AUTH_KMS_KEY",
@@ -729,7 +774,9 @@ func Defaults() Config {
 			string(pricing.BytesWritten):  {USD: 2, Per: 1_000_000_000, Minimum: 10_000},
 			string(pricing.ByteHours):     {USD: 0.33, Per: 730_000_000_000},
 		}, MinChunk: ingest.DefaultLimits.MinChunk, MaxHeading: ingest.DefaultLimits.MaxHeading},
-		Limits: Limits{Mode: LimitsEnforce},
+		Limits:  Limits{Mode: LimitsEnforce},
+		TurnLog: TurnLog{Enabled: true, Content: turnContentExcerpt},
+		GeoIP:   GeoIP{Refresh: 6 * time.Hour},
 	}
 }
 
@@ -882,6 +929,15 @@ func (c Config) validate() error {
 			"the agent stops within 800 ms of the caller's first word over it and the first check is asked 350 ms in, "+
 			"so a longer wait can't keep that line, and a server that needs one needs to be faster",
 			minOverlapTimeout, maxOverlapTimeout, wait)
+	}
+	switch c.TurnLog.Content {
+	case "", turnContentExcerpt, turnContentOff:
+	default:
+		return fmt.Errorf("config: turn_log.content (ROUTER_TURN_LOG_CONTENT) is %s or %s, got %q",
+			turnContentExcerpt, turnContentOff, c.TurnLog.Content)
+	}
+	if c.GeoIP.Refresh < minGeoIPRefresh {
+		return fmt.Errorf("config: geoip.refresh (ROUTER_GEOIP_REFRESH) is at least %s, got %s", minGeoIPRefresh, c.GeoIP.Refresh)
 	}
 	switch c.Agent.FloorControlDefault {
 	case "", floorControlFlowController, floorControlChorusASR:
@@ -1173,6 +1229,11 @@ func (c Config) export() error {
 		"node.listen":                   c.Node.Listen,
 		"listen_fd":                     listenFD(c.ListenFD),
 		"shutdown.drain":                c.Shutdown.Drain.String(),
+		"turn_log.enabled":              fmt.Sprint(c.TurnLog.Enabled),
+		"turn_log.content":              c.TurnLog.Content,
+		"geoip.city_db":                 c.GeoIP.CityDB,
+		"geoip.asn_db":                  c.GeoIP.ASNDB,
+		"geoip.refresh":                 c.GeoIP.Refresh.String(),
 		"auth.mode":                     c.Auth.Mode,
 		"auth.kek":                      c.Auth.KEK,
 		"auth.kms_key":                  c.Auth.KMSKey,
