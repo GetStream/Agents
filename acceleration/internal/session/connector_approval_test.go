@@ -473,6 +473,7 @@ func (s *ConnectorApprovalSuite) TestAManagersDispatcherAnswersAGuestsCallAtOnce
 	config := s.config(binding)
 	spec := s.spec(config, "alice", nil)
 	spec.CallerKind = auth.KindGuest
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	d, _, _, err := s.attach(spec)
 	s.Require().NoError(err)
 	binding.RequireApproval = []string{"whoami"}

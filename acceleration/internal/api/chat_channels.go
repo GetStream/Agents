@@ -228,6 +228,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 			return mentions(config, text, mentioned)
 		})
 	}
+	spec.Origin = session.OriginRouter
 	opened, err := s.sessions.Create(opening, spec)
 	if err != nil {
 		return nil, err

@@ -141,6 +141,9 @@ type Spec struct {
 	// anonymous caller may go by any name, so the name alone cannot be what one person's
 	// conversation is kept from another by. The API fills it in from the credential.
 	CallerKind auth.Kind
+	// Origin is who opens this session. Create refuses a spec without one, so a new path that opens
+	// a session cannot be taken for the backend by forgetting to say.
+	Origin Origin
 	// BackendOpened is true when the session was first opened by a kind that is not an end user's.
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
@@ -1233,6 +1236,22 @@ func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
 
+// Origin is who opens a session. It decides how the permissions of its caller kind are checked.
+type Origin string
+
+const (
+	// OriginDevice is an end user's device. What it asks for and may not have is refused.
+	OriginDevice Origin = "device"
+	// OriginBackend is the app's backend. Nothing is checked.
+	OriginBackend Origin = "backend"
+	// OriginRouter is the router itself, such as for a message in a Chat channel. With a person's
+	// caller kind, the features that person may not use are taken out and nothing is refused, since
+	// no device waits for the answer. Without one, nothing is checked: the app chose the agent.
+	OriginRouter Origin = "router"
+	// OriginScheduledRun is a scheduled task's run. A device's task loses what that device may not use.
+	OriginScheduledRun Origin = "scheduled_run"
+)
+
 // CarriedOn sets the new caller of an ended session. A session a device opened is checked in full.
 // When the backend opened it, the permissions it already used are not checked again, except those
 // that need the caller to answer. A scheduled run uses the permissions of its task's device.
@@ -1245,7 +1264,7 @@ func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 			s.inheritedTools = s.Tools
 		}
 	}
-	s.Caller, s.CallerKind = caller, kind
+	s.Caller, s.CallerKind, s.Origin = caller, kind, OriginOf(caller.ServerSide, kind)
 }
 
 // callerActs reports whether the feature called name is marked callerActs.

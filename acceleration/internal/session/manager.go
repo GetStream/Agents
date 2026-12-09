@@ -476,6 +476,9 @@ func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ conte
 // that is already listening. A failure anywhere unwinds what was opened: a half-joined
 // session would hold a model session and a place in a call that nobody holds a handle to.
 func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure error) {
+	if spec.Origin == "" {
+		return nil, stack.Wrap(errNoOrigin)
+	}
 	began := time.Now()
 	generated := spec.ID == ""
 	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
@@ -3151,16 +3154,31 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	return stack.Wrap(result.Err())
 }
 
+// errNoOrigin refuses a spec that does not say who opens the session.
+var errNoOrigin = errors.New("session: the spec names no origin: say who opens the session")
+
 // endUserKind reports whether the caller is an end user's device and not the customer's backend or
 // a scheduled task run.
 func endUserKind(spec Spec) bool {
-	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
+	return spec.Origin == OriginDevice
 }
 
-// runForDevice reports whether a scheduled run opened this session for a device's task. Only a
-// scheduled run has a server-side caller with a device's kind.
+// runForDevice reports whether a scheduled run opened this session for a device's task.
 func (s Spec) runForDevice() bool {
-	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
+	return s.Origin == OriginScheduledRun && DeviceKind(s.CallerKind)
+}
+
+// OriginOf is the origin of a session that a request's caller opens or carries on: a device, the
+// backend, or a scheduled run, which alone acts server-side with a device's kind.
+func OriginOf(serverSide bool, kind auth.Kind) Origin {
+	switch {
+	case !DeviceKind(kind):
+		return OriginBackend
+	case serverSide:
+		return OriginScheduledRun
+	default:
+		return OriginDevice
+	}
 }
 
 // DeviceKind reports whether kind belongs to an end user. Spec.BackendOpened uses it, since the row

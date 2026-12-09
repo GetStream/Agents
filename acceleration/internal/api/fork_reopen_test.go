@@ -197,6 +197,7 @@ func (s *ForkReopenSuite) TestAWholeForkOfAParentWithoutAChannelIsReopenedWithIt
 		s.Run(path, func() {
 			spec := session.FromConfig(s.recitingConfigRow())
 			spec.CustomerID, spec.Text, spec.CallerKind = s.customerID(), true, auth.KindServer
+			spec.Origin = session.OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 			spec.Attribution = routing.Attribution{APIKey: s.app.key}
 			created, err := s.manager.Create(context.Background(), spec)
 			s.Require().NoError(err)

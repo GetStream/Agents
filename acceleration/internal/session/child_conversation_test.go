@@ -173,7 +173,8 @@ func (s *ChildConversationSuite) useChild(bindings ...store.ConnectorBinding) {
 // handsOff opens a text session of the child's parent for alice, changed by shape, has it hand
 // work to the child, and returns what the child's model was asked once the parent has the answer.
 func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
-	spec := Spec{
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: "alice"}.ServerSide, auth.KindAuthenticated),
+
 		CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency",
 		Caller: routing.Caller{UserID: "alice"}, CallerKind: auth.KindAuthenticated,
 		Agents: []store.ChildAgent{{Config: s.child.Name, Tool: askKid}},
@@ -236,10 +237,12 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 		"guest": asGuest,
 		"anonymous device": func(spec *Spec) {
 			spec.Caller, spec.CallerKind = routing.Caller{UserID: "anon-1"}, auth.KindAnonymous
+			spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 			keepsChildren(spec)
 		},
 		"minted guest": func(spec *Spec) {
 			spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated
+			spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 			keepsChildren(spec)
 		},
 	}
@@ -277,7 +280,8 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 // work for the guest that the guest may not ask for itself.
 func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 	s.useAppBoundChild()
-	spec := Spec{
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: "guest-1"}.ServerSide, auth.KindGuest),
+
 		CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency",
 		Caller: routing.Caller{UserID: "guest-1"}, CallerKind: auth.KindGuest,
 		Agents: []store.ChildAgent{{Config: s.child.Name, Tool: askKid}},
@@ -310,6 +314,7 @@ func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSa
 		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
 	spec := FromConfig(config)
 	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
 	opened, err := s.manager.Create(s.ctx, spec)
 	s.Require().NoError(err)
@@ -331,6 +336,7 @@ func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScr
 	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
 		spec := FromConfig(config)
 		spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "u-1", ServerSide: kind == auth.KindServer}, kind
+		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
 		opened, err := s.manager.Create(s.ctx, spec)
 		if err == nil {
@@ -353,6 +359,7 @@ func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
 	s.Require().NoError(s.store.Skills.Insert(s.ctx, &skill))
 	spec := FromConfig(config)
 	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))
 
 	skill.CaptureVideo = true
@@ -387,6 +394,7 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true}, auth.KindServer
+		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
@@ -399,6 +407,7 @@ func (s *ChildConversationSuite) TestAChildOfASessionTheRouterOpensKeepsItsConne
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind = routing.Caller{}, ""
+		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
@@ -406,7 +415,7 @@ func (s *ChildConversationSuite) TestAChildOfASessionTheRouterOpensKeepsItsConne
 
 // reopens makes spec the reopening of a conversation that ended, a session the backend opened.
 func (s *ChildConversationSuite) reopens(spec *Spec) {
-	first, err := s.manager.Create(s.ctx, Spec{CustomerID: s.customerID, Text: true, PersistConversation: true,
+	first, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(routing.Caller{UserID: "guest-1", ServerSide: true}.ServerSide, auth.KindServer), CustomerID: s.customerID, Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "guest-1", ServerSide: true}, CallerKind: auth.KindServer})
 	s.Require().NoError(err)
 	s.Require().NoError(first.Close())
@@ -475,7 +484,7 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFo
 // A run that places a call navigates. The run is not refused for it, and its session still goes without what a guest may
 // not use.
 func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig() {
-	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Navigating: true,
+	spec := Spec{Origin: OriginBackend, CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Navigating: true,
 		Scheduling: store.AgentScheduling{Enabled: true}}
 	asGuestsRun(&spec)
 
@@ -490,7 +499,7 @@ func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulin
 // A run that carries on a guest's conversation keeps what the guest asked for there. The guest can send turns into the
 // run, so the run goes without the memory the guest may not use, and is not refused for it.
 func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn() {
-	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Memory: MemorySpec{UserID: "guest-1"}}
+	spec := Spec{Origin: OriginBackend, CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Memory: MemorySpec{UserID: "guest-1"}}
 	asGuestsRun(&spec)
 
 	run, err := s.manager.Create(s.ctx, spec)
@@ -505,7 +514,7 @@ func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAn
 	s.useManager(config.PermissionsShadow, slog.New(slog.DiscardHandler))
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
 	before := testutil.ToFloat64(counted)
-	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true}}
+	spec := Spec{Origin: OriginBackend, CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true}}
 	asGuestsRun(&spec)
 
 	run, err := s.manager.Create(s.ctx, spec)
@@ -522,6 +531,7 @@ func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsC
 
 	asked := s.handsOff(func(spec *Spec) {
 		spec.Caller, spec.CallerKind = routing.Caller{UserID: "alice", ServerSide: true}, auth.KindAuthenticated
+		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	})
 
 	s.Contains(asked.tools, "crm__whoami")
@@ -630,6 +640,7 @@ func (s *ChildConversationSuite) useAppBoundChild() {
 // asGuest makes the parent's session one that a guest's device opened.
 func asGuest(spec *Spec) {
 	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	keepsChildren(spec)
 }
 

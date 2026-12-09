@@ -239,19 +239,19 @@ func (s *TransferSuite) TestASessionReadsOutsideTextWithAConnectorOrAKnowledgeBa
 		spec    Spec
 		outside bool
 	}{
-		{"nothing", reading, Spec{CustomerID: s.customer}, false},
-		{"a connector", &Manager{}, Spec{CustomerID: s.customer, ConnectorBindings: connector}, true},
-		{"a knowledge base of pages", reading, Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, true},
-		{"a knowledge base of files", reading, Spec{CustomerID: s.customer, KnowledgeNamespace: "handbook"}, false},
+		{"nothing", reading, Spec{Origin: OriginBackend, CustomerID: s.customer}, false},
+		{"a connector", &Manager{}, Spec{Origin: OriginBackend, CustomerID: s.customer, ConnectorBindings: connector}, true},
+		{"a knowledge base of pages", reading, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, true},
+		{"a knowledge base of files", reading, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "handbook"}, false},
 		{"pages with no knowledge store", &Manager{options: ManagerOptions{Store: s.store}},
-			Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
+			Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
 		{"no database", &Manager{options: ManagerOptions{Knowledge: &metered.Knowledge{}}},
-			Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
-		{"a sandbox on the internet", &Manager{}, Spec{Sandbox: "daytona", SandboxOptions: sandbox.Config{Network: true}}, true},
+			Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"}, false},
+		{"a sandbox on the internet", &Manager{}, Spec{Origin: OriginBackend, Sandbox: "daytona", SandboxOptions: sandbox.Config{Network: true}}, true},
 		{"a sandbox reaching some domains", &Manager{},
-			Spec{Sandbox: "daytona", SandboxOptions: sandbox.Config{AllowedDomains: []string{"acme.example"}}}, true},
-		{"an isolated sandbox", &Manager{}, Spec{Sandbox: "daytona"}, false},
-		{"network options with no sandbox", &Manager{}, Spec{SandboxOptions: sandbox.Config{Network: true}}, false},
+			Spec{Origin: OriginBackend, Sandbox: "daytona", SandboxOptions: sandbox.Config{AllowedDomains: []string{"acme.example"}}}, true},
+		{"an isolated sandbox", &Manager{}, Spec{Origin: OriginBackend, Sandbox: "daytona"}, false},
+		{"network options with no sandbox", &Manager{}, Spec{Origin: OriginBackend, SandboxOptions: sandbox.Config{Network: true}}, false},
 	} {
 		outside, err := c.manager.readsOutsideText(s.ctx, c.spec)
 		s.Require().NoError(err, c.name)
@@ -261,7 +261,7 @@ func (s *TransferSuite) TestASessionReadsOutsideTextWithAConnectorOrAKnowledgeBa
 	// A database that cannot answer is not taken for a knowledge base without pages.
 	gone, cancel := context.WithCancel(s.ctx)
 	cancel()
-	_, err := reading.readsOutsideText(gone, Spec{CustomerID: s.customer, KnowledgeNamespace: "faq"})
+	_, err := reading.readsOutsideText(gone, Spec{Origin: OriginBackend, CustomerID: s.customer, KnowledgeNamespace: "faq"})
 	s.Error(err)
 }
 
