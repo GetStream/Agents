@@ -53,7 +53,7 @@ struct MessageListScrollView<Content: View>: View {
                     }
                 }
                 .coordinateSpace(name: MessageListEnd.space)
-                .modifier(OpensAtEnd())
+                .modifier(OpensAtEnd(hasTurns: !turnIDs.isEmpty))
                 .onPreferenceChange(AITurnFrames.self) { frames in
                     positions.update(frames, height: height)
                 }
@@ -65,7 +65,8 @@ struct MessageListScrollView<Content: View>: View {
                     }
                 }
                 .overlay(alignment: .bottom) {
-                    if !isEndInView {
+                    // Before the first turn there is nothing to go back to.
+                    if !isEndInView, !turnIDs.isEmpty {
                         ScrollToLatestButton {
                             guard let last = turnIDs.last else { return }
                             withAnimation(animation) {
@@ -148,12 +149,16 @@ private struct MessageListEndOffset: PreferenceKey {
 }
 
 // Shows a conversation that is already there at its end from the first frame. Earlier
-// systems scroll there as the list appears.
+// systems scroll there as the list appears. With no turns yet, what shows in their place starts
+// at its top, so a list too short for it, such as above a tall composer, keeps its heading in view
+// rather than under the bar above.
 @available(iOS 15.0, macOS 12.0, *)
 private struct OpensAtEnd: ViewModifier {
+    var hasTurns: Bool
+
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+            content.defaultScrollAnchor(hasTurns ? .bottom : .top, for: .initialOffset)
         } else {
             content
         }
