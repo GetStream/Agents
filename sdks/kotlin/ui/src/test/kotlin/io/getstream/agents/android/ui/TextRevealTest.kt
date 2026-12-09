@@ -15,10 +15,11 @@ import kotlin.test.assertTrue
 class TextRevealTest {
 
     @Test
-    fun eachFrameShowsASixthOfTheBacklogAndAtLeastOneCharacter() {
+    fun eachStepShowsHalfOfTheBacklogAndAtLeastOneCharacter() {
         val target = "a".repeat(60)
-        assertEquals(10, revealStep("", target).length)
-        assertEquals(51, revealStep("a".repeat(50), target).length)
+        assertEquals(30, revealStep("", target).length)
+        assertEquals(55, revealStep("a".repeat(50), target).length)
+        assertEquals(59, revealStep("a".repeat(58), target).length)
         assertEquals(target, revealStep("a".repeat(59), target))
         assertEquals(target, revealStep(target, target))
     }
@@ -28,12 +29,13 @@ class TextRevealTest {
         // About 300 words that arrived at once.
         val target = "word ".repeat(300)
         var shown = ""
-        var frames = 0
+        var steps = 0
         while (shown != target) {
             shown = revealStep(shown, target)
-            frames++
+            steps++
         }
-        assertTrue(frames <= 45, "took $frames frames")
+        // Ten steps a second.
+        assertTrue(steps <= 15, "took $steps steps")
     }
 
     @Test
