@@ -66,12 +66,9 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
-	LogLevel  string `koanf:"log_level"`
-	// LogLevels is the level of each named logger that has its own, as name=level pairs
-	// (turn=info,flow=debug), and LogOutputs where each writes, as name=stream[:format]
-	// (turn=stdout:json). A named logger not in them logs at LogLevel, as text to stderr.
-	LogLevels  string `koanf:"log_levels"`
-	LogOutputs string `koanf:"log_outputs"`
+	// LogLevel is the level of every logger (warn), or a JSON object of a level per logger
+	// name, where "*" is every logger not named ({"*": "warn", "turn": "info"}).
+	LogLevel string `koanf:"log_level"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string `koanf:"dashboard_url"`
@@ -575,8 +572,6 @@ var variables = map[string]string{
 	"addr":                 "ROUTER_ADDR",
 	"public_url":           "ROUTER_PUBLIC_URL",
 	"log_level":            "ROUTER_LOG_LEVEL",
-	"log_levels":           "ROUTER_LOG_LEVELS",
-	"log_outputs":          "ROUTER_LOG_OUTPUTS",
 	"dashboard_url":        "DASHBOARD_BASE_URL",
 	"trusted_proxies":      "ROUTER_TRUSTED_PROXIES",
 	"routing_config":       "ROUTER_CONFIG",
@@ -840,11 +835,8 @@ func environment() *env.Env {
 
 // validate refuses settings that would otherwise be found out from a customer.
 func (c Config) validate() error {
-	if _, err := logging.ParseLevels(c.LogLevels); err != nil {
-		return fmt.Errorf("config: log_levels (ROUTER_LOG_LEVELS): %w", err)
-	}
-	if _, err := logging.ParseOutputs(c.LogOutputs); err != nil {
-		return fmt.Errorf("config: log_outputs (ROUTER_LOG_OUTPUTS): %w", err)
+	if _, err := logging.ParseLevels(c.LogLevel); err != nil {
+		return fmt.Errorf("config: log_level (ROUTER_LOG_LEVEL): %w", err)
 	}
 	if c.Connectors.ProxyCallsPerMinute < 0 {
 		return fmt.Errorf("config: connectors.proxy_calls_per_minute cannot be negative, got %d", c.Connectors.ProxyCallsPerMinute)
@@ -1163,8 +1155,6 @@ func (c Config) export() error {
 		"addr":                          c.Addr,
 		"public_url":                    c.PublicURL,
 		"log_level":                     c.LogLevel,
-		"log_levels":                    c.LogLevels,
-		"log_outputs":                   c.LogOutputs,
 		"dashboard_url":                 c.DashboardURL,
 		"trusted_proxies":               strings.Join(c.TrustedProxies, ","),
 		"routing_config":                c.RoutingConfig,

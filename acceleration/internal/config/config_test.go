@@ -904,22 +904,18 @@ func (s *ConfigSuite) TestTheFloorControlDefaultIsChorusASROrTheFlowController()
 	s.Contains(chorusASRModeRetired, "ROUTER_FLOOR_CONTROL_DEFAULT")
 }
 
-func (s *ConfigSuite) TestNamedLoggersTakeTheirOwnLevelAndOutput() {
-	s.T().Setenv("ROUTER_LOG_LEVELS", "turn=info,flow=debug")
-	s.T().Setenv("ROUTER_LOG_OUTPUTS", "turn=stdout:json")
-	settings, _, err := Load("")
-	s.Require().NoError(err)
-	s.Equal("turn=info,flow=debug", settings.LogLevels)
-	s.Equal("turn=stdout:json", settings.LogOutputs)
-
-	s.T().Setenv("ROUTER_LOG_LEVELS", "turn=loud")
-	_, _, err = Load("")
-	s.ErrorContains(err, "ROUTER_LOG_LEVELS")
-	s.T().Setenv("ROUTER_LOG_LEVELS", "")
-
-	s.T().Setenv("ROUTER_LOG_OUTPUTS", "turn=/var/log/turns")
-	_, _, err = Load("")
-	s.ErrorContains(err, "ROUTER_LOG_OUTPUTS")
+func (s *ConfigSuite) TestTheLogLevelIsOneOrOnePerLogger() {
+	for _, level := range []string{"warn", `{"*": "warn", "turn": "info"}`} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", level)
+		settings, _, err := Load("")
+		s.Require().NoError(err, level)
+		s.Equal(level, settings.LogLevel)
+	}
+	for _, bad := range []string{"loud", `{"turn": "loud"}`, "turn=info"} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", bad)
+		_, _, err := Load("")
+		s.ErrorContains(err, "log_level (ROUTER_LOG_LEVEL)", bad)
+	}
 }
 
 func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {

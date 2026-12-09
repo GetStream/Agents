@@ -155,12 +155,13 @@ func TestTheRoutersLogNamesTheAppAndPublicKeyOfTheRequestAndStillRedacts(t *test
 	require.NotContains(t, lines[1], "app_id")
 }
 
-// The turn logger writes where the deployment says, as JSON a log pipeline routes by its name,
-// redacted and with the request's app like the router's own; turned off, sessions log no turns.
-func TestTheTurnLoggerHasItsOwnLevelAndOutput(t *testing.T) {
+// The turn logger writes JSON to stdout, which a log pipeline routes by its name, at a level of
+// its own, redacted and with the request's app like the router's; turned off, sessions log no
+// turns.
+func TestTheTurnLoggerWritesJSONAtItsOwnLevel(t *testing.T) {
 	key := rand.Text()
 	var stdout, stderr bytes.Buffer
-	loggers := newLoggers(config.Config{LogLevel: "warn", LogLevels: "turn=info", LogOutputs: "turn=stdout:json"}, &stdout, &stderr)
+	loggers := newLoggers(config.Config{LogLevel: `{"*": "warn", "turn": "info"}`}, &stdout, &stderr)
 	ctx := api.WithLoggedApp(context.Background(), "1732479", "pubkey123")
 
 	loggers.Named(session.TurnLogger).InfoContext(ctx, session.TurnLine, "client_ip", "203.0.113.9",
@@ -176,7 +177,7 @@ func TestTheTurnLoggerHasItsOwnLevelAndOutput(t *testing.T) {
 	require.Equal(t, "1732479", line["app_id"])
 	require.NotContains(t, stdout.String(), key)
 
-	off := newLoggers(config.Config{LogLevels: "turn=off"}, &stdout, &stderr).Named(session.TurnLogger)
+	off := newLoggers(config.Config{LogLevel: `{"turn": "off"}`}, &stdout, &stderr).Named(session.TurnLogger)
 	require.False(t, off.Enabled(context.Background(), slog.LevelError))
 }
 

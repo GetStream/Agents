@@ -278,36 +278,31 @@ func dispatchCommand(command string, args []string, settings config.Config, logg
 	}
 }
 
-// logLevel reads the level to log at. Debug is where the turn-taking decisions are: what
-// was heard, what the flow controller made of it, and why the agent did or did not speak.
+// logLevels reads the level of each logger. Debug is where the turn-taking decisions are:
+// what was heard, what the flow controller made of it, and why the agent did or did not speak.
 //
-// It is read from the settings when they loaded and from the environment when they did
-// not, so that the failure to load them is itself logged at the level asked for.
-func logLevel(settings config.Config) slog.Level {
-	var level slog.Level
+// They are read from the settings when they loaded and from the environment when they did
+// not, so that the failure to load them is itself logged at the level asked for; a level that
+// cannot be read there leaves every logger at info.
+func logLevels(settings config.Config) logging.Levels {
 	text := settings.LogLevel
 	if text == "" {
 		text = os.Getenv("ROUTER_LOG_LEVEL")
 	}
-	if text == "" {
-		return slog.LevelInfo
+	levels, err := logging.ParseLevels(text)
+	if err != nil {
+		return logging.Levels{Default: slog.LevelInfo}
 	}
-	if err := level.UnmarshalText([]byte(text)); err != nil {
-		return slog.LevelInfo
-	}
-	return level
+	return levels
 }
 
 // newLoggers are the router's loggers, which take every credential out of what they print: a
 // provider's error can echo the key the router sent it. A line logged with an authenticated
 // request's context carries its app_id and api_key. The router's own writes text to stderr; a
-// named one writes where ROUTER_LOG_OUTPUTS says, at the level ROUTER_LOG_LEVELS gives it.
+// named one writes JSON to stdout. ROUTER_LOG_LEVEL gives each its level.
 func newLoggers(settings config.Config, stdout, stderr io.Writer) *logging.Loggers {
-	// Both were checked when the settings loaded, and settings that failed to load name none.
-	levels, _ := logging.ParseLevels(settings.LogLevels)
-	outputs, _ := logging.ParseOutputs(settings.LogOutputs)
 	return logging.New(logging.Options{
-		Level: logLevel(settings), Levels: levels, Outputs: outputs, Stdout: stdout, Stderr: stderr,
+		Levels: logLevels(settings), Stdout: stdout, Stderr: stderr,
 		ReplaceAttr: store.RedactLogAttr, Wrap: api.NewLogHandler,
 	})
 }

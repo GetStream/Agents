@@ -85,7 +85,7 @@ Everything that is not a provider credential is one YAML file, read by `internal
 go run ./cmd/router --config /etc/router.yaml
 ```
 
-Its keys are `addr`, `public_url`, `log_level`, `log_levels`, `log_outputs`, `dashboard_url`,
+Its keys are `addr`, `public_url`, `log_level`, `dashboard_url`,
 `trusted_proxies`, `routing_config`, `phone_config`, `prices_file`, `voices_bucket_url`, and the nested
 `postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`, `auth.{mode,kek}`,
 `rate_limit.{messages_per_day,tokens_per_day}`, `data_move.retention`, `connectors.enabled`,
@@ -148,9 +148,7 @@ the other commands that read them there.
 | `ROUTER_MOCK_PROVIDERS` | `true` adds `mock/mock-stt`, `mock/mock-tts` and `mock/mock-llm`, which answer from nothing, reach no vendor and bill nothing, for load testing the router itself (see `performance_benchmark/`). No capability alias routes to one, so a session only gets a mock by naming it. Off by default |
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
-| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
-| `ROUTER_LOG_LEVELS`     | The level of a named logger, as `name=level` pairs separated by commas, where a level is one of the above or `off`. `turn=off` stops the `turn` logger's `msg="agent turn"` line, one per turn: who asked (app, organization, tier, key, user), from where (address, user agent, client), what it cost, which tools it called, how it ended, and the start of the prompt and of the reply (none for an incognito session). A named logger not listed logs at `ROUTER_LOG_LEVEL` |
-| `ROUTER_LOG_OUTPUTS`    | Where a named logger writes, as `name=stream[:format]` pairs: `stderr` (default) or `stdout`, as `text` (default) or `json`, e.g. `turn=stdout:json`. Every line of a named logger carries `logger=<name>`, which a log pipeline routes by |
+| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn`, `error` or `off` for every logger, or a JSON object of a level per logger name, where `*` is every logger not named: `{"*": "warn", "turn": "info"}` logs only warnings and errors except each turn. The router's own logger writes text to stderr; a named one writes JSON to stdout, each line with `logger=<name>`, which a log pipeline routes by. The `turn` logger's `msg="agent turn"` line, one per turn, says who asked (app, organization, tier, key, user), from where (address, user agent, client), what it cost, which tools it called, how it ended, and the start of the prompt and of the reply (none for an incognito session); `{"turn": "off"}` stops it |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
 | `TURBOPUFFER_API_KEY`   | turbopuffer credentials. Without it an agent looks nothing up |

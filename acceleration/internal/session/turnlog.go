@@ -18,7 +18,7 @@ import (
 )
 
 // TurnLogger is the name of the logger turns are logged on (ManagerOptions.TurnLogger), which a
-// deployment gives its own level and output (ROUTER_LOG_LEVELS, ROUTER_LOG_OUTPUTS).
+// deployment gives its own level in ROUTER_LOG_LEVEL ({"turn": "off"} stops it).
 const TurnLogger = "turn"
 
 // TurnLine is the line the turn logger logs once for every turn a session takes: who asked,
