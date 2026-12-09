@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/ionet"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/meta"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/minimax"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mistral"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/moondream"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/nextbit"
@@ -95,7 +96,11 @@ func DefaultRegistry() *Registry {
 	})
 
 	registry.Register(gemini.ProviderName, func(spec routing.Spec) (Provider, error) {
-		return Started(gemini.New(gemini.Options{Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, Logger: spec.Logger}))
+		return Started(gemini.New(gemini.Options{Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, CustomerKey: spec.BYOK, Logger: spec.Logger}))
+	}, instanced...)
+
+	registry.Register(mistral.ProviderName, func(spec routing.Spec) (Provider, error) {
+		return Started(mistral.New(mistral.Options{Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, Logger: spec.Logger}))
 	}, instanced...)
 
 	registry.Register(gemma.ProviderName, func(spec routing.Spec) (Provider, error) {

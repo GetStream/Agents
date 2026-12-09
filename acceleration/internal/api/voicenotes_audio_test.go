@@ -513,7 +513,7 @@ func (s *VoiceNoteAudioSuite) recordings(heard *heardTranscriber) *sttrouter.Rec
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	transcribers := sttrouter.NewTranscriberRegistry()
-	transcribers.Register("deepgram", func(routing.Spec) (stt.Transcriber, error) { return heard, nil })
+	transcribers.Register("deepgram", func(routing.Spec) (stt.Transcriber, error) { return heard, nil }, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	recordings, err := sttrouter.NewRecordings(sttrouter.Options{Config: config[routing.STT], Transcribers: transcribers})
 	s.Require().NoError(err)
 	s.T().Cleanup(recordings.Close)
