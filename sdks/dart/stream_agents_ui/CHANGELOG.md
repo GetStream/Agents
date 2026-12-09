@@ -2,8 +2,7 @@
 
 🔄 Changed
 
-- Finished tool calls go once the agent writes, from `activeToolCalls` and from a reply, which
-  keeps its failures (`AIToolCallPart.latestAnswer`, `AIToolCallPart.shown`).
+- Finished tool calls go once the agent writes; a reply keeps its failures.
 
 ## 0.9.0
 

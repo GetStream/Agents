@@ -2,8 +2,7 @@
 
 ✅ Added
 
-- `VoiceController.toolCalls`, `VoiceToolCalls` and `VoiceView.toolCallsBuilder`: the tool calls
-  of the agent's answer on a call, with status and a ticking timer, until it starts to talk.
+- `VoiceController.toolCalls` and `VoiceToolCalls`: tool-call progress on a call.
 
 ## 0.9.0
 
