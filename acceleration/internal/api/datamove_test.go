@@ -57,7 +57,7 @@ func (s *DataMoveSuite) SetupSuite() {
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	// The built-in connectors an imported agent config binds (datamove_sensitive_test.go).
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *DataMoveSuite) SetupTest() {

@@ -89,7 +89,7 @@ func (s *ChildAgentsSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.RouterSuite.SetupSuite()
 	// The catalog, for the children that bind its connectors (child_agents_sensitive_test.go).
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *ChildAgentsSuite) SetupTest() {
