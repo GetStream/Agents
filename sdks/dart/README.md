@@ -24,7 +24,7 @@ Dart 3.12 and Flutter 3.44 or later. Runs on iOS, Android, web and desktop.
 
 ## Packages
 
-Depend on one package: each re-exports the ones below it.
+Each package re-exports the ones below it.
 
 | Package | What it provides |
 | --- | --- |
@@ -36,8 +36,9 @@ Depend on one package: each re-exports the ones below it.
 
 ```yaml
 dependencies:
-  stream_agents_voice: ^0.9.0   # chat and voice
-  # stream_agents_ui: ^0.9.0    # chat only, with no WebRTC
+  stream_agents_ui: ^0.9.0
+  # Only for real-time voice. Leave it out for chat with no WebRTC.
+  stream_agents_voice: ^0.9.0
 ```
 
 For voice, declare the microphone and camera: `NSMicrophoneUsageDescription` and `NSCameraUsageDescription` in `Info.plist`, and `RECORD_AUDIO`, `MODIFY_AUDIO_SETTINGS`, `CAMERA`, `BLUETOOTH_CONNECT`, `INTERNET` and `ACCESS_NETWORK_STATE` in the Android manifest.
@@ -50,7 +51,7 @@ Create `StreamAgents` with your Stream API key and set the user. In development,
 
 ```dart
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 final agents = StreamAgents(apiKey: 'your_api_key');
 
@@ -114,6 +115,7 @@ class _AgentChatScreenState extends State<AgentChatScreen> {
 
 ```dart
 import 'dart:async'; // for unawaited
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 // In _AgentChatScreenState
 void _openVoice() {
