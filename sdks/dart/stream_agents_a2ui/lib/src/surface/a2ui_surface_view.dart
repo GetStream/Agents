@@ -1,11 +1,10 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
-import 'package:stream_agents_a2ui/src/surface/a2ui_stream_theme.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
 
@@ -73,9 +72,8 @@ class A2UISurfaceView extends StatelessWidget {
       theme: theme,
       mediaUrl: mediaUrl,
       onOpenLink: onOpenLink,
-      child: A2UIStreamTheme(
+      child: _MaterialTheme(
         theme: theme,
-        data: A2UITheme.of(context).merge(override),
         child: DefaultTextStyle.merge(
           style: theme.body.copyWith(color: theme.text),
           child: IconTheme.merge(
@@ -95,5 +93,38 @@ class A2UISurfaceView extends StatelessWidget {
     // A builder reading A2UITheme.of sees the surface's own overrides too.
     if (override == null) return view;
     return A2UITheme.merge(data: override, child: view);
+  }
+}
+
+// Makes the Material widgets below [child] draw with [theme]'s colors, under
+// Material 3 even in a Material 2 app, as the control kit's widgets draw their
+// look only there. Everything else of the app's theme stays.
+class _MaterialTheme extends StatelessWidget {
+  const _MaterialTheme({required this.theme, required this.child});
+
+  final A2UIResolvedTheme theme;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final material = Theme.of(context);
+    return Theme(
+      data: material.copyWith(
+        // ThemeData's constructors can't keep the rest of the app's theme.
+        // ignore: deprecated_member_use
+        useMaterial3: true,
+        colorScheme: material.colorScheme.copyWith(
+          primary: theme.accent,
+          onPrimary: theme.onAccent,
+          surface: theme.surface,
+          onSurface: theme.text,
+          onSurfaceVariant: theme.secondaryText,
+          outline: theme.border,
+          error: theme.error,
+        ),
+      ),
+      child: child,
+    );
   }
 }
