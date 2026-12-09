@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/internal.dart';
+import 'package:stream_agents_ui/src/ui/ai_network_image.dart';
 
 void main() {
   group('AINetworkImage', () {

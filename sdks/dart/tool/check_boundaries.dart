@@ -333,10 +333,6 @@ List<String> _checkLayeredPackage({
   return violations;
 }
 
-// TEMPORARY: allowed while the renderers' components move to their own controls. Emptied, with
-// the dependencies removed, before the PR.
-const _stillMigrating = {'stream_core_flutter', 'stream_core'};
-
 /// Checks a generative-UI renderer package (or its conformance suite).
 ///
 /// - It depends on no Stream package but the SDK's (`stream_agents_ui`, `stream_agents_core`), and
@@ -364,7 +360,7 @@ List<String> _checkRenderer({
     'stream_video_flutter',
     'stream_agents_voice',
     otherRenderer,
-  }..removeAll(_stillMigrating);
+  };
   const forbiddenSrc = [
     'package:stream_agents_ui/src/',
     'package:stream_agents_core/src/',
