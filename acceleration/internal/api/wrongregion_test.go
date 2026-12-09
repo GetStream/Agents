@@ -270,6 +270,39 @@ func (s *WrongRegionTwoUSShardsSuite) TestAUSOnlyAppsRequestThroughAnEUGatewayIs
 	s.refusedThrough(s.serverClient, euShard)
 }
 
+// WrongRegionPeerSuite is the node with a peer in its shard. The peer has no region address, so
+// it never refuses, and it carries a request about a session running here to this node.
+type WrongRegionPeerSuite struct {
+	wrongRegionHarness
+
+	peer *httptest.Server
+}
+
+func TestWrongRegionPeerSuite(t *testing.T) {
+	runSuite(t, new(WrongRegionPeerSuite))
+}
+
+func (s *WrongRegionPeerSuite) SetupSuite() {
+	s.otherShard = usShard
+	s.start(wrongRegionShards, regionURL)
+	s.peer = s.otherNode()
+}
+
+// The node a request reached first decides on it. A peer that carried it here has passed it.
+func (s *WrongRegionPeerSuite) TestARequestAPeerCarriedHereIsNotCheckedAgain() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	opened := s.serverClient.createSession(policySession(nil))
+	s.Require().Equal(s.server.Listener.Addr().String(), s.runningOn(opened.Id))
+
+	status, answer := s.serverClient.on(s.peer).with(edgeRegionHeader, euShard).
+		call(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
+
+	s.Require().Equal(http.StatusOK, status, string(answer))
+	var session Session
+	s.Require().NoError(json.Unmarshal(answer, &session))
+	s.Equal(opened.Id, session.Id)
+}
+
 // WrongRegionWithoutAddressSuite is a node whose region has no address of its own.
 type WrongRegionWithoutAddressSuite struct {
 	wrongRegionHarness
