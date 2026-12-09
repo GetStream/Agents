@@ -8,8 +8,9 @@ import SwiftUI
 
 /// The tool calls of the agent's latest answer, displayed inside ``VoiceView`` as the chat's
 /// `ToolCallsPanel` shows them: each call's status, title and detail, with a timer that ticks
-/// while it runs and its duration once it ended. A few rows show at once, and more scroll, so
-/// the indicator and the captions stay where they are.
+/// while it runs and its duration once it ended, and none while it waits for the person. A
+/// question the router asked out loud (`ToolCall.isAskedAloud`) says "Say yes or no". A few rows
+/// show at once, and more scroll, so the indicator and the captions stay where they are.
 @available(iOS 15.0, macOS 12.0, *)
 public struct VoiceToolCalls: View {
     public let toolCalls: [ToolCall]
@@ -53,8 +54,9 @@ private struct VoiceToolCallRow: View {
                 Text(call.title)
                     .font(tokenFonts.footnote.weight(.medium))
                     .foregroundStyle(Color(colors.toolCallTitle))
-                    .lineLimit(1)
-                if let detail {
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = call.voiceDetail {
                     Text(detail)
                         .font(fonts.toolCallDetail)
                         .foregroundStyle(call.status == .failed ? Color(colors.toolCallFailure) : Color(colors.toolCallDetail))
@@ -62,33 +64,23 @@ private struct VoiceToolCallRow: View {
                 }
             }
             Spacer(minLength: layout.spacingXs)
-            VoiceToolCallElapsed(
-                call: call,
-                font: fonts.toolCallDetail.monospacedDigit(),
-                color: Color(colors.toolCallDetail)
-            )
+            // A call waiting for the person shows no time counting up, as if the agent still worked.
+            if !call.status.requiresUserAction {
+                VoiceToolCallElapsed(
+                    call: call,
+                    font: fonts.toolCallDetail.monospacedDigit(),
+                    color: Color(colors.toolCallDetail)
+                )
+            }
         }
         .padding(.horizontal, layout.spacingSm)
         .padding(.vertical, layout.spacingXs)
         .background(
-            Color(tokenColors.backgroundCoreSurfaceSubtle),
+            Color(tokenColors.backgroundCoreElevation1),
             in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
-                .strokeBorder(Color(tokenColors.borderCoreDefault), lineWidth: 1)
-        )
+        .elevation(light: layout.lightElevation1, dark: layout.darkElevation1)
         .accessibilityElement(children: .combine)
-    }
-
-    private var detail: String? {
-        switch call.status {
-        case .awaitingApproval: call.detail ?? L10n.ToolCall.awaitingApproval
-        case .awaitingAuthorization: call.detail ?? L10n.ToolCall.awaitingAuthorization
-        case .failed: call.detail ?? L10n.ToolCall.failed
-        case .cancelled: call.detail ?? L10n.ToolCall.cancelled
-        default: call.detail
-        }
     }
 
     /// A status this SDK doesn't know reads as still in progress.
@@ -115,6 +107,21 @@ private struct VoiceToolCallRow: View {
             ProgressView()
                 .controlSize(.mini)
                 .tint(Color(colors.toolCallAccent))
+        }
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+extension ToolCall {
+    /// What a call's row on the voice screen says under its title: "Say yes or no" for a question
+    /// the router asked out loud, and otherwise what the call says of itself, or its status.
+    var voiceDetail: String? {
+        switch status {
+        case .awaitingApproval: isAskedAloud ? L10n.ToolCall.askedAloud : detail ?? L10n.ToolCall.awaitingApproval
+        case .awaitingAuthorization: detail ?? L10n.ToolCall.awaitingAuthorization
+        case .failed: detail ?? L10n.ToolCall.failed
+        case .cancelled: detail ?? L10n.ToolCall.cancelled
+        default: detail
         }
     }
 }
