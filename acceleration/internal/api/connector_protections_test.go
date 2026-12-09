@@ -363,6 +363,8 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpDuringTheStoreD
 // A forced delete that waits for a grant's credentials past its bound, as behind a refresh that is
 // stuck, gives up before it revokes anything: the connector and both connections stay as they were,
 // since a grant left unread would lose its tokens to the delete and stay live at the provider.
+// The wait is temporary, so the caller gets a 503 "unavailable" that says to try again, and the
+// log holds the cause once.
 func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForAGrantPastItsBoundChangesNothing() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
@@ -371,8 +373,21 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForAGrantPastItsBoundCha
 	release := s.holdCredentials(ids[1])
 	defer release()
 
-	s.Equal(http.StatusInternalServerError, s.forcedDeleteWithin(connector, 10*time.Second))
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
 
+	s.Equal(http.StatusServiceUnavailable, answer.Code)
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), "could not all be read just now: try again")
+	s.NotContains(answer.Body.String(), "internal_error")
+	cause := 0
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, "a forced connector delete gave up reading the connector's grants") {
+			cause++
+			s.Contains(line, "connector="+connector)
+			s.NotContains(line, "stack")
+		}
+	}
+	s.Equal(1, cause)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
 	for _, id := range ids {
@@ -386,19 +401,19 @@ func (s *AuthorizationsSuite) boundForcedDelete(wait time.Duration) {
 	s.T().Cleanup(func() { s.router.forcedDeleteWait = forcedDeleteWait })
 }
 
-// forcedDeleteWithin is the status a forced delete of connector answered, which must come within
+// forcedDeleteWithin is the answer to a forced delete of connector, which must come within
 // limit. A delete still waiting then is left to the test's cleanup.
-func (s *AuthorizationsSuite) forcedDeleteWithin(connector string, limit time.Duration) int {
-	answered := make(chan int, 1)
+func (s *AuthorizationsSuite) forcedDeleteWithin(connector string, limit time.Duration) *httptest.ResponseRecorder {
+	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- s.serveDelete(context.Background(), "/v1/agents/connectors/"+connector+"?force=true")
+		answered <- s.serveDeleteAnswer(context.Background(), "/v1/agents/connectors/"+connector+"?force=true")
 	}()
 	select {
 	case status := <-answered:
 		return status
 	case <-time.After(limit):
 		s.FailNow("the forced delete did not answer within " + limit.String())
-		return 0
+		return nil
 	}
 }
 
@@ -529,12 +544,17 @@ func (s *AuthorizationsSuite) deleteConnectorForced(ctx context.Context, connect
 // status it answered. The handler's context ends as soon as the test cancels ctx, which a request
 // over the network only does once the server notices the hang-up.
 func (s *AuthorizationsSuite) serveDelete(ctx context.Context, path string) int {
+	return s.serveDeleteAnswer(ctx, path).Code
+}
+
+// serveDeleteAnswer is the whole answer to the DELETE of path.
+func (s *AuthorizationsSuite) serveDeleteAnswer(ctx context.Context, path string) *httptest.ResponseRecorder {
 	client := s.serverClient
 	request := httptest.NewRequestWithContext(ctx, http.MethodDelete, client.requestURL(client.base(), path), nil)
 	request.Header = client.header.Clone()
 	recorder := httptest.NewRecorder()
 	s.server.Config.Handler.ServeHTTP(recorder, request)
-	return recorder.Code
+	return recorder
 }
 
 // The control: a forced delete of a custom connector without revoke_on_delete sends no revoke.

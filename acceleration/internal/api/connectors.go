@@ -676,7 +676,9 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		// A grant left unread would lose its tokens to the delete and stay live at the provider.
 		// The driver can fail a read at the deadline before reads says it is done.
 		if deadline, _ := reads.Deadline(); !time.Now().Before(deadline) {
-			return nil, stack.Wrap(fmt.Errorf("the grants of %s were not all read within %s", request.ID, s.forcedDeleteWait))
+			s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
+				"connector", request.ID, "wait", s.forcedDeleteWait)
+			return nil, unavailable(fmt.Sprintf("the connections of the connector with ID %q could not all be read just now: try again", request.ID))
 		}
 		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}
