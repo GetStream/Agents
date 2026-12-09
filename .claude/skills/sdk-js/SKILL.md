@@ -58,7 +58,12 @@ re-exports what it takes, so an app imports only the views. Code there:
 - runs on React 18 and on Hermes: no `use`, no `TextEncoder` (`utf8ByteLength`), no `URL` parts
   (parse the scheme and host as text), ids from `randomUUID()` only;
 - takes the strings it needs as a parameter (`Pick<CoreAgentStrings, ...>`), never from a context,
-  and adds no runtime dependency.
+  and adds no runtime dependency;
+- uses no dynamic `import()`: React Native's Jest, an app's included, can't run one. Where the
+  web loads something late, as it loads `@a2ui/web_core` only once a reply shows A2UI, the core
+  takes it as a parameter (`A2UIEngine.engineKit()`, `createA2UIRendererCore`'s
+  `writeInstructions`) and the web package does the `import()` (`tests/entries.test.ts` checks
+  that the engine and what it loads at once never load `@a2ui/web_core`).
 
 `entries.test.ts` checks the imports and the load-time rule. A change there reaches React Native's
 Metro only after `yarn build`.

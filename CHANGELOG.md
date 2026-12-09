@@ -38,6 +38,7 @@
 - JavaScript SDK: a `webSocket` option is called the way a browser's WebSocket is, `new WebSocket(url, protocols)`, with the credential in the subprotocols, also on a backend holding the secret. `HeaderWebSocketConstructor` and `WebSocketInit` are removed, and a class that takes `{ headers }` as its second argument, such as one wrapping the `ws` package, is no longer supported; on Node 22 and newer, leave the option out and Node's own WebSocket is used.
 - React SDK: in `@stream-io/stream-agents-react/a2ui`, `A2UI_DEFAULT_CATALOG_ID` is `getstream.io:app-catalog`, the id React Native, Swift and the core's `checkA2UIProgram` use, rather than `stream-app-catalog`, which `checkA2UIProgram` refused, and `A2UI_LEGACY_CATALOG_ID` is `stream-app-catalog`: the two values swap. A program naming either still renders.
 - React and React Native SDKs: `ConnectorSignInError.reason` is `"failed"`, `"blocked"`, `"unreachable"` or `"unavailable"` on both, rather than three of them on the web and two on React Native, so a `switch` over it with no `default` needs the new cases.
+- React Native SDK: `A2UIError`'s `path` and `surfaceId` are `string | undefined`, as on the web, so code that copies one into a field typed `?: string` under `exactOptionalPropertyTypes` drops an `undefined` first.
 
 ## New Features
 

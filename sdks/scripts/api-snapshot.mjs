@@ -91,6 +91,18 @@ function describe(checker, exported, node) {
       lines.push(...members(checker, type, node));
     }
     if (kind === "class") {
+      // Its constructor and its static members, then what an instance has.
+      const constructor = checker.getTypeOfSymbolAtLocation(symbol, node);
+      for (const signature of constructor.getConstructSignatures()) {
+        lines.push(`    new${checker.signatureToString(signature, node, FORMAT).replace(/import\("[^"]*"\)\./g, "")}`);
+      }
+      // Its own statics only: those it inherits, such as `Error`'s, are the runtime's types.
+      const statics = [];
+      symbol.exports?.forEach((member, name) => {
+        if (name === "prototype" || !(member.flags & (ts.SymbolFlags.Property | ts.SymbolFlags.Method | ts.SymbolFlags.Accessor))) return;
+        statics.push(`    static ${member.name}: ${memberType(checker, member, node)}`);
+      });
+      lines.push(...statics.sort());
       lines.push(...members(checker, checker.getDeclaredTypeOfSymbol(symbol), node));
     }
   }
