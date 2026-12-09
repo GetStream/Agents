@@ -637,13 +637,18 @@ describe("loadFolder", () => {
           "        parameters:",
           "          \"it's\": {type: string}",
           "          'say \"hi\"': {type: string}",
+          "          \"tab\\tkey\": {type: string}",
           "      - {name: find, description: Finds., parameters: {'it''s': 1, \"q\\\"x\": 2}}",
           "",
         ].join("\n"),
       }),
     );
     const [located, found] = folder.settings?.tools?.[0]?.definitions ?? [];
-    assert.deepEqual(located?.parameters, { "it's": { type: "string" }, 'say "hi"': { type: "string" } });
+    assert.deepEqual(located?.parameters, {
+      "it's": { type: "string" },
+      'say "hi"': { type: "string" },
+      "tab\tkey": { type: "string" },
+    });
     assert.deepEqual(found?.parameters, { "it's": 1, 'q"x': 2 });
   });
 
@@ -703,6 +708,17 @@ describe("loadFolder", () => {
           String(depth),
         );
       }
+    });
+
+    it("counts the levels one inside another, not the lists and mappings read in all", async () => {
+      const siblings = Array.from({ length: 100 }, (_, index) => `          p${index}:\n            type: string`);
+      const flowSiblings = `{${Array.from({ length: 100 }, (_, index) => `p${index}: {type: string}`).join(", ")}}`;
+
+      const block = await loadFolder(await agentDir({ "agent.yaml": toolsWith(["        parameters:", ...siblings]) }));
+      const flow = await loadFolder(await agentDir({ "agent.yaml": toolsWith([`        parameters: ${flowSiblings}`]) }));
+
+      assert.equal(Object.keys(block.settings?.tools?.[0]?.definitions?.[0]?.parameters ?? {}).length, 100);
+      assert.equal(Object.keys(flow.settings?.tools?.[0]?.definitions?.[0]?.parameters ?? {}).length, 100);
     });
 
     it("refuses lists that open inside one another with a ConfigurationError", async () => {
