@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -287,6 +288,66 @@ func (s *PermissionsSuite) TestASignedInUsersRecordedClipIsNotRefused() {
 	status, code, _ := s.refusedWith(user, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", clipResponse)
 
 	s.NotEqual(errcode.PermissionDenied, code, status)
+}
+
+// A voice note is recorded voice that the router pays to transcribe, so it needs session.voice, which a
+// guest does not have.
+func (s *PermissionsSuite) TestAGuestIsRefusedAVoiceNoteAndItIsNotHeard() {
+	s.useApp(s.data.createApp())
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+	since := time.Now().UTC()
+
+	status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("guest"))
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Equal(`a guest cannot use "session.voice": sign the user in, or send the request from your server`, message)
+	s.heardNoNote(since)
+}
+
+func (s *PermissionsSuite) TestAnAnonymousUserIsRefusedAVoiceNoteAndItIsNotHeard() {
+	s.useApp(s.data.createApp())
+	opened := s.anonymousClient.createSession(CreateSessionRequest{})
+	since := time.Now().UTC()
+
+	status, code, message := s.refusedWith(s.anonymousClient, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("anonymous"))
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Equal(`an anonymous user cannot use "session.voice": sign the user in, or send the request from your server`, message)
+	s.heardNoNote(since)
+}
+
+// The control: a check that refused every device's voice note would refuse the signed-in user's too.
+func (s *PermissionsSuite) TestASignedInUsersVoiceNoteIsHeardAndAnswered() {
+	s.useApp(s.data.createApp())
+	opened := s.client.createSession(CreateSessionRequest{})
+	since := time.Now().UTC()
+
+	status := s.client.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("user"), nil)
+
+	s.Equal(http.StatusAccepted, status)
+	s.meteredRows(routing.STT, since, 1)
+}
+
+// The backend is never refused, whoever it acts for.
+func (s *PermissionsSuite) TestTheBackendsVoiceNoteIsHeardAndAnswered() {
+	s.useApp(s.data.createApp())
+	opened := s.serverClient.actingFor(s.client).createSession(CreateSessionRequest{})
+	since := time.Now().UTC()
+
+	status, body := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("backend"))
+
+	s.Equal(http.StatusAccepted, status, string(body))
+	s.meteredRows(routing.STT, since, 1)
+}
+
+// A refused note is never sent to the transcriber, which bills per note. Rows are written behind the request,
+// so the check is that a signed-in user's note is the only one the app was billed for.
+func (s *PermissionsSuite) heardNoNote(since time.Time) {
+	opened := s.client.createSession(CreateSessionRequest{})
+	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("control"), nil))
+	s.Equal(opened.Id, s.meteredRows(routing.STT, since, 1)[0].SessionID, "only the signed-in user's note was heard")
 }
 
 // A video source in the guest's own request is what the guest asked for, so it is refused, even
@@ -706,6 +767,21 @@ func (s *ShadowPermissionsSuite) TestAGuestsRecordedClipIsOnlyCounted() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
+// In shadow a guest's voice note is heard and answered as before, and is counted as the refusal enforce would make.
+func (s *ShadowPermissionsSuite) TestAGuestsVoiceNoteIsOnlyCounted() {
+	s.useApp(s.data.createApp())
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ResponseAudio)
+	before := testutil.ToFloat64(counted)
+	opened := s.guestClient.createSession(CreateSessionRequest{})
+	since := time.Now().UTC()
+
+	status := s.guestClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("shadow"), nil)
+
+	s.Equal(http.StatusAccepted, status)
+	s.meteredRows(routing.STT, since, 1)
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
 // Shadow keeps the memory the backend chose in a guest's fork, and counts it as the feature enforce
 // would take out.
 func (s *ShadowPermissionsSuite) TestShadowKeepsTheMemoryOfABackendOpenedSessionInAGuestsFork() {
@@ -842,6 +918,13 @@ func (s *RouterSuite) visionConfig() string {
 // clipResponse asks about a recorded clip that is no video. Past the permission check, the router
 // refuses it when it reads the clip.
 var clipResponse = CreateResponseRequest{Text: "What happens here?", Videos: &[]VideoSource{{Url: "data:video/mp4;base64,AAAA"}}}
+
+// voiceNote asks the agent a question in a voice note the stub transcriber can hear. A signed-in user's conversation
+// is a personal one, which needs a request id.
+func (s *RouterSuite) voiceNote(said string) CreateResponseRequest {
+	note := "data:audio/wav;base64," + base64.StdEncoding.EncodeToString(wavOf(said+" "+s.utils.uuid()))
+	return CreateResponseRequest{RequestId: pointerTo(s.utils.uuid()), Audio: &AudioSource{Url: note}}
+}
 
 // schedulingConfig is an agent config with the scheduling tools on, and search on by default.
 func (s *RouterSuite) schedulingConfig() string {
