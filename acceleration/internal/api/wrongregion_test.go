@@ -3,8 +3,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -76,6 +78,18 @@ func (s *wrongRegionHarness) refusedThrough(client *testClient, gateway string) 
 	s.Equal(codeWrongRegion, refused.Error.Code)
 	s.Contains(refused.Error.Message, `"`+regionURL+`"`)
 	s.Equal(regionURL, answer.Header.Get(regionURLHeader))
+}
+
+// policyUnreadLines are the lines that say the app's policy could not be read.
+func (s *wrongRegionHarness) policyUnreadLines() []string {
+	var lines []string
+	for line := range strings.SplitSeq(s.logged.String(), "\n") {
+		if strings.Contains(line, "could not read the routing policy of a request from a gateway") &&
+			strings.Contains(line, s.customerID()) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // WrongRegionSuite is the node with its region's address set.
@@ -158,6 +172,37 @@ func (s *WrongRegionSuite) TestARequestThroughAForeignGatewayWhosePolicyCannotBe
 		return strings.Contains(line, `msg="served a request"`) && strings.Contains(line, "status=503") &&
 			strings.Contains(line, "request_id="+answer.Header.Get(RequestIDHeader))
 	}), "the refusal has its access line")
+}
+
+// A store that is down fails every request of the app through a foreign gateway, and says so once.
+func (s *WrongRegionSuite) TestAPolicyThatCannotBeReadIsLoggedOnceAMinute() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	s.failFirstQueries(`"settings"`, 2)
+
+	for range 2 {
+		answer := s.through(s.serverClient, euShard)
+		s.Require().NoError(answer.Body.Close())
+		s.Require().Equal(http.StatusServiceUnavailable, answer.StatusCode)
+	}
+
+	s.Len(s.policyUnreadLines(), 1)
+}
+
+// A caller that hung up while its policy was read is no failure of the router's.
+func (s *WrongRegionSuite) TestACallerThatHangsUpWhileItsPolicyIsReadIsNotLogged() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	ctx, hangUp := context.WithCancel(s.T().Context())
+	s.hangUpOnQuery(`"settings"`, hangUp)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/agents/configs", nil)
+	request.Header = s.serverClient.with(edgeRegionHeader, euShard).header
+	answer := httptest.NewRecorder()
+
+	s.server.Config.Handler.ServeHTTP(answer, request)
+
+	s.Equal(statusClientClosed, answer.Code)
+	s.LessOrEqual(s.failing.left.Load(), int64(0), "the caller never hung up")
+	s.Empty(s.policyUnreadLines())
+	s.NotContains(s.logged.String(), "request_id="+answer.Header().Get(RequestIDHeader)+" ")
 }
 
 // A request through this node's own gateway reads no policy, so a store failure there does not

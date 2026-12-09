@@ -175,8 +175,16 @@ func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bo
 	}
 	policy, err := s.store.Apps.RoutingPolicy(r.Context(), customer, "")
 	if err != nil {
-		// A strict app's request is not served on a guess, as its new work is not (placed).
-		s.logger.Error("could not read the routing policy of a request from a gateway", "app_id", customer, "error", err)
+		// A caller that hung up is no failure of the router's, and nobody is left to answer.
+		if r.Context().Err() != nil {
+			w.WriteHeader(statusClientClosed)
+			return true
+		}
+		// A strict app's request is not served on a guess, as its new work is not (placed). A store
+		// that is down fails every such request: one line a minute per app says so.
+		if s.shardLogs.Due("unread:"+customer, time.Minute) {
+			s.logger.Error("could not read the routing policy of a request from a gateway", "app_id", customer, "error", err)
+		}
 		s.refuseLogged(w, r, errPolicyUnread)
 		return true
 	}
