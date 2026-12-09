@@ -368,8 +368,8 @@ func (s *SessionConnectorsSuite) TestTheBackendCarryingOnItsGuestsSessionKeepsTh
 	s.Contains(carried.Tools(), openEcho)
 }
 
-// The connectors a guest's session lost are the config's, so its backend gets them back by carrying
-// the session on, whether this process holds it or reads it from its row.
+// The connectors a guest's session lost come from the config. A backend gets them back when it
+// continues the session, whether this process still holds the session or reads it from the database.
 func (s *SessionConnectorsSuite) TestABackendCarryingOnAGuestsSessionGetsTheConfigsConnectorsOnBothPaths() {
 	connector := s.connector()
 	app, echo := s.connection(nil, connector)
@@ -393,8 +393,9 @@ func (s *SessionConnectorsSuite) TestABackendCarryingOnAGuestsSessionGetsTheConf
 	}
 }
 
-// The binding that needs approval comes back the same way: a guest's carry-on of its backend's session
-// took it out, and the backend's next carry-on, in this process, gives it back.
+// The binding that needs approval comes back the same way. When a guest continued its backend's
+// session, the binding was taken out. When the backend continues the session again in this process,
+// it gets the binding back.
 func (s *SessionConnectorsSuite) TestTheBackendCarryingOnAfterAGuestGetsTheConnectorThatNeedsApprovalBack() {
 	guest := s.data.createGuest()
 	connector := s.connector()

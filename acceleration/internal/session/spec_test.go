@@ -602,8 +602,8 @@ func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOp
 	s.Contains(configured, permission.SessionConnectors, "the config's bindings of a fork with no chosen connection")
 }
 
-// A backend that carries a device's session on gets back each feature the check took out and the
-// config turns on. A row with a drop and no restore, or a wrong one, would leave its feature off.
+// A backend that continues a device's session gets back each feature that the check took out and the
+// config turns on. A feature with a drop but no restore, or a wrong restore, would stay off.
 func (s *SpecSuite) TestRestoreDroppedGivesBackEachFeatureTheConfigTurnsOn() {
 	config := Spec{
 		Text: true, VideoSource: "camera", configVideo: "camera", Scheduling: store.AgentScheduling{Enabled: true},

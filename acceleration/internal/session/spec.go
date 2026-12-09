@@ -1035,8 +1035,8 @@ type guardedFeature struct {
 	configured func(Spec) bool
 	// drop takes the feature out. A feature the config or a fork can turn on needs one.
 	drop func(*Spec)
-	// restore puts back what drop took out, as config has it. A feature with a drop that the config
-	// can turn on needs one.
+	// restore puts back what drop took out, with the values in config. Every feature that has a drop
+	// and that the config can turn on needs a restore.
 	restore func(*Spec, Spec)
 	// served reports whether this deployment can give the feature. Nil means every deployment can.
 	// A feature the deployment cannot give is not counted, since the session never had it.
@@ -1215,8 +1215,8 @@ func (s Spec) HasDroppedFeatures() bool {
 	return len(s.droppedFeatures) > 0
 }
 
-// RestoreDropped gives back the features the check took out of an ended device's session, as config
-// has them. A backend that carries the session on is not checked, so it gets what the config turns on.
+// RestoreDropped gives back the features that the permission check took out of a device's session,
+// with the values in config. A backend that continues the session is not checked, so it gets them back.
 func (s *Spec) RestoreDropped(config Spec) {
 	for _, name := range s.droppedFeatures {
 		i := slices.IndexFunc(guardedFeatures, func(feature guardedFeature) bool { return feature.name == name })

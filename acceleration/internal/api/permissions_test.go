@@ -960,8 +960,8 @@ func (s *ShadowPermissionsSuite) TestShadowDropsNothing() {
 	s.Equal(1.0, testutil.ToFloat64(counted(permission.CheckSessionRefuse, permission.SessionVoice))-voices)
 }
 
-// In shadow a session's features are never taken out, so a carry-on of a session ended here keeps them
-// for the guest and for its backend alike.
+// In shadow mode no feature is ever taken out of a session. When a guest or its backend continues a
+// session that ended in this process, the session keeps all of them.
 func (s *ShadowPermissionsSuite) TestShadowCarryOnsOfASessionEndedHereKeepTheConfigsFeatures() {
 	configID := s.schedulingConfig()
 	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
@@ -1261,8 +1261,9 @@ func (s *RouterSuite) heldSession(id string) *session.Session {
 	return held
 }
 
-// The features a backend gets by carrying on a device's session do not depend on whether this process
-// still holds it: stopped through the API it is read from its row, ended here it is read from memory.
+// A backend that continues a device's ended session gets the same features in both cases. When the
+// session was stopped through the API, the router reads it from the database. When it ended in this
+// process, the router still holds it in memory.
 func (s *PermissionsSuite) TestABackendCarryingOnADevicesSessionGetsTheSameFeaturesOnBothPaths() {
 	configID := s.schedulingConfig()
 	for name, device := range map[string]*testClient{"guest": s.guestClient, "anonymous": s.anonymousClient} {
@@ -1281,8 +1282,8 @@ func (s *PermissionsSuite) TestABackendCarryingOnADevicesSessionGetsTheSameFeatu
 	}
 }
 
-// A session of no agent config has the default search, which a guest's session loses. Its backend
-// gets the search back on both paths, though there is no config to read.
+// A session with no agent config has the default search, and a guest's session loses it. A backend
+// that continues the session gets the search back in both cases, even though there is no config to read.
 func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfNoConfigGetsTheSearchOnBothPaths() {
 	backend := s.serverClient.actingFor(s.guestClient)
 	fromRow := s.guestClient.createSession(CreateSessionRequest{})
@@ -1338,8 +1339,8 @@ func unreadConfigLines(log *lockedLog, id string) []string {
 	return logged
 }
 
-// The control: a device's carry-on is checked again in full, so it needs no config to give anything
-// back and is answered as before when the config is gone.
+// Control: a device that continues its session is checked again in full. It reads no config, so it
+// still works when the config is gone.
 func (s *PermissionsSuite) TestAGuestCarryingOnItsSessionOfADeletedConfigIsLetIn() {
 	configID := s.schedulingConfig()
 	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
@@ -1352,8 +1353,8 @@ func (s *PermissionsSuite) TestAGuestCarryingOnItsSessionOfADeletedConfigIsLetIn
 	s.NotContains(s.heldSession(opened.Id).Tools(), "search")
 }
 
-// The control: nothing was taken out of a backend's own session, so its carry-on reads no config and
-// is answered as before when the config is gone.
+// Control: nothing was taken out of a backend's own session. When the backend continues it, the router
+// reads no config, so it still works when the config is gone.
 func (s *PermissionsSuite) TestABackendCarryingOnItsOwnSessionOfADeletedConfigIsLetIn() {
 	configID := s.schedulingConfig()
 	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &configID})
@@ -1366,8 +1367,8 @@ func (s *PermissionsSuite) TestABackendCarryingOnItsOwnSessionOfADeletedConfigIs
 	s.Contains(s.heldSession(opened.Id).Tools(), "search")
 }
 
-// The control: the device's own carry-on of a session ended here is checked as before. A backend's
-// carry-on in between does not hand the device what it restored.
+// Control: a device that continues its own session that ended here still loses the features. When the
+// backend continued the session in between, the device does not get the backend's features.
 func (s *PermissionsSuite) TestADeviceCarryingOnItsSessionEndedHereStillLosesTheFeatures() {
 	configID := s.schedulingConfig()
 	for name, device := range map[string]*testClient{"guest": s.guestClient, "anonymous": s.anonymousClient} {
