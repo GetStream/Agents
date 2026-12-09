@@ -2,13 +2,11 @@
 
 #ifdef RCT_NEW_ARCH_ENABLED
 
-#if __has_include(<stream_agents_react_native/stream_agents_react_native-Swift.h>)
-#import <stream_agents_react_native/stream_agents_react_native-Swift.h>
-#elif __has_include("stream_agents_react_native-Swift.h")
-#import "stream_agents_react_native-Swift.h"
-#else
-#error "Unable to import generated Swift header for StreamAgentsDictation."
-#endif
+#import "StreamAgentsDictationAPI.h"
+
+// Implemented in StreamAgentsDictationModule.swift.
+@interface StreamAgentsDictationModule : NSObject <StreamAgentsDictationModuleAPI>
+@end
 
 static NSString *const StreamAgentsDictationOnStateEventName = @"StreamAgentsDictationOnState";
 static NSString *const StreamAgentsDictationOnResultEventName = @"StreamAgentsDictationOnResult";

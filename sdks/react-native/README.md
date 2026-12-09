@@ -47,6 +47,7 @@ In a React Native app without Expo, install with npm, use `react-native-image-pi
 - Add `react-native-worklets/plugin` last in `babel.config.js`, and run `pod install` in `ios/`.
 - For dictation, put `$StreamAgentsEnableDictation = true` above `use_native_modules!` in the Podfile, add `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription` to `Info.plist`, and add `RECORD_AUDIO` to the Android manifest. iOS stops the app if a usage text is missing.
 - For the composer's camera, add `NSCameraUsageDescription` and `CAMERA`.
+- An app that React Native 0.88+ builds with Swift Package Manager (`npx react-native spm`) links the package without CocoaPods. The Podfile switch doesn't apply there: turn dictation on with `"stream-agents": { "enableDictation": true }` in the app's `package.json` (CocoaPods reads it too), and reset Xcode's package caches after changing it.
 
 ## Quickstart
 
