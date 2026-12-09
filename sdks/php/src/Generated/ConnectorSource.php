@@ -16,7 +16,7 @@ final readonly class ConnectorSource
 {
     public function __construct(
         public ConnectorSourceKind|string $kind,
-        // If true, every tool of the source only reads. Shown only on a custom connector.
+        // If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only o...
         public ?bool $readOnly = null,
         // The tools of the source that only read, by name. Shown only on a custom connector.
         /** @var list<string>|null */

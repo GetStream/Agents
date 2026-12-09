@@ -64,8 +64,8 @@ class Connector:
                 in, and on a connector that was never synced or was written since by anything that is not a sync.
             identity (list[str] | Unset): The claims of the id_token that make the account id, in order. Shown only on a
                 custom connector.
-            owner_email (bool | Unset): If true, the first consent of a connection a user owns must sign in with that user's
-                email. Shown only on a custom connector.
+            owner_email (bool | Unset): If true, a user's first consent must sign in with the email you gave for that user.
+                Shown only on a custom connector.
             rate_limit_per (ConnectorRateLimitScope | Unset): app counts the calls of every connection of the app together,
                 tenant those to one organization at the provider, and user those to one account.
             refresh_ttl_seconds (int | Unset): How long a refresh token lives, in seconds. Shown only on a custom connector.

@@ -6682,11 +6682,11 @@ export type components = {
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
-            /** @description If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector. */
+            /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
             readonly owner_email?: boolean;
             /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
-            /** @description What a 429 from the provider holds calls for. Shown only on a custom connector. */
+            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /**
              * Format: uri
@@ -7015,7 +7015,7 @@ export type components = {
         /** @description One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential. */
         readonly ConnectorSource: {
             readonly kind: components["schemas"]["ConnectorSourceKind"];
-            /** @description If true, every tool of the source only reads. Shown only on a custom connector. */
+            /** @description If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector. */
             readonly read_only?: boolean;
             /** @description The tools of the source that only read, by name. Shown only on a custom connector. */
             readonly read_only_tools?: readonly string[];
@@ -7401,11 +7401,11 @@ export type components = {
             /** @description The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes. */
             readonly identity?: readonly string[] | null;
             readonly name: string;
-            /** @description If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes. */
+            /** @description If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes. */
             readonly owner_email?: boolean;
-            /** @description What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call. */
+            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
-            /** @description If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write. */
+            /** @description If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write. */
             readonly read_only?: boolean;
             /** @description The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only. */
             readonly read_only_tools?: readonly string[] | null;
@@ -7414,13 +7414,13 @@ export type components = {
              * @description How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
              */
             readonly refresh_ttl_seconds?: number;
-            /** @description If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes. */
+            /** @description If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes. */
             readonly revoke_on_delete?: boolean;
             /** @description How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for, each an RFC 6749 scope token. */
             readonly scopes?: readonly string[] | null;
-            /** @description If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive. */
+            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
             readonly sensitive?: boolean;
             /** @description The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one. */
             readonly sync_hash?: string;

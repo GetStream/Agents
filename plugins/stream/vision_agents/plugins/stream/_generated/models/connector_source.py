@@ -20,7 +20,8 @@ class ConnectorSource:
         Attributes:
             kind (ConnectorSourceKind): mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest
                 lists.
-            read_only (bool | Unset): If true, every tool of the source only reads. Shown only on a custom connector.
+            read_only (bool | Unset): If true, the router treats every tool the source lists, now and later, as one that
+                only reads. Shown only on a custom connector.
             read_only_tools (list[str] | Unset): The tools of the source that only read, by name. Shown only on a custom
                 connector.
     """

@@ -58,9 +58,9 @@ final readonly class Connector
         // The claims of the id_token that make the account id, in order. Shown only on a custom connector.
         /** @var list<string>|null */
         public ?array $identity = null,
-        // If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a...
+        // If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom...
         public ?bool $ownerEmail = null,
-        // What a 429 from the provider holds calls for. Shown only on a custom connector.
+        // Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every conn...
         public ConnectorRateLimitScope|string|null $rateLimitPer = null,
         // How long a refresh token lives, in seconds. Shown only on a custom connector.
         public ?int $refreshTtlSeconds = null,

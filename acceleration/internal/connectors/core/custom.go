@@ -75,14 +75,6 @@ func CheckBaseURL(ctx context.Context, baseURL string) error {
 // well over the longest list shipped, Slack's 29 (providers/slack.yaml), and is not measured
 // either. A scope is RFC 6749 section 3.3's scope-token, %x21 / %x23-5B / %x5D-7E, so it can
 // hold neither a space nor a quote.
-//
-// An identity claim is captured under its own name, which Manifest.Validate holds to a lowercase
-// identifier; 64 characters caps it as the id is capped. 8 claims is well over the 2 parts of the
-// longest built-in identity (providers/slack.yaml), not measured. A tool name is at most 128
-// characters, as the MCP Go SDK refuses a longer one (go-sdk v1.8.0 mcp/tool.go, validateToolName),
-// and a server lists at most as many read-only tools as an http connector may list (maxHTTPTools).
-// Ten years of refresh_ttl is a guess at a lifetime nobody needs to exceed, and keeps it far inside
-// what a time.Duration holds.
 const (
 	CustomIDPattern            = `^custom_[a-z][a-z0-9_]{0,56}$`
 	CustomIDPatternDescription = "custom_ then a lowercase letter, then up to 56 lowercase letters, digits or underscores"
@@ -94,12 +86,14 @@ const (
 	ScopeTokenPattern          = `^[!#-\[\]-~]+$`
 	ScopeTokenDescription      = "an RFC 6749 scope token"
 
+	// A claim is captured under its own name, which Manifest.Validate holds to a lowercase
+	// identifier; 64 characters, as an id has.
 	CustomClaimPattern            = `^[a-z][a-z0-9_]{0,63}$`
 	CustomClaimPatternDescription = "a lowercase letter, then up to 63 lowercase letters, digits or underscores"
-	CustomIdentityMaxItems        = 8
-	CustomToolNameMaxLength       = 128
-	CustomReadOnlyToolsMaxItems   = maxHTTPTools
-	CustomRefreshTTLMax           = Duration(10 * 365 * 24 * time.Hour)
+	CustomIdentityMaxItems        = 8                                   // well over the 2 parts of the longest built-in identity
+	CustomToolNameMaxLength       = 128                                 // the MCP Go SDK refuses a longer tool name
+	CustomReadOnlyToolsMaxItems   = maxHTTPTools                        // as many tools as an http connector may list
+	CustomRefreshTTLMax           = Duration(10 * 365 * 24 * time.Hour) // ten years: far above any refresh lifetime, far below what a time.Duration holds
 )
 
 // The names the API's request gives the protections of a custom connector, for the errors that
@@ -113,8 +107,8 @@ const (
 	CustomFieldRefreshTTL     = "refresh_ttl_seconds"
 )
 
-// The scheme and the scope a custom connector's owner_email and identity need: only an
-// oauth2_code consent that asks for openid gets an id_token (OpenID Connect Core 1.0 section 3.1.2.1).
+// owner_email and identity need an id_token, and only an oauth2_code consent that asks for openid
+// gets one.
 const (
 	customOAuthScheme = "oauth2_code"
 	customOpenIDScope = "openid"
@@ -187,8 +181,8 @@ type CustomFieldError struct {
 
 func (e CustomFieldError) Error() string { return e.Field + " " + e.Message }
 
-// ProtectionErrors are the protections c cannot have as sent. Each depends on another field, so
-// the API answers each as a refused field before CustomManifest runs, and an import gets the first.
+// ProtectionErrors lists each protection that needs a field c does not set. The API answers each
+// as a refused field; an import gets the first.
 func (c CustomConnector) ProtectionErrors() []CustomFieldError {
 	var errs []CustomFieldError
 	idToken := slices.Contains(c.Schemes, customOAuthScheme) && slices.Contains(c.Scopes, customOpenIDScope)
@@ -218,9 +212,8 @@ func (c CustomConnector) ProtectionErrors() []CustomFieldError {
 	return errs
 }
 
-// captures are the capture rules c's identity and owner_email read: each claim of the id_token
-// under its own name, and for owner_email the email and an optional email_verified, as
-// Manifest.Validate asks of it.
+// captures returns the id_token capture rules for c's identity claims and, with owner_email, for
+// email and the optional email_verified.
 func (c CustomConnector) captures() []CaptureRule {
 	var rules []CaptureRule
 	claim := func(name string, optional bool) {
@@ -334,8 +327,8 @@ func (m Manifest) AsCustom(id string) (Manifest, error) {
 	if len(m.ToolSources) > 0 {
 		readOnly, readOnlyTools = !m.ToolSources[0].SendsOut(), m.ToolSources[0].ReadOnlyTools
 	}
-	// Identity names captured values, which a custom connector captures from the id_token under
-	// the claim's own name: a capture of another kind makes the rebuilt manifest differ.
+	// A custom connector captures identity values from the id_token under the claim's own name. A
+	// manifest that captures them another way cannot be rebuilt as the same one.
 	rebuilt, err := CustomManifest(CustomConnector{
 		ID: id, Name: m.Name, Category: m.Category, Description: m.Description,
 		Endpoint: m.Endpoints[SourceKindMCP], BaseURL: m.Endpoints[SourceKindHTTP], Tools: tools,

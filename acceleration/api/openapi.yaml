@@ -3606,7 +3606,7 @@ components:
         name:
           type: string
         owner_email:
-          description: If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+          description: If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
           type: boolean
         provider_app:
           $ref: '#/components/schemas/ConnectorProviderAppFields'
@@ -3614,7 +3614,7 @@ components:
           readOnly: true
         rate_limit_per:
           $ref: '#/components/schemas/ConnectorRateLimitScope'
-          description: What a 429 from the provider holds calls for. Shown only on a custom connector.
+          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector.'
         redirect_uri:
           description: 'The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.'
           format: uri
@@ -4222,7 +4222,7 @@ components:
         kind:
           $ref: '#/components/schemas/ConnectorSourceKind'
         read_only:
-          description: If true, every tool of the source only reads. Shown only on a custom connector.
+          description: If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
           type: boolean
         read_only_tools:
           description: The tools of the source that only read, by name. Shown only on a custom connector.
@@ -4884,13 +4884,13 @@ components:
           minLength: 1
           type: string
         owner_email:
-          description: If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+          description: 'If true, a user''s first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.'
           type: boolean
         rate_limit_per:
           $ref: '#/components/schemas/ConnectorRateLimitScope'
-          description: 'What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call.'
+          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.'
         read_only:
-          description: If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+          description: If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
           type: boolean
         read_only_tools:
           description: The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
@@ -4909,7 +4909,7 @@ components:
           minimum: 1
           type: integer
         revoke_on_delete:
-          description: If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+          description: If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
           type: boolean
         schemes:
           description: 'How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.'
@@ -4929,7 +4929,7 @@ components:
           type: array
           uniqueItems: true
         sensitive:
-          description: If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+          description: If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
           type: boolean
         sync_hash:
           description: 'The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.'

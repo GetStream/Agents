@@ -4092,13 +4092,13 @@ pub struct Connector {
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub inputs: ::std::option::Option<::std::vec::Vec<ConnectorInput>>,
     pub name: ::std::string::String,
-    ///If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+    ///If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_email: ::std::option::Option<bool>,
     ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
-    ///What a 429 from the provider holds calls for. Shown only on a custom connector.
+    ///Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -4861,7 +4861,7 @@ pub struct ConnectorSetupStep {
 #[serde(deny_unknown_fields)]
 pub struct ConnectorSource {
     pub kind: ConnectorSourceKind,
-    ///If true, every tool of the source only reads. Shown only on a custom connector.
+    ///If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub read_only: ::std::option::Option<bool>,
     ///The tools of the source that only read, by name. Shown only on a custom connector.
@@ -5547,13 +5547,13 @@ pub struct CustomConnectorRequest {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub identity: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     pub name: ::std::string::String,
-    ///If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+    ///If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_email: ::std::option::Option<bool>,
-    ///What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call.
+    ///Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
-    ///If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+    ///If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub read_only: ::std::option::Option<bool>,
     ///The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
@@ -5562,7 +5562,7 @@ pub struct CustomConnectorRequest {
     ///How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub refresh_ttl_seconds: ::std::option::Option<i64>,
-    ///If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+    ///If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub revoke_on_delete: ::std::option::Option<bool>,
     ///How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
@@ -5571,7 +5571,7 @@ pub struct CustomConnectorRequest {
     ///The scopes a consent asks for, each an RFC 6749 scope token.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    ///If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+    ///If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub sensitive: ::std::option::Option<bool>,
     ///The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.

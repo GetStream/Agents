@@ -5424,7 +5424,7 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
-        /// If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector.
+        /// If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("owner_email")]
         public bool? OwnerEmail { get; set; } = default!;
@@ -5436,7 +5436,7 @@ namespace GetStream.VisionAgents.Models
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
 
         /// <summary>
-        /// What a 429 from the provider holds calls for. Shown only on a custom connector.
+        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
         public string? RateLimitPer { get; set; } = default!;
@@ -6282,7 +6282,7 @@ namespace GetStream.VisionAgents.Models
         public string Kind { get; set; } = default!;
 
         /// <summary>
-        /// If true, every tool of the source only reads. Shown only on a custom connector.
+        /// If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("read_only")]
         public bool? ReadOnly { get; set; } = default!;
@@ -7358,19 +7358,19 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
-        /// If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+        /// If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("owner_email")]
         public bool? OwnerEmail { get; set; } = default!;
 
         /// <summary>
-        /// What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call.
+        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
         public string? RateLimitPer { get; set; } = default!;
 
         /// <summary>
-        /// If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write.
+        /// If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("read_only")]
         public bool? ReadOnly { get; set; } = default!;
@@ -7388,7 +7388,7 @@ namespace GetStream.VisionAgents.Models
         public long? RefreshTtlSeconds { get; set; } = default!;
 
         /// <summary>
-        /// If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+        /// If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("revoke_on_delete")]
         public bool? RevokeOnDelete { get; set; } = default!;
@@ -7406,7 +7406,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<string>? Scopes { get; set; } = default!;
 
         /// <summary>
-        /// If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive.
+        /// If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("sensitive")]
         public bool? Sensitive { get; set; } = default!;

@@ -34,15 +34,11 @@ var errNoCustomConnector = notFound("the app has no custom connector with this i
 // counted. Ten keeps the message a line a person reads; it is not measured.
 const usesNamed = 10
 
-// Connector is one connector as the catalog shows it and a connection is created from: the
-// revision of its definition (store.ConnectorDefinition) the request read. It is the
-// non-secret part of the manifest: what a caller chooses between (schemes, inputs, scopes,
-// who owns the OAuth client, how it is reached). Everything the router reads to connect is left
-// out: a built-in's endpoints, vars, authorize and token parameters, capture and identity rules,
-// refresh and rate limits, the sources' endpoints, headers and tools, hooks and the operator's
-// client variables. A custom connector's endpoint is left out too: an MCP URL can carry a
-// secret in its path (AI-837), and an http API's base URL can. A custom connector shows the
-// protections the app set on it, as the create took them, so a client can send them back.
+// Connector is one connector as the catalog shows it: only what a caller chooses between, never
+// what the router reads to connect. A custom connector's endpoint stays out too, since an MCP URL
+// or an http API's base URL can carry a secret in its path. A custom connector also shows the
+// protections the app set, so a client can send them back: read_only and read_only_tools come
+// back on its tool source, the others at the top level.
 type Connector struct {
 	ID          string                      `json:"id" doc:"Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does."`
 	Revision    int                         `json:"revision" readOnly:"true" doc:"The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected."`
@@ -65,17 +61,17 @@ type Connector struct {
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"When this revision was stored."`
 
 	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data. Shown only on a custom connector."`
-	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, the first consent of a connection a user owns must sign in with that user's email. Shown only on a custom connector."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector."`
 	Identity          []string                `json:"identity,omitempty" nullable:"false" doc:"The claims of the id_token that make the account id, in order. Shown only on a custom connector."`
 	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector."`
 	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" doc:"How long a refresh token lives, in seconds. Shown only on a custom connector."`
-	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"What a 429 from the provider holds calls for. Shown only on a custom connector."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector."`
 }
 
 // ConnectorSource is one source of a connector's tools, as the catalog shows it.
 type ConnectorSource struct {
 	Kind          ConnectorSourceKind `json:"kind"`
-	ReadOnly      bool                `json:"read_only,omitempty" doc:"If true, every tool of the source only reads. Shown only on a custom connector."`
+	ReadOnly      bool                `json:"read_only,omitempty" doc:"If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector."`
 	ReadOnlyTools []string            `json:"read_only_tools,omitempty" nullable:"false" doc:"The tools of the source that only read, by name. Shown only on a custom connector."`
 }
 
@@ -111,8 +107,8 @@ func (ConnectorRateLimitScope) Schema(registry huma.Registry) *huma.Schema {
 		"app counts the calls of every connection of the app together, tenant those to one organization at the provider, "+
 			"and user those to one account.",
 		string(core.RateLimitPerApp), string(core.RateLimitPerTenant), string(core.RateLimitPerUser))
-	// Named, since ConnectionOwnerType has app and user too: unnamed, the Go SDK would rename
-	// both enums' constants.
+	// Named so the Go SDK does not rename the constants of this enum and of ConnectionOwnerType,
+	// which both have app and user.
 	registry.Map()[name].Extensions = map[string]any{
 		"x-enum-varnames": []string{"ConnectorRateLimitScopeApp", "ConnectorRateLimitScopeTenant", "ConnectorRateLimitScopeUser"},
 	}
@@ -261,14 +257,14 @@ type CustomConnectorRequest struct {
 
 	CheckChanges bool `json:"check_changes,omitempty" doc:"Refuse the create, with unsynced_changes (409), when the newest revision of the id carries no sync_hash, because no sync wrote it, and says something else than this definition: a sync would write over an edit made outside it, in the dashboard, say. The same definition is not refused. Omitted, the create stores the next revision, as a sync that means to write over the edit wants."`
 
-	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data, and an agent config that binds it cannot also grant a tool that may send data out without a person's approval. If you do not send it, the connector is not sensitive."`
-	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, the first consent of a connection a user owns must sign in with the email your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes."`
+	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes."`
 	Identity          []string                `json:"identity,omitempty" uniqueItems:"true" doc:"The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes."`
-	ReadOnly          bool                    `json:"read_only,omitempty" doc:"If true, every tool of the MCP server only reads, so a sensitive connector's own tools can be granted. Only with endpoint. If you do not send it, each tool may write."`
+	ReadOnly          bool                    `json:"read_only,omitempty" doc:"If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write."`
 	ReadOnlyTools     []string                `json:"read_only_tools,omitempty" uniqueItems:"true" doc:"The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only."`
-	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection, its user or the app's OAuth client revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes."`
+	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes."`
 	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" minimum:"1" doc:"How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires."`
-	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"What a 429 from the provider holds calls for: the router sends no call with the same key until its Retry-After passes. If you do not send it, a 429 holds no call."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call."`
 }
 
 func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -304,7 +300,7 @@ func (r *CustomConnectorRequest) Validate(context.Context) error {
 	return field.List(errs...).Err()
 }
 
-// custom is the request as core's custom connector, before anything checks it.
+// custom returns the request as a core.CustomConnector, without checking it.
 func (r *CustomConnectorRequest) custom() core.CustomConnector {
 	var client core.ClientPolicy
 	if r.Client != nil {

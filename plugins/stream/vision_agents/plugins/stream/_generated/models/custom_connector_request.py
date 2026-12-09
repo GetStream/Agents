@@ -45,22 +45,25 @@ class CustomConnectorRequest:
             stores the next revision, as a sync that means to write over the edit wants.
         identity (list[str] | None | Unset): The claims of the id_token that make the account id, in order, such as sub.
             A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
-        owner_email (bool | Unset): If true, the first consent of a connection a user owns must sign in with the email
-            your backend gave for that user, or nothing is stored. Needs oauth2_code in schemes and openid in scopes.
+        owner_email (bool | Unset): If true, a user's first consent must sign in with the email your backend gave for
+            that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails:
+            an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
         rate_limit_per (ConnectorRateLimitScope | Unset): app counts the calls of every connection of the app together,
             tenant those to one organization at the provider, and user those to one account.
-        read_only (bool | Unset): If true, every tool of the MCP server only reads, so a sensitive connector's own tools
-            can be granted. Only with endpoint. If you do not send it, each tool may write.
+        read_only (bool | Unset): If true, every tool of the MCP server only reads. Set it for a sensitive connector
+            whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now
+            and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's
+            tools may write.
         read_only_tools (list[str] | None | Unset): The tools of the MCP server that only read, by name, for a server
             that also has tools that write. Only with endpoint, and not with read_only.
         refresh_ttl_seconds (int | Unset): How long a refresh token lives, in seconds, counted from each time the
             provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its
             refresh token expires.
-        revoke_on_delete (bool | Unset): If true, deleting a connection, its user or the app's OAuth client revokes the
-            grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
-        sensitive (bool | Unset): If true, the connector's tools read private data, and an agent config that binds it
-            cannot also grant a tool that may send data out without a person's approval. If you do not send it, the
-            connector is not sensitive.
+        revoke_on_delete (bool | Unset): If true, deleting a connection, its user, the app's OAuth client or the
+            connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+        sensitive (bool | Unset): If true, the connector's tools read private data. An agent config that binds it cannot
+            also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before
+            is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
     """
 
     id: str
