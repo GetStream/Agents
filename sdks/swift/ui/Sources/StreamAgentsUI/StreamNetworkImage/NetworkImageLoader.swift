@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 
 /// A type that loads and caches images.
 @available(iOS 15.0, macOS 12.0, *)
@@ -9,96 +8,13 @@ protocol NetworkImageLoader: AnyObject, Sendable {
   func image(from url: URL) async throws -> CGImage
 }
 
-// MARK: - DefaultNetworkImageLoader
-
-/// The default network image loader.
+/// Bridges the nonisolated `NetworkImageLoader` environment default to `RemoteImageLoader.shared`.
 @available(iOS 15.0, macOS 12.0, *)
-actor DefaultNetworkImageLoader {
-  private enum Constants {
-    static let memoryCapacity = 10 * 1024 * 1024
-    static let diskCapacity = 100 * 1024 * 1024
-    static let timeoutInterval: TimeInterval = 15
-  }
+final class DefaultNetworkImageLoader: NetworkImageLoader, Sendable {
+  static let shared = DefaultNetworkImageLoader()
 
-  private let data: (URL) async throws -> (Data, URLResponse)
-  private let cache: NetworkImageCache
-
-  private var ongoingTasks: [URL: Task<CGImage, Error>] = [:]
-
-  /// Creates a default network image cache.
-  /// - Parameter countLimit: The maximum number of images that the cache should hold. If `0`,
-  ///                         there is no count limit. The default value is `0`.
-
-  /// Creates a default network image loader.
-  /// - Parameters:
-  ///   - cache: The network image cache that this loader will use to store the images.
-  ///   - session: The session that this loader will use to fetch the images.
-  init(cache: NetworkImageCache, session: URLSession) {
-    self.init(cache: cache, data: session.data(from:))
-  }
-
-  /// A shared network image loader.
-  static let shared = DefaultNetworkImageLoader(
-    cache: .default,
-    session: .imageLoading(
-      memoryCapacity: Constants.memoryCapacity,
-      diskCapacity: Constants.diskCapacity,
-      timeoutInterval: Constants.timeoutInterval
-    )
-  )
-
-  init(
-    cache: NetworkImageCache,
-    data: @escaping (URL) async throws -> (Data, URLResponse)
-  ) {
-    self.data = data
-    self.cache = cache
-  }
-}
-
-@available(iOS 15.0, macOS 12.0, *)
-extension DefaultNetworkImageLoader: NetworkImageLoader {
   func image(from url: URL) async throws -> CGImage {
-    if let image = self.cache.image(for: url) {
-      return image
-    }
-
-    if let task = self.ongoingTasks[url] {
-      return try await task.value
-    }
-
-    let task = Task<CGImage, Error> {
-      let (data, response) = try await self.data(url)
-
-      // remove ongoing task
-      self.ongoingTasks.removeValue(forKey: url)
-
-      guard let statusCode = (response as? HTTPURLResponse)?.statusCode,
-        200..<300 ~= statusCode
-      else {
-        throw URLError(.badServerResponse)
-      }
-
-      guard
-        let source = CGImageSourceCreateWithData(data as CFData, nil),
-        let image = CGImageSourceCreateImageAtIndex(
-          source, 0,
-          [kCGImageSourceShouldCache: true] as CFDictionary
-        )
-      else {
-        throw URLError(.cannotDecodeContentData)
-      }
-
-      // add image to cache
-      self.cache.setImage(image, for: url)
-
-      return image
-    }
-
-    // add ongoing task
-    self.ongoingTasks[url] = task
-
-    return try await task.value
+    try await RemoteImageLoader.shared.image(from: url)
   }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 import StreamAgentsCore
-import StreamAgentsUI
+@testable import StreamAgentsUI
 import StreamAgentsVoice
 import StreamCoreUI
 import SwiftUI
@@ -137,6 +137,54 @@ import Testing
         #expect(appearance.colors.voiceVisualization == [.systemTeal])
         #expect(appearance.colors.voiceListeningVisualization == [.systemPink, .systemPurple])
         #expect(!VoiceIndicator.defaultListeningColors.isEmpty)
+    }
+
+    @Test func sharedRemoteImageLoaderValidatesSchemesAndCachesFailures() async {
+        #expect(RemoteImageLoader.url(from: "https://example.com/a.png") != nil)
+        #expect(RemoteImageLoader.url(from: "http://example.com/a.png") != nil)
+        #expect(RemoteImageLoader.url(from: "file:///etc/passwd") == nil)
+        #expect(RemoteImageLoader.url(from: "javascript:alert(1)") == nil)
+
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            var value = 0
+            func increment() {
+                lock.lock()
+                value += 1
+                lock.unlock()
+            }
+        }
+        let fetches = Counter()
+        let loader = RemoteImageLoader(
+            maxBytes: 4,
+            failureLifetime: 60,
+            fetch: { _, _ in
+                fetches.increment()
+                return Data([1, 2, 3, 4, 5])
+            }
+        )
+        let url = URL(string: "https://example.com/oversized.png")!
+        let first = await loader.image(for: url)
+        #expect(first == nil)
+        #expect(loader.hasFailed(url))
+        let second = await loader.image(for: url)
+        #expect(second == nil)
+        #expect(fetches.value == 1)
+    }
+
+    @Test func markdownFilteringLinksStripsDisallowedSchemes() {
+        let content = MarkdownContent("Visit [Stream](https://getstream.io) or [Call](tel:12345)")
+        let filtered = content.filteringLinks { $0.scheme == "https" }
+        guard case let .paragraph(inlines)? = filtered.blocks.first else {
+            Issue.record("Expected paragraph block")
+            return
+        }
+        let links = inlines.compactMap { inline -> String? in
+            if case let .link(destination, _) = inline { return destination }
+            return nil
+        }
+        #expect(links == ["https://getstream.io"])
+        #expect(inlines.renderPlainText().contains("Call"))
     }
 }
 

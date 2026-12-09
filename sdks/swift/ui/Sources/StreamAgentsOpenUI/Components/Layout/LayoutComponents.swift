@@ -355,7 +355,7 @@ struct StepsView: View {
                             .foregroundStyle(theme.colors.textPrimary)
                         if let details = props["details"] {
                             if let text = details.stringValue {
-                                MarkdownView(text, font: theme.fonts.bodySmall, foreground: theme.colors.textSecondary)
+                                MarkdownView(text, fontSize: 15, foreground: theme.colors.textSecondary)
                             } else {
                                 context.render(details)
                             }

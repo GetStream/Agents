@@ -250,22 +250,22 @@ struct StackView: View {
 @available(iOS 17.0, macOS 14.0, *)
 struct TextContentView: View {
     let context: ComponentContext
-    @Environment(\.openUITheme) private var theme
     @Environment(\.openUICitationSources) private var sources
 
     var body: some View {
         let text = context.props.text("text") ?? ""
-        MarkdownView(Citations.link(text, sources: sources), font: font(context.props.string("size")))
+        let (size, weight) = fontStyle(context.props.string("size"))
+        MarkdownView(Citations.link(text, sources: sources), fontSize: size, fontWeight: weight)
             .textSelection(.enabled)
     }
 
-    private func font(_ size: String?) -> Font {
+    private func fontStyle(_ size: String?) -> (CGFloat?, Font.Weight?) {
         switch size {
-        case "small": return theme.fonts.bodySmall
-        case "large": return theme.fonts.bodyLarge
-        case "small-heavy": return theme.fonts.bodySmall.weight(.semibold)
-        case "large-heavy": return theme.fonts.bodyLarge.weight(.bold)
-        default: return theme.fonts.body
+        case "small": return (15, nil)
+        case "large": return (20, nil)
+        case "small-heavy": return (15, .semibold)
+        case "large-heavy": return (20, .bold)
+        default: return (nil, nil)
         }
     }
 }
@@ -369,7 +369,7 @@ struct CalloutView: View {
                             .foregroundStyle(theme.colors.textPrimary)
                     }
                     if let description = context.props.text("description"), !description.isEmpty {
-                        MarkdownView(description, font: theme.fonts.bodySmall, foreground: theme.colors.textSecondary)
+                        MarkdownView(description, fontSize: 15, foreground: theme.colors.textSecondary)
                     }
                 }
                 Spacer(minLength: 0)

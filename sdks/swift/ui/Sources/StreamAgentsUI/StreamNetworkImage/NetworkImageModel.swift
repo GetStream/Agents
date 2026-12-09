@@ -6,7 +6,7 @@ import SwiftUI
   @Published private(set) var image: NetworkImageState = .empty
 
   private var transaction = Transaction()
-  private var imageLoader: NetworkImageLoader = DefaultNetworkImageLoader.shared
+  private var imageLoader: NetworkImageLoader = RemoteImageLoader.shared
 
   // MARK: Actions
 
