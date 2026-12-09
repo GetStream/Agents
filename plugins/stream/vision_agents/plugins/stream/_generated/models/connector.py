@@ -66,8 +66,10 @@ class Connector:
                 custom connector.
             owner_email (bool | Unset): If true, a user's first consent must sign in with the email you gave for that user.
                 Shown only on a custom connector.
-            rate_limit_per (ConnectorRateLimitScope | Unset): app counts the calls of every connection of the app together,
-                tenant those to one organization at the provider, and user those to one account.
+            rate_limit_per (ConnectorRateLimitScope | Unset): Which connections pause together after the provider answers
+                429. app is every connection of the app, tenant every connection with the same first identity claim, and user
+                every connection to the same account. Without identity, tenant and user pause only the connection that got the
+                429.
             refresh_ttl_seconds (int | Unset): How long a refresh token lives, in seconds. Shown only on a custom connector.
             revoke_on_delete (bool | Unset): If true, deleting a connection revokes its grant at the provider. Shown only on
                 a custom connector.

@@ -6017,7 +6017,7 @@ type Connector struct {
 	// ProviderApp The customer's own provider app a channel's events are verified with.
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty"`
 
-	// RateLimitPer app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+	// RateLimitPer Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
 	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
 
 	// RedirectUri The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6354,7 +6354,7 @@ type ConnectorProviderAppRequest struct {
 	Name string `json:"name"`
 }
 
-// ConnectorRateLimitScope app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+// ConnectorRateLimitScope Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
 type ConnectorRateLimitScope string
 
 // ConnectorSandbox How code in an agent's sandbox reaches the provider's API with a connection's credential.
@@ -6856,7 +6856,7 @@ type CustomConnectorRequest struct {
 	// OwnerEmail If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
 	OwnerEmail *bool `json:"owner_email,omitempty"`
 
-	// RateLimitPer app counts the calls of every connection of the app together, tenant those to one organization at the provider, and user those to one account.
+	// RateLimitPer Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
 	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
 
 	// ReadOnly If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.

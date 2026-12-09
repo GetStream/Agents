@@ -104,8 +104,9 @@ type ConnectorRateLimitScope string
 func (ConnectorRateLimitScope) Schema(registry huma.Registry) *huma.Schema {
 	const name = "ConnectorRateLimitScope"
 	ref := namedEnum(registry, name,
-		"app counts the calls of every connection of the app together, tenant those to one organization at the provider, "+
-			"and user those to one account.",
+		"Which connections pause together after the provider answers 429. app is every connection of the app, "+
+			"tenant every connection with the same first identity claim, and user every connection to the same account. "+
+			"Without identity, tenant and user pause only the connection that got the 429.",
 		string(core.RateLimitPerApp), string(core.RateLimitPerTenant), string(core.RateLimitPerUser))
 	// Named so the Go SDK does not rename the constants of this enum and of ConnectionOwnerType,
 	// which both have app and user.

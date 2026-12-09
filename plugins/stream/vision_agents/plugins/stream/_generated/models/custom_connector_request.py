@@ -48,8 +48,10 @@ class CustomConnectorRequest:
         owner_email (bool | Unset): If true, a user's first consent must sign in with the email your backend gave for
             that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails:
             an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
-        rate_limit_per (ConnectorRateLimitScope | Unset): app counts the calls of every connection of the app together,
-            tenant those to one organization at the provider, and user those to one account.
+        rate_limit_per (ConnectorRateLimitScope | Unset): Which connections pause together after the provider answers
+            429. app is every connection of the app, tenant every connection with the same first identity claim, and user
+            every connection to the same account. Without identity, tenant and user pause only the connection that got the
+            429.
         read_only (bool | Unset): If true, every tool of the MCP server only reads. Set it for a sensitive connector
             whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now
             and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's
