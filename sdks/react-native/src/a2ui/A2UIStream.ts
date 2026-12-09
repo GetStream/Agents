@@ -1,6 +1,5 @@
-import { isRecord } from "@stream-io/stream-agents/react";
+import { type AIUIDocument, isRecord } from "@stream-io/stream-agents/react";
 
-import type { AIUIDocument } from "../generative-ui/AIUIDocument";
 
 /** The version of A2UI this renderer reads. */
 export const A2UI_VERSION = "1.0";

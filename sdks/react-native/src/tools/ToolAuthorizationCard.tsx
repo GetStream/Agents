@@ -1,29 +1,15 @@
 import type { AIToolAuthorization } from "@stream-io/stream-agents/chat";
+import { toolAuthorizationOutcome } from "@stream-io/stream-agents/react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { primitives } from "../internal/tokens";
-import { type AgentStrings, useAgentStrings } from "../strings";
+import { useAgentStrings } from "../strings";
 import { useAgentTheme } from "../theme";
 
 export type ToolAuthorizationCardProps = {
   readonly authorization: AIToolAuthorization;
   readonly onConnect: () => void;
   readonly onDecline: () => void;
-};
-
-const outcomeOf = (authorization: AIToolAuthorization, strings: AgentStrings) => {
-  switch (authorization.status) {
-    case undefined:
-      return undefined;
-    case "connected":
-      return strings.connectedTo(authorization.providerName ?? authorization.title);
-    case "declined":
-      return strings.notConnected;
-    case "expired":
-      return strings.signInExpired;
-    default:
-      return strings.signInDidntComplete;
-  }
 };
 
 /**
@@ -36,7 +22,7 @@ export const ToolAuthorizationCard = ({ authorization, onConnect, onDecline }: T
   const { colors, messageParts } = useAgentTheme();
   const card = messageParts?.authorizationCard;
   const open = authorization.status === undefined;
-  const outcome = outcomeOf(authorization, strings);
+  const outcome = toolAuthorizationOutcome(authorization, strings);
   const busy = authorization.isSending;
   const canConnect = !busy && !!authorization.url;
   return (

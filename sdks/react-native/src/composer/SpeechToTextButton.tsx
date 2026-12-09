@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, View } from "react-native";
 import Animated, { ZoomIn, ZoomOut } from "react-native-reanimated";
 
 import { useStateStore } from "@stream-io/state-store/react-bindings";
-import { randomUUID, useStableCallback } from "@stream-io/stream-agents/react";
+import { randomUUID, type SpeechToTextError, useStableCallback } from "@stream-io/stream-agents/react";
 
 import { dictationStore, type DictationStoreState } from "../dictation/store";
 import { useDictation } from "../dictation/useDictation";
@@ -12,9 +12,6 @@ import { isDictationAvailable, warnIfDictationUnavailable } from "../native/dict
 import type { DictationError } from "../native-specs/NativeStreamAgentsDictation";
 import { useAgentStrings } from "../strings";
 import { useAgentTheme } from "../theme";
-
-/** Why dictation stopped short: the recognizer's error code, such as `NO_PERMISSION`. */
-export type SpeechToTextError = string;
 
 export type SpeechToTextButtonProps = {
   /** Called with all that was heard so far, as the person speaks. */

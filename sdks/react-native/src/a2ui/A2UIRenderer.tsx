@@ -8,7 +8,15 @@ import {
   MessageProcessor,
   type SurfaceModel,
 } from "@a2ui/web_core";
-import { isRecord } from "@stream-io/stream-agents/react";
+import {
+  type AIUIDocument,
+  type AIUIEngine,
+  aiUIMediaSource,
+  type AIUIMediaURL,
+  aiUIPublicMediaURL,
+  type AIUIRenderer,
+  isRecord,
+} from "@stream-io/stream-agents/react";
 
 import { A2UIEngineContext, A2UIReplyContext } from "./A2UIContexts";
 import { A2UIPlaceholder } from "./A2UIPlaceholder";
@@ -33,14 +41,7 @@ import {
   withoutSecrets,
 } from "./secrets";
 
-import type { AIUIDocument } from "../generative-ui/AIUIDocument";
 import type { AIUIHost } from "../generative-ui/AIUIHost";
-import {
-  aiUIMediaSource,
-  type AIUIMediaURL,
-  aiUIPublicMediaURL,
-} from "../generative-ui/AIUIMedia";
-import type { AIUIEngine, AIUIRenderer } from "../generative-ui/AIUIRenderer";
 import { primitives } from "../internal/tokens";
 import { useAgentTheme } from "../theme";
 

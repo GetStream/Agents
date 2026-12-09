@@ -6,15 +6,13 @@ import {
   type FunctionApi,
   type FunctionImplementation,
 } from "@a2ui/web_core";
+import type { AIUIClientToolDefinition, AIUIComponent } from "@stream-io/stream-agents/react";
 
 import { A2UI_VERSION } from "./A2UIStream";
 import basicCatalogDocument from "./basicCatalog.json";
 import { basicFunctionsOf } from "./basicFunctions";
 import { a2uiAppCatalogDocument, a2uiAppCatalogIds, a2uiTypeName } from "./catalogDocument";
 import { secretValuesOf, withoutSecrets } from "./secrets";
-
-import type { AIUIComponent } from "../generative-ui/AIUIComponent";
-import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools";
 
 /** How long a reply's UI waits for one of the app's tools before it gives up on it. */
 export const A2UI_TOOL_TIMEOUT_MS = 30_000;

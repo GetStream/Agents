@@ -1,45 +1,32 @@
 import type { AIToolCall } from "@stream-io/stream-agents/chat";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
-import { formatCallDuration, isToolCallFinished, isToolCallWaiting } from "@stream-io/stream-agents/react";
+import {
+  formatCallDuration,
+  isToolCallWaiting,
+  toolCallDetail,
+  useToolCallElapsed,
+} from "@stream-io/stream-agents/react";
 
 import { useAIIcons } from "../icons";
 import { Shimmer } from "../internal/Shimmer";
 import { primitives } from "../internal/tokens";
-import { type AgentStrings, useAgentStrings } from "../strings";
+import { useAgentStrings } from "../strings";
 import { useAgentTheme } from "../theme";
-
-/** What a tool call's row says under its title: its own detail, else its status in words. */
-export const toolCallDetail = (call: AIToolCall, strings: AgentStrings): string | undefined => {
-  if (call.approval?.decision === "declined") {
-    return call.detail ?? strings.toolCallDeclined;
-  }
-  switch (call.status) {
-    case "awaiting_approval":
-      return call.detail ?? strings.toolCallAwaitingApproval;
-    case "awaiting_authorization":
-      return call.detail ?? strings.toolCallAwaitingAuthorization;
-    case "failed":
-      return call.detail ?? strings.toolCallFailed;
-    case "cancelled":
-      return call.detail ?? strings.toolCallCancelled;
-    default:
-      return call.detail;
-  }
-};
 
 export type AIToolCallViewProps = {
   readonly part: AIToolCall;
 };
 
 /**
- * One tool call of a reply: what it is doing, how it is going, and how long it took once it is
- * done.
+ * One tool call of a reply: what it is doing, how it is going, and how long it has run, ticking
+ * while it runs and fixed once it is done.
  */
 export const AIToolCallView = ({ part }: AIToolCallViewProps) => {
   const strings = useAgentStrings();
   const { colors, messageParts } = useAgentTheme();
   const { Cancelled, Check, Failed, HandRaised, Key } = useAIIcons();
   const detail = toolCallDetail(part, strings);
+  const elapsedMs = useToolCallElapsed(part);
 
   // A status this package doesn't know reads as still in progress.
   const icon = (() => {
@@ -72,9 +59,9 @@ export const AIToolCallView = ({ part }: AIToolCallViewProps) => {
           </Text>
         ) : null}
       </View>
-      {isToolCallFinished(part) && part.durationMs !== undefined ? (
+      {elapsedMs !== undefined ? (
         <Text style={[styles.duration, { color: colors.grey }, messageParts?.toolCall?.duration]}>
-          {formatCallDuration(part.durationMs / 1000)}
+          {formatCallDuration(elapsedMs / 1000)}
         </Text>
       ) : null}
     </View>

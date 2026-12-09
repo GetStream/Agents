@@ -8,7 +8,7 @@ import {
   A2UIInstructionsError,
   a2uiProblems,
 } from "../src/a2ui";
-import { parseAIUIComponentDefinition } from "../src/generative-ui";
+import { parseAIUIComponentDefinition } from "../src";
 
 const components = uiComponents.flatMap((json) => {
   const definition = parseAIUIComponentDefinition(json);

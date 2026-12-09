@@ -25,12 +25,11 @@ import {
   type Signal,
   type SurfaceModel,
 } from "@a2ui/web_core";
-import { isRecord } from "@stream-io/stream-agents/react";
+import { AIUIComponentView, isRecord } from "@stream-io/stream-agents/react";
 
 import { A2UIEngineContext, A2UIReplyContext } from "./A2UIContexts";
 import { keepSecretPath } from "./secrets";
 
-import { AIUIComponentView } from "../generative-ui/AIUIComponent";
 import { useAIUIComesIn, useAIUIEntrance } from "../generative-ui/AIUIEntrance";
 
 /** The value of an A2UI signal, following it. */

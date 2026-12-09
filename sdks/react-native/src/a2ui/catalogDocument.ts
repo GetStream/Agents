@@ -1,14 +1,15 @@
 // The app's components as A2UI knows them. Free of the A2UI packages, so the renderer and what
 // writes an agent's instructions, which may run on a server, both read them.
-import { A2UI_VERSION } from "./A2UIStream";
+import {
+  type AIUIClientToolDefinition,
+  type AIUIComponent,
+  type AIUIComponentDefinition,
+  type AIUIJSONSchema,
+  aiUISentence,
+  aiUITypeName,
+} from "@stream-io/stream-agents/react";
 
-import type { AIUIComponent } from "../generative-ui/AIUIComponent";
-import type {
-  AIUIComponentDefinition,
-  AIUIJSONSchema,
-} from "../generative-ui/AIUIComponentDefinition";
-import { aiUISentence, aiUITypeName } from "../generative-ui/AIUIHelpers";
-import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools";
+import { A2UI_VERSION } from "./A2UIStream";
 
 /** The id of the catalog with the app's components, unless the renderer is given another. */
 export const A2UI_DEFAULT_CATALOG_ID = "getstream.io:app-catalog";

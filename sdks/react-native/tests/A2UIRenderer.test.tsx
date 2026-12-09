@@ -26,8 +26,7 @@ import {
   AIUIView,
   defineAIUIComponent,
   parseAIUIComponentDefinition,
-} from "../src/generative-ui";
-import { aiUIMediaSource, isPublicWebURL } from "../src/generative-ui/AIUIMedia";
+} from "../src";
 import { AgentThemeProvider } from "../src/theme";
 
 const definitionOf = (name: string) => {
@@ -1108,37 +1107,6 @@ describe("a reply’s UI shown in the views of another’s, as a list reuses the
 });
 
 describe("the media a reply’s UI loads", () => {
-  it("tells public web links from others", () => {
-    for (const url of [
-      "https://example.com/a.jpg",
-      "http://upload.wikimedia.org/a.jpg",
-      "https://user@cdn.example.com:8443/a.mp4",
-      "https://172.32.0.1/a.jpg",
-    ]) {
-      expect([url, isPublicWebURL(url)]).toEqual([url, true]);
-    }
-    for (const url of [
-      "http://localhost:8080/a.jpg",
-      "http://127.0.0.1/a.jpg",
-      "http://10.0.0.2/a.jpg",
-      "http://172.16.4.1/a.jpg",
-      "http://192.168.1.1/admin.png",
-      "http://169.254.169.254/latest",
-      "http://printer.local/a.jpg",
-      "http://router.internal./a.jpg",
-      "http://[::1]/a.jpg",
-      "http://[fe80::1]/a.jpg",
-      "http://user@192.168.1.1/a.jpg",
-      "data:image/png;base64,AAAA",
-      "file:///etc/hosts",
-      "https:///nohost.jpg",
-    ]) {
-      expect([url, isPublicWebURL(url)]).toEqual([url, false]);
-    }
-    expect(aiUIMediaSource("  https://example.com/a.jpg ")).toBe("https://example.com/a.jpg");
-    expect(aiUIMediaSource(42)).toBeUndefined();
-  });
-
   const image = (url: string) => surfaceOf([{ component: "Image", id: "root", url }]);
   const imagesShown = () =>
     screen.UNSAFE_root.findAll(
