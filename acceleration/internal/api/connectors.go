@@ -653,14 +653,15 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	// so the grants it drops are revoked before it.
 	var revoked []store.ConnectorConnection
 	if request.Force {
+		// A forced delete runs to the end once it starts, even when the caller hangs up. If it
+		// stopped part way, some grants would stay live at the provider after the delete
+		// dropped their tokens.
+		ctx = context.WithoutCancel(ctx)
 		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(ctx, customerID, request.ID)
 		if err != nil {
 			return nil, err
 		}
 		revoked = s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "connector_delete")
-		// The revokes went on after a caller that hung up, so the delete does too. Otherwise a
-		// caller who gives up during slow revokes would leave every connection in place.
-		ctx = context.WithoutCancel(ctx)
 	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
 	if err != nil {

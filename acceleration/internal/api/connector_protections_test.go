@@ -5,11 +5,14 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing/fstest"
 	"time"
+
+	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -204,27 +207,15 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 	ids := s.connectedAppConnections(connector, 2)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 	ctx := context.Background()
-	tx, err := s.store.GlobalDB().BeginTx(ctx, nil)
-	s.Require().NoError(err)
+	tx := s.lockDefinition(connector)
 	defer func() { _ = tx.Rollback() }()
-	// The lock ConnectorDefinitions.Delete takes first: lockUntilCommit with definitionLockSeed, 833.
-	_, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 833))", s.customerID()+"/"+connector)
-	s.Require().NoError(err)
 	answered := make(chan int, 1)
 	go func() {
 		status, _ := s.deleteConnectorForced(ctx, connector)
 		answered <- status
 	}()
 
-	var waiting int
-	s.Require().Eventually(func() bool {
-		err := tx.QueryRowContext(ctx, `SELECT coalesce(min(w.pid), 0) FROM pg_locks w
-			JOIN pg_locks h ON h.locktype = w.locktype AND h.database = w.database AND h.classid = w.classid
-				AND h.objid = w.objid AND h.objsubid = w.objsubid
-			WHERE w.locktype = 'advisory' AND NOT w.granted AND h.granted AND h.pid = pg_backend_pid()`).Scan(&waiting)
-		return err == nil && waiting != 0
-	}, 10*time.Second, 10*time.Millisecond)
-	_, err = tx.ExecContext(ctx, "SELECT pg_cancel_backend(?)", waiting)
+	_, err := tx.ExecContext(ctx, "SELECT pg_cancel_backend(?)", s.deleteWaitingOn(tx))
 	s.Require().NoError(err)
 
 	s.Equal(http.StatusInternalServerError, <-answered)
@@ -233,6 +224,130 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
 	}
+}
+
+// A caller who hangs up while a forced delete waits to read the first grant does not stop it:
+// every grant is still revoked, and the connector and its connections are deleted.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpWhileTheFirstGrantIsReadRevokesEveryGrant() {
+	s.assertAHangUpWhileAGrantIsReadRevokesEveryGrant(0)
+}
+
+// The same holds when the caller hangs up after the first grant was read, while the delete waits
+// to read the second: the second grant is revoked too, not dropped with its tokens.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpWhileTheSecondGrantIsReadRevokesEveryGrant() {
+	s.assertAHangUpWhileAGrantIsReadRevokesEveryGrant(1)
+}
+
+// assertAHangUpWhileAGrantIsReadRevokesEveryGrant sends a forced delete of a custom connector with
+// revoke_on_delete and two connections. The test holds the credentials of the connection at index,
+// as a refresh in flight would, hangs up once the delete waits for them, and then lets it go on.
+func (s *AuthorizationsSuite) assertAHangUpWhileAGrantIsReadRevokesEveryGrant(index int) {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	release := s.holdCredentials(ids[index])
+	defer release()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answered := make(chan int, 1)
+	go func() { answered <- s.serveForcedDelete(ctx, connector) }()
+
+	s.awaitCredentialWaiter()
+	cancel()
+	release()
+	<-answered
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, ids)
+}
+
+// A caller who hangs up while the store's delete waits for its lock does not stop it either: the
+// revokes are done, and the connector and its connections are deleted after them.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpDuringTheStoreDeleteStillDeletesTheConnector() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	tx := s.lockDefinition(connector)
+	defer func() { _ = tx.Rollback() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answered := make(chan int, 1)
+	go func() { answered <- s.serveForcedDelete(ctx, connector) }()
+
+	s.deleteWaitingOn(tx)
+	cancel()
+	s.Require().NoError(tx.Rollback())
+	<-answered
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertConnectorDeleted(connector, ids)
+}
+
+// holdCredentials takes the credential lock of connection id, as a refresh in flight does, and is
+// what gives it back. Calling that more than once gives it back once.
+func (s *AuthorizationsSuite) holdCredentials(id string) func() {
+	held, release, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(released)
+		_ = s.store.ConnectorConnections.WithLocked(context.Background(), s.customerID(), id,
+			func(*store.ConnectorConnection, func() error) (bool, error) {
+				close(held)
+				<-release
+				return false, nil
+			})
+	}()
+	select {
+	case <-held:
+	case <-released:
+		s.FailNow("could not take the credential lock of " + id)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(release)
+			<-released
+		})
+	}
+}
+
+// awaitCredentialWaiter waits until another session asked for the credential lock that
+// holdCredentials holds and did not get it. The lock is tried, not queued for
+// (store.tryCredentialLock), so the waiter shows as a session whose last statement tried that key.
+func (s *AuthorizationsSuite) awaitCredentialWaiter() {
+	s.Require().Eventually(func() bool {
+		var waiting bool
+		err := s.store.GlobalDB().QueryRowContext(context.Background(), `SELECT EXISTS (
+			SELECT 1 FROM pg_locks h JOIN pg_stat_activity a ON a.datname = current_database() AND a.pid <> h.pid
+			WHERE h.locktype = 'advisory' AND h.granted AND h.classid = 839 AND h.objsubid = 2
+				AND h.database = (SELECT oid FROM pg_database WHERE datname = current_database())
+				AND a.query = format('SELECT pg_try_advisory_lock(839::integer, %s::integer)',
+					h.objid::bigint - CASE WHEN h.objid::bigint >= 2147483648 THEN 4294967296 ELSE 0 END))`).Scan(&waiting)
+		return err == nil && waiting
+	}, 10*time.Second, 10*time.Millisecond)
+}
+
+// lockDefinition takes the lock ConnectorDefinitions.Delete takes first on connector, in a
+// transaction the test ends: lockUntilCommit with definitionLockSeed, 833.
+func (s *AuthorizationsSuite) lockDefinition(connector string) bun.Tx {
+	tx, err := s.store.GlobalDB().BeginTx(context.Background(), nil)
+	s.Require().NoError(err)
+	_, err = tx.ExecContext(context.Background(), "SELECT pg_advisory_xact_lock(hashtextextended(?, 833))", s.customerID()+"/"+connector)
+	s.Require().NoError(err)
+	return tx
+}
+
+// deleteWaitingOn waits until a session waits on the lock tx holds, and is its pid.
+func (s *AuthorizationsSuite) deleteWaitingOn(tx bun.Tx) int {
+	var waiting int
+	s.Require().Eventually(func() bool {
+		err := tx.QueryRowContext(context.Background(), `SELECT coalesce(min(w.pid), 0) FROM pg_locks w
+			JOIN pg_locks h ON h.locktype = w.locktype AND h.database = w.database AND h.classid = w.classid
+				AND h.objid = w.objid AND h.objsubid = w.objsubid
+			WHERE w.locktype = 'advisory' AND NOT w.granted AND h.granted AND h.pid = pg_backend_pid()`).Scan(&waiting)
+		return err == nil && waiting != 0
+	}, 10*time.Second, 10*time.Millisecond)
+	return waiting
 }
 
 // A forced delete of a built-in is refused before it revokes anything, even for a built-in whose
@@ -290,6 +405,19 @@ func (s *AuthorizationsSuite) deleteConnectorForced(ctx context.Context, connect
 	}
 	defer response.Body.Close()
 	return response.StatusCode, nil
+}
+
+// serveForcedDelete sends the app's forced delete of connector to the router's handler itself, on
+// ctx, and is the status it answered. The handler's context ends as soon as the test cancels ctx,
+// which a request over the network only does once the server notices the hang-up.
+func (s *AuthorizationsSuite) serveForcedDelete(ctx context.Context, connector string) int {
+	client := s.serverClient
+	request := httptest.NewRequestWithContext(ctx, http.MethodDelete,
+		client.requestURL(client.base(), "/v1/agents/connectors/"+connector+"?force=true"), nil)
+	request.Header = client.header.Clone()
+	recorder := httptest.NewRecorder()
+	s.server.Config.Handler.ServeHTTP(recorder, request)
+	return recorder.Code
 }
 
 // The control: a forced delete of a custom connector without revoke_on_delete sends no revoke.
