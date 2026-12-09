@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
@@ -7,7 +8,6 @@ import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `ListBlock`: its `items` in rows, each numbered or, when its
 /// `variant` is `image`, led by its item's `image`, with the item's `title`
@@ -97,9 +97,7 @@ Widget buildOpenUIListBlock(BuildContext context, OpenUIComponentScope scope) {
                   ),
                 ExcludeSemantics(
                   child: Icon(
-                    Directionality.of(context) == TextDirection.rtl
-                        ? context.streamIcons.chevronLeft
-                        : context.streamIcons.chevronRight,
+                    Directionality.of(context) == TextDirection.rtl ? Icons.chevron_left : Icons.chevron_right,
                     size: openUIScaled(context, 14),
                     color: colors.secondaryText,
                   ),
@@ -163,9 +161,7 @@ Widget buildOpenUIFollowUpBlock(BuildContext context, OpenUIComponentScope scope
                   children: [
                     ExcludeSemantics(
                       child: Icon(
-                        Directionality.of(context) == TextDirection.rtl
-                            ? context.streamIcons.arrowLeft
-                            : context.streamIcons.arrowRight,
+                        Directionality.of(context) == TextDirection.rtl ? Icons.arrow_back : Icons.arrow_forward,
                         size: openUIScaled(context, 16),
                         color: colors.accent,
                       ),

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
@@ -10,7 +11,6 @@ import 'package:stream_agents_openui/src/library/support/openui_item_context.dar
 import 'package:stream_agents_openui/src/library/support/openui_node_props.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `SnippetCardBlock`: its `items` as cards, each with a `lhs` and,
 /// beside it or below when there is no room, a smaller `rhs`.
@@ -124,8 +124,7 @@ Widget buildOpenUIContextCardBlock(BuildContext context, OpenUIComponentScope sc
       final image = source != null && source.isNotEmpty;
       final titleNode = item.element('title');
       final body = item.scope.text('body') ?? '';
-      final scheme = context.streamColorScheme;
-      final onImage = image ? scheme.textOnAccent : null;
+      final onImage = image ? Colors.white : null;
       final titleText = openUIJsonText(item.scope.value('title'));
       final title = titleNode != null
           ? item.scope.buildNode(
@@ -157,12 +156,12 @@ Widget buildOpenUIContextCardBlock(BuildContext context, OpenUIComponentScope sc
                       fit: StackFit.expand,
                       children: [
                         OpenUIRemoteImage(source: source, alt: item.scope.text('bgImageAlt')),
-                        DecoratedBox(
+                        const DecoratedBox(
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
-                              colors: [scheme.backgroundOverlayDark, scheme.backgroundOverlayDarkStrong],
+                              colors: [_overlayLight, _overlayStrong],
                             ),
                           ),
                         ),
@@ -277,8 +276,7 @@ Widget buildOpenUIVisualCardBlock(BuildContext context, OpenUIComponentScope sco
       final body = item.scope.child('body');
       final bodyScope = body == null ? null : item.scope.scopeOf(body);
       final tag = item.element('tag');
-      final scheme = context.streamColorScheme;
-      final white = scheme.textOnAccent;
+      const white = Colors.white;
       return ClipRRect(
         borderRadius: BorderRadius.circular(theme.mediumCornerRadius),
         child: Stack(
@@ -294,7 +292,7 @@ Widget buildOpenUIVisualCardBlock(BuildContext context, OpenUIComponentScope sco
                       gradient: LinearGradient(
                         begin: Alignment.center,
                         end: Alignment.bottomCenter,
-                        colors: [scheme.backgroundOverlayDark.withValues(alpha: 0), scheme.backgroundOverlayDarkStrong],
+                        colors: [_overlayLight.withValues(alpha: 0), _overlayStrong],
                       ),
                     ),
                   ),
@@ -393,6 +391,10 @@ Widget _guarded(ElementNode node, Widget Function() build) {
     return const SizedBox.shrink();
   }
 }
+
+// The scrim over a card's background image, from clear to dark.
+const _overlayLight = Color(0x3D000000);
+const _overlayStrong = Color(0xB8000000);
 
 // One item of a block, read through its own scope.
 class _Item {

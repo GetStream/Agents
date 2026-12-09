@@ -4,7 +4,6 @@ import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_icon_map.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds an `Icon`: the icon its `name` (a Lucide icon name) and `category`
 /// find, in the secondary text color.
@@ -16,7 +15,7 @@ import 'package:stream_core_flutter/core.dart';
 @internal
 Widget buildOpenUIIcon(BuildContext context, OpenUIComponentScope scope) {
   final name = scope.string('name') ?? '';
-  final icon = openUIIconOf(context.streamIcons, name, scope.string('category'));
+  final icon = openUIIconOf(name, scope.string('category'));
   final label = openUIIconLabel(name);
   // Aligned, so a parent that stretches its children doesn't stretch the icon.
   final widget = Align(
@@ -160,5 +159,5 @@ IconData? _iconOf(BuildContext context, OpenUIComponentScope scope) {
   final icon = scope.child('icon');
   if (icon == null) return null;
   final iconScope = scope.scopeOf(icon);
-  return openUIIconOf(context.streamIcons, iconScope.string('name') ?? '', iconScope.string('category'));
+  return openUIIconOf(iconScope.string('name') ?? '', iconScope.string('category'));
 }

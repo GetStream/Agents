@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
@@ -9,7 +8,7 @@ import 'package:stream_agents_openui/src/view/openui_view.dart';
 import '../../openui_test_app.dart';
 
 void main() {
-  for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
+  for (final (name, stream) in [('light', ThemeData.light()), ('dark', ThemeData.dark())]) {
     group('drawn with the theme ($name)', () {
       final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), stream);
 
@@ -39,7 +38,7 @@ void main() {
         expect(decoration.color, theme.success.withValues(alpha: 0.14));
         expect(tester.widget<Text>(find.text('Ok')).style!.color, theme.success);
         final icon = tester.widget<Icon>(find.byType(Icon));
-        expect(icon.icon, stream.icons.checkmark);
+        expect(icon.icon, Icons.check_rounded);
         expect(icon.size, 16);
         expect(icon.color, theme.success);
       });
@@ -372,7 +371,7 @@ void main() {
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([Icon("Trash-2")])');
 
-      expect(tester.widget<Icon>(find.byType(Icon)).icon, StreamTheme.light().icons.delete);
+      expect(tester.widget<Icon>(find.byType(Icon)).icon, Icons.delete_rounded);
       expect(find.bySemanticsLabel('trash'), findsOneWidget);
       handle.dispose();
     });
@@ -383,11 +382,11 @@ void main() {
       final runtime = testRuntime();
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([Icon("arrow-up-right-big")])');
-      expect(tester.widget<Icon>(find.byType(Icon)).icon, StreamTheme.light().icons.arrowUpRight);
+      expect(tester.widget<Icon>(find.byType(Icon)).icon, Icons.north_east_rounded);
 
       runtime.update('root = Card([Icon("zzz-qqq", "mail")])', isStreaming: false);
       await tester.pump();
-      expect(tester.widget<Icon>(find.byType(Icon)).icon, StreamTheme.light().icons.send);
+      expect(tester.widget<Icon>(find.byType(Icon)).icon, Icons.send_rounded);
 
       runtime.update('root = Card([Icon("zzz-qqq")])', isStreaming: false);
       await tester.pump();
@@ -481,7 +480,7 @@ void main() {
       expect(tops, hasLength(2));
       expect(
         tester.widget<Text>(find.text('one')).style!.fontSize,
-        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).bodySmall.fontSize,
+        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light()).bodySmall.fontSize,
       );
     });
   });
@@ -491,7 +490,7 @@ void main() {
         'SnippetCardItem("a", IconText(Icon("check"), "soft", "s", "One", "", false, "horizontal"), Text("text", "9"))';
 
     testWidgets('draw their items as sunken cards of rounded corners', (tester) async {
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
       final runtime = testRuntime();
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([SnippetCardBlock([$snippet, $snippet])])');
@@ -514,7 +513,7 @@ void main() {
       await pumpOpenUI(tester, runtime, program: 'root = Card([SnippetCardBlock([$snippet, $snippet], "carousel")])');
 
       expect(find.byType(SingleChildScrollView), findsNothing);
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
       expect(_styleOf(tester, '9').fontSize, theme.caption.fontSize);
     });
 
@@ -565,11 +564,11 @@ void main() {
       expect(await gapOf('20'), 20);
       expect(
         await gapOf('"xl"'),
-        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).xlSpacing,
+        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light()).xlSpacing,
       );
       expect(
         await gapOf('{}'),
-        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).mSpacing,
+        OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light()).mSpacing,
       );
     });
 
@@ -591,7 +590,7 @@ void main() {
             'root = Card([ContextCardBlock([ContextCardItem("a", Tag("Hot", null, "sm", "danger"), "Body A"), ContextCardItem("b", "Plain title", "Body B")])])',
       );
 
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
       expect(find.text('Hot'), findsOneWidget);
       expect(tester.widget<Text>(find.text('Plain title')).style!.color, theme.secondaryText);
       expect(_styleOf(tester, 'Body A').fontWeight, FontWeight.w600);
@@ -611,7 +610,7 @@ void main() {
             'root = Card([ContextCardBlock([ContextCardItem("a", Label("Hot"), "x"), ContextCardItem("b", Tag("Cold", null, "lg"), "y")])])',
       );
 
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
       // The Label is not a Tag, and is drawn as a small one of its `text` all the same.
       expect(tester.widget<Text>(find.text('Hot')).style!.fontSize, theme.caption.fontSize);
       expect(tester.widget<Text>(find.text('Cold')).style!.fontSize, theme.caption.fontSize);
@@ -663,7 +662,7 @@ void main() {
             'root = Card([CompositeCardBlock([CompositeCardItem("a", Text("text", "Head"), [Text("text", "Line", "", "text", "lg")], {price: Text("text", "USD 9"), button: Button("Buy")})])])',
       );
 
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
       expect(find.text('Head'), findsOneWidget);
       // A body Text is drawn extra small.
       expect(_styleOf(tester, 'Line').fontSize, theme.caption.fontSize);
