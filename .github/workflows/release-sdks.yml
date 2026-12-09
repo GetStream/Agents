@@ -224,7 +224,7 @@ jobs:
           done < "$RUNNER_TEMP/runs"
           {
             echo
-            echo "JS, React, React Native and Dart choose their own version. A Dart release is published by a second run of release-sdk-dart.yml, on its \`sdk-dart-v\` tag."
+            echo "JS, React and React Native choose their own version. Dart releases the one in its pubspec.yaml files, which must be the version asked for, and is published by a second run of release-sdk-dart.yml, on its \`sdk-dart-v\` tag."
             echo "Not started from here: Kotlin and the Python packages are published by the GitHub release itself, whose \`v\` tag is also the Swift package's version, and Go is tagged on main by hand."
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"

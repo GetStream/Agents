@@ -61,12 +61,13 @@ In `sdks/swift/core/Sources/StreamAgentsCore/Backend.swift`, set `version` to `X
 Swift SDK's release, and SwiftPM gives a package no way to read it, so this literal is what an iOS
 app names itself with in `X-Stream-Client`.
 
-For the release to publish the Dart SDK too, set `version` in
-`sdks/dart/stream_agents_core/pubspec.yaml`, `sdks/dart/stream_agents_ui/pubspec.yaml`, and
-`sdks/dart/stream_agents_voice/pubspec.yaml` (along with their inter-package constraints) and
-`sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`, and add the
-entries to their `CHANGELOG.md` files: Dart is published at the version its pubspecs name. Before
-tagging, run "Release all SDKs" as a dry run with `version` `X.Y.Z` (the `release-sdks` skill).
+Set `version` in `sdks/dart/stream_agents_core/pubspec.yaml`,
+`sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`
+(along with their inter-package constraints) and `sdkVersion` in
+`sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`, and add the entries to their
+`CHANGELOG.md` files: Dart is published at the version its pubspecs name, and the release fails
+the Dart run when they name another. Before tagging, run "Release all SDKs" as a dry run with
+`version` `X.Y.Z` (the `release-sdks` skill).
 
 Open the PR with the title `Release vX.Y.Z: CHANGELOG`. It needs one approving review. Merge it
 before you tag.

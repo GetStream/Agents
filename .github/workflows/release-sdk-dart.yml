@@ -71,10 +71,15 @@ jobs:
           if [ "$voice_version" != "$version" ]; then
             echo "::error file=sdks/dart/stream_agents_voice/pubspec.yaml::version $voice_version does not match stream_agents_ui $version"; exit 1
           fi
-          # A release of the repo, vX.Y.Z, asks for X.Y.Z: its CHANGELOG pull request raises the
+          # A release of the repo, vX.Y.Z, asks for X.Y.Z: its CHANGELOG pull request sets the
           # pubspecs (the release skill), and one that did not is a failure, not a release skipped.
-          if [ -n "$EXPECTED" ] && [ "$EXPECTED" != "$version" ]; then
-            echo "::error file=sdks/dart/stream_agents_ui/pubspec.yaml::version $version is not the release's $EXPECTED: raise it in all three pubspec.yaml files and sdkVersion"; exit 1
+          if [ -n "$EXPECTED" ]; then
+            if [[ ! "$EXPECTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::$EXPECTED is not X.Y.Z or X.Y.Z-suffix"; exit 1
+            fi
+            if [ "$EXPECTED" != "$version" ]; then
+              echo "::error file=sdks/dart/stream_agents_ui/pubspec.yaml::version $version is not the release's $EXPECTED: set it in all three pubspec.yaml files and sdkVersion on main"; exit 1
+            fi
           fi
           last=$(git tag -l 'sdk-dart-v*' | sed 's/^sdk-dart-v//' | sort -V | tail -n1)
           if git rev-parse -q --verify "refs/tags/sdk-dart-v$version" >/dev/null; then
@@ -148,8 +153,10 @@ jobs:
     name: Publish to pub.dev
     if: startsWith(github.ref, 'refs/tags/sdk-dart-v')
     runs-on: { group: github-public-amd64 }
-    # pub.dev accepts only a token minted in this environment. The job `if` above lets only a
-    # run on an sdk-dart-v* tag enter it, and its first step refuses a tag that is not on main.
+    # Once each package's pub.dev admin page requires it, pub.dev accepts only a token minted in
+    # this environment. The job `if` above lets only a run on an sdk-dart-v* tag enter it; the
+    # step after checkout refuses a tag that is not on main, but the job holds the environment
+    # and its OIDC token before then.
     environment: registry-publish
     permissions:
       contents: read

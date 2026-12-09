@@ -58,15 +58,16 @@ What the version does not move:
   `sdk-react-native` commit when the views take a new core minor.
 - **Dart** releases the version committed in `sdks/dart/stream_agents_core/pubspec.yaml`,
   `sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`, if
-  it has no `sdk-dart-v*` tag yet. To have a release of the repo include Dart, its CHANGELOG pull
-  request also sets `version` in all three `pubspec.yaml` files (plus matching inter-package
-  constraints) and `sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`
-  and adds the packages' `CHANGELOG.md` entries, and is merged before the tag: the release asks
-  the Dart run for `X.Y.Z`, and a pubspec that names another version fails it. A dry run of
-  "Release all SDKs" with `version` set does the same check. pub.dev takes a package only from a
-  run on a tag, so the run from `main` tags the commit and starts a second run of
-  `release-sdk-dart.yml` on that tag, which publishes all three in dependency order. If that run fails, run the workflow again
-  from the tag.
+  it has no `sdk-dart-v*` tag yet. A release of the repo asks the Dart run for `X.Y.Z` and fails
+  it when the pubspecs name another version, so the release's CHANGELOG pull request also sets
+  `version` in all three `pubspec.yaml` files (plus matching inter-package constraints) and
+  `sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`, and adds the
+  packages' `CHANGELOG.md` entries. The Dart run reads `main` as it is when the GitHub release is
+  published, so that pull request is merged before then. A dry run of "Release all SDKs" with
+  `version` set does the same check. pub.dev takes a package only from a run on a tag, so the run
+  from `main` tags the commit and starts a second run of `release-sdk-dart.yml` on that tag, which
+  publishes all three in dependency order. If that run fails, run the workflow again from the
+  tag.
 - **Go** is tagged by hand, with `Version` in `stream/backend.go` set first (the `sdk-go` skill).
 
 After publishing a release, check the "Release all SDKs" run beside the checks in step 6 of the
@@ -114,7 +115,9 @@ One SDK's own workflow takes the same inputs and can be run directly.
   writes the one it publishes into the package and commits nothing back. Dart, Go and Swift do
   name their version in a file, as above.
 - A job that publishes runs in the `registry-publish` environment and only from `main`, and a
-  job that holds a registry's OIDC token restores no dependency cache.
+  job that holds a registry's OIDC token restores no dependency cache. Dart's publish job is the
+  exception to `main`: pub.dev takes a package only from a run on a tag, so it runs on an
+  `sdk-dart-v*` tag and refuses one that is not on `main`.
 - A new SDK gets `release-sdk-<sdk>.yml` with `bump`, `version` and `dry_run` inputs, the
   `.github/actions/sdk-version` step for its version, the `refs/heads/main` guard, the
   `registry-publish` environment, and its name in `release-sdks.yml`'s list.
@@ -177,8 +180,8 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
   `sdk-<sdk>-v<version>` by hand, or the next run tries the same version and the registry
   refuses it.
 - **Dart is "already released"**: the pubspec version has a tag. Raise it in a pull request.
-- **Dart's version "is not the release's"**: the release's CHANGELOG pull request did not raise
-  the pubspecs, or was merged after the tag. Raise them in a pull request, then run
-  `release-sdk-dart.yml` from `main` by hand with `dry_run` off.
+- **Dart's version "is not the release's"**: the pubspecs on `main` named another version when
+  the release was published. If they still do, set them to the release's version in a pull
+  request; then run `release-sdk-dart.yml` from `main` by hand with `dry_run` off.
 - **A GitHub release started no SDK**: the run's summary says why (a pre-release, not
   `vX.Y.Z`, or the tag is not on `main`).
