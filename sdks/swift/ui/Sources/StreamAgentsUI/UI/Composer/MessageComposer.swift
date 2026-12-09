@@ -21,8 +21,9 @@ import SwiftUI
 /// MessageComposer(state: state, composerState: composer, viewFactory: MyComposerFactory())
 /// ```
 ///
-/// - Note: Before iOS 16 the text field is a single line, the attachment sheet opens at full
-///   height, and the sheet has no button that browses the whole photo library.
+/// - Note: Before iOS 16 the text field is a single line, and the attachment button opens the
+///   attachment sheet rather than a menu, at full height and with no button that browses the
+///   whole photo library.
 @available(iOS 15.0, macOS 12.0, *)
 public struct MessageComposer<Factory: MessageComposerFactory>: View {
     private let viewFactory: Factory

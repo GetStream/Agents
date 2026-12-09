@@ -23,6 +23,14 @@ enum L10n {
             localized("composer.photos_failed.message", comment: "Message of the alert shown when photos picked from the library couldn't be loaded.")
         }
 
+        static var camera: String {
+            localized("composer.menu.camera", comment: "The item of the attachment menu that opens the camera.")
+        }
+
+        static var photos: String {
+            localized("composer.menu.photos", comment: "The item of the attachment menu that opens the photo library.")
+        }
+
         static var addAttachments: String {
             localized("composer.button.add_attachments", comment: "Accessibility label of the button that opens the attachment picker.")
         }

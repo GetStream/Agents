@@ -7,11 +7,27 @@ import Foundation
 /// Configuration passed to ``MessageComposerFactory/makeLeadingComposerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public final class MessageComposerLeadingViewOptions {
-    /// Called when the user taps the leading button to open the attachment picker.
+    /// Opens the attachment sheet, which ``MessageComposerFactory/makeComposerPickerView(options:)``
+    /// fills.
     public let onTap: () -> Void
+    /// Opens the camera, or nil where the device has none.
+    public let onCamera: (() -> Void)?
+    /// Opens the system photo picker, or nil before iOS 16, which has none.
+    public let onPhotos: (() -> Void)?
+    /// The chat options a message can be sent with, such as Think harder. Each runs its own
+    /// action.
+    public let chatOptions: [ChatOption]
 
-    public init(onTap: @escaping () -> Void) {
+    public init(
+        onTap: @escaping () -> Void,
+        onCamera: (() -> Void)? = nil,
+        onPhotos: (() -> Void)? = nil,
+        chatOptions: [ChatOption] = []
+    ) {
         self.onTap = onTap
+        self.onCamera = onCamera
+        self.onPhotos = onPhotos
+        self.chatOptions = chatOptions
     }
 }
 

@@ -2,6 +2,8 @@
 "composer.button.all_photos" = "All Photos";
 "composer.photos_failed.title" = "Photos Not Added";
 "composer.photos_failed.message" = "Some photos couldn't be loaded. If they're in iCloud, check your internet connection and try again.";
+"composer.menu.camera" = "Camera";
+"composer.menu.photos" = "Photos";
 "composer.button.add_attachments" = "Add attachments";
 "composer.button.send" = "Send";
 "composer.button.stop_generating" = "Stop generating";

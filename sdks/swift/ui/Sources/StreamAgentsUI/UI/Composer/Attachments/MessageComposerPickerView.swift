@@ -11,7 +11,6 @@ struct MessageComposerPickerView: View {
 
     @StateObject private var photoLibrary = PhotoLibraryService()
     @State private var cameraPresented = false
-    @State private var photosFailed = false
 
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
@@ -20,13 +19,7 @@ struct MessageComposerPickerView: View {
             if #available(iOS 16, *) {
                 HStack {
                     Spacer()
-                    AllPhotosButton { items in
-                        Task {
-                            if await !composerState.addPhotos(items, from: photoLibrary) {
-                                photosFailed = true
-                            }
-                        }
-                    }
+                    AllPhotosButton(composerState: composerState)
                 }
                 .padding(layout.spacingMd)
             }
@@ -47,9 +40,6 @@ struct MessageComposerPickerView: View {
             CameraPicker(isPresented: $cameraPresented) { result in
                 composerState.appendAttachment(result)
             }
-        }
-        .alert(L10n.Composer.photosFailedTitle, isPresented: $photosFailed) {} message: {
-            Text(L10n.Composer.photosFailedMessage)
         }
     }
 }
