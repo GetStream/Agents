@@ -411,7 +411,8 @@ func toldModel(params llm.ResponseParams) string {
 // when one comes due.
 type ScheduledTasksSuite struct {
 	RouterSuite
-	sink *channelSink
+	logged *lockedLog
+	sink   *channelSink
 	// runReads counts what the router reads of scheduled_task_runs while on.
 	runReads *runReads
 	// slowRead holds up the router's next read of the task a test names.
@@ -493,6 +494,8 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
 	s.slowRead = &slowTaskRead{delay: 200 * time.Millisecond}
 	s.queryHooks = append(s.queryHooks, s.runReads, s.slowRead)
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 }
 
@@ -5683,4 +5686,20 @@ func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
 	s.Equal(&reqctx.Identity{AppID: delivery.CustomerID, Caller: CallerFrom(owned), Kind: auth.KindAuthenticated,
 		ServerSide: true}, reqctx.IdentityFrom(owned))
 	s.Equal("jane", CallerFrom(owned).UserID)
+}
+
+// A run of a guest's task continues the guest's session as the guest would. It is checked, so it
+// reads no config and still runs when the config was deleted, without the config's scheduling.
+func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
+	config := s.agentWithScheduling(nil)
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	task := s.taskInto(s.guestClient, string(auth.KindGuest), config, opened.Id)
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
+
+	_, err := s.deliverNow(task, time.Now(), "")
+
+	s.Require().NoError(err)
+	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Empty(unreadConfigLines(s.logged, opened.Id))
 }

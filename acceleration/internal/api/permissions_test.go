@@ -1307,7 +1307,7 @@ func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigK
 	s.forgetUnreadConfigLogs()
 	s.endHere(opened.Id)
 	s.Require().Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
-	s.Empty(s.unreadConfigLines(opened.Id), "the guest's continue")
+	s.Empty(unreadConfigLines(s.logged, opened.Id), "the guest's continue")
 
 	for range 2 {
 		s.endHere(opened.Id)
@@ -1317,7 +1317,7 @@ func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigK
 		s.NotContains(s.heldSession(opened.Id).Tools(), "search")
 		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
 	}
-	s.Len(s.unreadConfigLines(opened.Id), 1)
+	s.Len(unreadConfigLines(s.logged, opened.Id), 1)
 }
 
 // forgetUnreadConfigLogs lets the next unread config log at once. The tests of the suite share
@@ -1327,9 +1327,9 @@ func (s *PermissionsSuite) forgetUnreadConfigLogs() {
 }
 
 // unreadConfigLines are the lines logged when the session id could not read its config for a backend.
-func (s *PermissionsSuite) unreadConfigLines(id string) []string {
+func unreadConfigLines(log *lockedLog, id string) []string {
 	var logged []string
-	for line := range strings.Lines(s.logged.String()) {
+	for line := range strings.Lines(log.String()) {
 		if strings.Contains(line, "could not read a session's config, so its backend gets the features a device had") &&
 			strings.Contains(line, "session="+id+" ") {
 			logged = append(logged, line)
@@ -1445,5 +1445,5 @@ func (s *PermissionsSuite) TestABackendForkingAGuestsSessionOfADeletedConfigKeep
 
 	s.Require().Equal(http.StatusCreated, status)
 	s.NotContains(s.heldSession(forked.Id).Tools(), "search")
-	s.Len(s.unreadConfigLines(opened.Id), 1)
+	s.Len(unreadConfigLines(s.logged, opened.Id), 1)
 }

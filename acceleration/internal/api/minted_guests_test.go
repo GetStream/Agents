@@ -139,9 +139,14 @@ func (s *ScheduledTasksSuite) TestAMintedGuestsSessionDoesNotRunInTheirStoredTim
 // guestsTask is a task of the guest's, scheduled before minted guests stopped being offered the
 // tools, with no session yet.
 func (s *ScheduledTasksSuite) guestsTask(guest *testClient, configID string) store.ScheduledTask {
+	return s.taskInto(guest, "authenticated", configID, "")
+}
+
+// taskInto is a task of user's, stored with the caller kind, whose runs continue the session id.
+func (s *ScheduledTasksSuite) taskInto(user *testClient, kind, configID, id string) store.ScheduledTask {
 	next := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
 	task := store.ScheduledTask{
-		CustomerID: s.customerID(), UserID: guest.userID, CallerKind: "authenticated", APIKey: s.app.key,
+		CustomerID: s.customerID(), UserID: user.userID, CallerKind: kind, APIKey: s.app.key, SessionID: id,
 		ConfigID: configID, Title: "Stretch", Instructions: "Remind them to stretch.",
 		StartLocal: next, Timezone: "UTC", RRule: "FREQ=DAILY", NextRunAt: &next,
 		State: store.ScheduledTaskActive, Channels: []string{store.ScheduledTaskDeliveredConversation}, CreatedBy: "agent",
