@@ -151,8 +151,9 @@ type ManagerOptions struct {
 	// other nodes can forward what only this one can answer. Nil keeps a session
 	// reachable on this node alone.
 	Directory *node.Directory
-	// TurnLog logs one line for each turn a session takes (TurnLine). Nil logs none.
-	TurnLog *TurnLogOptions
+	// TurnLogger is where each turn a session takes is logged, one TurnLine at info once it
+	// is over. Nil, or one that does not log info, logs none.
+	TurnLogger *slog.Logger
 	// Connectors is what a session opens its agent config's connector bindings with. Zero,
 	// as on a deployment with connectors off, opens none: a required binding fails the
 	// session, and an optional one is reported unavailable.
@@ -198,8 +199,10 @@ type Manager struct {
 	hookPins   map[string]hookPinned
 
 	logs *logRecorder
-	// turnLog is how each session logs its turns. Nil logs none.
-	turnLog       *TurnLogOptions
+	// turnLogger is where each session logs its turns, nil when nothing is. turnGrace is how
+	// long a finished turn waits for its last model call.
+	turnLogger    *slog.Logger
+	turnGrace     time.Duration
 	conversations *persistent.Service
 	options       ManagerOptions
 	logger        *slog.Logger
@@ -286,12 +289,8 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 	if options.Conversations != nil && options.Store != nil {
 		keepBranches(options.Conversations, options.Store)
 	}
-	if options.TurnLog != nil {
-		turnLog, err := options.TurnLog.normalized()
-		if err != nil {
-			return nil, err
-		}
-		manager.turnLog = &turnLog
+	if options.TurnLogger != nil && options.TurnLogger.Enabled(context.Background(), slog.LevelInfo) {
+		manager.turnLogger, manager.turnGrace = options.TurnLogger, turnLogGrace
 	}
 	// Once, here, rather than for each session it would have ruled: the router runs, and the
 	// flow controller rules every floor that chose nothing, as it would with no default.
@@ -404,8 +403,8 @@ func (m *Manager) newSession(spec Spec, conv *persistent.Conversation, skills ha
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
 	}
-	if m.turnLog != nil {
-		created.turnLog = newTurnLog(*m.turnLog, scopeOf(held), created.Voicing)
+	if m.turnLogger != nil {
+		created.turnLog = newTurnLog(m.turnLogger, m.turnGrace, scopeOf(held), created.Voicing)
 	}
 	return created
 }

@@ -170,21 +170,12 @@ func cloudOf(ranges []cloudRange, ip netip.Addr, org string) (string, string) {
 	if best >= 0 {
 		return ranges[best].cloud, ranges[best].region
 	}
-	return CloudOfNetwork(org), ""
-}
-
-// CloudOfNetwork is the cloud or hosting provider the network that announces an address
-// belongs to, by its name in any case: ipinfo's "AS16509 Amazon.com, Inc." and GeoLite2's
-// "AMAZON-02" are both AWS. Empty when the name is none of them, which is most homes and
-// offices.
-func CloudOfNetwork(org string) string {
-	lowered := strings.ToLower(org)
 	for _, known := range orgClouds {
-		if strings.Contains(lowered, strings.ToLower(known.marker)) {
-			return known.cloud
+		if strings.Contains(org, known.marker) {
+			return known.cloud, ""
 		}
 	}
-	return ""
+	return "", ""
 }
 
 func parseAWSRanges(raw []byte) ([]cloudRange, error) {

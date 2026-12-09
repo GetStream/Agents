@@ -904,31 +904,22 @@ func (s *ConfigSuite) TestTheFloorControlDefaultIsChorusASROrTheFlowController()
 	s.Contains(chorusASRModeRetired, "ROUTER_FLOOR_CONTROL_DEFAULT")
 }
 
-func (s *ConfigSuite) TestTurnsAreLoggedWithExcerptsUnlessTheDeploymentSaysOtherwise() {
+func (s *ConfigSuite) TestNamedLoggersTakeTheirOwnLevelAndOutput() {
+	s.T().Setenv("ROUTER_LOG_LEVELS", "turn=info,flow=debug")
+	s.T().Setenv("ROUTER_LOG_OUTPUTS", "turn=stdout:json")
 	settings, _, err := Load("")
 	s.Require().NoError(err)
-	s.Equal(TurnLog{Enabled: true, Content: "excerpt"}, settings.TurnLog)
-	s.Equal(GeoIP{Refresh: 6 * time.Hour}, settings.GeoIP, "no database is assumed")
+	s.Equal("turn=info,flow=debug", settings.LogLevels)
+	s.Equal("turn=stdout:json", settings.LogOutputs)
 
-	s.T().Setenv("ROUTER_TURN_LOG", "false")
-	s.T().Setenv("ROUTER_TURN_LOG_CONTENT", "off")
-	s.T().Setenv("ROUTER_GEOIP_CITY_DB", "/data/maxmind/GeoLite2-City.mmdb")
-	s.T().Setenv("ROUTER_GEOIP_ASN_DB", "gs://stream-launch/geoip/GeoLite2-ASN.mmdb")
-	s.T().Setenv("ROUTER_GEOIP_REFRESH", "1h")
-	settings, _, err = Load("")
-	s.Require().NoError(err)
-	s.Equal(TurnLog{Enabled: false, Content: "off"}, settings.TurnLog)
-	s.Equal(GeoIP{CityDB: "/data/maxmind/GeoLite2-City.mmdb", ASNDB: "gs://stream-launch/geoip/GeoLite2-ASN.mmdb", Refresh: time.Hour},
-		settings.GeoIP)
-
-	s.T().Setenv("ROUTER_GEOIP_REFRESH", "1s")
+	s.T().Setenv("ROUTER_LOG_LEVELS", "turn=loud")
 	_, _, err = Load("")
-	s.ErrorContains(err, "geoip.refresh (ROUTER_GEOIP_REFRESH) is at least 1m0s")
-	s.T().Setenv("ROUTER_GEOIP_REFRESH", "1h")
+	s.ErrorContains(err, "ROUTER_LOG_LEVELS")
+	s.T().Setenv("ROUTER_LOG_LEVELS", "")
 
-	s.T().Setenv("ROUTER_TURN_LOG_CONTENT", "everything")
+	s.T().Setenv("ROUTER_LOG_OUTPUTS", "turn=/var/log/turns")
 	_, _, err = Load("")
-	s.ErrorContains(err, "turn_log.content (ROUTER_TURN_LOG_CONTENT) is excerpt or off")
+	s.ErrorContains(err, "ROUTER_LOG_OUTPUTS")
 }
 
 func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {

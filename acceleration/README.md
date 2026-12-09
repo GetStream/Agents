@@ -85,7 +85,7 @@ Everything that is not a provider credential is one YAML file, read by `internal
 go run ./cmd/router --config /etc/router.yaml
 ```
 
-Its keys are `addr`, `public_url`, `log_level`, `dashboard_url`,
+Its keys are `addr`, `public_url`, `log_level`, `log_levels`, `log_outputs`, `dashboard_url`,
 `trusted_proxies`, `routing_config`, `phone_config`, `prices_file`, `voices_bucket_url`, and the nested
 `postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`, `auth.{mode,kek}`,
 `rate_limit.{messages_per_day,tokens_per_day}`, `data_move.retention`, `connectors.enabled`,
@@ -147,13 +147,10 @@ the other commands that read them there.
 | `ROUTER_CHORUS_ASR_AUDIO` | How the chorus-asr model's audio is sent: `opus` (default), encoded once as it arrives, or `pcm`, for debugging. `cmd/agent` reads the `ROUTER_CHORUS_ASR_*` variables too, and its agent opts in with `-floor-control stream/chorus-asr` |
 | `ROUTER_MOCK_PROVIDERS` | `true` adds `mock/mock-stt`, `mock/mock-tts` and `mock/mock-llm`, which answer from nothing, reach no vendor and bill nothing, for load testing the router itself (see `performance_benchmark/`). No capability alias routes to one, so a session only gets a mock by naming it. Off by default |
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
-| `ROUTER_TURN_LOG`       | `false` stops the `msg="agent turn"` line each turn leaves: who asked (app, organization, tier, key, user), from where (address, place, user agent), what it cost, which tools it called and how it ended. Chat's ClickHouse keeps it in `logs.agent_turns`, where abuse is looked for. On by default |
-| `ROUTER_TURN_LOG_CONTENT` | What that line keeps of what was said: `excerpt` (default), the first 1000 characters of the prompt and 500 of the reply with credentials redacted, or `off`, their lengths and the prompt's hash alone. An incognito session's line keeps no words either way |
-| `ROUTER_GEOIP_CITY_DB`  | A MaxMind City database (`GeoLite2-City.mmdb`) the turn log places each caller's address with: country, region, city. A path or an object URL (`gs://`, `s3://`, `file://`). Unset records the address alone |
-| `ROUTER_GEOIP_ASN_DB`   | A MaxMind ASN database (`GeoLite2-ASN.mmdb`), a path or an object URL: the network an address is in, and the cloud provider when it is one's |
-| `ROUTER_GEOIP_REFRESH`  | How often each geoip database is checked for a newer copy and read again when it changed (default `6h`, at least `1m`). A copy built more than 30 days ago is logged as a warning on every check |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
 | `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
+| `ROUTER_LOG_LEVELS`     | The level of a named logger, as `name=level` pairs separated by commas, where a level is one of the above or `off`. `turn=off` stops the `turn` logger's `msg="agent turn"` line, one per turn: who asked (app, organization, tier, key, user), from where (address, user agent, client), what it cost, which tools it called, how it ended, and the start of the prompt and of the reply (none for an incognito session). A named logger not listed logs at `ROUTER_LOG_LEVEL` |
+| `ROUTER_LOG_OUTPUTS`    | Where a named logger writes, as `name=stream[:format]` pairs: `stderr` (default) or `stdout`, as `text` (default) or `json`, e.g. `turn=stdout:json`. Every line of a named logger carries `logger=<name>`, which a log pipeline routes by |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
 | `TURBOPUFFER_API_KEY`   | turbopuffer credentials. Without it an agent looks nothing up |

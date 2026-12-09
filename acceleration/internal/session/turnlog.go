@@ -1,7 +1,6 @@
 package session
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -12,35 +11,24 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/geoip"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// TurnLine is the line the router logs once for every turn a session takes: who asked, from
-// where, what it cost and how it ended. Chat's ClickHouse projects it out of app_logs into
-// logs.agent_turns (mv_app_to_agent_turns, infra/charts/clickhouse/templates/init-schema-job.yaml),
-// which is what abuse of the agents is looked for in: the view reads these keys by name.
+// TurnLogger is the name of the logger turns are logged on (ManagerOptions.TurnLogger), which a
+// deployment gives its own level and output (ROUTER_LOG_LEVELS, ROUTER_LOG_OUTPUTS).
+const TurnLogger = "turn"
+
+// TurnLine is the line the turn logger logs once for every turn a session takes: who asked,
+// from where, what it cost and how it ended. What is done with it, such as placing the address
+// and keeping it where abuse is looked for, is the deployment's.
 //
 // The session is under session_id and the turn under turn_id, not session and turn as on the
-// other lines: logs.agent_session_events takes every line carrying a session key, and would
-// keep each turn's excerpts a second time.
+// router's other lines, so a pipeline that gathers a session's lines by those keys does not keep
+// each turn's excerpts a second time.
 const TurnLine = "agent turn"
-
-// What the turn log keeps of what was said (TurnLogOptions.Content).
-const (
-	// TurnContentExcerpt keeps the start of the prompt and of the reply, with credentials
-	// taken out by the logger (store.RedactLogAttr).
-	TurnContentExcerpt = "excerpt"
-	// TurnContentOff keeps only their lengths and the prompt's hash.
-	TurnContentOff = "off"
-)
-
-// turnContentIncognito is what an incognito session's turns say of their content: never the
-// words, whatever the deployment keeps of others', since the session promised to keep none.
-const turnContentIncognito = "incognito"
 
 // promptExcerpt and replyExcerpt are how much of each is kept, in characters: enough to read
 // what was asked for and what came back, short of keeping the conversation.
@@ -62,38 +50,6 @@ const turnLogGrace = 2 * time.Second
 // yet, such as the flow controller's ruling on it. Past it they are dropped: a turn that
 // never started is not logged.
 const earlyCallsKept = 64
-
-// TurnLogOptions configures the turn log. A nil *TurnLogOptions in ManagerOptions logs none.
-type TurnLogOptions struct {
-	// Logger is where the lines go. The router's own logger, so they reach app_logs with the
-	// rest. Required.
-	Logger *slog.Logger
-	// Geo places the caller's address. Nil records the address without a place.
-	Geo *geoip.Locator
-	// Content is TurnContentExcerpt or TurnContentOff. Empty is TurnContentExcerpt.
-	Content string
-	// Grace is how long a finished turn waits for its last model call (turnLogGrace when
-	// unset).
-	Grace time.Duration
-}
-
-// normalized is the options with their defaults, or an error naming what is wrong.
-func (o TurnLogOptions) normalized() (TurnLogOptions, error) {
-	if o.Logger == nil {
-		return o, errors.New("session: the turn log needs a logger")
-	}
-	switch o.Content {
-	case "":
-		o.Content = TurnContentExcerpt
-	case TurnContentExcerpt, TurnContentOff:
-	default:
-		return o, errors.New("session: turn log content must be " + TurnContentExcerpt + " or " + TurnContentOff)
-	}
-	if o.Grace <= 0 {
-		o.Grace = turnLogGrace
-	}
-	return o, nil
-}
 
 // turnScope is who a session's turns are for, fixed when it opens.
 type turnScope struct {
@@ -125,8 +81,10 @@ func scopeOf(spec Spec) turnScope {
 
 // turnLog follows one session's turns through its events and logs each once it is over.
 type turnLog struct {
-	options TurnLogOptions
-	scope   turnScope
+	logger *slog.Logger
+	// grace is how long a finished turn waits for its last model call.
+	grace time.Duration
+	scope turnScope
 	// voicing says whether the session is on a call now, read as each turn starts.
 	voicing func() bool
 
@@ -212,8 +170,8 @@ type loggedTurn struct {
 	timer            *time.Timer
 }
 
-func newTurnLog(options TurnLogOptions, scope turnScope, voicing func() bool) *turnLog {
-	return &turnLog{options: options, scope: scope, voicing: voicing,
+func newTurnLog(logger *slog.Logger, grace time.Duration, scope turnScope, voicing func() bool) *turnLog {
+	return &turnLog{logger: logger, grace: grace, scope: scope, voicing: voicing,
 		open: map[string]*loggedTurn{}, early: map[string]*turnUsage{}}
 }
 
@@ -378,7 +336,7 @@ func (l *turnLog) finishLocked(turn *loggedTurn, outcome, failure string) {
 	if l.closed {
 		return
 	}
-	turn.timer = time.AfterFunc(l.options.Grace, func() { l.write(turn) })
+	turn.timer = time.AfterFunc(l.grace, func() { l.write(turn) })
 }
 
 // close ends what is still in flight as abandoned and writes every line not yet written. It is
@@ -423,16 +381,14 @@ func (l *turnLog) write(turn *loggedTurn) {
 	}
 	attrs := l.attrsLocked(turn)
 	l.mu.Unlock()
-
-	attrs = append(attrs, l.placed(turn.client)...)
-	l.options.Logger.LogAttrs(context.Background(), slog.LevelInfo, TurnLine, attrs...)
+	l.logger.Info(TurnLine, attrs...)
 }
 
-// attrsLocked is the line's keys, each left out when it is empty or zero: the view reads a
-// missing number as zero, or NULL where zero would mean something else. l.mu must be held.
-func (l *turnLog) attrsLocked(turn *loggedTurn) []slog.Attr {
+// attrsLocked is the line's keys, each left out when it is empty or zero, so a missing number
+// reads as zero and a missing word as unknown. l.mu must be held.
+func (l *turnLog) attrsLocked(turn *loggedTurn) []any {
 	scope := l.scope
-	var attrs []slog.Attr
+	var attrs []any
 	str := func(key, value string) {
 		if value != "" {
 			attrs = append(attrs, slog.String(key, value))
@@ -486,7 +442,9 @@ func (l *turnLog) attrsLocked(turn *loggedTurn) []slog.Attr {
 
 	count("tool_calls", int64(turn.toolCalls))
 	count("tool_errors", int64(turn.toolErrors))
-	str("tools", strings.Join(turn.tools, ","))
+	if len(turn.tools) > 0 {
+		attrs = append(attrs, slog.Any("tools", slices.Clone(turn.tools)))
+	}
 	count("lookups", int64(turn.lookups))
 	count("searches", int64(turn.searches))
 	count("delegations", int64(turn.delegations))
@@ -501,26 +459,14 @@ func (l *turnLog) attrsLocked(turn *loggedTurn) []slog.Attr {
 	count("prompt_chars", int64(len([]rune(turn.prompt))))
 	count("reply_chars", int64(len([]rune(turn.reply))))
 	str("prompt_hash", promptHash(turn.prompt))
-	content := l.options.Content
-	if scope.incognito {
-		content = turnContentIncognito
-	}
-	str("content", content)
-	if content == TurnContentExcerpt {
+	// An incognito session promised to keep none of what was said.
+	flag("incognito", scope.incognito)
+	if !scope.incognito {
 		str("prompt", excerpt(turn.prompt, promptExcerpt))
 		str("reply", excerpt(turn.reply, replyExcerpt))
 	}
-	return attrs
-}
 
-// placed is the client's keys: its address, where that is, and what it said it was.
-func (l *turnLog) placed(client routing.Client) []slog.Attr {
-	var attrs []slog.Attr
-	str := func(key, value string) {
-		if value != "" {
-			attrs = append(attrs, slog.String(key, value))
-		}
-	}
+	client := turn.client
 	str("client_ip", client.Address)
 	if client.Address != "" {
 		source := "direct"
@@ -529,18 +475,6 @@ func (l *turnLog) placed(client routing.Client) []slog.Attr {
 		}
 		attrs = append(attrs, slog.String("ip_source", source))
 	}
-	place, err := l.options.Geo.Locate(client.Address)
-	if err != nil {
-		l.options.Logger.Debug("could not place a turn's address", "error", err)
-	}
-	str("geo_country", place.Country)
-	str("geo_region", place.Region)
-	str("geo_city", place.City)
-	if place.ASN != 0 {
-		attrs = append(attrs, slog.Uint64("geo_asn", uint64(place.ASN)))
-	}
-	str("geo_as_org", place.ASOrg)
-	str("network_cloud", place.Cloud)
 	str("user_agent", client.UserAgent)
 	str("x_stream_client", client.Name)
 	return attrs

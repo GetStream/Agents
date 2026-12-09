@@ -60,7 +60,6 @@ import (
 	dlctelnyx "github.com/GetStream/Vision-Agents/acceleration/internal/dlc/telnyx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/geoip"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
@@ -71,6 +70,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/mcpevents"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory/mem0"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
@@ -191,7 +191,7 @@ const usage = `usage: router [--config path] [command]
 func main() {
 	path, command, args := arguments(os.Args[1:])
 	settings, from, configErr := config.Load(path)
-	logger := newLogger(os.Stderr, logLevel(settings))
+	logger := newLoggers(settings, os.Stdout, os.Stderr).Default()
 	slog.SetDefault(logger)
 	if configErr != nil {
 		logger.Error("router stopped", "error", configErr)
@@ -298,11 +298,18 @@ func logLevel(settings config.Config) slog.Level {
 	return level
 }
 
-// newLogger is the router's logger, which writes text to w and takes every credential out of
-// what it prints: a provider's error can echo the key the router sent it. A line logged with an
-// authenticated request's context carries its app_id and api_key.
-func newLogger(w io.Writer, level slog.Level) *slog.Logger {
-	return slog.New(api.NewLogHandler(slog.NewTextHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: store.RedactLogAttr})))
+// newLoggers are the router's loggers, which take every credential out of what they print: a
+// provider's error can echo the key the router sent it. A line logged with an authenticated
+// request's context carries its app_id and api_key. The router's own writes text to stderr; a
+// named one writes where ROUTER_LOG_OUTPUTS says, at the level ROUTER_LOG_LEVELS gives it.
+func newLoggers(settings config.Config, stdout, stderr io.Writer) *logging.Loggers {
+	// Both were checked when the settings loaded, and settings that failed to load name none.
+	levels, _ := logging.ParseLevels(settings.LogLevels)
+	outputs, _ := logging.ParseOutputs(settings.LogOutputs)
+	return logging.New(logging.Options{
+		Level: logLevel(settings), Levels: levels, Outputs: outputs, Stdout: stdout, Stderr: stderr,
+		ReplaceAttr: store.RedactLogAttr, Wrap: api.NewLogHandler,
+	})
 }
 
 // sentryOptions are the router's Sentry options. An event carries an error's text, which can
@@ -2146,32 +2153,8 @@ func buildSessions(
 	options.Sandboxes = newSandboxes(settings, usageWriter, prices, keys, logger)
 	options.SandboxLimits = policies
 	options.ResumeHistories = policies
-	turnLog, err := turnLogFor(settings, logger)
-	if err != nil {
-		return nil, err
-	}
-	options.TurnLog = turnLog
+	options.TurnLogger = newLoggers(settings, os.Stdout, os.Stderr).Named(session.TurnLogger)
 	return session.NewManager(options)
-}
-
-// turnLogFor is how sessions log each turn they take, nil when the deployment logs none. The
-// lines go through the router's logger, so they are redacted like every other line and reach
-// ClickHouse's app_logs, where logs.agent_turns is filled from them. The geoip databases are
-// kept current for the life of the process.
-func turnLogFor(settings config.Config, logger *slog.Logger) (*session.TurnLogOptions, error) {
-	if !settings.TurnLog.Enabled {
-		return nil, nil
-	}
-	places, err := geoip.Start(geoip.Options{
-		CityDB: settings.GeoIP.CityDB, ASNDB: settings.GeoIP.ASNDB, Refresh: settings.GeoIP.Refresh, Logger: logger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if places == nil {
-		logger.Info("no geoip database (ROUTER_GEOIP_CITY_DB, ROUTER_GEOIP_ASN_DB): the turn log records addresses without a place")
-	}
-	return &session.TurnLogOptions{Logger: logger, Geo: places, Content: settings.TurnLog.Content}, nil
 }
 
 // buildKnowledgeURLs wires the control plane for pages a knowledge base is kept filled
