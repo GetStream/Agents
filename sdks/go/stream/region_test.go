@@ -466,7 +466,7 @@ func (s *SocketRegionSuite) TestTheHandshakeGoesThroughTheHTTPClientsTransport()
 	opened := make(chan Frame, 1)
 	s.serve(unresolved, started(opened))
 
-	err := s.transcribe(Backend{URL: "https://" + unresolved, CustomerID: "acme", HTTPClient: s.httpClient})
+	err := s.transcribe(Backend{URL: httpsPrefix + unresolved, CustomerID: "acme", HTTPClient: s.httpClient})
 
 	s.Require().NoError(err)
 	<-opened

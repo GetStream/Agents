@@ -83,6 +83,7 @@ type Socket struct {
 }
 
 // NewSocket describes a socket without opening it.
+// A socket from NewSocket never follows a 403 wrong_region; the SDK's own sockets do, on DefaultURL.
 func NewSocket(url string, headers http.Header, client *http.Client, logger *slog.Logger) *Socket {
 	dialer := *websocket.DefaultDialer
 	if client != nil {
