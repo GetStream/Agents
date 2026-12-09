@@ -198,10 +198,10 @@ const localClient = new Client({
 });
 ```
 
-### Python SDK (`vision-agents-plugins-stream`)
+### Python SDK (`stream-agents`)
 
 ```python
-from vision_agents.plugins import stream
+import stream_agents as stream
 
 # 1. Server-side client (api_key or hosted proxy)
 server = stream.Client(
