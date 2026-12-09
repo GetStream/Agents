@@ -18,7 +18,7 @@ GENERATED=(
   sdks/go/acceleration/generated.go
   plugins/stream/stream_agents/_generated
   sdks/kotlin/core/src/main/kotlin/io/getstream/agents/android/core/generated
-  sdks/dotnet/src/GetStream.VisionAgents/Generated
+  sdks/dotnet/src/GetStream.Agents/Generated
   sdks/php/src/Generated
   sdks/rust/src/types.rs
   sdks/rust/src/operations.rs

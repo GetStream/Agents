@@ -19,12 +19,12 @@ with the repo mounted and the NuGet cache in the `va-nuget` volume:
 
 ```bash
 D="docker run --rm -v /path/to/Vision-Agents:/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet mcr.microsoft.com/dotnet/sdk:10.0"
-$D dotnet build GetStream.VisionAgents.slnx
-$D dotnet test --project tests/GetStream.VisionAgents.Tests
+$D dotnet build GetStream.Agents.slnx
+$D dotnet test --project tests/GetStream.Agents.Tests
 $D dotnet run --project tools/Generate              # regenerate the models
 $D dotnet run --project tools/Generate -- --check   # what CI runs
 docker run ... -e VISION_AGENTS_LIVE_URL=http://host.docker.internal:8091 ... \
-  dotnet test --project tests/GetStream.VisionAgents.Tests -- --filter-class GetStream.VisionAgents.Tests.LiveTests
+  dotnet test --project tests/GetStream.Agents.Tests -- --filter-class GetStream.Agents.Tests.LiveTests
 ```
 
 Build output (`bin/`, `obj/`, `TestResults/`) is ignored by `sdks/dotnet/.gitignore`, nowhere
@@ -33,10 +33,11 @@ else.
 ## Naming
 
 Stream's .NET packages are `getstream-net` (the current generated server SDK, namespace
-`GetStream`), `stream-chat-net` and `stream-feed-net`. The package id is the placeholder
-**`getstream-calypso`**, like the JS `@stream-io/calypso`, until the public name is chosen; the
-namespace stays **`GetStream.VisionAgents`**, with the generated DTOs under
-`GetStream.VisionAgents.Models`.
+`GetStream`), `stream-chat-net` and `stream-feed-net`. The package id is **`stream-agents`**,
+like the JS `@stream-io/stream-agents`; the namespace is **`GetStream.Agents`**, with the
+generated DTOs under `GetStream.Agents.Models`. The client is `Client` with `ClientOptions`, the
+name every other SDK gives it. The package was `getstream-calypso` (namespace
+`GetStream.VisionAgents`) up to 0.2.0.
 
 Releases run by hand: Actions, "Release .NET SDK", "Use workflow from" `main`, pick the
 part to bump or type an exact version, and untick the dry run to publish. The workflow is
@@ -51,7 +52,7 @@ defaulted. Options are `sealed record`s with `init` properties.
 ## The generator: NSwag, DTOs only
 
 `tools/Generate` uses NSwag 14.7.1 **as a library**, writing
-`src/GetStream.VisionAgents/Generated/Models.cs`. The output is committed, so a restore needs no
+`src/GetStream.Agents/Generated/Models.cs`. The output is committed, so a restore needs no
 code generation, and `--check` fails CI when the spec has moved without it.
 
 Why NSwag, and why DTOs only:
@@ -60,7 +61,7 @@ Why NSwag, and why DTOs only:
   `Authorization: Bearer <jwt>` on HTTP, `Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>`
   on WebSockets, or an unsigned JWT for a local `noauth` router). A generated client brings a
   runtime that decides those things, and it
-  decides them differently. So the generator emits POCOs and `VisionAgentsClient` has one
+  decides them differently. So the generator emits POCOs and `Client` has one
   method per HTTP verb (`GetAsync<T>`, `PostAsync<T>`, ...), the way sdk-js does.
 - **Kiota** was the other serious option. It generates request builders over its own
   abstractions (`Microsoft.Kiota.*` packages at runtime), its models are not plain
@@ -97,7 +98,7 @@ Never hand-edit `Generated/Models.cs`. Never re-declare a schema by hand; use th
 
 ## HttpClient
 
-`new VisionAgentsClient(options)` owns its `HttpClient`; `new VisionAgentsClient(httpClient,
+`new Client(options)` owns its `HttpClient`; `new Client(httpClient,
 options)` borrows one, which is how `IHttpClientFactory` plugs in, and never disposes it.
 `Agent` disposes a client only if it made it. Do not add a DI extension package.
 

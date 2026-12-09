@@ -71,7 +71,7 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           {
-            echo "### getstream-calypso $version$([ "$DRY_RUN" = true ] && echo ' (dry run)')"
+            echo "### stream-agents $version$([ "$DRY_RUN" = true ] && echo ' (dry run)')"
             echo "Last release: ${last:-none}. Changes under sdks/dotnet since then:"
             echo '```'
             git log --oneline --no-merges "${last:+sdk-dotnet-v$last..}HEAD" -- .
@@ -89,7 +89,7 @@ jobs:
         run: dotnet test
 
       - name: Pack
-        run: dotnet pack src/GetStream.VisionAgents -c Release -p:Version="$VERSION" -o "$RUNNER_TEMP/nupkg"
+        run: dotnet pack src/GetStream.Agents -c Release -p:Version="$VERSION" -o "$RUNNER_TEMP/nupkg"
 
       - name: NuGet login
         if: ${{ !inputs.dry_run }}

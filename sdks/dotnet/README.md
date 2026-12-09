@@ -1,11 +1,11 @@
-# getstream-calypso
+# stream-agents
 
 The .NET server-side SDK for the Stream acceleration backend. The backend joins the call,
 hears the caller, answers and speaks; this creates the session, holds the events socket,
 runs your functions and configures everything.
 
 ```bash
-dotnet add package getstream-calypso
+dotnet add package stream-agents
 ```
 
 .NET 10. It depends on [getstream-net](https://www.nuget.org/packages/getstream-net) for
@@ -14,16 +14,16 @@ Stream calls and tokens, and on YamlDotNet for `agent.yaml`.
 ## Who is calling
 
 ```csharp
-using GetStream.VisionAgents;
+using GetStream.Agents;
 
 // A router with nothing in front of it, which is a laptop.
-using var api = new VisionAgentsClient(new VisionAgentsOptions { Url = "http://localhost:8080", CustomerId = "examples" });
+using var api = new Client(new ClientOptions { Url = "http://localhost:8080", CustomerId = "examples" });
 
 // Stream's hosted router, through its authenticating proxy. The default when no Url is set.
-using var hosted = new VisionAgentsClient(new VisionAgentsOptions { ApiKey = key, ApiSecret = secret });
+using var hosted = new Client(new ClientOptions { ApiKey = key, ApiSecret = secret });
 
 // From IHttpClientFactory, which owns the handler.
-var pooled = new VisionAgentsClient(factory.CreateClient("vision-agents"));
+var pooled = new Client(factory.CreateClient("stream-agents"));
 ```
 
 Every option left null falls back to the environment the other SDKs read:
@@ -180,7 +180,7 @@ session, including sessions opened from a browser. The router offers a tool to a
 where a tool group of its agent's agent.yaml names it, and sends each call here:
 
 ```csharp
-using var client = new VisionAgentsClient();
+using var client = new Client();
 client.Tools.Register<Weather, string>("get_weather", "Get the current weather for a city",
     (weather, cancellationToken) => WeatherAsync(weather.City, cancellationToken));
 await client.RunDispatchAsync(stopping);
@@ -193,12 +193,12 @@ answers calls or messages hosts them with `dispatch.Host(client)` before `RunAsy
 
 The worker logs the tools it runs as it starts, a tool that throws, and every minute that saw
 calls, how many it has handled, their average and p99 time, and how many failed. With nothing
-set the lines go to standard error as `[stream-agents] ...`; `VisionAgentsOptions.Logger` takes
+set the lines go to standard error as `[stream-agents] ...`; `ClientOptions.Logger` takes
 any `ILogger` to send them to the app's own logging, and `NullLogger.Instance` there (or on
 `client.Logger`, even while a worker runs) keeps it quiet:
 
 ```csharp
-using var client = new VisionAgentsClient(new VisionAgentsOptions { Logger = loggerFactory.CreateLogger<VisionAgentsClient>() });
+using var client = new Client(new ClientOptions { Logger = loggerFactory.CreateLogger<Client>() });
 ```
 
 ## An agent written down as a directory
@@ -371,7 +371,7 @@ await limits.CreateAsync(new LimitOptions { Subject = LimitSubject.User, AppId =
 await api.Teams.SetLimitAsync(new TeamLimit { Team = "finance", Interval = LimitInterval.Monthly, Amount = Usd.Dollars(8_000) });
 
 var session = await api.Agent("docs").ChatAsync(new SessionOptions { Team = "finance" });
-using var finance = new VisionAgentsClient(new VisionAgentsOptions { ApiKey = key, ApiSecret = secret, Team = "finance" });
+using var finance = new Client(new ClientOptions { ApiKey = key, ApiSecret = secret, Team = "finance" });
 
 await limits.ResetAsync(new LimitReset { Subject = LimitSubject.User, AppId = "1234", UserId = "user-42", Intervals = [LimitInterval.Weekly], Reason = "refunded a runaway session" });
 ```
@@ -379,7 +379,7 @@ await limits.ResetAsync(new LimitReset { Subject = LimitSubject.User, AppId = "1
 Work counts under a team, and so against its limits, three ways. Whichever comes first wins,
 and a session is counted under one team at most:
 
-1. The team signed into the client's tokens, `VisionAgentsOptions.Team`, with any
+1. The team signed into the client's tokens, `ClientOptions.Team`, with any
    `UsageCategories`. They are signed into every token, and cannot be set beside a `Token` handed in, which carries its own. A session
    cannot be moved off it, so a `SessionOptions.Team` naming another is refused with a 400.
 2. `SessionOptions.Team`, from a backend. A device sending a team is refused with a 403.
@@ -415,7 +415,7 @@ An app's connection is reached by every call of a backend, one naming a user inc
 `ListAsync` with a `UserId` lists only that user's. Leave the user out for the app's own
 connection, which any of its agents may be bound to. Connections are server side only.
 
-A user given replaces the one the client was made for (`VisionAgentsOptions.UserId`), and the
+A user given replaces the one the client was made for (`ClientOptions.UserId`), and the
 request keeps the server credential: behind the proxy it is a server token, not a token for the
 client's own user, which is what the router needs to let a backend act for somebody. A client
 with an API key holding a user's token is a device. It cannot act for another user, so a call
@@ -428,9 +428,9 @@ Everything runs in Docker; nothing is installed on the host.
 
 ```bash
 docker run --rm -v "$PWD/../..":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
-  mcr.microsoft.com/dotnet/sdk:10.0 dotnet test --project tests/GetStream.VisionAgents.Tests
+  mcr.microsoft.com/dotnet/sdk:10.0 dotnet test --project tests/GetStream.Agents.Tests
 
-# regenerate src/GetStream.VisionAgents/Generated/Models.cs from the spec; --check in CI
+# regenerate src/GetStream.Agents/Generated/Models.cs from the spec; --check in CI
 docker run --rm -v "$PWD/../..":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
   mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
 ```
