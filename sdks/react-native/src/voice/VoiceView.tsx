@@ -164,9 +164,20 @@ export const VoiceView = ({
   const audioLevel = useVoiceAudioLevel(voice, isActive);
   const [microphoneRefused, setMicrophoneRefused] = useState(false);
 
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const start = useCallback(async () => {
     setMicrophoneRefused(false);
-    if (!(await requestMicrophone())) {
+    const allowed = await requestMicrophone();
+    if (!mounted.current) {
+      return;
+    }
+    if (!allowed) {
       setMicrophoneRefused(true);
       return;
     }

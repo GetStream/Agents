@@ -66,6 +66,27 @@ describe("VoiceView", () => {
     expect(mockCallManager.start).not.toHaveBeenCalled();
   });
 
+  it("does not start the call when it goes while the microphone is being asked for", async () => {
+    jest.replaceProperty(Platform, "OS", "android");
+    jest.spyOn(PermissionsAndroid, "check").mockResolvedValue(false);
+    let answer: (result: string) => void = () => undefined;
+    jest.spyOn(PermissionsAndroid, "request").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve as (result: string) => void;
+      }),
+    );
+    const onStart = jest.fn();
+    const voice = VoiceState.preview({ phase: { kind: "idle" }, onStart });
+    const { unmount } = render(<VoiceView autoStart voice={voice} />);
+    await waitFor(() => expect(PermissionsAndroid.request).toHaveBeenCalled());
+
+    act(() => unmount());
+    await act(async () => answer(PermissionsAndroid.RESULTS.GRANTED));
+    expect(onStart).not.toHaveBeenCalled();
+    expect(mockCallManager.start).not.toHaveBeenCalled();
+    expect(voice.state.getLatestValue().isActive).toBe(false);
+  });
+
   it("shows what the agent is doing, the caption and a tool's question, and answers it", () => {
     const onDecideTool = jest.fn();
     const voice = VoiceState.preview({
