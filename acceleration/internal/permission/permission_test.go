@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -44,7 +45,7 @@ func (s *PermissionSuite) TestAllListsEveryDeclaredName() {
 }
 
 // What each caller kind may do, written here and not read from permission.go, so a grant in the code that
-// covers more than this list (an all flag, of(All...)) is caught.
+// covers more than this list (of(All...), or a Can that answers true for any name) is caught.
 var (
 	grantedToUsers = []Name{
 		SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
@@ -87,6 +88,14 @@ func (s *PermissionSuite) TestEveryKindDecidesEveryPermission() {
 		}
 		s.False(set.Can(Name("not.declared")), "a name no constant declares reaches %s", kind)
 	}
+}
+
+func (s *PermissionSuite) TestDeclaredNamesReadsEveryWayToDeclareAName() {
+	s.T().Chdir(s.T().TempDir())
+	source := "package permission\n\nconst (\n\tA Name = \"a.one\"\n\tB = Name(\"b.two\")\n)\n\n" +
+		"var C Name = \"c.three\"\nvar D = Name(\"d.four\")\n\nconst E = \"not.a.name\"\n"
+	s.Require().NoError(os.WriteFile("forms.go", []byte(source), 0o600))
+	s.ElementsMatch([]Name{"a.one", "b.two", "c.three", "d.four"}, s.declaredNames())
 }
 
 func (s *PermissionSuite) TestGuestAndAnonymousCanDoExactlyTheGuestFive() {
