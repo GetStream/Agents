@@ -209,27 +209,34 @@ func (s *SyncSuite) TestSyncingAnEmptyParametersObjectStoresIt() {
 	s.Equal(&map[string]any{}, definitions[0].Parameters)
 }
 
-func (s *SyncSuite) TestTheSameSyncWritesTheDefinitionsADroppedStoredGroupLacks() {
-	declaration := map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
-		"tools": []any{"get_location", "list_events"}, "definitions": []any{
-			map[string]any{"name": "get_location", "description": "Where."}}}}}
+func (s *SyncSuite) TestTheSameSyncWritesTheDefinitionsAStoredGroupLacks() {
+	declaration := map[string]any{"name": "concierge", "hash": "v1", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where."}}},
+		map[string]any{"name": "calendar", "tools": []any{"list_events"}, "definitions": []any{
+			map[string]any{"name": "list_events", "description": "The events."}}},
+		map[string]any{"name": "plain", "tools": []any{"lookup_booking"}},
+	}}
 	first := s.sync(declaration)
 	s.Require().False(first.Unchanged)
+	s.True(s.sync(declaration).Unchanged, "the same sync changes nothing while every definition is stored")
+
+	// Only the second group lost its definitions, as an older router that dropped them leaves it.
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
 	s.Require().NoError(err)
-	stored.ToolGroups[0].Definitions = nil
+	stored.ToolGroups[1].Definitions = nil
 	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &stored))
 
 	again := s.sync(declaration)
 
 	s.False(again.Unchanged, "a router that dropped the definitions stored the hash all the same")
-	s.Require().Len(value((*again.Config.Tools)[0].Definitions), 1)
 	read, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
 	s.Require().NoError(err)
+	s.Require().Len(read.ToolGroups, 3)
 	s.Len(read.ToolGroups[0].Definitions, 1)
-
-	third := s.sync(declaration)
-	s.True(third.Unchanged, "with the definitions back, the same sync changes nothing")
+	s.Len(read.ToolGroups[1].Definitions, 1)
+	s.Empty(read.ToolGroups[2].Definitions)
+	s.True(s.sync(declaration).Unchanged, "with the definitions back, the same sync changes nothing")
 }
 
 func (s *SyncSuite) TestSyncingParametersThatNestTooDeepIsRefused() {

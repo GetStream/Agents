@@ -578,6 +578,29 @@ describe("loadFolder", () => {
     ]);
   });
 
+  it("reads an empty parameters object as an empty object", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location, find]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., parameters: {}}",
+          "      - name: find",
+          "        description: Finds.",
+          "        parameters: {}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions, [
+      { name: "get_location", description: "Where.", parameters: {} },
+      { name: "find", description: "Finds.", parameters: {} },
+    ]);
+  });
+
   it("reads the escapes of double-quoted text and refuses one YAML has none of", async () => {
     const read = async (description: string) =>
       (

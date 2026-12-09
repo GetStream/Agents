@@ -1326,6 +1326,35 @@ func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
 	}
 }
 
+func TestSyncSendsAnEmptyParametersObjectAsOne(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - {name: get_location, description: Where the person is., parameters: {}}
+      - {name: list_events, description: The person's events.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"description":"Where the person is.","name":"get_location","parameters":{}},` +
+		`{"description":"The person's events.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
+	}
+}
+
 func TestSyncSendsHowAConnectorsToolsAreOffered(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "concierge")
 	write(t, root, "agent.yaml", "connectors:\n  - name: linear\n    loading: summary\n    output_retention: none\n")
