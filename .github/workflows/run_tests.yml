@@ -48,7 +48,7 @@ jobs:
       - name: Run Ruff formatter
         run: uv run ruff format --check .
       # Validate extras are defined in pyproject.toml
-      - name: Validate extra dependencies in "sdks/python/pyproject.toml"
+      - name: Validate the legacy plugin extras in "sdks/python/pyproject.toml" (vision-agents)
         run: uv run dev.py validate-extras
       # The generated client is committed; a spec change without a regen fails here. Status, not
       # `git diff`, so a new generated file that is untracked fails too.
@@ -67,7 +67,7 @@ jobs:
           restore-keys: |
             mypy-cache-${{ hashFiles('pyproject.toml', 'uv.lock') }}-
             mypy-cache-
-      - name: Run mypy for core
+      - name: Run mypy for stream-agents
         run: uv run --no-sync dev.py mypy
       - name: Run mypy for plugins
         run: uv run --no-sync dev.py mypy-plugins
@@ -139,7 +139,7 @@ jobs:
           path: |
             /tmp/silero_vad.onnx
             /tmp/smart-turn-v3.0.onnx
-          key: onnx-models-${{ hashFiles('sdks/python/vision_agents/core/vad/silero.py', 'plugins/smart_turn/vision_agents/plugins/smart_turn/smart_turn_detection.py') }}
+          key: onnx-models-${{ hashFiles('plugins/stream/stream_agents/core/vad/silero.py', 'plugins/smart_turn/vision_agents/plugins/smart_turn/smart_turn_detection.py') }}
       # The two test steps below are separate sessions, so a module name shared by a core and a plugin
       # test shows only when both are collected together. The root conftest.py fails a test file that
       # gets another file's module.

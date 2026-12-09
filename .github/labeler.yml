@@ -1,7 +1,7 @@
 # Core Framework Components
 agents-core:
   - changed-files:
-      - any-glob-to-any-file: 'sdks/python/**'
+      - any-glob-to-any-file: ['plugins/stream/**', 'sdks/python/**']
 
 # Plugin System
 plugins:
