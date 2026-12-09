@@ -1,6 +1,7 @@
 module.exports = {
   preset: "@react-native/jest-preset",
   resolver: "<rootDir>/jest.resolver.js",
+  modulePaths: ["<rootDir>/node_modules"],
   setupFiles: ["<rootDir>/tests/setup.js"],
   setupFilesAfterEnv: ["<rootDir>/tests/setupAfterEnv.ts"],
   testMatch: ["<rootDir>/tests/**/*.test.ts", "<rootDir>/tests/**/*.test.tsx"],
