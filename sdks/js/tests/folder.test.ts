@@ -510,6 +510,186 @@ describe("loadFolder", () => {
     }
   });
 
+  it("reads the typed values and the shapes of a schema the way the Go reader does", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - name: get_location",
+          "        description: 42",
+          "        parameters:",
+          "          type: object",
+          "          required:",
+          "          - latitude",
+          "          properties:",
+          "            \"latitude\": {type: number, minimum: -90, maximum: 90, default: null}",
+          "            precise: {type: boolean, default: True}",
+          "            units: {type: string,",
+          "              enum: [metric, imperial]}",
+          "            tags:",
+          "              type: array",
+          "              items:",
+          "                -",
+          "                  type: string",
+          "",
+        ].join("\n"),
+      }),
+    );
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions, [
+      {
+        name: "get_location",
+        description: "42",
+        parameters: {
+          type: "object",
+          required: ["latitude"],
+          properties: {
+            latitude: { type: "number", minimum: -90, maximum: 90, default: null },
+            precise: { type: "boolean", default: true },
+            units: { type: "string", enum: ["metric", "imperial"] },
+            tags: { type: "array", items: [{ type: "string" }] },
+          },
+        },
+      },
+    ]);
+  });
+
+  it("reads the quotes inside quoted text, in block and flow style, the way the Go reader does", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [set_alarm, find]",
+          "    definitions:",
+          "      - name: set_alarm",
+          "        description: 'the person''s alarm, \"on time\"'",
+          "        display_title: \"Setting the \\\"alarm\\\"\"",
+          "      - {name: find, description: 'the person''s city'}",
+          "",
+        ].join("\n"),
+      }),
+    );
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions, [
+      { name: "set_alarm", description: 'the person\'s alarm, "on time"', display_title: 'Setting the "alarm"' },
+      { name: "find", description: "the person's city" },
+    ]);
+  });
+
+  it("reads the escapes of double-quoted text and refuses one YAML has none of", async () => {
+    const read = async (description: string) =>
+      (
+        await loadFolder(
+          await agentDir({
+            "agent.yaml": [
+              "tools:",
+              "  - name: device",
+              "    tools: [get_location]",
+              "    definitions:",
+              `      - {name: get_location, description: ${description}}`,
+              "",
+            ].join("\n"),
+          }),
+        )
+      ).settings?.tools?.[0]?.definitions?.[0]?.description;
+
+    assert.equal(await read('"a\\tb\\nc \\u00e9 \\x41 \\\\ \\/ end\\\\"'), "a\tb\nc \u00e9 A \\ / end\\");
+    assert.equal(await read("'one \\n stays, it''s'"), "one \\n stays, it's");
+    await assert.rejects(read('"bad \\q escape"'), ConfigurationError);
+    await assert.rejects(read('"bad \\u12 escape"'), ConfigurationError);
+  });
+
+  it("reads a quoted key with its quote characters, in block and flow style", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location, find]",
+          "    definitions:",
+          "      - name: get_location",
+          "        description: Where.",
+          "        parameters:",
+          "          \"it's\": {type: string}",
+          "          'say \"hi\"': {type: string}",
+          "      - {name: find, description: Finds., parameters: {'it''s': 1, \"q\\\"x\": 2}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+    const [located, found] = folder.settings?.tools?.[0]?.definitions ?? [];
+    assert.deepEqual(located?.parameters, { "it's": { type: "string" }, 'say "hi"': { type: "string" } });
+    assert.deepEqual(found?.parameters, { "it's": 1, 'q"x': 2 });
+  });
+
+  it("keeps the blank lines under a key, however many, without a stack error", async () => {
+    const blanks = "\n".repeat(200000);
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": ["tools:", "  - name: device", "    tools: [get_location]", blanks, "    loading: summary", ""].join("\n"),
+      }),
+    );
+
+    assert.equal(folder.settings?.tools?.[0]?.loading, "summary");
+  });
+
+  describe("nesting", () => {
+    const toolsWith = (parameters: string[]): string =>
+      [
+        "tools:",
+        "  - name: device",
+        "    tools: [get_location]",
+        "    definitions:",
+        "      - name: get_location",
+        "        description: Where.",
+        ...parameters,
+        "",
+      ].join("\n");
+    // A block of `depth` mappings and lists in all, counting the definitions list and its item.
+    const block = (depth: number): string[] => [
+      "        parameters:",
+      ...Array.from({ length: depth - 3 }, (_, level) => `${"  ".repeat(level + 5)}a:`),
+      `${"  ".repeat(depth - 3 + 5)}z: 1`,
+    ];
+
+    it("reads nested blocks up to 64 levels and refuses more with a ConfigurationError", async () => {
+      const loaded = await loadFolder(await agentDir({ "agent.yaml": toolsWith(block(64)) }));
+      assert.ok(loaded.settings?.tools?.[0]?.definitions?.[0]?.parameters);
+
+      await assert.rejects(
+        loadFolder(await agentDir({ "agent.yaml": toolsWith(block(65)) })),
+        (error: unknown) => error instanceof ConfigurationError && /nests more than 64 levels/.test(error.message),
+      );
+      await assert.rejects(
+        loadFolder(await agentDir({ "agent.yaml": toolsWith(block(5000)) })),
+        (error: unknown) => error instanceof ConfigurationError && /nests more than 64 levels/.test(error.message),
+      );
+    });
+
+    it("reads flow values up to 64 levels and refuses more with a ConfigurationError", async () => {
+      const flowOf = (depth: number): string => `${"{a: ".repeat(depth - 1)}1${"}".repeat(depth - 1)}`.replace("1", "{z: 1}");
+      const loaded = await loadFolder(await agentDir({ "agent.yaml": toolsWith([`        parameters: ${flowOf(64)}`]) }));
+      assert.ok(loaded.settings?.tools?.[0]?.definitions?.[0]?.parameters);
+
+      for (const depth of [65, 20000]) {
+        await assert.rejects(
+          loadFolder(await agentDir({ "agent.yaml": toolsWith([`        parameters: ${flowOf(depth)}`]) })),
+          (error: unknown) => error instanceof ConfigurationError && /nests more than 64 levels/.test(error.message),
+          String(depth),
+        );
+      }
+    });
+
+    it("refuses lists that open inside one another with a ConfigurationError", async () => {
+      await assert.rejects(
+        loadFolder(await agentDir({ "agent.yaml": toolsWith(["        parameters:", "          x:", `            ${"- ".repeat(8000)}a: b`]) })),
+        (error: unknown) => error instanceof ConfigurationError && /nests more than 64 levels/.test(error.message),
+      );
+    });
+  });
+
   it("reads every agent.yaml in this repository's examples", async () => {
     const repo = join(import.meta.dirname, "..", "..", "..", "..");
     for (const dir of [

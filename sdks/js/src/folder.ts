@@ -718,12 +718,14 @@ export function parseDeclaration(content: string, where = AGENT_FILE): Declarati
     const key = entry[1] as string;
     const inline = uncomment(entry[2] ?? "").trim();
 
-    // What is indented under a key with nothing after it is its list or its mapping. A blank
-    // line inside it is kept, since people leave them between the items of a long list.
+    // Lines indented under a key with nothing after it belong to that key as its list or mapping.
+    // A blank line inside them is kept, since people leave blank lines between the items of a long list.
     const indented: string[] = [];
     for (let next = index + 1; next < lines.length && /^(\s+\S|\s*$)/.test(lines[next] as string); next++) {
       if (uncomment(lines[next] as string).trim()) {
-        indented.push(...lines.slice(index + 1, next + 1));
+        for (let kept = index + 1; kept <= next; kept++) {
+          indented.push(lines[kept] as string);
+        }
         index = next;
       }
     }
@@ -837,7 +839,7 @@ function connectors(lines: string[], inline: string, where: string): ConnectorDe
   );
 }
 
-// lines are the value's own lines as written, indent and comments kept, for a reader of nested blocks.
+// lines holds the value's own lines as written, with indent and comments, for the readers of nested blocks.
 type Written = { inline: string; nested: string[]; lines: string[] };
 
 /** A block list whose items are each a scalar alias or a mapping of keys to what they say. */
@@ -904,30 +906,8 @@ const TOOL_APPROVAL_KEYS = ["title", "message", "reason_argument", "allow_title"
 const TOOL_LOADINGS = ["full", "summary", "deferred"];
 
 /**
- * Reads `tools:`, the groups of functions this process registers that the agent may offer, each
- * with its name, its functions and how they are offered, as the Go SDK reads it:
- *
- * ```yaml
- * tools:
- *   - name: booking
- *     loading: full
- *     tools: [lookup_booking, cancel_booking]
- *   - {name: search, loading: deferred, tools: [find_place], output_retention: 30d}
- *   - name: device
- *     tools: [get_location]
- *     definitions:
- *       - name: get_location
- *         description: Where the person is, as a city.
- *         parameters:
- *           type: object
- *           properties:
- *             purpose: {type: string}
- *         approval:
- *           title: Share your location?
- * ```
- *
- * Undefined when the key says nothing, which leaves the stored groups; empty for `tools: []`,
- * which removes them. A function no group names is never offered.
+ * Reads `tools:`, the groups of functions this process registers, as the Go SDK reads it. It is
+ * undefined when the key is missing, which keeps the stored groups; `tools: []` removes them.
  */
 function toolGroups(lines: string[], inline: string, where: string): Schemas["ToolGroup"][] | undefined {
   // The mapping tools was before groups is refused with where each of its settings went.
@@ -977,7 +957,7 @@ function definitionsIn(group: Tree<Leaf> | undefined): Tree<Leaf> | undefined {
   return group instanceof Map ? group.get("definitions") : undefined;
 }
 
-/** What a key of an item written as a block says, with its scalars typed as YAML types them. */
+/** Reads the lines under one item as a tree, with scalars typed as YAML types them. */
 function typedTree({ inline, nested, lines }: Written, key: string, where: string): Tree<Leaf> {
   const said = uncomment(inline).trim();
   if (said.startsWith("[") || said.startsWith("{")) {
@@ -1057,7 +1037,7 @@ function toolGroupOf(item: Tree, where: string, definitions?: Tree<Leaf>): Schem
   };
 }
 
-/** A group's definitions, refused where Go's reader refuses them. */
+/** Checks a group's definitions with the same rules as the Go reader. */
 function toolDefinitions(declared: Tree<Leaf> | undefined, where: string): Schemas["ToolDefinition"][] {
   if (declared === undefined || declared === null) {
     return [];
@@ -1115,7 +1095,7 @@ function knownKeys(item: Map<string, unknown>, keys: string[], what: string, whe
   }
 }
 
-/** A text value, as Go's reader takes a number or a boolean written where text goes. */
+/** Reads a value that should be text. A number or boolean written there is taken as text, as the Go reader does. */
 function text(value: Tree<Leaf> | undefined, key: string, where: string): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
@@ -1348,16 +1328,60 @@ function sandboxOptions(lines: string[], inline: string, where: string): Schemas
   return options;
 }
 
+/** How many lists and mappings may nest in a value read as a tree; a JSON Schema of 32 levels fits in it. */
+const MAX_NESTING = 64;
+
+function tooDeep(where: string, key: string): ConfigurationError {
+  return new ConfigurationError(`${where}: ${key} nests more than ${MAX_NESTING} levels`);
+}
+
 /** A value as agent.yaml writes it: a scalar, undefined for none, a list or a mapping. */
 type Tree<L = string | undefined> = L | Tree<L>[] | Map<string, Tree<L>>;
 
 /** A scalar typed as YAML's core schema types it. */
 type Leaf = string | number | boolean | null;
 
+const YAML_ESCAPES: Record<string, string> = {
+  "0": "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1b",
+  " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\u0085", _: "\u00a0", L: "\u2028", P: "\u2029",
+};
+const YAML_HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 };
+
+/** The text of a quoted scalar: `''` in single quotes and a backslash escape in double quotes are one character. */
+function unquote(word: string): string {
+  const body = word.slice(1, -1);
+  if (word.startsWith("'")) {
+    return body.replaceAll("''", "'");
+  }
+  let text = "";
+  for (let at = 0; at < body.length; at++) {
+    const char = body.charAt(at);
+    if (char !== "\\") {
+      text += char;
+      continue;
+    }
+    const escape = body.charAt(++at);
+    const digits = YAML_HEX_ESCAPES[escape];
+    if (digits !== undefined) {
+      const code = body.slice(at + 1, at + 1 + digits);
+      if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(code) || parseInt(code, 16) > 0x10ffff) {
+        throw new ConfigurationError(`${JSON.stringify(word)}: \\${escape}${code} is not a YAML escape`);
+      }
+      text += String.fromCodePoint(parseInt(code, 16));
+      at += digits;
+    } else if (escape in YAML_ESCAPES) {
+      text += YAML_ESCAPES[escape];
+    } else {
+      throw new ConfigurationError(`${JSON.stringify(word)}: \\${escape} is not a YAML escape`);
+    }
+  }
+  return text;
+}
+
 /** A scalar as YAML types it: a quoted one is text, and an unquoted one may be null, a boolean or a number. */
 function typedScalar(word: string): Leaf {
   if (/^(["']).*\1$/.test(word)) {
-    return scalar(word) ?? "";
+    return unquote(word);
   }
   if (/^(|~|null|Null|NULL)$/.test(word)) {
     return null;
@@ -1371,10 +1395,7 @@ function typedScalar(word: string): Leaf {
   return word;
 }
 
-/**
- * Reads a block of YAML the way people write it: mappings and lists nested by their indent,
- * values in flow style, `|` and `>` text, and scalars typed as YAML types them.
- */
+/** Reads indented YAML into a tree. Scalars are typed as YAML types them. */
 function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
   const rows = [...lines];
   let at = 0;
@@ -1410,7 +1431,16 @@ function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
     }
     return typedScalar(said);
   };
+  let depth = 0;
   const node = (): Tree<Leaf> => {
+    if (++depth > MAX_NESTING) {
+      throw tooDeep(where, key);
+    }
+    const read = branch();
+    depth--;
+    return read;
+  };
+  const branch = (): Tree<Leaf> => {
     skip();
     const column = indent(rows[at] as string);
     if (dash(rows[at] as string)) {
@@ -1441,7 +1471,8 @@ function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
       if (indent(line) > column || !entry) {
         throw unreadable(line);
       }
-      const name = scalar(entry[1] as string) ?? "";
+      const given = entry[1] as string;
+      const name = (/^(["']).*\1$/.test(given) ? unquote(given) : scalar(given)) ?? "";
       if (mapped.has(name)) {
         throw new ConfigurationError(`${where}: ${key}: ${JSON.stringify(name)} is written twice`);
       }
@@ -1467,7 +1498,7 @@ function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
   return read;
 }
 
-/** A key of a mapping and what follows it on its line. A JSON Schema key may be quoted or start with $. */
+/** MAPPING_KEY matches a key and the rest of its line. A JSON Schema key may be quoted or start with $. */
 const MAPPING_KEY = /^("[^"]*"|'[^']*'|[^\s"'#\[\]{},:][^:]*?):(?:\s+(.*))?$/;
 
 const FLOOR_CONTROL_KEYS = new Set(["model", "max_wait_ms"]);
@@ -1569,8 +1600,18 @@ function flow<L = string | undefined>(
   leaf: (word: string) => L = scalar as (word: string) => L,
 ): Tree<L> {
   let at = 0;
+  let depth = 0;
+  const typed = (leaf as unknown) === typedScalar;
   const unreadable = (): ConfigurationError =>
     new ConfigurationError(`${where}: ${key} cannot be read from ${JSON.stringify(text)}`);
+  // A quote is escaped by an odd number of backslashes before it.
+  const escaped = (quoteAt: number): boolean => {
+    let slashes = 0;
+    while (text.charAt(quoteAt - 1 - slashes) === "\\") {
+      slashes++;
+    }
+    return slashes % 2 === 1;
+  };
   const space = (): void => {
     while (/\s/.test(text.charAt(at))) {
       at++;
@@ -1582,7 +1623,11 @@ function flow<L = string | undefined>(
     const start = at;
     const quote = text.charAt(at);
     if (quote === '"' || quote === "'") {
-      const close = text.indexOf(quote, at + 1);
+      // Typed values may hold the quote itself, as '' or \" ; the others end at the next quote.
+      let close = text.indexOf(quote, at + 1);
+      while (typed && close >= 0 && (quote === "'" ? text.charAt(close + 1) === "'" : escaped(close))) {
+        close = text.indexOf(quote, close + (quote === "'" ? 2 : 1));
+      }
       if (close < 0) {
         throw unreadable();
       }
@@ -1601,6 +1646,9 @@ function flow<L = string | undefined>(
       return leaf(word(ends));
     }
     at++;
+    if (++depth > MAX_NESTING) {
+      throw tooDeep(where, key);
+    }
     const close = open === "{" ? "}" : "]";
     const mapped = new Map<string, Tree<L>>();
     const items: Tree<L>[] = [];
@@ -1609,7 +1657,8 @@ function flow<L = string | undefined>(
       if (open === "[") {
         items.push(value(",]"));
       } else {
-        const name = scalar(word(":,}"));
+        const given = word(":,}");
+        const name = typed ? (/^(["']).*\1$/.test(given) ? unquote(given) : scalar(given)) : scalar(given);
         if (!name || text.charAt(at) !== ":") {
           throw unreadable();
         }
@@ -1625,6 +1674,7 @@ function flow<L = string | undefined>(
       }
     }
     at++;
+    depth--;
     return open === "{" ? mapped : items;
   };
 
