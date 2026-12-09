@@ -91,14 +91,7 @@ func (s *wrongRegionHarness) refusedThrough(client *testClient, gateway string) 
 
 // policyUnreadLines are the lines that say the app's policy could not be read.
 func (s *wrongRegionHarness) policyUnreadLines() []string {
-	var lines []string
-	for line := range strings.SplitSeq(s.logged.String(), "\n") {
-		if strings.Contains(line, "could not read the routing policy of a request from a gateway") &&
-			strings.Contains(line, s.customerID()) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return linesWith(s.logged, "could not read the routing policy of a request from a gateway", s.customerID())
 }
 
 // WrongRegionSuite is the node with its region's address set.
@@ -162,12 +155,7 @@ func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
 	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
 	id := answer.Header.Get(RequestIDHeader)
 	s.Require().NotEmpty(id)
-	var served []string
-	for line := range strings.SplitSeq(s.logged.String(), "\n") {
-		if strings.Contains(line, "request_id="+id) && strings.Contains(line, `msg="served a request"`) {
-			served = append(served, line)
-		}
-	}
+	served := linesWith(s.logged, "request_id="+id, `msg="served a request"`)
 	s.Require().Len(served, 1, "the refusal has no access line of its own")
 	s.Contains(served[0], "status=403")
 }
