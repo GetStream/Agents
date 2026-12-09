@@ -2681,7 +2681,7 @@ module GetStream
         }.freeze,
         "LeftOutConnector" => {
           properties: %w[connection connector_id name reason].freeze,
-          required: %w[name connector_id connection].freeze, open: false
+          required: %w[name connector_id].freeze, open: false
         }.freeze,
         "LibraryVoice" => {
           properties: %w[accent description gender id language name own preview provider tags].freeze,

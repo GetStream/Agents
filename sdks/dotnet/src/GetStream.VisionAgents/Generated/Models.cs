@@ -9384,17 +9384,17 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
-    /// A connector agent.yaml names that a sync left out, because the app has no connection by the id or label it names.
+    /// A connector agent.yaml names that a sync left out, because the app has no connector by the id it names (connector_not_found) or no connection by the id or label it names (connection_not_found).
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class LeftOutConnector
     {
 
         /// <summary>
-        /// The connection id or label agent.yaml named, which no connection of the app has.
+        /// The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("connection")]
-        public string Connection { get; set; } = default!;
+        public string? Connection { get; set; } = default!;
 
         /// <summary>
         /// The connector agent.yaml named, or the alias when it named none.
@@ -16533,7 +16533,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<KnowledgeUrlDeclaration>? KnowledgeUrls { get; set; } = default!;
 
         /// <summary>
-        /// The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
+        /// The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("left_out_connectors")]
         public System.Collections.Generic.List<LeftOutConnector>? LeftOutConnectors { get; set; } = default!;

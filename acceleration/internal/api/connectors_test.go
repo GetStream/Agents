@@ -1045,6 +1045,25 @@ func (s *ConnectorsSuite) TestAGetNamesTheConfigsThatBindTheConnector() {
 	s.Nil(listed.Items[0].BoundBy)
 }
 
+// TestAGetNamesNoConfigOfAnotherApp: a built-in is the same connector in every app, and another
+// app's config that binds it is not this app's to see.
+func (s *ConnectorsSuite) TestAGetNamesNoConfigOfAnotherApp() {
+	stranger := s.data.backendOfAnotherApp()
+	s.Require().Equal(http.StatusCreated, stranger.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{sessionSlack("inbox")}}, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/slack", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+	var theirs Connector
+	s.Require().Equal(http.StatusOK, stranger.do(http.MethodGet, "/v1/agents/connectors/slack", nil, &theirs))
+	s.Require().NotNil(theirs.BoundBy, "the control: the other app sees its own binding")
+	s.Len(*theirs.BoundBy, 1)
+}
+
 // TestAGetOfAConnectorNoConfigBindsHasNoBoundBy: the key is left out, and an unbound connector
 // is shown as before.
 func (s *ConnectorsSuite) TestAGetOfAConnectorNoConfigBindsHasNoBoundBy() {

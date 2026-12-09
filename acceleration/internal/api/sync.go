@@ -53,7 +53,7 @@ type SyncAgentRequest struct {
 	Channels          *AgentChannels             `json:"channels,omitempty" doc:"Lines this agent answers on besides Stream Chat, each a number the app connected."`
 	ChatChannels      *[]AgentChatChannel        `json:"chat_channels,omitempty" maxItems:"16" doc:"agent.yaml's chat_channels: the Stream Chat channel types of the app's own Stream app this agent answers in besides agent channels, as AgentConfigRequest's chat_channels names them, with the same rules. Sent, they replace the stored list whole, an empty list removing it. Left out, the stored list stays."`
 	Connectors        *[]AgentConnectorBinding   `json:"connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml binds. Sent, they are the whole of the agent's bindings and replace the ones stored, an empty list removing them all. Left out, the stored ones are left alone."`
-	LeftOutConnectors *[]LeftOutConnector        `json:"left_out_connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors."`
+	LeftOutConnectors *[]LeftOutConnector        `json:"left_out_connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors."`
 	Keyterms          *[]string                  `json:"keyterms,omitempty"`
 	Sandbox           *Sandbox                   `json:"sandbox,omitempty"`
 	Harness           *Harness                   `json:"harness,omitempty"`
@@ -88,13 +88,14 @@ func (*SyncAgentRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 type LeftOutConnector struct {
 	Name        string         `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
 	ConnectorId string         `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
-	Connection  string         `json:"connection" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has."`
+	Connection  string         `json:"connection,omitempty" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects."`
 	Reason      *LeftOutReason `json:"reason,omitempty" doc:"Why the client left the connector out, as it sent it. Absent when it sent none."`
 }
 
 func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "A connector agent.yaml names that a sync left out, because the app " +
-		"has no connection by the id or label it names."
+		"has no connector by the id it names (connector_not_found) or no connection by the id " +
+		"or label it names (connection_not_found)."
 	return schema
 }
 
@@ -113,6 +114,31 @@ func (LeftOutReason) Schema(registry huma.Registry) *huma.Schema {
 			"was deleted. connection_not_found: the connector exists, and the app has no connection "+
 			"of it by the id or label agent.yaml names.",
 		string(LeftOutConnectorNotFound), string(LeftOutConnectionNotFound))
+}
+
+// leftOutConnectorsComplaint refuses a left-out connector without a connection unless it says
+// the connector itself is missing: a client before reasons always sent one, and only a binding
+// of a connector the app does not have may name none.
+func leftOutConnectorsComplaint(sent *[]LeftOutConnector) (string, bool) {
+	if sent == nil {
+		return "", true
+	}
+	for i, connector := range *sent {
+		if connector.Connection == "" && (connector.Reason == nil || *connector.Reason != LeftOutConnectorNotFound) {
+			return fmt.Sprintf("left_out_connectors[%d].connection is required unless reason is %s", i, LeftOutConnectorNotFound), false
+		}
+	}
+	return "", true
+}
+
+// knownLeftOutReason is reason when it is one the API names, for a stored value a later router
+// may have written; false otherwise, and the reason is then not served.
+func knownLeftOutReason(reason string) (LeftOutReason, bool) {
+	switch known := LeftOutReason(reason); known {
+	case LeftOutConnectorNotFound, LeftOutConnectionNotFound:
+		return known, true
+	}
+	return "", false
 }
 
 // toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
@@ -651,6 +677,9 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	}
 	if body.LeftOutConnectors != nil && len(*body.LeftOutConnectors) > 0 && body.Connectors == nil {
 		return "left_out_connectors goes with connectors: send connectors too, an empty list if none is bound", false
+	}
+	if complaint, ok := leftOutConnectorsComplaint(body.LeftOutConnectors); !ok {
+		return complaint, false
 	}
 	if complaint, ok := connectorBindingsComplaint(body.Connectors); !ok {
 		return complaint, false

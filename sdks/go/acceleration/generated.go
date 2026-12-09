@@ -7783,10 +7783,10 @@ type LaunchCampaignRequest struct {
 	StartAt *time.Time `json:"start_at,omitempty"`
 }
 
-// LeftOutConnector A connector agent.yaml names that a sync left out, because the app has no connection by the id or label it names.
+// LeftOutConnector A connector agent.yaml names that a sync left out, because the app has no connector by the id it names (connector_not_found) or no connection by the id or label it names (connection_not_found).
 type LeftOutConnector struct {
-	// Connection The connection id or label agent.yaml named, which no connection of the app has.
-	Connection string `json:"connection"`
+	// Connection The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects.
+	Connection *string `json:"connection,omitempty"`
 
 	// ConnectorId The connector agent.yaml named, or the alias when it named none.
 	ConnectorId string `json:"connector_id"`
@@ -10960,7 +10960,7 @@ type SyncAgentRequest struct {
 	// KnowledgeUrls The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
 	KnowledgeUrls *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty"`
 
-	// LeftOutConnectors The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
+	// LeftOutConnectors The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
 	LeftOutConnectors *[]LeftOutConnector `json:"left_out_connectors,omitempty"`
 	Llm               *string             `json:"llm,omitempty"`
 
