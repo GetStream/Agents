@@ -374,8 +374,8 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"An MCP endpoint that is new, on a first revision or a changed one, is tried first: " +
 			"the router opens an MCP session with it, with no credential. A server that does not " +
 			"answer as an MCP server is refused with a 400 and nothing is stored; one that answers " +
-			"401 or 403 is taken. A server that does not answer in time, closes the connection, " +
-			"or answers 429 or a 5xx is refused with a 503 unavailable, and the same request can " +
+			"401 or 403 is taken. A server that does not answer in time, refuses or closes the " +
+			"connection, or answers 429, 500, 502, 503 or 504 is refused with a 503 unavailable, and the same request can " +
 			"pass later.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
@@ -551,23 +551,34 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 }
 
 // transientFailure says how a try failed when the same request may pass later: no answer in
-// time (the source's startup timeout or the client's), a connection that broke off before an
-// answer, or an answer that asks for a retry, 429 (RFC 6585 section 4) or a 5xx (RFC 9110
-// section 15.6). failed is the error of the last request when it got no answer, nil when the
+// time (the source's startup timeout or the client's), a connection refused or broken off
+// before an answer, or an answer that asks for a retry, 429 (RFC 6585 section 4) or a 500, 502,
+// 503 or 504 (RFC 9110 section 15.6). 501 and 505 say the server does not do what was asked, so
+// they are not. failed is the error of the last request when it got no answer, nil when the
 // last request was answered, and status the last answer. The last of the two decides, so a 404
-// before a hang-up is a hang-up. Anything else, such as a last answer of 404 or 405, is a URL
-// that is no MCP server.
+// before a hang-up is a hang-up, and a 503 before a failure no case names is that failure, not
+// transient. Only a canceled request leaves the answer before it to decide. Anything else, such
+// as a last answer of 404 or 405, is a URL that is no MCP server.
 func transientFailure(err, failed error, status int) (string, bool) {
-	if failed != nil || status == 0 {
-		switch {
-		case errors.Is(err, context.DeadlineExceeded) || errors.Is(failed, context.DeadlineExceeded) || networkTimeout(failed):
-			return "did not answer in time", true
-		case errors.Is(failed, syscall.ECONNRESET) || errors.Is(failed, io.EOF) || errors.Is(failed, io.ErrUnexpectedEOF):
-			return "closed the connection before it answered", true
-		}
+	switch {
+	case errors.Is(failed, context.DeadlineExceeded) || networkTimeout(failed) ||
+		(failed == nil && status == 0 && errors.Is(err, context.DeadlineExceeded)):
+		return "did not answer in time", true
+	case errors.Is(failed, syscall.ECONNREFUSED):
+		return "refused the connection", true
+	case errors.Is(failed, syscall.ECONNRESET) || errors.Is(failed, syscall.EPIPE) ||
+		errors.Is(failed, io.EOF) || errors.Is(failed, io.ErrUnexpectedEOF):
+		return "closed the connection before it answered", true
+	case failed != nil && !errors.Is(failed, context.Canceled):
+		return "", false
 	}
-	if status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
+	switch status {
+	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return fmt.Sprintf("answered %d", status), true
+	}
+	if status == 0 && errors.Is(err, context.DeadlineExceeded) {
+		return "did not answer in time", true
 	}
 	return "", false
 }

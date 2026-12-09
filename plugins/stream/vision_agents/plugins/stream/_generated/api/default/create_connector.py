@@ -99,8 +99,8 @@ def sync_detailed(
     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
     an MCP session with it, with no credential. A server that does not answer as an MCP server is
     refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
-    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
-    unavailable, and the same request can pass later.
+    not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is
+    refused with a 503 unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -141,8 +141,8 @@ def sync(
     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
     an MCP session with it, with no credential. A server that does not answer as an MCP server is
     refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
-    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
-    unavailable, and the same request can pass later.
+    not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is
+    refused with a 503 unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -178,8 +178,8 @@ async def asyncio_detailed(
     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
     an MCP session with it, with no credential. A server that does not answer as an MCP server is
     refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
-    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
-    unavailable, and the same request can pass later.
+    not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is
+    refused with a 503 unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -218,8 +218,8 @@ async def asyncio(
     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
     an MCP session with it, with no credential. A server that does not answer as an MCP server is
     refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
-    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
-    unavailable, and the same request can pass later.
+    not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is
+    refused with a 503 unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
