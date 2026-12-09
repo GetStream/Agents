@@ -426,6 +426,9 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 	if errors.Is(err, store.ErrCallUnchecked) {
 		return nil, errCallUnchecked
 	}
+	if dlc.SandboxMinutesSpent(err) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeSandboxMinutesReached, Message: err.Error()}
+	}
 	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
 		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
 	}
@@ -591,6 +594,9 @@ func (s *Server) transferPhoneCall(ctx context.Context, request *transferPhoneCa
 	placed, err := s.phone.Transfer(ctx, transfer)
 	if failure, over := tierLimitReached(err); over {
 		return nil, failure
+	}
+	if dlc.SandboxMinutesSpent(err) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeSandboxMinutesReached, Message: err.Error()}
 	}
 	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
 		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
@@ -1155,9 +1161,10 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
 			"trunk the agent is already on, rather than Stream dialling out. A number that the router does not " +
-			"call, for example the number of a person who opted out, is a 403 `call_refused`. A call that the " +
-			"vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it " +
-			"again at once.",
+			"call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a " +
+			"sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call " +
+			"that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not " +
+			"place it again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is placing the call"},
@@ -1172,7 +1179,8 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 			"vendor dials the human and the answered leg is routed into the same Stream call, after " +
 			"which the agent can leave. The caller is never moved, so nothing is lost if nobody " +
 			"answers. A number that the router does not call, for example the number of a person who opted " +
-			"out, is a 403 `call_refused`. A transfer that the vendor did not confirm is a 503 " +
+			"out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for " +
+			"the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 " +
 			"`call_not_confirmed`. The human can still get the call. Do not transfer again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{

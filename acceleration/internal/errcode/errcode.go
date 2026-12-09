@@ -41,6 +41,7 @@ const (
 	PhoneVendorFailed        = "phone_vendor_failed"
 	CallNotConfirmed         = "call_not_confirmed"
 	CallRefused              = "call_refused"
+	SandboxMinutesReached    = "sandbox_minutes_reached"
 	PhoneNumberSettling      = "phone_number_settling"
 	TelephonySuspended       = "telephony_suspended"
 	VerificationRequired     = "verification_required"

@@ -15,7 +15,8 @@ class ErrorDetailExceptionFields:
     """The fields of the request that the failure is about. It is present with any code when the failure is about one or
     more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of
     the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a
-    query parameter starts with query. (query.limit). Each value is a sentence for a person to show at that field.
+    query parameter starts with query. (query.limit). Each value is a text to show at that field. Most values are a
+    sentence for a person.
 
     """
 

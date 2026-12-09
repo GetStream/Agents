@@ -35,7 +35,7 @@ var errUnknownVoice = notFound("there is no such voice")
 var errVoiceNameTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeNameTaken,
 	Message: "a voice with this name already exists",
-}
+}.WithExceptionFields(map[string]string{"name": "a voice with this name already exists"})
 
 // previewLine is what a voice says when the caller did not choose a line.
 const previewLine = "Hi there! This is how I will sound when I answer your calls."

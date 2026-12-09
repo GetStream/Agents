@@ -31,7 +31,7 @@ var errUnknownCustomModel = notFound("there is no such model")
 var errModelNameTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeNameTaken,
 	Message: "a model with this name already exists",
-}
+}.WithExceptionFields(map[string]string{"name": "a model with this name already exists"})
 
 // listCustomModels returns a page of the calling customer's own models, newest first.
 func (s *Server) listCustomModels(ctx context.Context, request *listCustomModelsRequest) (*listCustomModelsResponse, error) {

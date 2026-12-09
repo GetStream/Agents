@@ -167,14 +167,18 @@ func ValidateProfile(profile store.BusinessProfile) error {
 	}
 	if profile.LegalEntityType == "sole_proprietor" && (profile.ContactFirstName == "" || profile.ContactLastName == "") {
 		missing = append(missing, "authorized_contact_first_name and last_name")
-		fields["authorized_contact_first_name"] = enterAValue
-		fields["authorized_contact_last_name"] = enterAValue
+		if profile.ContactFirstName == "" {
+			fields["authorized_contact_first_name"] = enterAValue
+		}
+		if profile.ContactLastName == "" {
+			fields["authorized_contact_last_name"] = enterAValue
+		}
 	}
 	if profile.OrganizationType == "public" && profile.StockSymbol == "" {
 		missing = append(missing, "stock_symbol")
 		fields["stock_symbol"] = enterAValue
 	}
-	return missingFields("business profile", missing, fields)
+	return missingFields("business profile", "business_profile", missing, fields)
 }
 
 // ValidateUseCase reports what a use case is missing before it may be submitted.
@@ -207,14 +211,15 @@ func ValidateUseCase(useCase store.UseCase) error {
 		missing = append(missing, "opt_out_message")
 		fields["opt_out_message"] = enterAValue
 	}
-	return missingFields("use case", missing, fields)
+	return missingFields("use case", "use_case", missing, fields)
 }
 
 // enterAValue is the text for a field that is empty.
 const enterAValue = "Enter a value."
 
 // invalidFields is an ErrInvalid that also stores a sentence for a person for each field that has
-// a problem.
+// a problem. A key starts with the object that has the field (business_profile.tax_id), because a
+// submit refuses the profile and the use case in one answer.
 type invalidFields struct {
 	error
 	fields map[string]string
@@ -222,12 +227,16 @@ type invalidFields struct {
 
 func (e invalidFields) Unwrap() error { return e.error }
 
-func missingFields(what string, missing []string, fields map[string]string) error {
+func missingFields(what, object string, missing []string, fields map[string]string) error {
 	if len(missing) == 0 {
 		return nil
 	}
 	slices.Sort(missing)
-	return stack.Wrap(invalidFields{fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")), fields})
+	keyed := make(map[string]string, len(fields))
+	for name, sentence := range fields {
+		keyed[object+"."+name] = sentence
+	}
+	return stack.Wrap(invalidFields{fmt.Errorf("%w: the %s needs %s", ErrInvalid, what, strings.Join(missing, ", ")), keyed})
 }
 
 // InvalidFields returns a sentence for a person for each field that has a problem. It reads the

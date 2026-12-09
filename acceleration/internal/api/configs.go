@@ -618,7 +618,7 @@ var (
 	errSkillNameTaken = APIError{
 		Type: ErrorTypeConflict, Code: codeNameTaken,
 		Message: "this agent already has a skill with this name",
-	}
+	}.WithExceptionFields(map[string]string{"name": "this agent already has a skill with this name"})
 )
 
 // errAgentConfigChanged is a patch made from a copy of the config older than the config: it

@@ -137,6 +137,16 @@ func TestANameTakenInTheStoreIsAConflictTheCallerCanFix(t *testing.T) {
 	require.NotContains(t, logged.String(), "stack=", "a name taken is not a failure to trace")
 }
 
+func TestEveryNameTakenIsAnsweredAtTheNameField(t *testing.T) {
+	for _, taken := range []APIError{errAgentNameTaken, errSkillNameTaken, errVoiceNameTaken, errRouterNameTaken, errModelNameTaken} {
+		handler, _ := served(t, func() error { return storeFailure(stack.Wrap(store.ErrNameTaken), taken) })
+
+		failure := answered(t, postSync(handler, `{"name":"jean"}`).Body.Bytes())
+
+		require.Equal(t, map[string]string{"name": taken.Message}, failure.ExceptionFields, taken.Message)
+	}
+}
+
 func TestASwitchUnderAnIDAnotherCustomerHasIsAConflict(t *testing.T) {
 	taken := stack.Wrap(fmt.Errorf("%w: branch switch sw1", store.ErrIDTaken))
 	handler, logged := served(t, func() error { return branchRefused(taken) })

@@ -40,6 +40,7 @@ func (s *NamesSuite) taken(status int, failure ErrorDetail, message string) {
 	s.Equal(ErrorTypeConflict, failure.Type)
 	s.Equal(codeNameTaken, failure.Code)
 	s.Equal(message, failure.Message)
+	s.Equal(map[string]string{"name": message}, failure.ExceptionFields)
 }
 
 func (s *NamesSuite) agent(name string) AgentConfig {

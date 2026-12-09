@@ -58,6 +58,7 @@ const (
 	codePhoneVendorFailed        = errcode.PhoneVendorFailed
 	codeCallNotConfirmed         = errcode.CallNotConfirmed
 	codeCallRefused              = errcode.CallRefused
+	codeSandboxMinutesReached    = errcode.SandboxMinutesReached
 	codePhoneNumberSettling      = errcode.PhoneNumberSettling
 	codeTelephonySuspended       = errcode.TelephonySuspended
 	codeVerificationRequired     = errcode.VerificationRequired

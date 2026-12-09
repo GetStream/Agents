@@ -28,7 +28,7 @@ var errUnknownRouterConfig = notFound("no such router config")
 var errRouterNameTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeNameTaken,
 	Message: "a router with this name already exists",
-}
+}.WithExceptionFields(map[string]string{"name": "a router with this name already exists"})
 
 // listRouterConfigs returns the calling customer's router configs, newest first.
 func (s *Server) listRouterConfigs(ctx context.Context, _ *listRouterConfigsRequest) (*listRouterConfigsResponse, error) {

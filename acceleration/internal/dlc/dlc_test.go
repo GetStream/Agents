@@ -55,15 +55,24 @@ func (s *DLCSuite) TestOnlyAUseCaseTheVendorDoesNotHoldMayBeEditedOrDeleted() {
 func (s *DLCSuite) TestInvalidFieldsListsTheMissingFieldsOfAProfileAndAUseCase() {
 	fields := InvalidFields(errors.Join(ValidateProfile(store.BusinessProfile{}), ValidateUseCase(store.UseCase{})))
 
-	s.Equal("Enter a value.", fields["legal_business_name"])
-	s.Equal("Enter a value.", fields["use_case_type"])
-	s.Equal("Use 40 characters or more.", fields["description"])
-	s.Equal("Add two or more samples. Each sample must have 20 characters or more.", fields["message_samples"])
+	s.Equal("Enter a value.", fields["business_profile.legal_business_name"])
+	s.Equal("Enter a value.", fields["business_profile.registered_address.city"])
+	s.Equal("Enter a value.", fields["use_case.use_case_type"])
+	s.Equal("Use 40 characters or more.", fields["use_case.description"])
+	s.Equal("Add two or more samples. Each sample must have 20 characters or more.", fields["use_case.message_samples"])
+	s.NotContains(fields, "legal_business_name")
+	s.NotContains(fields, "description")
 }
 
-func (s *DLCSuite) TestASoleProprietorWithoutANameGetsAnErrorAtBothNameFields() {
-	fields := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactFirstName: "Ann"}))
+func (s *DLCSuite) TestASoleProprietorGetsAnErrorOnlyAtTheEmptyNameField() {
+	noLast := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactFirstName: "Ann"}))
+	noFirst := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor", ContactLastName: "Lee"}))
+	noName := InvalidFields(ValidateProfile(store.BusinessProfile{LegalEntityType: "sole_proprietor"}))
 
-	s.Equal("Enter a value.", fields["authorized_contact_first_name"])
-	s.Equal("Enter a value.", fields["authorized_contact_last_name"])
+	s.Equal("Enter a value.", noLast["business_profile.authorized_contact_last_name"])
+	s.NotContains(noLast, "business_profile.authorized_contact_first_name")
+	s.Equal("Enter a value.", noFirst["business_profile.authorized_contact_first_name"])
+	s.NotContains(noFirst, "business_profile.authorized_contact_last_name")
+	s.Contains(noName, "business_profile.authorized_contact_first_name")
+	s.Contains(noName, "business_profile.authorized_contact_last_name")
 }
