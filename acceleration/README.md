@@ -1300,13 +1300,15 @@ llm:
 - `endpoint` is the base URL of that instance's regional API, in place of the vendor's
   default host.
 - `api_key_env` names the environment variable holding that instance's key, in place of the vendor's
-  own variable. It is read once at start, never logged, and the router fails to start when neither
-  the variable nor `NAME_1`, `NAME_2` and on holds a key. It is read as the vendor's own variable
-  is: keys comma separated, then `NAME_1`, `NAME_2` and on, all in one pool.
+  own variable. It is read once at start, never logged, and when neither the variable nor `NAME_1`,
+  `NAME_2` and on holds a key the instance is marked unavailable (never falling back to the vendor's
+  default key) so deployments without that region's credentials still start. It is read as the
+  vendor's own variable is: keys comma separated, then `NAME_1`, `NAME_2` and on, all in one pool.
 - A factory says which of them it takes (`routing.OverrideBaseURL`, `OverrideAPIKey`), and the
   router refuses to start with an instance that sets one its factory would drop. The LLM
-  factories of OpenAI, Anthropic, Gemini, xAI and DeepSeek take both; nothing else takes either
-  yet.
+  factories of OpenAI, Anthropic (direct or Vertex AI), Gemini (direct or Vertex AI), xAI,
+  DeepSeek, Qwen and Mistral, Deepgram STT (streaming and batch) and ElevenLabs STT/TTS
+  (streaming and batch) take both.
 - Every vendor's default host is taken to be in `us`, so an instance anywhere else must set an
   `endpoint`, or the router refuses to start, unless its factory picks the region's host
   itself from the region it is given (`routing.OverrideRegion`; none does yet).

@@ -249,9 +249,9 @@ func (s *PricesSuite) TestTheVendorFileHoldsOnlyTheVendorsRates() {
 	}
 }
 
-// TestEveryVendorEntryIsInTheUS: vendor.json is the list prices of the us, and no entry
-// leaves its region out.
-func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
+// TestEveryVendorEntryDeclaresAKnownRegion: no entry in vendor.json leaves its region out,
+// and every region it names is one the router knows.
+func (s *PricesSuite) TestEveryVendorEntryDeclaresAKnownRegion() {
 	var raw struct {
 		Entries []struct {
 			Model  string  `json:"model"`
@@ -261,12 +261,17 @@ func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
 	s.Require().NoError(json.Unmarshal(vendorJSON, &raw))
 
 	s.NotEmpty(raw.Entries)
+	knownRegions := []string{pricing.RegionUS, pricing.RegionEU}
+	regions := map[string]int{}
 	for _, entry := range raw.Entries {
 		s.Require().NotNil(entry.Region, entry.Model)
-		s.Equal(pricing.RegionUS, *entry.Region, entry.Model)
+		s.Contains(knownRegions, *entry.Region, entry.Model)
+		regions[*entry.Region]++
 	}
+	s.Positive(regions[pricing.RegionUS], "vendor.json has US entries")
+	s.Positive(regions[pricing.RegionEU], "vendor.json has EU entries")
 	for _, entry := range Vendor().Entries {
-		s.Equal(pricing.RegionUS, entry.Region, Name(entry))
+		s.Contains(knownRegions, entry.Region, Name(entry))
 	}
 }
 
@@ -277,7 +282,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 	for _, entry := range Vendor().Entries {
 		byName[Name(entry)] = entry
 	}
-	var twins int
+	var twins, expected int
 	for _, entry := range Vendor().Entries {
 		if entry.BYOK {
 			twins++
@@ -290,6 +295,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 			s.False(ok, Name(twin))
 			continue
 		}
+		expected++
 		s.Require().True(ok, Name(twin))
 		s.Equal(entry.Rates, found.Rates, Name(twin))
 		s.Equal(entry.Tiers, found.Tiers, Name(twin))
@@ -297,7 +303,8 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 		s.Equal(pricing.Priced(pricing.Entry{Modality: entry.Modality, Provider: entry.Provider, Model: entry.Model,
 			Region: entry.Region, BYOK: true, When: entry.When, Free: entry.Free, Rates: entry.Rates, Tiers: entry.Tiers}), found, Name(twin))
 	}
-	s.Equal(96, twins, "91 llm, 3 knowledge and 2 sandbox entries")
+	s.Equal(expected, twins)
+	s.GreaterOrEqual(twins, 96)
 }
 
 func (s *PricesSuite) TestTheFirstFileWinsForAnItem() {

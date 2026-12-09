@@ -1,8 +1,97 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_agents_ui/src/chat/chat.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
 
 void main() {
+  group('AIToolCallPart', () {
+    test('latestAnswer shows every call of the answer until the agent talks, then those not over, '
+        'and none once done; shown keeps a reply\'s failures and retryable sign-ins', () {
+      final now = DateTime.utc(2026, 12, 9, 12);
+      final starts = <String, DateTime>{};
+      var conversation = const Conversation();
+      List<String> rows() => [
+        for (final call in AIToolCallPart.latestAnswer(
+          conversation,
+          excluding: const {'t0'},
+          startedAt: starts,
+          now: now,
+        ))
+          '${call.id}:${call.status}',
+      ];
+      void play(List<String> frames) {
+        for (final json in frames) {
+          conversation = conversation.apply(AgentEvent.tryParse(json)!, at: now);
+        }
+      }
+
+      String call(String phase, String turn, String id, String status, {int ms = 0}) =>
+          '{"type":"tool_call.$phase","turn_id":"$turn","tool_call_id":"$id","tool":"$id",'
+          '"status":"$status","started_at":"2026-12-09T11:00:00Z","duration_ms":$ms}';
+
+      // A chat answer before the call, which the agent follows on the call with no word between.
+      play([
+        '{"type":"responding","turn_id":"t0"}',
+        call('started', 't0', 'lookup', 'in_progress'),
+        call('finished', 't0', 'lookup', 'success', ms: 30),
+        '{"type":"responded","turn_id":"t0","text":"","pending_work":false}',
+        '{"type":"responding","turn_id":"t1"}',
+        call('finished', 't1', 'weather', 'success', ms: 420),
+        call('progress', 't1', 'news', 'in_progress', ms: 1500),
+        call('finished', 't1', 'stocks', 'failed', ms: 80),
+      ]);
+      expect(rows(), ['weather:completed', 'news:running', 'stocks:failed']);
+      // Begun as long ago as it has run, on this device's clock, not the router's started_at.
+      expect(starts['news'], now.subtract(const Duration(milliseconds: 1500)));
+
+      // Once the agent talks, the calls it is done with go, a failure too.
+      play(['{"type":"response_delta","turn_id":"t1","text":"Sunny, "}']);
+      expect(rows(), ['news:running']);
+      // The router says it responded while the agent still talks: the answer is not done yet.
+      play(['{"type":"responded","turn_id":"t1","text":"Sunny, 21°.","pending_work":true}']);
+      expect(rows(), ['news:running']);
+
+      // A call still running when the answer is done goes with it.
+      play(['{"type":"responded","turn_id":"t1","text":"Sunny, 21°.","pending_work":false}']);
+      expect(rows(), isEmpty);
+
+      final reply = [
+        const AIToolCallPart(id: 'done', name: 'weather', status: AIToolCallStatus.completed),
+        const AIToolCallPart(id: 'broke', name: 'stocks', status: AIToolCallStatus.failed),
+        const AIToolCallPart(id: 'asking', name: 'mail', status: AIToolCallStatus.awaitingApproval),
+        // A status this SDK does not know reads as not over, as in Kotlin and Swift.
+        const AIToolCallPart(id: 'queued', name: 'fax', status: AIToolCallStatus('queued')),
+        AIToolCallPart.fromJson(const {
+          'id': 'expired',
+          'name': 'gmail',
+          'status': 'cancelled',
+          'authorization': {
+            'provider': 'gmail',
+            'title': 'Connect Gmail',
+            'url': 'https://example.com/connect',
+            'status': 'expired',
+          },
+        }, id: 'expired'),
+      ];
+      expect(reply[3].isRunning, isTrue, reason: 'its timer goes on, as in Kotlin and Swift');
+      List<String> ids(List<AIToolCallPart> calls) => [for (final call in calls) call.id];
+      expect(ids(AIToolCallPart.shown(reply, saying: ' \n')), [
+        'done',
+        'broke',
+        'asking',
+        'queued',
+        'expired',
+      ]);
+      expect(ids(AIToolCallPart.shown(reply, saying: 'Here.')), ['asking', 'queued', 'expired']);
+      expect(ids(AIToolCallPart.shown(reply, saying: 'Here.', keepingFailures: true)), [
+        'broke',
+        'asking',
+        'queued',
+        'expired',
+      ]);
+    });
+  });
+
   group('AIMessage', () {
     test('maps roles, ordered steps, turnId, and image/audio/video/file attachments', () {
       final reply = AIMessage.fromMessage(

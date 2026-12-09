@@ -208,7 +208,8 @@ func (s *UsageCommandsSuite) TestTheStorageJobReadsABaseInACustomersOwnAccountOn
 
 func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	var mu sync.Mutex
-	const unpriced = "usage_unpriced:test:knowledge/turbopuffer/storage/eu/false"
+	const unpricedRegion = "ap"
+	const unpriced = "usage_unpriced:test:knowledge/turbopuffer/storage/ap/false"
 	var fingerprints, sources []string
 	client, err := sentry.NewClient(sentry.ClientOptions{Environment: "test", BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		mu.Lock()
@@ -227,7 +228,7 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	s.deploymentApps("app-1")
 	server := turbopuffertest.Start(s.T())
 	server.Holds(knowledge.Scoped("app-1", "docs"), 1_000_000)
-	_, err = s.store.KnowledgeNamespaces.Claim(s.ctx, "app-1", "docs", store.KnowledgePlace{Region: pricing.RegionEU})
+	_, err = s.store.KnowledgeNamespaces.Claim(s.ctx, "app-1", "docs", store.KnowledgePlace{Region: unpricedRegion})
 	s.Require().NoError(err)
 	logger := slog.New(slog.DiscardHandler)
 	backend, err := turbopuffer.New(turbopuffer.Options{APIKey: "test-key", BaseURL: server.URL, Logger: logger})
@@ -235,7 +236,7 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	recorder, stop, err := jobRecorder(s.ctx, s.settings, s.store, routing.Knowledge, logger)
 	s.Require().NoError(err)
 
-	err = recordStorage(s.ctx, metered.NewRegionalKnowledge(map[string]knowledge.Backend{pricing.RegionEU: backend}, recorder, nil, s.store.KnowledgeNamespaces),
+	err = recordStorage(s.ctx, metered.NewRegionalKnowledge(map[string]knowledge.Backend{unpricedRegion: backend}, recorder, nil, s.store.KnowledgeNamespaces),
 		s.store, storageHour, logger, &bytes.Buffer{})
 	stop()
 
@@ -243,7 +244,7 @@ func (s *UsageCommandsSuite) TestAStorageRowWithNoPriceAlertsAsTheJobStops() {
 	s.Require().Len(s.requests(), 1)
 	mu.Lock()
 	defer mu.Unlock()
-	s.Contains(fingerprints, unpriced, "vendor.json prices no eu storage")
+	s.Contains(fingerprints, unpriced, "vendor.json prices no ap storage")
 	host, _ := os.Hostname()
 	s.Equal([]string{routing.JobSource(cmp.Or(s.settings.Shard, routing.Unsharded), host)}, sources, "the alert names the job, not a router")
 }

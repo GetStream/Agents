@@ -158,7 +158,7 @@ func (s *RecordingsSuite) newRecordings() *Recordings {
 			}
 			s.built = append(s.built, recorder)
 			return heldRecorder{Recorder: recorder, asked: &s.asked}, nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	recordings, err := NewRecordings(Options{Config: config[routing.TTS], Recorders: registry, Voices: ownVoices{}})
@@ -361,7 +361,9 @@ func (s *RecordingsSuite) recordingModels() string {
 	var models []string
 	for _, provider := range config[routing.TTS].Providers {
 		if provider.Provider == "elevenlabs" || provider.Provider == "cartesia" || provider.Provider == "inworld" {
-			models = append(models, provider.Name())
+			if name := provider.Name(); !slices.Contains(models, name) {
+				models = append(models, name)
+			}
 		}
 	}
 	return strings.Join(models, ", ")
@@ -781,7 +783,7 @@ func (s *RecordingsSuite) TestARecorderThatCannotSayItsVoiceReportsNoneRatherTha
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	registry := NewRecorderRegistry()
-	registry.Register("elevenlabs", func(routing.Spec) (tts.Recorder, error) { return unvoicedRecorder{}, nil })
+	registry.Register("elevenlabs", func(routing.Spec) (tts.Recorder, error) { return unvoicedRecorder{}, nil }, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	recordings, err := NewRecordings(Options{Config: config[routing.TTS], Recorders: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(recordings.Close)

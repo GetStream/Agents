@@ -182,6 +182,11 @@ type Principal struct {
 	// "not-verified"), read from the proxy JWT's organization_kyc claim in proxy mode (defaulting
 	// to "not-verified" when absent). Empty in api_key and noauth modes.
 	OrganizationKYC string
+	// OrganizationName and AppName are the organization's and the app's display names, read
+	// from the proxy JWT's organization_name and app_name claims in proxy mode. Empty in every
+	// other mode or when the proxy named none.
+	OrganizationName string
+	AppName          string
 	// Levels is which sorts of end user the app its key resolved to turns away.
 	Levels Levels
 	// UsageCategories are what the customer counts the request's usage under, sorted, each
@@ -328,6 +333,8 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 		kyc = KYCNotVerified
 	}
 	principal.OrganizationKYC = kyc
+	principal.OrganizationName = stringClaim(claims, "organization_name")
+	principal.AppName = stringClaim(claims, "app_name")
 	return principal, nil
 }
 
