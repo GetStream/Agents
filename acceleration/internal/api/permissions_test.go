@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -1303,9 +1304,10 @@ func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigK
 	backend := s.serverClient.actingFor(s.guestClient)
 	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+	s.forgetUnreadConfigLogs()
 	s.endHere(opened.Id)
 	s.Require().Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
-	s.Empty(s.unreadConfigLines(), "the guest's continue")
+	s.Empty(s.unreadConfigLines(opened.Id), "the guest's continue")
 
 	for range 2 {
 		s.endHere(opened.Id)
@@ -1315,16 +1317,21 @@ func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigK
 		s.NotContains(s.heldSession(opened.Id).Tools(), "search")
 		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
 	}
-	logged := s.unreadConfigLines()
-	s.Require().Len(logged, 1)
-	s.Contains(logged[0], "session="+opened.Id)
+	s.Len(s.unreadConfigLines(opened.Id), 1)
 }
 
-// unreadConfigLines are the lines logged when a backend's session could not read its config.
-func (s *PermissionsSuite) unreadConfigLines() []string {
+// forgetUnreadConfigLogs lets the next unread config log at once. The tests of the suite share
+// one app, so a line an earlier test logged would hold back the next one for a minute.
+func (s *PermissionsSuite) forgetUnreadConfigLogs() {
+	s.router.restoreLogs = quota.Throttle{}
+}
+
+// unreadConfigLines are the lines logged when the session id could not read its config for a backend.
+func (s *PermissionsSuite) unreadConfigLines(id string) []string {
 	var logged []string
 	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, "could not read a session's config, so its backend gets the features a device had") {
+		if strings.Contains(line, "could not read a session's config, so its backend gets the features a device had") &&
+			strings.Contains(line, "session="+id+" ") {
 			logged = append(logged, line)
 		}
 	}
@@ -1399,4 +1406,44 @@ func (s *PermissionsSuite) TestAGuestContinuingAfterItsBackendGotAnEditedVideoBa
 
 	s.Require().Equal(http.StatusOK, status, string(payload))
 	s.Empty(s.heldSession(opened.Id).Spec().VideoSource)
+}
+
+// A backend that forks a guest's session gets the config's features, whether this process still
+// holds the session or the fork is made from its row. The guest's own fork still loses them.
+func (s *PermissionsSuite) TestABackendForkingAGuestsSessionGetsTheSameFeaturesOnBothPaths() {
+	configID := s.schedulingConfig()
+	fromRow := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.guestClient.stopSession(fromRow.Id)
+	fromMemory := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(fromMemory.Id)
+
+	for _, id := range []string{fromRow.Id, fromMemory.Id} {
+		var byBackend, byGuest Session
+		s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(s.guestClient).do(http.MethodPost,
+			"/v1/agents/sessions/"+id+"/fork", ForkSessionRequest{}, &byBackend))
+		s.Require().Equal(http.StatusCreated, s.guestClient.do(http.MethodPost,
+			"/v1/agents/sessions/"+id+"/fork", ForkSessionRequest{}, &byGuest))
+
+		s.Contains(s.heldSession(byBackend.Id).Tools(), "search", id)
+		s.True(s.heldSession(byBackend.Id).Spec().Scheduling.Enabled, id)
+		s.NotContains(s.heldSession(byGuest.Id).Tools(), "search", id)
+		s.False(s.heldSession(byGuest.Id).Spec().Scheduling.Enabled, id)
+	}
+}
+
+// A backend can still fork a guest's session whose config was deleted. With no config to read, the
+// fork keeps the guest's features.
+func (s *PermissionsSuite) TestABackendForkingAGuestsSessionOfADeletedConfigKeepsTheGuestsFeatures() {
+	configID := s.schedulingConfig()
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+	s.forgetUnreadConfigLogs()
+
+	var forked Session
+	status := s.serverClient.actingFor(s.guestClient).do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{}, &forked)
+
+	s.Require().Equal(http.StatusCreated, status)
+	s.NotContains(s.heldSession(forked.Id).Tools(), "search")
+	s.Len(s.unreadConfigLines(opened.Id), 1)
 }

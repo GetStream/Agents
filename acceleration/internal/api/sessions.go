@@ -130,6 +130,9 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
+	// A live parent's spec lacks what a device's check took out. A fork made from the row starts
+	// from the config, so a backend gets the same features both ways.
+	s.restoreDropped(ctx, request.Id, &spec)
 	// The connector bindings are the config's as it is now, even for a live parent. The
 	// session re-resolves the parent's selections against them and against the caller asking
 	// for the fork, and drops the ones the config no longer declares. A config deleted since
@@ -688,7 +691,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 			}
 		}
 		otherKind = spec.CallerKind != KindFrom(ctx)
-		s.restoreDropped(ctx, &spec)
+		s.restoreDropped(ctx, id, &spec)
 	case errors.Is(failure, errUnknownSession):
 		if failure = s.refuseHomedElsewhere(ctx, id); failure != nil {
 			return nil, nil, failure
@@ -903,8 +906,8 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 // restoreDropped gives a backend the features that the check took out of a device's session, as
 // the session's config has them now. A backend is not checked, so it gets the same features when
 // the session is read from its row. When the config cannot be read, for example because it was
-// deleted, the session keeps the features it had.
-func (s *Server) restoreDropped(ctx context.Context, spec *session.Spec) {
+// deleted, the spec keeps the features it has. id names the session in the log line.
+func (s *Server) restoreDropped(ctx context.Context, id string, spec *session.Spec) {
 	if session.DeviceKind(KindFrom(ctx)) || !spec.HasDroppedFeatures() {
 		return
 	}
@@ -912,7 +915,7 @@ func (s *Server) restoreDropped(ctx context.Context, spec *session.Spec) {
 	if err != nil {
 		if s.restoreLogs.Due(spec.CustomerID, time.Minute) {
 			s.logger.WarnContext(ctx, "could not read a session's config, so its backend gets the features a device had",
-				"session", spec.ID, "error", err)
+				"session", id, "error", err)
 		}
 		return
 	}
