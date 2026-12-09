@@ -24,8 +24,6 @@ const (
 	httpsPrefix = "https://"
 	// regionLabel starts the host name of a region, as in accelerate-us-east4.
 	regionLabel = "accelerate-"
-	// connectionsPath starts the path of every connection operation, its proxy among them.
-	connectionsPath = "/v1/agents/connections/"
 )
 
 // maxRefusal is how much of a 403 is read to find its code. The router's error envelope is a
@@ -77,11 +75,8 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
-	if proxied(request) {
-		return response, nil
-	}
-	target, ok := regionOf(request.URL, response.Header.Get(RegionURLHeader))
-	if !ok || !refusedForRegion(response) {
+	target, ok := regionToFollow(request.URL, response)
+	if !ok {
 		return response, nil
 	}
 	retry, ok := replayedAt(request, target)
@@ -103,15 +98,14 @@ func (f regionFollower) Do(request *http.Request) (*http.Response, error) {
 	return again, nil
 }
 
-// proxied says whether request goes through a connection's proxy. Its answer is the
-// provider's, headers included, so a wrong_region in it is not the router's.
-func proxied(request *http.Request) bool {
-	rest, ok := strings.CutPrefix(request.URL.Path, connectionsPath)
-	if !ok {
-		return false
+// regionToFollow returns the region that response, an answer to a request sent to asked, sends
+// the app to: a 403 wrong_region naming a hosted region other than asked.
+func regionToFollow(asked *url.URL, response *http.Response) (string, bool) {
+	target, ok := regionOf(asked, response.Header.Get(RegionURLHeader))
+	if !ok || !refusedForRegion(response) {
+		return "", false
 	}
-	_, operation, _ := strings.Cut(rest, "/")
-	return strings.HasPrefix(operation, "proxy/")
+	return target, true
 }
 
 // refusedForRegion says whether response is a 403 wrong_region.

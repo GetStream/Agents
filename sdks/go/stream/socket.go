@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -67,6 +69,9 @@ type Socket struct {
 	headers http.Header
 	dialer  *websocket.Dialer
 	logger  *slog.Logger
+	// app is the app whose region a 403 wrong_region moves the socket to, as it moves requests.
+	// It is nil for a socket that never moves.
+	app *regionKey
 
 	// writes serialises sending, because a WebSocket allows one writer at a time and tool
 	// results are answered from a goroutine per call.
@@ -85,6 +90,10 @@ func NewSocket(url string, headers http.Header, client *http.Client, logger *slo
 		if client.Timeout > 0 {
 			dialer.HandshakeTimeout = client.Timeout
 		}
+		if transport, ok := client.Transport.(*http.Transport); ok {
+			dialer.NetDialContext = transport.DialContext
+			dialer.TLSClientConfig = transport.TLSClientConfig
+		}
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -93,19 +102,49 @@ func NewSocket(url string, headers http.Header, client *http.Client, logger *slo
 }
 
 // Open dials the router, returning what it said as a RouterError if it refuses the upgrade.
+//
+// A socket of a backend on DefaultURL that is refused with a 403 wrong_region is dialled once
+// more at the region named, as a request is, and later sockets of the app start there.
 func (s *Socket) Open(ctx context.Context) error {
-	connection, response, err := s.dialer.DialContext(ctx, s.url, s.headers)
+	address := s.url
+	connection, response, err := s.dialer.DialContext(ctx, address, s.headers)
+	if moved, region, ok := s.movedBy(address, response); ok {
+		address = moved
+		connection, response, err = s.dialer.DialContext(ctx, address, s.headers)
+		// A second wrong_region is returned as it is and the region is not kept, as for a request.
+		if response != nil && !refusedForRegion(response) {
+			keepRegion(s.app.home, s.app.apiKey, region)
+		}
+	}
 	if err != nil {
 		if response != nil {
 			return refusedSocket(response, err)
 		}
-		return fmt.Errorf("stream: dialling %s: %w", s.url, err)
+		return fmt.Errorf("stream: dialling %s: %w", address, err)
 	}
 
 	s.mu.Lock()
 	s.connection = connection
 	s.mu.Unlock()
 	return nil
+}
+
+// movedBy returns address moved to the region that response, the answer to dialling it, sends
+// the app to, and that region's URL.
+func (s *Socket) movedBy(address string, response *http.Response) (string, string, bool) {
+	if s.app == nil || response == nil {
+		return "", "", false
+	}
+	asked, err := url.Parse(address)
+	if err != nil {
+		return "", "", false
+	}
+	region, ok := regionToFollow(asked, response)
+	if !ok {
+		return "", "", false
+	}
+	asked.Host = strings.TrimPrefix(region, httpsPrefix)
+	return asked.String(), region, true
 }
 
 // IsOpen reports whether the socket can still carry a message.
