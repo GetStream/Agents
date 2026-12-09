@@ -585,12 +585,9 @@ final class AIToolCallPart {
     return summary == null || summary.trim().isEmpty ? null : summary;
   }
 
-  /// Whether this tool call is still active (running or awaiting user/client action).
-  bool get isRunning =>
-      status == AIToolCallStatus.running ||
-      status == AIToolCallStatus.awaitingApproval ||
-      status == AIToolCallStatus.awaitingAuthorization ||
-      status == AIToolCallStatus.awaitingClient;
+  /// Whether the call is still under way, so its timer goes on: running, waiting for the person,
+  /// or in a status this SDK does not know.
+  bool get isRunning => !_finished.contains(status);
 
   /// Computes the elapsed duration at [now].
   Duration elapsedAt(DateTime now) {
@@ -636,12 +633,12 @@ final class AIToolCallPart {
 
   /// The calls of the agent's latest answer in [conversation], every turn of it since the person
   /// last spoke, while the agent works on them: all of them until it starts to talk, then those
-  /// [shown] keeps, and none once the answer is done. What the chat's live rows and the voice
-  /// screen show.
+  /// [shown] keeps, and none once the answer is done. What the chat and the voice screen show.
   ///
   /// The turns in [excluding] are left out, such as those said before a call. A call first seen
-  /// here is taken to have begun as long ago as it has run, on this device's clock, which is kept
-  /// in [startedAt]: pass the same map each time.
+  /// here is taken to have begun as long ago as it has run, on this device's clock ([now], by
+  /// default the current time), which is written to [startedAt]: pass the same modifiable map
+  /// each time.
   static List<AIToolCallPart> latestAnswer(
     Conversation conversation, {
     required Map<String, DateTime> startedAt,
@@ -677,8 +674,8 @@ final class AIToolCallPart {
   }
 
   /// The calls in [calls] that still show once the agent has said [saying]: all of them while it
-  /// has said nothing, then only those running or waiting on the person (or in a status this SDK
-  /// does not know), and sign-ins they can retry, and with [keepingFailures] those that failed,
+  /// has said nothing (the list given), then only those running or waiting on the person
+  /// ([isRunning]), and sign-ins they can retry, and with [keepingFailures] those that failed,
   /// which say what went wrong. The agent has moved on from the rest once it talks.
   static List<AIToolCallPart> shown(
     List<AIToolCallPart> calls, {
@@ -688,7 +685,7 @@ final class AIToolCallPart {
     if (saying.trim().isEmpty) return calls;
     return [
       for (final call in calls)
-        if (!_finished.contains(call.status) ||
+        if (call.isRunning ||
             (call.authorization?.canRetry ?? false) ||
             (keepingFailures && call.status == AIToolCallStatus.failed))
           call,
@@ -715,18 +712,22 @@ final class AIToolCallPart {
       final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
       _ => AIToolCallStatus.running,
     };
-    final detail = !call.status.isFinished && call.progress.isNotEmpty
+    // Titled by what it is doing while it runs, with what it is in the detail.
+    final title = call.displayTitle.trim().isNotEmpty ? call.displayTitle : null;
+    final base = title ?? _humanizeToolName(call.tool);
+    final progress = !call.status.isFinished && call.progress.trim().isNotEmpty
         ? call.progress
-        : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&
-              call.error.isNotEmpty
+        : null;
+    final failed = call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled;
+    final detail = failed && call.error.trim().isNotEmpty
         ? call.error
-        : call.progress.isNotEmpty
-        ? call.progress
+        : progress != null && progress != base
+        ? base
         : null;
     return AIToolCallPart(
       id: call.id,
       name: call.tool,
-      displayTitle: call.displayTitle.isNotEmpty ? call.displayTitle : null,
+      displayTitle: progress ?? title,
       status: status,
       summary: detail,
       startedAt: startedAt,

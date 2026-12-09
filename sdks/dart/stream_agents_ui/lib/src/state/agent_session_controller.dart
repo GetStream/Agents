@@ -251,12 +251,14 @@ final class AgentSessionController extends ChangeNotifier {
   /// Pending client tool approval requests waiting on the session.
   ValueListenable<List<ToolApprovalRequest>> get pendingApprovals => _pendingApprovals;
 
-  /// The tool calls of the agent's latest answer, as [AIToolCallPart.latestAnswer] picks them:
-  /// all of them until the agent starts to write, then only those running, waiting on the person,
-  /// or a sign-in they can retry, and none once the answer is done.
+  /// The tool calls of the answer the agent is working on, every one since the person last spoke,
+  /// before they show on its reply ([AIToolCallPart.latestAnswer]): all of them until it starts to
+  /// write, then only those not finished. Empty once the agent is done. A call the session holds
+  /// for the person's approval ([pendingApprovals]) shows as awaiting approval.
   ValueListenable<List<AIToolCallPart>> get activeToolCalls => _activeToolCalls;
 
-  /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
+  /// When each call of [activeToolCalls] began, keyed by its id: when it was first seen, less how
+  /// long it had run by then, on this device's clock.
   ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
 
   /// Whether the user can send a message right now.
@@ -868,17 +870,8 @@ final class AgentSessionController extends ChangeNotifier {
   void _syncToolCalls(Conversation conversation, {List<ToolApprovalRequest>? approvals}) {
     if (_disposed || _isPreview) return;
     final known = _startTimesByCallId.length;
-    // The answer's calls are timed on this device's clock; earlier ones by when the router says.
     final answer = AIToolCallPart.latestAnswer(conversation, startedAt: _startTimesByCallId);
-    var startTimesAdded = _startTimesByCallId.length != known;
-    for (final turn in conversation.turns) {
-      for (final step in turn.steps) {
-        if (step is ToolCallStep && !_startTimesByCallId.containsKey(step.id)) {
-          _startTimesByCallId[step.id] = step.call.startedAt ?? step.at;
-          startTimesAdded = true;
-        }
-      }
-    }
+    final startTimesAdded = _startTimesByCallId.length != known;
 
     final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
     final waiting = {for (final request in activeApprovals) request.id};

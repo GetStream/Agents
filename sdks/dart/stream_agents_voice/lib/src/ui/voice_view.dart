@@ -109,8 +109,9 @@ class VoiceView extends StatefulWidget {
   /// Optional replacement for the default [VoiceCameraPreview].
   final Widget Function(BuildContext context, VoiceSnapshot snapshot)? cameraPreviewBuilder;
 
-  /// Optional replacement for the default [VoiceToolCalls] showing [VoiceController.toolCalls].
-  /// Called only while there are calls.
+  /// Optional replacement for the default [VoiceToolCalls]: the tools the agent calls for its
+  /// latest answer on the call ([VoiceController.toolCalls]), as the chat's rows show them. Shown
+  /// only while there is one.
   final Widget Function(BuildContext context, List<AIToolCallPart> toolCalls)? toolCallsBuilder;
 
   /// Optional replacement for the default [ToolApprovalCard].
@@ -253,91 +254,90 @@ class _VoiceViewState extends State<VoiceView> {
     final content = SafeArea(
       child: Padding(
         padding: padding,
-        child: Column(
-          spacing: 16,
-          children: [
-            if (widget.topBarBuilder case final buildTopBar?)
-              VoiceBuilder(
-                controller: voice,
-                builder: (context, snapshot, _) => buildTopBar(context, snapshot),
-              ),
-            ?cameraWidget,
-            Expanded(child: Center(child: visualizer)),
-            if (widget.showCaptions)
-              if (widget.captionBuilder case final buildCaption?)
-                ValueListenableBuilder<VoiceCaption?>(
-                  valueListenable: voice.caption,
-                  builder: (context, caption, _) => buildCaption(context, caption),
-                )
-              else
-                VoiceCaptions.controller(voice),
-            if (widget.uiBuilder case final buildUI?)
-              ValueListenableBuilder<Turn?>(
-                valueListenable: voice.liveUITurn,
-                builder: (context, turn, _) {
-                  if (turn == null || turn.ui == null) return const SizedBox.shrink();
-                  final uiWidget = buildUI(context, turn, AIUIDocument.fromTurnUI(turn.ui!));
-                  if (uiWidget == null) return const SizedBox.shrink();
-                  return ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 280),
-                    child: SingleChildScrollView(child: uiWidget),
-                  );
+        // Rebuilt when the tool calls change, so their slot takes no room while there are none.
+        child: ListenableBuilder(
+          listenable: voice.toolCalls,
+          builder: (context, _) => Column(
+            spacing: 16,
+            children: [
+              if (widget.topBarBuilder case final buildTopBar?)
+                VoiceBuilder(
+                  controller: voice,
+                  builder: (context, snapshot, _) => buildTopBar(context, snapshot),
+                ),
+              ?cameraWidget,
+              Expanded(child: Center(child: visualizer)),
+              if (widget.showCaptions)
+                if (widget.captionBuilder case final buildCaption?)
+                  ValueListenableBuilder<VoiceCaption?>(
+                    valueListenable: voice.caption,
+                    builder: (context, caption, _) => buildCaption(context, caption),
+                  )
+                else
+                  VoiceCaptions.controller(voice),
+              if (widget.uiBuilder case final buildUI?)
+                ValueListenableBuilder<Turn?>(
+                  valueListenable: voice.liveUITurn,
+                  builder: (context, turn, _) {
+                    if (turn == null || turn.ui == null) return const SizedBox.shrink();
+                    final uiWidget = buildUI(context, turn, AIUIDocument.fromTurnUI(turn.ui!));
+                    if (uiWidget == null) return const SizedBox.shrink();
+                    return ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 280),
+                      child: SingleChildScrollView(child: uiWidget),
+                    );
+                  },
+                ),
+              if (voice.toolCalls.value case final toolCalls when toolCalls.isNotEmpty)
+                widget.toolCallsBuilder?.call(context, toolCalls) ??
+                    VoiceToolCalls(toolCalls: toolCalls),
+              if (widget.showApprovalBanner)
+                if (widget.approvalBuilder case final buildApproval?)
+                  ListenableBuilder(
+                    listenable: Listenable.merge([voice.pendingApproval, voice.approvalState]),
+                    builder: (context, _) {
+                      final request = voice.pendingApproval.value;
+                      if (request == null) return const SizedBox.shrink();
+                      return buildApproval(context, request, voice.approvalState.value);
+                    },
+                  )
+                else
+                  VoiceToolApprovalCard(voice: voice),
+              if (_permissionDenied)
+                AIStatusBanner(
+                  icon: Icons.mic_off_rounded,
+                  message: 'Microphone permission is required to start voice.',
+                  actionLabel: 'Try again',
+                  isError: false,
+                  padding: EdgeInsets.zero,
+                  onAction: _retry,
+                ),
+              ValueListenableBuilder<AgentsException?>(
+                valueListenable: voice.failure,
+                builder: (context, failure, _) {
+                  if (failure == null) return const SizedBox.shrink();
+                  return widget.errorBuilder?.call(context, failure, _retry) ??
+                      AIStatusBanner(
+                        icon: Icons.error_outline_rounded,
+                        message: failure.message,
+                        padding: EdgeInsets.zero,
+                        onAction: _retry,
+                      );
                 },
               ),
-            ValueListenableBuilder<List<AIToolCallPart>>(
-              valueListenable: voice.toolCalls,
-              builder: (context, toolCalls, _) {
-                if (toolCalls.isEmpty) return const SizedBox.shrink();
-                return widget.toolCallsBuilder?.call(context, toolCalls) ??
-                    VoiceToolCalls(toolCalls: toolCalls);
-              },
-            ),
-            if (widget.showApprovalBanner)
-              if (widget.approvalBuilder case final buildApproval?)
-                ListenableBuilder(
-                  listenable: Listenable.merge([voice.pendingApproval, voice.approvalState]),
-                  builder: (context, _) {
-                    final request = voice.pendingApproval.value;
-                    if (request == null) return const SizedBox.shrink();
-                    return buildApproval(context, request, voice.approvalState.value);
-                  },
+              if (widget.controlsBuilder case final buildControls?)
+                VoiceBuilder(
+                  controller: voice,
+                  builder: (context, snapshot, _) => buildControls(context, snapshot),
                 )
               else
-                VoiceToolApprovalCard(voice: voice),
-            if (_permissionDenied)
-              AIStatusBanner(
-                icon: Icons.mic_off_rounded,
-                message: 'Microphone permission is required to start voice.',
-                actionLabel: 'Try again',
-                isError: false,
-                padding: EdgeInsets.zero,
-                onAction: _retry,
-              ),
-            ValueListenableBuilder<AgentsException?>(
-              valueListenable: voice.failure,
-              builder: (context, failure, _) {
-                if (failure == null) return const SizedBox.shrink();
-                return widget.errorBuilder?.call(context, failure, _retry) ??
-                    AIStatusBanner(
-                      icon: Icons.error_outline_rounded,
-                      message: failure.message,
-                      padding: EdgeInsets.zero,
-                      onAction: _retry,
-                    );
-              },
-            ),
-            if (widget.controlsBuilder case final buildControls?)
-              VoiceBuilder(
-                controller: voice,
-                builder: (context, snapshot, _) => buildControls(context, snapshot),
-              )
-            else
-              VoiceControls(
-                voice: voice,
-                onStart: _retry,
-                onClose: widget.onClose ?? () => unawaited(voice.leave()),
-              ),
-          ],
+                VoiceControls(
+                  voice: voice,
+                  onStart: _retry,
+                  onClose: widget.onClose ?? () => unawaited(voice.leave()),
+                ),
+            ],
+          ),
         ),
       ),
     );

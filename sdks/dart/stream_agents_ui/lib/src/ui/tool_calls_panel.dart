@@ -132,9 +132,14 @@ class _ToolCallsPanelState extends State<ToolCallsPanel> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             spacing: 8,
             children: [
-              for (final call in widget.toolCalls)
+              for (final (index, call) in widget.toolCalls.indexed)
                 _ToolCallRow(
-                  key: ValueKey<String>(call.id),
+                  // A provider may reuse an id within one answer, and keys must not repeat.
+                  key: ValueKey<String>(
+                    widget.toolCalls.indexWhere((other) => other.id == call.id) == index
+                        ? call.id
+                        : '${call.id}#$index',
+                  ),
                   call: call,
                   clock: clock,
                   tick: call.isRunning && call.startedAt != null ? _tick : null,

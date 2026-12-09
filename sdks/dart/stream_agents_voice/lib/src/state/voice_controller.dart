@@ -225,8 +225,7 @@ final class VoiceController extends ChangeNotifier {
 
   /// The tool calls of the agent's answer on the call, as the chat shows them
   /// ([AIToolCallPart.latestAnswer]): all of them until the agent starts to talk, then only those
-  /// running, waiting on the person, or a sign-in they can retry, and none once the answer is
-  /// done. Turns from before the call are left out.
+  /// still running, and none once the answer is done. Turns from before the call are left out.
   ValueListenable<List<AIToolCallPart>> get toolCalls => _toolCalls;
 
   /// First tool approval request currently waiting for the user on this voice session, or null.
@@ -280,9 +279,11 @@ final class VoiceController extends ChangeNotifier {
     _startFailure = null;
     _voiceFailure = null;
     _agentError = null;
+    _toolCallStarts.clear();
     _batchUpdate(() {
       var changed = false;
       if (_set(_isStarting, true)) changed = true;
+      if (_toolCalls.value.isNotEmpty && _set(_toolCalls, const <AIToolCallPart>[])) changed = true;
       if (_set(_presence, _connectingPresence)) changed = true;
       if (_set(_failure, null)) changed = true;
       return changed;
@@ -304,6 +305,8 @@ final class VoiceController extends ChangeNotifier {
         voice.dispose();
         voice = null;
       }
+      // A session kept from a join that failed is still followed: show its answer again.
+      if (voice != null) _onConversationChanged(voice.session.conversation.value);
 
       if (voice == null) {
         final creating = _createVoiceSession(generation);
@@ -372,7 +375,7 @@ final class VoiceController extends ChangeNotifier {
         return null;
       }
       _session = voice.session;
-      _turnsBeforeVoice = const {};
+      _turnsBeforeVoice = {for (final turn in voice.session.turns) turn.id};
       return voice;
     }
 
@@ -440,7 +443,9 @@ final class VoiceController extends ChangeNotifier {
     _startFailure = null;
     _voiceFailure = null;
     _agentError = null;
+    _toolCallStarts.clear();
     _resetState();
+    _batchUpdate(() => _toolCalls.value.isNotEmpty && _set(_toolCalls, const <AIToolCallPart>[]));
 
     return _scheduleStop(
       endSession: endSession,
@@ -809,7 +814,6 @@ final class VoiceController extends ChangeNotifier {
   AgentsException? _computeFailure() => _startFailure ?? _voiceFailure ?? _agentError;
 
   void _resetState() {
-    _toolCallStarts.clear();
     _batchUpdate(() {
       var changed = false;
       if (_set(_isStarting, false)) changed = true;
@@ -821,7 +825,6 @@ final class VoiceController extends ChangeNotifier {
       if (_set(_call, null)) changed = true;
       if (_set(_localParticipant, null)) changed = true;
       if (_set(_liveUITurn, null)) changed = true;
-      if (_toolCalls.value.isNotEmpty && _set(_toolCalls, const <AIToolCallPart>[])) changed = true;
       if (_set(_pendingApproval, null)) changed = true;
       if (_set(_approvalState, const AIToolApprovalIdle())) changed = true;
       return changed;

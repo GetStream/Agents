@@ -546,7 +546,11 @@ void main() {
         'status': 'in_progress',
         'progress': 'Fetching forecast...',
       });
-      await waitUntil(() => live.activeToolCalls.value.single.summary == 'Fetching forecast...');
+      // Titled by what it is doing while it runs, as Kotlin and Swift title it.
+      await waitUntil(
+        () => live.activeToolCalls.value.single.displayName == 'Fetching forecast...',
+      );
+      expect(live.activeToolCalls.value.single.summary, 'Get weather');
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
 
       router.latestSocket.send({
@@ -555,10 +559,14 @@ void main() {
         'tool_call_id': 'tc-live-1',
         'tool': 'get_weather',
         'status': 'success',
+        'progress': 'Fetching forecast...',
         'duration_ms': 420,
       });
       await waitUntil(() => live.activeToolCalls.value.single.status == AIToolCallStatus.completed);
       final finishedCall = live.activeToolCalls.value.single;
+      // Once over, its progress is no longer what it is doing.
+      expect(finishedCall.displayName, 'Get weather');
+      expect(finishedCall.summary, isNull);
       expect(finishedCall.duration, const Duration(milliseconds: 420));
       expect(finishedCall.startedAt, firstSeenStart);
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);

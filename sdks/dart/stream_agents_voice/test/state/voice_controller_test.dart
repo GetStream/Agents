@@ -301,8 +301,10 @@ void main() {
         );
 
         router.socketGate!.complete();
+        expect(controller.toolCalls.value, isNotEmpty);
         await controller.leave();
         expect(controller.liveUITurn.value, isNull);
+        expect(controller.toolCalls.value, isEmpty);
       },
     );
 

@@ -182,22 +182,30 @@ void main() {
       },
     );
 
-    testWidgets('shows the answer\'s tool calls, through toolCallsBuilder when given, until the '
-        'call is left', (tester) async {
+    testWidgets('shows the answer\'s tool calls, through toolCallsBuilder when given, even with '
+        'the chat\'s tool calls hidden', (tester) async {
       final voice = VoiceController.preview(
         isJoined: true,
-        toolCalls: [AIToolCallPart(id: 'c1', name: 'get_weather', startedAt: DateTime.now())],
+        toolCalls: [
+          AIToolCallPart(id: 'c1', name: 'get_weather', startedAt: DateTime.now()),
+          // A provider may reuse an id within one answer.
+          AIToolCallPart(id: 'c1', name: 'get_news', startedAt: DateTime.now()),
+        ],
       );
       addTearDown(voice.dispose);
 
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: VoiceView(voice: voice)),
+          home: ShowToolCalls(
+            showToolCalls: false,
+            child: Scaffold(body: VoiceView(voice: voice)),
+          ),
         ),
       );
       await tester.pump();
       expect(find.byType(VoiceToolCalls), findsOneWidget);
       expect(find.text('Get weather'), findsOneWidget);
+      expect(find.text('Get news'), findsOneWidget);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -205,20 +213,15 @@ void main() {
             body: VoiceView(
               voice: voice,
               topBarBuilder: (_, snapshot) => Text('Top:${snapshot.toolCalls.length}'),
-              toolCallsBuilder: (_, toolCalls) => Text('Calls:${toolCalls.single.id}'),
+              toolCallsBuilder: (_, toolCalls) => Text('Calls:${toolCalls.length}'),
             ),
           ),
         ),
       );
       await tester.pump();
-      expect(find.text('Calls:c1'), findsOneWidget);
-      expect(find.text('Top:1'), findsOneWidget);
+      expect(find.text('Calls:2'), findsOneWidget);
+      expect(find.text('Top:2'), findsOneWidget);
       expect(find.text('Get weather'), findsNothing);
-
-      await voice.leave();
-      await tester.pump();
-      expect(find.textContaining('Calls:'), findsNothing);
-      expect(find.text('Top:0'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
     });

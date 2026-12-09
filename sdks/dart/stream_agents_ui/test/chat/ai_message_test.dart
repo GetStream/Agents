@@ -47,6 +47,9 @@ void main() {
       // Once the agent talks, the calls it is done with go, a failure too.
       play(['{"type":"response_delta","turn_id":"t1","text":"Sunny, "}']);
       expect(rows(), ['news:running']);
+      // The router says it responded while the agent still talks: the answer is not done yet.
+      play(['{"type":"responded","turn_id":"t1","text":"Sunny, 21°.","pending_work":true}']);
+      expect(rows(), ['news:running']);
 
       // A call still running when the answer is done goes with it.
       play(['{"type":"responded","turn_id":"t1","text":"Sunny, 21°.","pending_work":false}']);
@@ -70,6 +73,7 @@ void main() {
           },
         }, id: 'expired'),
       ];
+      expect(reply[3].isRunning, isTrue, reason: 'its timer goes on, as in Kotlin and Swift');
       List<String> ids(List<AIToolCallPart> calls) => [for (final call in calls) call.id];
       expect(ids(AIToolCallPart.shown(reply, saying: ' \n')), [
         'done',
