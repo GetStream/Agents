@@ -906,6 +906,26 @@ func (s *SpecSuite) TestShadowCountsNoSearchOnAManagerThatRoutesNone() {
 	s.Equal(searchBefore, testutil.ToFloat64(search))
 }
 
+// The session check runs in the mode of the session's app. With a wrong app id, a guest in an app on the
+// enforce list would only be counted.
+func (s *SpecSuite) TestAGuestIsRefusedASessionFeatureInAnAppListedForEnforce() {
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"listed"}},
+		slog.New(slog.DiscardHandler))
+	manager := &Manager{options: ManagerOptions{Permissions: checker}}
+	voice := permission.WouldRefuse.WithLabelValues(permission.CheckSessionRefuse, string(auth.KindGuest), string(permission.SessionVoice))
+	before := testutil.ToFloat64(voice)
+	guest := func(app string) Spec {
+		return Spec{CustomerID: app, Caller: routing.Caller{UserID: "g"}, CallerKind: auth.KindGuest}
+	}
+
+	listed, other := guest("listed"), guest("other")
+
+	s.Require().Error(manager.checkPermissions(s.T().Context(), &listed))
+	s.Equal(0.0, testutil.ToFloat64(voice)-before, "the refusal of a listed app is not only counted")
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &other), "control: an app not on the list stays in shadow")
+	s.Equal(1.0, testutil.ToFloat64(voice)-before)
+}
+
 // configFeature is a feature that only the agent config turns on, and that a device without its
 // permission goes without.
 type configFeature struct {
