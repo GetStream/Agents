@@ -267,7 +267,6 @@ func (s *CustomConnectorSuite) TestAConnectorAsksForAtMost100Scopes() {
 		return list
 	}
 	s.NoError(s.manifest(func(c *CustomConnector) { c.Scopes = scopes(100) }))
-	s.ErrorContains(s.manifest(func(c *CustomConnector) { c.Scopes = scopes(101) }), "scopes holds more than 100")
 }
 
 // RFC 6749 section 3.3: scope-token = 1*( %x21 / %x23-5B / %x5D-7E ).
@@ -481,6 +480,31 @@ func (s *ProtectionsSuite) TestEveryRefusedProtectionIsNamed() {
 	s.Empty(protected().ProtectionErrors())
 }
 
+// Each list a custom connector takes is refused one item past its limit, naming the list.
+func (s *ProtectionsSuite) TestAListOneItemPastItsLimitIsRefused() {
+	names := func(prefix string, n int) []string {
+		list := make([]string, n)
+		for i := range list {
+			list[i] = fmt.Sprintf("%s%d", prefix, i)
+		}
+		return list
+	}
+	for _, c := range []struct {
+		field string
+		max   int
+		set   func(*CustomConnector, []string)
+	}{
+		{"scopes", 100, func(c *CustomConnector, items []string) { c.Scopes = append([]string{"openid"}, items[1:]...) }},
+		{"identity", 8, func(c *CustomConnector, items []string) { c.Identity = items }},
+		{"read_only_tools", 128, func(c *CustomConnector, items []string) { c.ReadOnly, c.ReadOnlyTools = false, items }},
+	} {
+		custom := protected()
+		c.set(&custom, names("a", c.max+1))
+		_, err := CustomManifest(custom)
+		s.EqualError(err, fmt.Sprintf("%s holds more than %d", c.field, c.max))
+	}
+}
+
 func (s *ProtectionsSuite) TestAnIdentityHasAtMost8ClaimsEachALowercaseName() {
 	at := func(claims ...string) error {
 		custom := protected()
@@ -491,7 +515,6 @@ func (s *ProtectionsSuite) TestAnIdentityHasAtMost8ClaimsEachALowercaseName() {
 	eight := []string{"a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"}
 	s.NoError(at(eight...))
 	s.NoError(at("a" + strings.Repeat("b", 63)))
-	s.EqualError(at(append(eight, "a9")...), "identity holds more than 8")
 	for _, claim := range []string{"a" + strings.Repeat("b", 64), "Sub", "9sub", "", "user.id", "user-id"} {
 		s.EqualError(at("sub", claim), "identity[1] is not a lowercase letter, then up to 63 lowercase letters, digits or underscores", claim)
 	}
@@ -510,7 +533,6 @@ func (s *ProtectionsSuite) TestReadOnlyToolsAreAtMost128NamesOfAtMost128Characte
 	}
 	s.NoError(at(many))
 	s.NoError(at([]string{strings.Repeat("é", 128)}))
-	s.EqualError(at(append(many, "tool_128")), "read_only_tools holds more than 128")
 	s.EqualError(at([]string{"lookup", strings.Repeat("é", 129)}), "read_only_tools[1] is longer than 128 characters")
 }
 

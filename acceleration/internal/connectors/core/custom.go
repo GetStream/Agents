@@ -138,8 +138,17 @@ func (c CustomConnector) checkLimits() error {
 			return stack.Wrap(fmt.Errorf("%s is longer than %d characters", limit.field, limit.max))
 		}
 	}
-	if len(c.Scopes) > CustomScopesMaxItems {
-		return stack.Wrap(fmt.Errorf("scopes holds more than %d", CustomScopesMaxItems))
+	for _, limit := range []struct {
+		field      string
+		items, max int
+	}{
+		{"scopes", len(c.Scopes), CustomScopesMaxItems},
+		{CustomFieldIdentity, len(c.Identity), CustomIdentityMaxItems},
+		{CustomFieldReadOnlyTools, len(c.ReadOnlyTools), CustomReadOnlyToolsMaxItems},
+	} {
+		if limit.items > limit.max {
+			return stack.Wrap(fmt.Errorf("%s holds more than %d", limit.field, limit.max))
+		}
 	}
 	for i, scope := range c.Scopes {
 		if !scopeToken.MatchString(scope) {
@@ -149,16 +158,10 @@ func (c CustomConnector) checkLimits() error {
 			return stack.Wrap(fmt.Errorf("scopes[%d] %q is listed twice", i, scope))
 		}
 	}
-	if len(c.Identity) > CustomIdentityMaxItems {
-		return stack.Wrap(fmt.Errorf("%s holds more than %d", CustomFieldIdentity, CustomIdentityMaxItems))
-	}
 	for i, claim := range c.Identity {
 		if !customClaim.MatchString(claim) {
 			return stack.Wrap(fmt.Errorf("%s[%d] is not %s", CustomFieldIdentity, i, CustomClaimPatternDescription))
 		}
-	}
-	if len(c.ReadOnlyTools) > CustomReadOnlyToolsMaxItems {
-		return stack.Wrap(fmt.Errorf("%s holds more than %d", CustomFieldReadOnlyTools, CustomReadOnlyToolsMaxItems))
 	}
 	for i, tool := range c.ReadOnlyTools {
 		if utf8.RuneCountInString(tool) > CustomToolNameMaxLength {
