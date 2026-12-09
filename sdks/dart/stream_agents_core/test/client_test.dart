@@ -639,8 +639,9 @@ void main() {
         await (await agents.sessions.create(const SessionOptions(timezone: ''))).close();
         expect(router.last('POST /v1/agents/sessions').json, <String, Object?>{});
 
-        // Tool and typed tool wire declarations. A timeout left unset is not sent, and one under
-        // a millisecond goes as 1, since 0 is the router's default.
+        // Tool and typed tool wire declarations. A timeout left unset is not sent, one under a
+        // millisecond goes as 1, since 0 is the router's default, and a session's longer than
+        // the router's 32-bit column goes as the longest it holds, as Kotlin and Swift send.
         await (await agents.sessions.create(
           SessionOptions(
             toolTimeout: const Duration(microseconds: 1),
@@ -675,6 +676,7 @@ void main() {
 
         await (await agents.sessions.create(
           SessionOptions(
+            toolTimeout: const Duration(days: 30),
             tools: [
               AgentTool.typed<String>(
                 name: 'weather_lookup',
@@ -690,6 +692,10 @@ void main() {
             ],
           ),
         )).close();
+        expect(
+          (router.last('POST /v1/agents/sessions').json as Map)['tool_timeout_ms'],
+          0x7FFFFFFF,
+        );
         final [tool as Map] =
             (router.last('POST /v1/agents/sessions').json as Map)['tools'] as List;
         expect(tool['name'], 'weather_lookup');
