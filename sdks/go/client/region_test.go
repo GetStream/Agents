@@ -287,34 +287,47 @@ func (s *followSuite) TestABodyThatCannotBeReadAgainIsNotSentAgain() {
 	s.Equal([]string{homeHost}, s.hostsSeen())
 }
 
-func (s *followSuite) TestAnAnswerThatIsNotAWrongRegionIsReturnedUntouched() {
-	named := "https://" + otherHost
-	for name, answers := range map[string]http.HandlerFunc{
-		"a 401":                             refuse(http.StatusUnauthorized, stream.WrongRegionCode, named),
-		"another 403":                       refuseWith("forbidden", named),
-		"a wrong_region with no URL":        refuseWith(stream.WrongRegionCode, ""),
-		"a wrong_region with a 400":         refuse(http.StatusBadRequest, stream.WrongRegionCode, named),
-		"another code that starts the same": refuseWith(stream.WrongRegionCode+"_pending", named),
-		"a 403 with no envelope": func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set(stream.RegionURLHeader, named)
-			http.Error(w, "forbidden", http.StatusForbidden)
-		},
-	} {
-		s.Run(name, func() {
-			s.requests = nil
-			s.hosts[homeHost] = answers
-			s.hosts[otherHost] = serveSettings
-			api := s.client(stream.Backend{})
+// returnedUntouched calls the default host, which answers with answers, and checks that the
+// answer comes back as the error with its status and nothing is sent anywhere else.
+func (s *followSuite) returnedUntouched(answers http.HandlerFunc, status int) {
+	s.hosts[homeHost] = answers
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{})
 
-			_, err := api.Settings().App(s.T().Context())
+	_, err := api.Settings().App(s.T().Context())
 
-			var refused *stream.RouterError
-			s.Require().ErrorAs(err, &refused)
-			s.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest}, refused.Status)
-			s.Equal([]string{homeHost}, s.hostsSeen())
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
-		})
-	}
+	var refused *stream.RouterError
+	s.Require().ErrorAs(err, &refused)
+	s.Equal(status, refused.Status)
+	s.Equal([]string{homeHost}, s.hostsSeen())
+	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+}
+
+func (s *followSuite) TestA401IsNotFollowed() {
+	s.returnedUntouched(refuse(http.StatusUnauthorized, stream.WrongRegionCode, "https://"+otherHost), http.StatusUnauthorized)
+}
+
+func (s *followSuite) TestAnother403IsNotFollowed() {
+	s.returnedUntouched(refuseWith("forbidden", "https://"+otherHost), http.StatusForbidden)
+}
+
+func (s *followSuite) TestAWrongRegionWithNoURLIsNotFollowed() {
+	s.returnedUntouched(refuseWith(stream.WrongRegionCode, ""), http.StatusForbidden)
+}
+
+func (s *followSuite) TestAWrongRegionWithA400IsNotFollowed() {
+	s.returnedUntouched(refuse(http.StatusBadRequest, stream.WrongRegionCode, "https://"+otherHost), http.StatusBadRequest)
+}
+
+func (s *followSuite) TestACodeThatOnlyStartsWithWrongRegionIsNotFollowed() {
+	s.returnedUntouched(refuseWith(stream.WrongRegionCode+"_pending", "https://"+otherHost), http.StatusForbidden)
+}
+
+func (s *followSuite) TestA403WithNoEnvelopeIsNotFollowed() {
+	s.returnedUntouched(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(stream.RegionURLHeader, "https://"+otherHost)
+		http.Error(w, "forbidden", http.StatusForbidden)
+	}, http.StatusForbidden)
 }
 
 func (s *followSuite) TestAWrongRegionBodyIsStillReadableWhenItIsNotFollowed() {
@@ -393,29 +406,54 @@ func (s *followSuite) TestASecondWrongRegionIsReturnedAndNothingIsKept() {
 	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
 }
 
-func (s *followSuite) TestASecondWrongRegionWithoutAnotherRegionKeepsNothing() {
-	for name, second := range map[string]http.HandlerFunc{
-		"no URL":           refuseWith(stream.WrongRegionCode, ""),
-		"its own URL":      refuseWith(stream.WrongRegionCode, "https://"+otherHost),
-		"a URL off domain": refuseWith(stream.WrongRegionCode, "https://accelerate-us-east4.example.com"),
-	} {
-		s.Run(name, func() {
-			s.requests = nil
-			s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
-			s.hosts[otherHost] = second
-			api := s.client(stream.Backend{})
+// refusedTwiceAfterAMove calls the default host twice. It sends the app to another region, which
+// answers with second, a wrong_region of its own; each call must get that back and keep nothing.
+func (s *followSuite) refusedTwiceAfterAMove(second http.HandlerFunc) {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = second
+	api := s.client(stream.Backend{})
 
-			for range 2 {
-				_, err := api.Settings().App(s.T().Context())
-				var refused *stream.RouterError
-				s.Require().ErrorAs(err, &refused)
-				s.Equal(stream.WrongRegionCode, refused.Code)
-			}
-
-			s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
-		})
+	for range 2 {
+		_, err := api.Settings().App(s.T().Context())
+		var refused *stream.RouterError
+		s.Require().ErrorAs(err, &refused)
+		s.Equal(stream.WrongRegionCode, refused.Code)
 	}
+
+	s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
+	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+}
+
+func (s *followSuite) TestASecondWrongRegionWithNoURLKeepsNothing() {
+	s.refusedTwiceAfterAMove(refuseWith(stream.WrongRegionCode, ""))
+}
+
+func (s *followSuite) TestASecondWrongRegionNamingItselfKeepsNothing() {
+	s.refusedTwiceAfterAMove(refuseWith(stream.WrongRegionCode, "https://"+otherHost))
+}
+
+func (s *followSuite) TestASecondWrongRegionNamingAURLOffTheDomainKeepsNothing() {
+	s.refusedTwiceAfterAMove(refuseWith(stream.WrongRegionCode, "https://accelerate-us-east4.example.com"))
+}
+
+func (s *followSuite) TestAKeptRegionThatSendsTheAppOnMovesItToTheNextRegion() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = serveSettings
+	api := s.client(stream.Backend{})
+	_, err := api.Settings().App(s.T().Context())
+	s.Require().NoError(err)
+
+	s.mu.Lock()
+	s.hosts[otherHost] = refuseWith(stream.WrongRegionCode, "https://"+regional)
+	s.hosts[regional] = serveSettings
+	s.mu.Unlock()
+	for range 2 {
+		_, err = api.Settings().App(s.T().Context())
+		s.Require().NoError(err)
+	}
+
+	s.Equal([]string{homeHost, otherHost, otherHost, regional, regional}, s.hostsSeen())
+	s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
 }
 
 // refusedTwiceOnRegion calls a backend that is set to a region twice. The regional host refuses
@@ -564,22 +602,72 @@ func (f failingHost) RoundTrip(request *http.Request) (*http.Response, error) {
 	return f.RoundTripper.RoundTrip(request)
 }
 
-func (s *followSuite) TestAFailureToReachEitherHostIsTheErrorReturned() {
+// unreachable calls the default host, which sends the app to another region, while every
+// connection to failing is reset. The reset must be the error returned, and nothing is kept.
+func (s *followSuite) unreachable(failing string) {
 	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
 	s.hosts[otherHost] = serveSettings
-	for _, failing := range []string{homeHost, otherHost} {
-		s.Run(failing, func() {
-			s.requests = nil
-			backend := stream.Backend{HTTPClient: &http.Client{Transport: failingHost{s.httpClient.Transport, failing}}}
-			api, err := New(backend)
-			s.Require().NoError(err)
+	api, err := New(stream.Backend{HTTPClient: &http.Client{Transport: failingHost{s.httpClient.Transport, failing}}})
+	s.Require().NoError(err)
 
-			_, err = api.Settings().App(s.T().Context())
+	_, err = api.Settings().App(s.T().Context())
 
-			s.ErrorContains(err, "connection reset")
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
-		})
+	s.ErrorContains(err, "connection reset")
+	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+}
+
+func (s *followSuite) TestAFailureToReachTheDefaultHostIsTheErrorReturned() {
+	s.unreachable(homeHost)
+}
+
+func (s *followSuite) TestAFailureToReachTheNamedRegionIsTheErrorReturned() {
+	s.unreachable(otherHost)
+}
+
+// closeCounting counts the answers it hands on and how many of their bodies were closed.
+type closeCounting struct {
+	http.RoundTripper
+	answered, closed *atomic.Int32
+}
+
+func (c closeCounting) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := c.RoundTripper.RoundTrip(request)
+	if err == nil {
+		c.answered.Add(1)
+		response.Body = countedBody{response.Body, c.closed}
 	}
+	return response, err
+}
+
+type countedBody struct {
+	io.ReadCloser
+	closed *atomic.Int32
+}
+
+func (c countedBody) Close() error {
+	c.closed.Add(1)
+	return c.ReadCloser.Close()
+}
+
+// A 403 that is not sent as JSON reaches the follower unread, so the follower must close it.
+func (s *followSuite) TestTheRefusedAnswerIsClosedBeforeTheRequestIsSentAgain() {
+	s.hosts[homeHost] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(stream.RegionURLHeader, "https://"+otherHost)
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"code":"wrong_region"}}`))
+	}
+	s.hosts[otherHost] = serveSettings
+	var answered, closed atomic.Int32
+	api, err := New(stream.Backend{HTTPClient: &http.Client{Transport: closeCounting{s.httpClient.Transport, &answered, &closed}}})
+	s.Require().NoError(err)
+
+	_, err = api.Settings().App(s.T().Context())
+
+	s.Require().NoError(err)
+	s.Equal([]string{homeHost, otherHost}, s.hostsSeen())
+	s.Equal(int32(2), answered.Load())
+	s.Equal(int32(2), closed.Load())
 }
 
 func (s *followSuite) doer(backend stream.Backend) acceleration.HttpRequestDoer {
@@ -694,28 +782,25 @@ func (s *followSuite) TestACodePastTheReadLimitIsNotFollowed() {
 	s.Equal([]string{homeHost}, s.hostsSeen())
 }
 
-func (s *followSuite) TestAnAnswerOfAConnectionsProxyIsNeverFollowed() {
-	s.hosts[homeHost] = func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/v1/agents/connections/") {
-			// A provider's answer, which the router relays as it came, headers included.
-			refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
-			return
-		}
-		serveSettings(w, r)
+func (s *followSuite) TestAWrongRegionOnAConnectionsProxyIsSentAgainToTheNamedRegion() {
+	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
+	s.hosts[otherHost] = func(w http.ResponseWriter, _ *http.Request) {
+		answer(w, http.StatusCreated, map[string]string{"id": "issue-1"})
 	}
-	s.hosts[otherHost] = serveSettings
 	api := s.client(stream.Backend{})
 	generated, err := api.Backend().Client()
 	s.Require().NoError(err)
 
 	sent, err := generated.ProxyConnectionPostWithBodyWithResponse(s.T().Context(), "c1", "issues",
 		"application/json", strings.NewReader(`{"title":"x"}`))
-	s.Require().NoError(err)
-	_, err = api.Settings().App(s.T().Context())
-	s.Require().NoError(err)
 
-	s.Equal(http.StatusForbidden, sent.StatusCode())
-	s.Equal([]string{homeHost, homeHost}, s.hostsSeen())
+	s.Require().NoError(err)
+	s.Equal(http.StatusCreated, sent.StatusCode())
+	s.Equal([]seen{
+		{homeHost, http.MethodPost, "/v1/agents/connections/c1/proxy/issues", `{"title":"x"}`},
+		{otherHost, http.MethodPost, "/v1/agents/connections/c1/proxy/issues", `{"title":"x"}`},
+	}, s.requests)
+	s.Equal("wss://"+otherHost+"/x", api.Backend().SocketURL("/x"))
 }
 
 func (s *followSuite) TestACallToAConnectionsProxyGoesToTheKeptRegion() {
@@ -732,19 +817,4 @@ func (s *followSuite) TestACallToAConnectionsProxyGoesToTheKeptRegion() {
 
 	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
 	s.Equal("/v1/agents/connections/c1/proxy/issues", s.requests[2].Path)
-}
-
-func (s *followSuite) TestAConnectionOperationThatIsNotItsProxyIsFollowed() {
-	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
-	s.hosts[otherHost] = func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusOK, acceleration.Connection{})
-	}
-	generated, err := s.client(stream.Backend{}).Backend().Client()
-	s.Require().NoError(err)
-
-	got, err := generated.GetConnectionWithResponse(s.T().Context(), "c1")
-
-	s.Require().NoError(err)
-	s.Equal(http.StatusOK, got.StatusCode())
-	s.Equal([]string{homeHost, otherHost}, s.hostsSeen())
 }
