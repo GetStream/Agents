@@ -553,18 +553,21 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 // transientFailure says how a try failed when the same request may pass later: no answer in
 // time (the source's startup timeout or the client's), a connection that broke off before an
 // answer, or an answer that asks for a retry, 429 (RFC 6585 section 4) or a 5xx (RFC 9110
-// section 15.6). failed is the last request that got no answer, and status the last answer.
-// Anything else, such as a 404 or 405, is a URL that is no MCP server.
+// section 15.6). failed is the error of the last request when it got no answer, nil when the
+// last request was answered, and status the last answer. The last of the two decides, so a 404
+// before a hang-up is a hang-up. Anything else, such as a last answer of 404 or 405, is a URL
+// that is no MCP server.
 func transientFailure(err, failed error, status int) (string, bool) {
-	switch {
-	case status == http.StatusTooManyRequests || status >= http.StatusInternalServerError:
+	if failed != nil || status == 0 {
+		switch {
+		case errors.Is(err, context.DeadlineExceeded) || errors.Is(failed, context.DeadlineExceeded) || networkTimeout(failed):
+			return "did not answer in time", true
+		case errors.Is(failed, syscall.ECONNRESET) || errors.Is(failed, io.EOF) || errors.Is(failed, io.ErrUnexpectedEOF):
+			return "closed the connection before it answered", true
+		}
+	}
+	if status == http.StatusTooManyRequests || status >= http.StatusInternalServerError {
 		return fmt.Sprintf("answered %d", status), true
-	case status != 0:
-		return "", false
-	case errors.Is(err, context.DeadlineExceeded) || errors.Is(failed, context.DeadlineExceeded) || networkTimeout(failed):
-		return "did not answer in time", true
-	case errors.Is(failed, syscall.ECONNRESET) || errors.Is(failed, io.EOF) || errors.Is(failed, io.ErrUnexpectedEOF):
-		return "closed the connection before it answered", true
 	}
 	return "", false
 }
@@ -582,7 +585,9 @@ func networkTimeout(err error) bool {
 // still an MCP server, so the move is taken. The client's first request may be one an older
 // server refuses (go-sdk sends server/discover before initialize), so any answer counts, not
 // the first. A web page answers text/html, and a POST to one is mostly refused.
-// It also keeps the error of the last request that got no answer, which transientFailure reads.
+// It also keeps the error of the last request when that request got no answer, which
+// transientFailure reads; a later answer clears it. The DELETE that ends a session is left out,
+// as lastAnswer leaves it out.
 type mcpAnswer struct {
 	base   http.RoundTripper
 	mu     sync.Mutex
@@ -597,6 +602,12 @@ func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 		a.failed = err
 		a.mu.Unlock()
 		return response, err
+	}
+	if request.Method != http.MethodDelete {
+		// An answer after a failure is the later word, as lastAnswer keeps it.
+		a.mu.Lock()
+		a.failed = nil
+		a.mu.Unlock()
 	}
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&

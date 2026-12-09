@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -75,6 +76,18 @@ func (s *ConnectorEndpointSuite) SetupSuite() {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 		case "/hangs-up":
 			// Closes the connection before any answer, as a server that restarts does.
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = connection.Close()
+			}
+		case "/refuses-then-hangs-up":
+			// Refuses whatever comes before initialize, then closes the connection on it, as a
+			// server that restarts between two requests does.
+			body, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(body), `"initialize"`) {
+				http.Error(w, "no", http.StatusMethodNotAllowed)
+				return
+			}
 			connection, _, err := w.(http.Hijacker).Hijack()
 			if err == nil {
 				_ = connection.Close()
@@ -229,6 +242,19 @@ func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpIsToldToTr
 	s.Equal(`endpoint "https://8.8.8.8/hangs-up" closed the connection before it answered, so `+id+` was not created: try again`,
 		answered.Message)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// TestANewConnectorWhoseEndpointHangsUpAfterARefusalIsToldToTryAgain: the last thing the server
+// did decides, so a hang-up after an earlier 405 is still a hang-up.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpAfterARefusalIsToldToTryAgain() {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, answered := s.refused(s.body(id, "https://8.8.8.8/refuses-then-hangs-up"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal("unavailable", answered.Code)
+	s.Equal(`endpoint "https://8.8.8.8/refuses-then-hangs-up" closed the connection before it answered, so `+id+` was not created: try again`,
+		answered.Message)
 }
 
 // TestANewConnectorWhoseEndpointNeverAnswersIsToldToTryAgain: the source's startup timeout (10 s)
