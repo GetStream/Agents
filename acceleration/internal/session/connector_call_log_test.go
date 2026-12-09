@@ -504,6 +504,19 @@ func (s *CallLogSuite) TestATimedOutCallIsReportedAsAnUnknownOutcome() {
 	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationOutcomeUnknown}, report)
 }
 
+// An MCP server that answers isError has failed the call even though the answer came in a 200, so
+// the agent's line must say it failed and in the tool's words.
+func (s *CallLogSuite) TestAnIsErrorAnswerIsReportedAsAFailureInTheToolsWords() {
+	app := s.connection("", "primary")
+	d, _ := s.logging(s.spec(s.config(s.fixed("crm", app, "fails")), "", nil))
+
+	_, report, err := s.reported(d, "crm__fails")
+
+	s.Require().Error(err)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationExternalServer,
+		Error: "the record is locked"}, report)
+}
+
 func (s *CallLogSuite) TestARefusedCallIsReportedWithTheReason() {
 	app := s.connection("", "primary")
 	config := s.config(s.fixed("crm", app, "whoami"))
