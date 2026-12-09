@@ -3,6 +3,7 @@ package ttsrouter
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -17,6 +18,19 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
 )
+
+// elevenlabsTTSBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
+// https://api.eu.residency.elevenlabs.io) into ElevenLabs' streaming WebSocket base URL.
+func elevenlabsTTSBaseURL(baseURL string) string {
+	switch {
+	case strings.HasPrefix(baseURL, "https://"):
+		return "wss://" + strings.TrimPrefix(baseURL, "https://")
+	case strings.HasPrefix(baseURL, "http://"):
+		return "ws://" + strings.TrimPrefix(baseURL, "http://")
+	default:
+		return baseURL
+	}
+}
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry { return routing.NewRegistry[tts.TTS]() }
@@ -37,6 +51,8 @@ func DefaultRegistry() *Registry {
 		}
 
 		options := elevenlabs.Options{
+			APIKey:     spec.APIKey,
+			BaseURL:    elevenlabsTTSBaseURL(spec.BaseURL),
 			Model:      spec.Model,
 			VoiceID:    voiceOr(settings.VoiceID, spec.Voice),
 			Language:   firstLanguage(spec.LanguageHints),
@@ -58,7 +74,7 @@ func DefaultRegistry() *Registry {
 			return nil, elevenlabsRefusal(spec.Model, err)
 		}
 		return provider, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	registry.Register(cartesia.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
 		// sonic-preview declares format for its recordings, and a live voice streams raw

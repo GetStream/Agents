@@ -1,12 +1,15 @@
 package anthropic
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -18,6 +21,8 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
 	"github.com/anthropics/anthropic-sdk-go/packages/ssestream"
+	"github.com/anthropics/anthropic-sdk-go/vertex"
+	"golang.org/x/oauth2/google"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
@@ -68,32 +73,82 @@ type LLM struct {
 // defaultMessagesBaseURL is Anthropic's endpoint, the one the SDK itself defaults to.
 const defaultMessagesBaseURL = "https://api.anthropic.com/"
 
-func newMessages(options Options) (*LLM, error) {
-	keys := keypool.FromEnv(options.APIKey, apiKeyEnvVar)
-	if keys.Len() == 0 {
-		return nil, stack.Wrap(errors.New("anthropic: api key is required"))
+const vertexScope = "https://www.googleapis.com/auth/cloud-platform"
+
+// vertexLocation reports whether rawURL points at a Google Cloud Vertex AI regional host
+// (such as https://europe-west4-aiplatform.googleapis.com or https://aiplatform.eu.rep.googleapis.com)
+// and returns its location.
+func vertexLocation(rawURL string) (string, bool) {
+	if rawURL == "" {
+		return "", false
 	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "aiplatform.eu.rep.googleapis.com" {
+		return "eu", true
+	}
+	if location, ok := strings.CutSuffix(host, "-aiplatform.googleapis.com"); ok && location != "" {
+		return location, true
+	}
+	return "", false
+}
+
+func newMessages(options Options) (*LLM, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	clientOptions := []option.RequestOption{
-		// The client reads ANTHROPIC_* itself unless told not to, which would let a stray
-		// ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL override what was configured here.
-		option.WithoutEnvironmentDefaults(),
-		option.WithAPIKey(keys.Peek()),
-		option.WithHTTPClient(keys.WrapDoer(nil, keypool.Header("X-Api-Key", ""))),
+
+	var clientOptions []option.RequestOption
+	baseURL := options.BaseURL
+
+	if location, ok := vertexLocation(options.BaseURL); ok {
+		if options.CustomerKey {
+			return nil, stack.Wrap(errors.New("anthropic: customer API keys are not supported on Vertex AI endpoints"))
+		}
+		projectID := cmp.Or(options.ProjectID, os.Getenv("VERTEX_PROJECT_ID"), os.Getenv("GOOGLE_CLOUD_PROJECT"))
+		if projectID == "" {
+			return nil, stack.Wrap(errors.New("anthropic: VERTEX_PROJECT_ID is required for Vertex AI endpoints"))
+		}
+		creds := options.VertexCredentials
+		if creds == nil {
+			var err error
+			creds, err = google.FindDefaultCredentials(context.Background(), vertexScope)
+			if err != nil {
+				return nil, stack.Wrap(fmt.Errorf("anthropic: vertex credentials: %w", err))
+			}
+		}
+		clientOptions = []option.RequestOption{
+			option.WithoutEnvironmentDefaults(),
+			vertex.WithCredentials(context.Background(), location, projectID, creds),
+		}
+	} else {
+		keys := keypool.FromEnv(options.APIKey, apiKeyEnvVar)
+		if keys.Len() == 0 {
+			return nil, stack.Wrap(errors.New("anthropic: api key is required"))
+		}
+		clientOptions = []option.RequestOption{
+			// The client reads ANTHROPIC_* itself unless told not to, which would let a stray
+			// ANTHROPIC_AUTH_TOKEN or ANTHROPIC_BASE_URL override what was configured here.
+			option.WithoutEnvironmentDefaults(),
+			option.WithAPIKey(keys.Peek()),
+			option.WithHTTPClient(keys.WrapDoer(nil, keypool.Header("X-Api-Key", ""))),
+		}
+		// The SDK's own default, named so the host a call went to can be logged.
+		if baseURL == "" {
+			baseURL = defaultMessagesBaseURL
+		}
+		clientOptions = append(clientOptions, option.WithBaseURL(baseURL))
+		if options.WorkspaceID != "" {
+			clientOptions = append(clientOptions, option.WithHeader(workspaceHeader, options.WorkspaceID))
+		}
 	}
-	// The SDK's own default, named so the host a call went to can be logged.
-	if options.BaseURL == "" {
-		options.BaseURL = defaultMessagesBaseURL
-	}
-	clientOptions = append(clientOptions, option.WithBaseURL(options.BaseURL))
-	if options.WorkspaceID != "" {
-		clientOptions = append(clientOptions, option.WithHeader(workspaceHeader, options.WorkspaceID))
-	}
+
 	return &LLM{
 		model:   options.Model,
-		baseURL: options.BaseURL,
+		baseURL: baseURL,
 		client:  anthropic.NewClient(clientOptions...),
 		// Every current Claude model reads images. High is the API's own default effort,
 		// so naming it changes nothing for a request that names none.

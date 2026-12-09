@@ -619,7 +619,9 @@ func (c ModalityConfig) liveAdvice(vendor string) string {
 	var live []string
 	for _, candidate := range c.Providers {
 		if candidate.Provider == vendor && candidate.Realtime {
-			live = append(live, candidate.Name())
+			if name := candidate.Name(); !slices.Contains(live, name) {
+				live = append(live, name)
+			}
 		}
 	}
 	for _, name := range c.Offered() {
