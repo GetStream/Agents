@@ -376,19 +376,25 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if err != nil {
 		return err
 	}
-	revoked := s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete")
+	s.markRevoked(ctx, s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete"))
+	return nil
+}
+
+// markRevoked marks each of connections, whose grants the provider just revoked, as needing a
+// reconnect, as a refused refresh would mark it later. Its export and its use then answer the
+// reconnect error, not the access token the provider revoked.
+func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection) {
 	if s.connectorResolver == nil {
-		return nil
+		return
 	}
 	// Detached as the revoke is: the grant is gone at the provider whatever the caller does.
 	ctx = context.WithoutCancel(ctx)
-	for _, connection := range revoked {
+	for _, connection := range connections {
 		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, time.Time{}); err != nil {
 			s.logger.Error("could not mark a revoked connection as needing a reconnect", "connection", connection.ID, "error", err)
 		}
 	}
-	return nil
 }
 
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked

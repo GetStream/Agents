@@ -5,7 +5,9 @@ package api
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -146,18 +148,141 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionOfACustomConnectorWithoutRe
 }
 
 // A forced delete of a custom connector with revoke_on_delete revokes the grant of each connection
-// it drops, before the connector's definitions and OAuth client go with it.
+// it drops, before the connector's definitions and OAuth client go with it, and then deletes them.
 func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithRevokeOnDeleteEndsItsGrants() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
-	id := s.appConnection(connector)
-	s.connect(id)
+	ids := s.connectedAppConnections(connector, 1)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
-	s.Empty(s.logged.lines(revokeFailed, id))
+	s.assertConnectorDeleted(connector, ids)
+	for _, id := range ids {
+		s.Empty(s.logged.lines(revokeFailed, id))
+	}
+}
+
+// A caller who hangs up during the revokes of a forced delete does not stop it: every grant is
+// revoked, and the connector and its connections are deleted after them.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpDuringTheRevokesStillDeletesTheConnector() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 6)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gone := make(chan struct{})
+	var first sync.Once
+	s.provider.BeforeRevoke(func() {
+		first.Do(func() {
+			cancel()
+			<-gone
+		})
+	})
+	defer s.provider.BeforeRevoke(nil)
+
+	_, err := s.deleteConnectorForced(ctx, connector)
+	close(gone)
+
+	s.Require().ErrorIs(err, context.Canceled)
+	s.Require().Eventually(func() bool {
+		return s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil) == http.StatusNotFound
+	}, 10*time.Second, 20*time.Millisecond)
+	s.Equal(before+6, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(slices.Repeat([]string{"refresh_token"}, 6), s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, ids)
+}
+
+// A forced delete that the store fails after the revokes leaves the connector and its connections,
+// and each connection whose grant was revoked needs a reconnect instead of holding a revoked token.
+// The test holds the lock the store's delete takes first, so the delete waits after the revokes,
+// and cancels the delete's statement there.
+func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesMarksEachRevokedConnection() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	ctx := context.Background()
+	tx, err := s.store.GlobalDB().BeginTx(ctx, nil)
+	s.Require().NoError(err)
+	defer func() { _ = tx.Rollback() }()
+	// The lock ConnectorDefinitions.Delete takes first: lockUntilCommit with definitionLockSeed, 833.
+	_, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended(?, 833))", s.customerID()+"/"+connector)
+	s.Require().NoError(err)
+	answered := make(chan int, 1)
+	go func() {
+		status, _ := s.deleteConnectorForced(ctx, connector)
+		answered <- status
+	}()
+
+	var waiting int
+	s.Require().Eventually(func() bool {
+		err := tx.QueryRowContext(ctx, `SELECT coalesce(min(w.pid), 0) FROM pg_locks w
+			JOIN pg_locks h ON h.locktype = w.locktype AND h.database = w.database AND h.classid = w.classid
+				AND h.objid = w.objid AND h.objsubid = w.objsubid
+			WHERE w.locktype = 'advisory' AND NOT w.granted AND h.granted AND h.pid = pg_backend_pid()`).Scan(&waiting)
+		return err == nil && waiting != 0
+	}, 10*time.Second, 10*time.Millisecond)
+	_, err = tx.ExecContext(ctx, "SELECT pg_cancel_backend(?)", waiting)
+	s.Require().NoError(err)
+
+	s.Equal(http.StatusInternalServerError, <-answered)
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+	}
+}
+
+// A forced delete of a built-in is refused before it revokes anything, even for a built-in whose
+// manifest sets revoke_on_delete, and its connection keeps its grant.
+func (s *AuthorizationsSuite) TestAForcedDeleteOfABuiltinWithRevokeOnDeleteRevokesNothing() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, "revoke_on_delete: true\n")
+	ids := s.connectedAppConnections(connector, 1)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+}
+
+// connectedAppConnections is n app-owned connections to connector, each connected by a consent.
+func (s *AuthorizationsSuite) connectedAppConnections(connector string, n int) []string {
+	ids := make([]string, 0, n)
+	for range n {
+		id := s.appConnection(connector)
+		s.connect(id)
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// assertConnectorDeleted is connector and each of its connections ids answered as not found.
+func (s *AuthorizationsSuite) assertConnectorDeleted(connector string, ids []string) {
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	for _, id := range ids {
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id, nil, nil), id)
+	}
+}
+
+// deleteConnectorForced sends the app's forced delete of connector on ctx, with no assertion, so a
+// test may cancel it or send it from another goroutine.
+func (s *AuthorizationsSuite) deleteConnectorForced(ctx context.Context, connector string) (int, error) {
+	client := s.serverClient
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete,
+		client.requestURL(client.base(), "/v1/agents/connectors/"+connector+"?force=true"), nil)
+	if err != nil {
+		return 0, err
+	}
+	request.Header = client.header.Clone()
+	response, err := s.server.Client().Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	return response.StatusCode, nil
 }
 
 // The control: a forced delete of a custom connector without revoke_on_delete sends no revoke.
