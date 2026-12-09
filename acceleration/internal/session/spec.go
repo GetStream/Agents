@@ -1035,6 +1035,9 @@ type guardedFeature struct {
 	configured func(Spec) bool
 	// drop takes the feature out. A feature the config or a fork can turn on needs one.
 	drop func(*Spec)
+	// restore puts back what drop took out, as config has it. A feature with a drop that the config
+	// can turn on needs one.
+	restore func(*Spec, Spec)
 	// served reports whether this deployment can give the feature. Nil means every deployment can.
 	// A feature the deployment cannot give is not counted, since the session never had it.
 	served func(*Manager, Spec) bool
@@ -1062,6 +1065,7 @@ var guardedFeatures = []guardedFeature{
 		},
 		// Manager.skills reads droppedFeatures to stop the skills from capturing.
 		drop:       func(s *Spec) { s.VideoSource, s.configCaptures = "", false },
+		restore:    func(s *Spec, config Spec) { s.VideoSource = config.VideoSource },
 		forkCopies: true,
 	},
 	// Manager.Run sets runIncognito itself, so only a device's request counts.
@@ -1084,6 +1088,7 @@ var guardedFeatures = []guardedFeature{
 		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
 		configured: func(s Spec) bool { return len(s.ConnectorBindings) > 0 },
 		drop:       func(s *Spec) { s.ConnectorBindings, s.ConnectorSelections = nil, nil },
+		restore:    func(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings },
 		forkCopies: true,
 	},
 	{
@@ -1092,6 +1097,7 @@ var guardedFeatures = []guardedFeature{
 		name:       permission.ToolApprove,
 		configured: func(s Spec) bool { return slices.ContainsFunc(s.ConnectorBindings, needsApproval) },
 		drop:       (*Spec).dropApprovalBindings,
+		restore:    func(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings },
 		callerActs: true,
 	},
 	{
@@ -1099,23 +1105,27 @@ var guardedFeatures = []guardedFeature{
 		name:       permission.SearchRun,
 		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
 		drop:       func(s *Spec) { s.SearchTarget = noSearch },
+		restore:    func(s *Spec, config Spec) { s.SearchTarget = config.SearchTarget },
 		served:     (*Manager).searching,
 	},
 	{
 		name:       permission.TaskManage,
 		configured: func(s Spec) bool { return s.Scheduling.Enabled },
 		drop:       func(s *Spec) { s.Scheduling.Enabled = false },
+		restore:    func(s *Spec, config Spec) { s.Scheduling.Enabled = config.Scheduling.Enabled },
 	},
 	{
 		name:       permission.SandboxRun,
 		configured: func(s Spec) bool { return s.Sandbox != "" },
 		drop:       func(s *Spec) { s.Sandbox = "" },
+		restore:    func(s *Spec, config Spec) { s.Sandbox = config.Sandbox },
 	},
 	{
 		// Only a text session offers generate_image, since a voice caller would not hear of a picture.
 		name:       permission.ImageGenerate,
 		configured: func(s Spec) bool { return s.Text && s.ImageTarget != "" },
 		drop:       func(s *Spec) { s.ImageTarget = "" },
+		restore:    func(s *Spec, config Spec) { s.ImageTarget = config.ImageTarget },
 		served:     func(m *Manager, _ Spec) bool { return m.options.Drawings != nil },
 	},
 	{
@@ -1123,6 +1133,7 @@ var guardedFeatures = []guardedFeature{
 		name:       permission.AgentDelegate,
 		configured: func(s Spec) bool { return s.Text && len(s.Agents) > 0 },
 		drop:       func(s *Spec) { s.Agents = nil },
+		restore:    func(s *Spec, config Spec) { s.Agents = config.Agents },
 	},
 }
 
@@ -1194,6 +1205,23 @@ func (s *Spec) dropIn(table []guardedFeature, names []permission.Name) error {
 // dropped reports whether the check took out the feature of name.
 func (s Spec) dropped(name permission.Name) bool {
 	return slices.Contains(s.droppedFeatures, name)
+}
+
+// HasDroppedFeatures reports whether the permission check took a feature out of the spec.
+func (s Spec) HasDroppedFeatures() bool {
+	return len(s.droppedFeatures) > 0
+}
+
+// RestoreDropped gives back the features the check took out of an ended device's session, as config
+// has them. A backend that carries the session on is not checked, so it gets what the config turns on.
+func (s *Spec) RestoreDropped(config Spec) {
+	for _, name := range s.droppedFeatures {
+		i := slices.IndexFunc(guardedFeatures, func(feature guardedFeature) bool { return feature.name == name })
+		if i >= 0 && guardedFeatures[i].restore != nil {
+			guardedFeatures[i].restore(s, config)
+		}
+	}
+	s.droppedFeatures = nil
 }
 
 // Forked marks a fork's spec. When the backend opened the parent, the fork's video, memory and

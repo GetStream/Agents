@@ -891,6 +891,20 @@ func (s *ShadowPermissionsSuite) TestShadowDropsNothing() {
 	s.Equal(1.0, testutil.ToFloat64(counted(permission.CheckSessionRefuse, permission.SessionVoice))-voices)
 }
 
+// In shadow a session's features are never taken out, so a carry-on of a session ended here keeps them
+// for the guest and for its backend alike.
+func (s *ShadowPermissionsSuite) TestShadowCarryOnsOfASessionEndedHereKeepTheConfigsFeatures() {
+	configID := s.schedulingConfig()
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+
+	for _, carrier := range []*testClient{s.guestClient, s.serverClient.actingFor(s.guestClient)} {
+		s.endHere(opened.Id)
+		s.Require().Equal(http.StatusOK, carrier.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+		s.Contains(s.heldSession(opened.Id).Tools(), "search")
+		s.True(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	}
+}
+
 // Shadow keeps the config's video in a guest's session, and counts it as the feature enforce would
 // take out.
 func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
@@ -1101,4 +1115,46 @@ func (s *RouterSuite) heldSession(id string) *session.Session {
 	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
 	s.Require().True(ok, "session %s is held here", id)
 	return held
+}
+
+// The features a backend gets by carrying on a device's session do not depend on whether this process
+// still holds it: stopped through the API it is read from its row, ended here it is read from memory.
+func (s *PermissionsSuite) TestABackendCarryingOnADevicesSessionGetsTheSameFeaturesOnBothPaths() {
+	configID := s.schedulingConfig()
+	for name, device := range map[string]*testClient{"guest": s.guestClient, "anonymous": s.anonymousClient} {
+		backend := s.serverClient.actingFor(device)
+		fromRow := device.createSession(CreateSessionRequest{ConfigId: &configID})
+		device.stopSession(fromRow.Id)
+		fromMemory := device.createSession(CreateSessionRequest{ConfigId: &configID})
+		s.endHere(fromMemory.Id)
+
+		for _, id := range []string{fromRow.Id, fromMemory.Id} {
+			s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sessions/"+id+"/resume", ResumeSessionRequest{}, nil))
+			carried := s.heldSession(id)
+			s.Contains(carried.Tools(), "search", "%s %s", name, id)
+			s.True(carried.Spec().Scheduling.Enabled, "%s %s", name, id)
+		}
+	}
+}
+
+// The control: the device's own carry-on of a session ended here is checked as before. A backend's
+// carry-on in between does not hand the device what it restored.
+func (s *PermissionsSuite) TestADeviceCarryingOnItsSessionEndedHereStillLosesTheFeatures() {
+	configID := s.schedulingConfig()
+	for name, device := range map[string]*testClient{"guest": s.guestClient, "anonymous": s.anonymousClient} {
+		opened := device.createSession(CreateSessionRequest{ConfigId: &configID})
+		s.endHere(opened.Id)
+		s.Require().Equal(http.StatusOK, device.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+		s.NotContains(s.heldSession(opened.Id).Tools(), "search", name)
+		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled, name)
+
+		s.endHere(opened.Id)
+		s.Require().Equal(http.StatusOK, s.serverClient.actingFor(device).do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+		s.Contains(s.heldSession(opened.Id).Tools(), "search", name)
+
+		s.endHere(opened.Id)
+		s.Require().Equal(http.StatusOK, device.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+		s.NotContains(s.heldSession(opened.Id).Tools(), "search", name+" after the backend")
+		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled, name+" after the backend")
+	}
 }

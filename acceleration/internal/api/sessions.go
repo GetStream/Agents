@@ -688,6 +688,15 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 			}
 		}
 		otherKind = spec.CallerKind != KindFrom(ctx)
+		// A backend is not checked, so it gets the config's features whether this process holds the
+		// session or reads it from its row.
+		if !session.DeviceKind(KindFrom(ctx)) && !spec.BackendOpened && spec.HasDroppedFeatures() {
+			config, failure := s.configSpec(ctx, spec.CustomerID, spec.ConfigID)
+			if failure != nil {
+				return nil, nil, failure
+			}
+			spec.RestoreDropped(config)
+		}
 	case errors.Is(failure, errUnknownSession):
 		if failure = s.refuseHomedElsewhere(ctx, id); failure != nil {
 			return nil, nil, failure
@@ -840,14 +849,9 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 	if row == nil || row.ConversationID == "" || row.UserID != CallerFrom(ctx).UserID {
 		return session.Spec{}, errUnknownSession
 	}
-	var spec session.Spec
-	if row.ConfigID != "" {
-		config, failure := s.configFor(ctx, row.CustomerID, &row.ConfigID, nil)
-		if failure != nil {
-			return session.Spec{}, failure
-		}
-		spec = session.FromConfig(*config)
-		actAs(&spec, config.Identity)
+	spec, failure := s.configSpec(ctx, row.CustomerID, row.ConfigID)
+	if failure != nil {
+		return session.Spec{}, failure
 	}
 	spec.ID = row.ID
 	spec.Reopened = row.CreatedAt
@@ -902,6 +906,21 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 		return session.Spec{}, err
 	}
 	return spec.Holding(session.Call{Type: call.CallType, ID: call.CallID}), nil
+}
+
+// configSpec is the spec of the agent config called configID, as the caller may use it. An empty id is
+// no config.
+func (s *Server) configSpec(ctx context.Context, customerID, configID string) (session.Spec, error) {
+	if configID == "" {
+		return session.Spec{}, nil
+	}
+	config, failure := s.configFor(ctx, customerID, &configID, nil)
+	if failure != nil {
+		return session.Spec{}, failure
+	}
+	spec := session.FromConfig(*config)
+	actAs(&spec, config.Identity)
+	return spec, nil
 }
 
 // forkRecall is the history a fork carried on reads out of its parent again: the parent's
