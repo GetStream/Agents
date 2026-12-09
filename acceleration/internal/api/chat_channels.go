@@ -206,8 +206,8 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 }
 
 // chatWriterKind returns the caller kind of the person who wrote the message: guest for a guest the
-// router minted, else the kind of their Chat role. An empty role is read from Chat. A writer neither
-// read can place is a guest, and is still answered.
+// router minted, else the kind of their Chat role. An empty role is read from Chat. If a read
+// fails, the writer is a guest and the router still answers.
 func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) auth.Kind {
 	writer := event.Message.User
 	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)

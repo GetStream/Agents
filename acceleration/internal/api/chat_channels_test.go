@@ -480,7 +480,7 @@ func (s *ChatGuestSuite) TestAChatUserWhoseMessageLeavesTheRoleOutIsTheRoleChatH
 	s.lacksWhatAGuestMayNotUse(offered)
 }
 
-// The control: a message that leaves the role out of a signed-in user's does not make them a guest.
+// The control: a signed-in user whose message leaves out the role is not made a guest.
 func (s *ChatGuestSuite) TestAChatUserWhoseMessageLeavesTheRoleOutAndIsSignedInInChatKeepsTheConfigsFeatures() {
 	offered, _ := s.answered(s.rota(), map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"}, "")
 
@@ -510,7 +510,7 @@ func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 	s.lacksWhatAGuestMayNotUse(offered)
 }
 
-// A writer whose id is shaped like a minted guest's, whose record cannot be read, is still answered, as a guest.
+// A writer with a minted guest's id, whose guest record cannot be read, is answered as a guest.
 func (s *ChatGuestSuite) TestAChatWriterWhoseGuestRecordCannotBeReadIsAnsweredAsAGuest() {
 	s.failQueries("minted OR minted_elsewhere")
 

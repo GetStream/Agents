@@ -369,9 +369,9 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	}
 }
 
-// chatChannelSession is the router's session for a Chat channel whose writer, bob, is of kind, with a binding
-// that gained approval after it opened. The session has no caller: bob's kind comes only from ForPerson, and the
-// approval asks bob, as the writer of the message the reply answers.
+// chatChannelSession is the router's session for a Chat channel. Its writer, bob, has the given kind, and a binding
+// gained approval after the session opened. The session has no caller, so bob's kind comes only from ForPerson, and
+// the approval asks bob.
 func (s *ConnectorApprovalSuite) chatChannelSession(kind auth.Kind) *dispatcher {
 	d, _ := s.approvalAddedAfterOpen("", testPermissions)
 	d.spec.Caller, d.spec.CallerKind, d.spec.Origin = routing.Caller{}, "", OriginRouter
