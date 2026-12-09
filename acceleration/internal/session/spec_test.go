@@ -17,6 +17,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -617,6 +618,114 @@ func (s *SpecSuite) TestTheCheckForgetsThatTheBackendChoseAForksFeatures() {
 	s.Contains(asked, permission.SessionMemory)
 }
 
+// A guest's run is refused nothing, whatever the guest lacks, so a phone run that the router
+// placed is not cut off after the user was rung.
+func (s *SpecSuite) TestAGuestsPhoneRunIsNotRefusedItsVoiceAndNavigation() {
+	spec := Spec{Text: false, Navigating: true, SearchTarget: noSearch, Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.False(spec.Scheduling.Enabled)
+}
+
+// The run carries on a guest's conversation, so the video and the connection the guest chose are in
+// its session. The guest can send turns into the run, so they go as the config's connectors do.
+func (s *SpecSuite) TestAGuestsRunDropsTheVideoAndConnectionTheGuestChose() {
+	spec := Spec{Text: true, SearchTarget: noSearch, VideoSource: "screen", ConnectorSelections: []ConnectorSelection{{Name: "crm"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.VideoSource)
+	s.Empty(spec.ConnectorSelections)
+}
+
+// An anonymous user's task is stored with that kind and no Guest flag. Its run drops what an
+// anonymous user may not use, as a guest's does.
+func (s *SpecSuite) TestAnAnonymousUsersRunDropsTheConfigsConnector() {
+	spec := Spec{Text: true, SearchTarget: noSearch, ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}
+	spec.Caller, spec.CallerKind = routing.Caller{UserID: "anon-1", ServerSide: true}, auth.KindAnonymous
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.ConnectorBindings)
+}
+
+// A run that carries on a guest's session holds the client tools the guest declared there. The
+// guest's own carry-on is refused them, so the run drops them and is not refused for them. Incognito
+// stays: it only limits what is stored.
+func (s *SpecSuite) TestAGuestsRunDropsTheClientToolsOfTheSessionItCarriesOn() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Incognito: true, Tools: []harness.Tool{{Name: "client_tool"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.Tools)
+	s.True(spec.Incognito)
+}
+
+// The backend's and a signed-in user's runs have every permission, so nothing is dropped, tools included.
+func (s *SpecSuite) TestARunOfABackendsOrSignedInUsersTaskKeepsItsClientTools() {
+	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
+		spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}}}
+		spec.Caller, spec.CallerKind = routing.Caller{UserID: "u", ServerSide: true}, kind
+
+		s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+		s.Len(spec.Tools, 1, kind)
+	}
+}
+
+// In shadow the run keeps the client tools and the drop is counted.
+func (s *SpecSuite) TestShadowKeepsAGuestsRunsClientTools() {
+	shadow := &Manager{options: ManagerOptions{
+		Permissions: permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.DiscardHandler)),
+	}}
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}}}
+	asGuestsRun(&spec)
+
+	s.Require().NoError(shadow.checkPermissions(s.T().Context(), &spec))
+
+	s.Len(spec.Tools, 1)
+}
+
+// asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
+func asGuestsRun(spec *Spec) {
+	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
+}
+
+func (s *SpecSuite) enforcing() *Manager {
+	return &Manager{options: ManagerOptions{Permissions: testPermissions}}
+}
+
+// A guest's fork of a backend's session still holds the backend's client tools as asked: the
+// guest is refused them, not silently dropped.
+func (s *SpecSuite) TestAGuestsForkOfABackendsSessionIsRefusedItsClientTools() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}},
+		Caller: routing.Caller{UserID: "guest-1", Guest: true}, CallerKind: auth.KindGuest}
+	spec.Forked(true)
+
+	asked, configured := spec.features()
+	s.Contains(asked, permission.SessionTools)
+	s.NotContains(configured, permission.SessionTools)
+	s.Error(s.enforcing().checkPermissions(s.T().Context(), &spec))
+}
+
+// A server-side caller with no kind is the router's own session, not a run for a device, so it
+// keeps every feature.
+func (s *SpecSuite) TestAServerSideCallerWithNoKindKeepsEveryFeature() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "t"}},
+		ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}, Scheduling: store.AgentScheduling{Enabled: true},
+		Caller: routing.Caller{UserID: "u", ServerSide: true}}
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Len(spec.Tools, 1)
+	s.Len(spec.ConnectorBindings, 1)
+	s.True(spec.Scheduling.Enabled)
+}
+
 // A fork of the backend's session copies features no config turns on. A permission check that
 // counted them as dropped while drop left them on would still offer them to the guest.
 func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
@@ -690,26 +799,44 @@ func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession(
 	s.Contains(backends.inheritedPermissions, permission.SessionIncognito)
 }
 
-// A row the config or a fork can turn on but with no drop would be counted as dropped and stay on.
+// A row the config, a fork or a run can turn on but with no drop would be counted as dropped and stay on.
 // A row with a drop that nothing turns on is a drop no test reaches.
-func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigOrAForkCanTurnItOn() {
+func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigAForkOrARunCanTurnItOn() {
 	for _, feature := range guardedFeatures {
-		s.Equal(feature.configured != nil || feature.forkCopies, feature.drop != nil, feature.name)
+		s.Equal(feature.configured != nil || feature.forkCopies || feature.runCopies, feature.drop != nil, feature.name)
 	}
 }
 
 // Each row's drop must take out the feature it names and leave the others. The spec turns on every
 // feature that can be dropped, so a new row fails here until it is added to the spec.
 func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureAndNoOther() {
+	full := fullSpec()
+	full.Forked(true)
+	s.eachDropTurnsOffItsOwnFeature(full, func(feature guardedFeature) bool { return !feature.runCopies })
+}
+
+// A scheduled run for a device's task also counts the client tools as configured, so its drops
+// cover every row.
+func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureInARunForADevice() {
+	full := fullSpec()
+	full.Caller, full.CallerKind = routing.Caller{UserID: "g", ServerSide: true}, auth.KindGuest
+	s.eachDropTurnsOffItsOwnFeature(full, func(guardedFeature) bool { return true })
+}
+
+func fullSpec() Spec {
 	full := FromConfig(store.AgentConfig{
 		Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
 		Scheduling: store.AgentScheduling{Enabled: true},
 	})
 	full.Memory = MemorySpec{UserID: "u"}
-	full.Forked(true)
+	full.Tools = []harness.Tool{{Name: "t"}}
+	return full
+}
+
+func (s *SpecSuite) eachDropTurnsOffItsOwnFeature(full Spec, counted func(guardedFeature) bool) {
 	var droppable []permission.Name
 	for _, feature := range guardedFeatures {
-		if feature.drop != nil {
+		if feature.drop != nil && counted(feature) {
 			droppable = append(droppable, feature.name)
 		}
 	}

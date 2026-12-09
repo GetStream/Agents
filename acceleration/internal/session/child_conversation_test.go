@@ -330,10 +330,10 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 	s.Empty(asked.child.ConnectorBindings)
 }
 
-// TestAChildOfAScheduledDeliveryThatReopensItsConversationKeepsItsConnector: a delivery reopens
-// the conversation through a carry-on, which marks it as opened by a request. The caller is
-// server-side, so the child is not checked.
-func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensItsConversationKeepsItsConnector() {
+// TestAChildOfAScheduledDeliveryThatReopensAGuestsConversationLosesItsConnector: a delivery
+// reopens the conversation through a carry-on for the guest's task. The guest can send turns
+// into it, so its child is checked as the guest's would be.
+func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensAGuestsConversationLosesItsConnector() {
 	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
@@ -341,16 +341,86 @@ func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensItsCon
 		spec.CarriedOn(routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest)
 	})
 
-	s.Contains(asked.tools, "crm__whoami")
+	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
 }
 
-// TestAChildOfAGuestsScheduledRunKeepsItsConnector is the control for a scheduled run: the router
-// opens it for the guest as a server-side caller, and no request opened it.
-func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunKeepsItsConnector() {
+// TestAChildOfAGuestsScheduledRunLosesItsConnector: the router opens a run for the guest's task as
+// a server-side caller of the guest's kind. The child copies that caller and gets the guest's check.
+func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunLosesItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(asGuestsRun)
+
+	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
+	s.Empty(asked.child.ConnectorBindings)
+}
+
+// TestAGuestsScheduledRunIsNotRefusedWhatItAsksFor: a run that places a call navigates what
+// answers. The run needs that to deliver the task, so a guest's lack of it is not a refusal.
+func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFor() {
 	s.useAppBoundChild()
 
 	asked := s.handsOff(func(spec *Spec) {
-		spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest
+		asGuestsRun(spec)
+		spec.Navigating = true
+	})
+
+	s.NotContains(asked.tools, "crm__whoami")
+}
+
+// TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig: a run that places a call
+// navigates. The run is not refused for it, and its session still goes without what a guest may not use.
+func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig() {
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Navigating: true,
+		Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.False(run.Spec().Scheduling.Enabled)
+	s.Equal(noSearch, run.Spec().SearchTarget)
+}
+
+// TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn: a run that carries on a guest's
+// conversation keeps what the guest asked for there. The guest can send turns into the run, so
+// the run goes without the memory the guest may not use, and is not refused for it.
+func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn() {
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Memory: MemorySpec{UserID: "guest-1"}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.Empty(run.Spec().Memory.UserID)
+}
+
+// TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt: in shadow the run keeps what its config
+// turned on, and the drop that enforce would make is counted.
+func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt() {
+	s.useManager(config.PermissionsShadow, slog.New(slog.DiscardHandler))
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
+	before := testutil.ToFloat64(counted)
+	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true}}
+	asGuestsRun(&spec)
+
+	run, err := s.manager.Create(s.ctx, spec)
+
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = run.Close() })
+	s.True(run.Spec().Scheduling.Enabled)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+}
+
+// TestAChildOfASignedInUsersScheduledRunKeepsItsConnector is the control for a run: a signed-in
+// user has every permission, so the run's child keeps what its config binds.
+func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsConnector() {
+	s.useAppBoundChild()
+
+	asked := s.handsOff(func(spec *Spec) {
+		spec.Caller, spec.CallerKind = routing.Caller{UserID: "alice", ServerSide: true}, auth.KindAuthenticated
 	})
 
 	s.Contains(asked.tools, "crm__whoami")

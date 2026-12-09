@@ -473,7 +473,8 @@ func TestShadowScheduledTasksSuite(t *testing.T) {
 }
 
 func (s *ShadowScheduledTasksSuite) BeforeTest(suiteName, testName string) {
-	runsOnly(s.T(), testName, "TestADeviceNamingNobodyListsNoTasks", "TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced")
+	runsOnly(s.T(), testName, "TestADeviceNamingNobodyListsNoTasks", "TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced",
+		"TestAMintedGuestsTaskStillRunsInSessionsThatOfferThemNoSchedulingTools", "TestARunOpensTheSessionOfAMintedGuestsTaskWithoutScheduling")
 	s.ScheduledTasksSuite.BeforeTest(suiteName, testName)
 }
 
