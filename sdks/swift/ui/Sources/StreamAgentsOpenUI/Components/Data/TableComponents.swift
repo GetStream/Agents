@@ -121,7 +121,7 @@ struct TableView: View {
     // How strongly a table that scrolls sideways fades at its trailing edge, from 0 to 1, given
     // where it is from the leading edge of the part in view: fully while more of it than the
     // fade is past that edge, less as its end comes into view, and not at all once it has.
-    static func trailingFade(of table: CGRect, in width: CGFloat, over fade: CGFloat) -> CGFloat {
+    nonisolated static func trailingFade(of table: CGRect, in width: CGFloat, over fade: CGFloat) -> CGFloat {
         guard fade > 0 else { return 0 }
         return min(max((table.maxX - width) / fade, 0), 1)
     }

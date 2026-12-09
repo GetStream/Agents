@@ -2,6 +2,7 @@
 // Copyright © 2026 Stream.io Inc. All rights reserved.
 //
 
+import StreamAgentsUI
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -19,8 +20,9 @@ public struct OpenUITheme: Sendable {
     public var fonts = Fonts()
     /// The heights of buttons, by the size a program gives them.
     public var buttonHeights = ButtonHeights()
-    /// The shadow that raises a card off the conversation.
-    public var cardShadow = Shadow()
+    /// The shadow that raises a card off the conversation, by default the design system's first
+    /// elevation.
+    public var cardShadow = Shadow.elevation1
 
     public init() {}
 
@@ -134,13 +136,20 @@ public struct OpenUITheme: Sendable {
 
     /// A drop shadow.
     public struct Shadow: Sendable {
-        public var color: Color = .black.opacity(0.12)
+        public var color: Color
         /// How far it blurs: half a design tool's blur.
-        public var radius: CGFloat = 1.5
-        public var x: CGFloat = 0
-        public var y: CGFloat = 1
+        public var radius: CGFloat
+        public var x: CGFloat
+        public var y: CGFloat
 
-        public init() {}
+        public init(color: Color, radius: CGFloat, x: CGFloat = 0, y: CGFloat = 0) {
+            self.color = color
+            self.radius = radius
+            self.x = x
+            self.y = y
+        }
+
+        static let elevation1 = Shadow(elevation1: DesignSystemTokens().layout)
     }
 
     public struct Fonts: Sendable {
