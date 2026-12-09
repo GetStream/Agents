@@ -908,6 +908,7 @@ const TOOL_LOADINGS = ["full", "summary", "deferred"];
 /**
  * Reads `tools:`, the groups of functions this process registers, as the Go SDK reads it. It is
  * undefined when the key is missing, which keeps the stored groups; `tools: []` removes them.
+ * A function no group names is never offered.
  */
 function toolGroups(lines: string[], inline: string, where: string): Schemas["ToolGroup"][] | undefined {
   // The mapping tools was before groups is refused with where each of its settings went.
