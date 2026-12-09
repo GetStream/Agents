@@ -1,12 +1,11 @@
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
-
+import 'package:stream_agents_openui/src/chart/chart_theme.dart';
 // Here for the [ChartView] and [ChartThemeData] doc links only — this library
 // is otherwise pure Dart with no Flutter dependency, and nothing below uses
 // either.
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/theme/components/chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
 
 /// Supported chart types.
 enum USpecKind {
@@ -143,7 +142,7 @@ class USeries {
   /// The series name, or `''` when the data didn't name one.
   ///
   /// [USpecParser] leaves it empty rather than inventing an English default,
-  /// so anything displaying it substitutes `AITranslations.unnamedChartSeries`
+  /// so anything displaying it substitutes `ChartStrings.unnamedChartSeries`
   /// first — `HeatmapChartView` does this for its row labels, and
   /// `ChartSemantics` for the spoken summary. This package draws no legend.
   final String name;

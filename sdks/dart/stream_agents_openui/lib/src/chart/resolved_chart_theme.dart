@@ -1,9 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/theme/components/chart_theme.dart';
-import 'package:stream_chat_flutter_ai/src/theme/theme_lerp.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_openui/src/chart/chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/chart_theme_lerp.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
 
 /// The heatmap ramp on a light [Brightness]: higher values darker.
 const _kLightScale = (low: Color(0xFFEAF2FB), mid: Color(0xFF4A90D9), high: Color(0xFF1B4F8A));
@@ -44,13 +43,15 @@ class ResolvedChartTheme {
     required this.radialTrackColor,
   });
 
-  /// Resolves the theme at [context], with [override] — a widget's own `theme`
-  /// argument — layered on top.
-  factory ResolvedChartTheme.resolve(BuildContext context, {ChartThemeData? override}) {
-    final theme = ChartTheme.of(context).merge(override);
-    final colors = context.streamColorScheme;
-    final text = context.streamTextTheme;
-    final scale = colors.brightness == Brightness.dark ? _kDarkScale : _kLightScale;
+  /// Resolves the theme at [context]: [defaults] — a widget's own `defaults`
+  /// argument — then the nearest [ChartTheme], then [override] — its own
+  /// `theme` argument — layered on top, and the app's Material [Theme] for
+  /// what none of them sets.
+  factory ResolvedChartTheme.resolve(BuildContext context, {ChartThemeData? defaults, ChartThemeData? override}) {
+    final theme = (defaults ?? const ChartThemeData()).merge(ChartTheme.of(context)).merge(override);
+    final material = Theme.of(context);
+    final colors = material.colorScheme;
+    final scale = material.brightness == Brightness.dark ? _kDarkScale : _kLightScale;
     final palette = theme.seriesColors;
 
     final axisLabel = mergeTextStyle(const TextStyle(fontSize: 10), theme.axisLabelStyle);
@@ -66,18 +67,18 @@ class ResolvedChartTheme {
       bubbleMinRadius: theme.bubbleMinRadius ?? 6,
       bubbleMaxRadius: theme.bubbleMaxRadius ?? 40,
       histogramBinCount: theme.histogramBinCount ?? 10,
-      axisLabelStyle: axisLabel.color == null ? axisLabel.copyWith(color: colors.textSecondary) : axisLabel,
+      axisLabelStyle: axisLabel.color == null ? axisLabel.copyWith(color: colors.onSurfaceVariant) : axisLabel,
       // The color is deliberately left unset when the host set none: the pie
       // builder then picks one per slice, since each slice is a different fill.
       pieLabelStyle: mergeTextStyle(const TextStyle(fontSize: 11, fontWeight: FontWeight.w600), theme.pieLabelStyle),
-      titleTextStyle: theme.titleTextStyle ?? text.bodyEmphasis.copyWith(color: colors.textPrimary),
-      gridLineColor: theme.gridLineColor ?? colors.borderDefault,
+      titleTextStyle: theme.titleTextStyle ?? material.textTheme.titleSmall?.copyWith(color: colors.onSurface),
+      gridLineColor: theme.gridLineColor ?? colors.outlineVariant,
       heatmapLowColor: theme.heatmapLowColor ?? scale.low,
       heatmapMidColor: theme.heatmapMidColor ?? scale.mid,
       heatmapHighColor: theme.heatmapHighColor ?? scale.high,
       showLegend: theme.showLegend ?? true,
       legendPosition: theme.legendPosition ?? ChartLegendPosition.bottom,
-      legendTextStyle: legendText.color == null ? legendText.copyWith(color: colors.textSecondary) : legendText,
+      legendTextStyle: legendText.color == null ? legendText.copyWith(color: colors.onSurfaceVariant) : legendText,
       showPiePercentages: theme.showPiePercentages ?? true,
       piePercentageThreshold: switch (theme.piePercentageThreshold) {
         // The constructor asserts the range; this keeps release builds sane.
@@ -89,7 +90,7 @@ class ResolvedChartTheme {
         final ratio? when ratio.isFinite => ratio.clamp(0.0, kMaxDonutHoleRatio),
         _ => 0.58,
       },
-      radialTrackColor: theme.radialTrackColor ?? colors.backgroundSurfaceSubtle,
+      radialTrackColor: theme.radialTrackColor ?? colors.surfaceContainerHighest,
     );
   }
 

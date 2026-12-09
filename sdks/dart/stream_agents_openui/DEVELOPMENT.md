@@ -48,6 +48,19 @@ Beyond the renames the copy script makes:
   button, sheet route and header, media viewer and spinner; `AINetworkImage` (no decode width any
   more) and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
   `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
+- `lib/src/chart/` (Chat AI's `lib/src/chart` and `theme/components/chart_theme.dart`): its own
+  area, reached only through the new barrel `chart/chart.dart`, importing nothing else from the
+  package. `ChartView` and `HeatmapChartView` take `defaults` (a `ChartThemeData` layered under
+  the nearest `ChartTheme` and `theme`) and `strings` (`ChartStrings`, new in
+  `chart_strings.dart`, the four chart texts of Chat AI's `AITranslations`, English in
+  `DefaultChartStrings`). `ChartTheme.of` no longer reads `AITheme`; what neither sets comes
+  from the Material `Theme` instead of `StreamTheme`. `chart_theme_lerp.dart` (new) copies the
+  `theme_lerp` helpers. The goldens under `test/src/chart` were regenerated for the Material
+  defaults.
+- `lib/src/library/components/openui_charts.dart`: passes the OpenUI theme's colors and body
+  style as the chart's `defaults`, and `OpenUITranslations`' chart texts as its `strings`.
+- `lib/src/library/openui_translations.dart`: gains `unnamedChartSeries`, `unnamedChartSlice`
+  and `chartLegendMore`. The chart's spoken summary stays English (`DefaultChartStrings`).
 - Tests: `test/src/openui_renderer_test.dart` (a test host that implements `AIUIHosting`, the
   link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
   `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,

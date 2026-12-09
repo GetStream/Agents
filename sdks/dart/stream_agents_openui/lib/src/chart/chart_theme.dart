@@ -2,15 +2,12 @@ import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:stream_agents_openui/src/chart/chart_theme_lerp.dart';
 // The three chart imports are here for the doc links below only; nothing in
 // this file's code uses them.
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/heatmap_chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
-import 'package:stream_chat_flutter_ai/src/theme/ai_theme.dart';
-import 'package:stream_chat_flutter_ai/src/theme/theme_lerp.dart';
-// Imported for the doc links below only.
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
+import 'package:stream_agents_openui/src/chart/heatmap_chart_view.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 /// The palette [ChartView] cycles through when nothing overrides it.
 ///
@@ -42,22 +39,14 @@ enum ChartLegendPosition {
 
 /// Overrides for how [ChartView] and [HeatmapChartView] draw a chart.
 ///
-/// Every field is nullable, and `null` means "derive it from the Stream theme"
-/// ([StreamTheme], which falls back to Stream's defaults for the app's
-/// brightness when the app sets none) — so a host overrides what it cares about and the rest keeps
-/// following the app.
-///
-/// ```dart
-/// MaterialApp(
-///   theme: ThemeData(
-///     extensions: const [AITheme(chartTheme: ChartThemeData(seriesColors: brandPalette))],
-///   ),
-/// )
-/// ```
+/// Every field is nullable, and `null` means "use the default": the chart's
+/// [ChartView.defaults], which its caller fills from its own theme, and for
+/// what those leave unset the app's Material [Theme] — so a caller overrides
+/// what it cares about and the rest keeps following the app.
 ///
 /// Narrow it to a subtree with [ChartTheme], or to one chart with
-/// [ChartView.theme]; most specific wins, then [AITheme], then the derived
-/// default. [copyWith] cannot unset a field — a `null` argument keeps the
+/// [ChartView.theme]; most specific wins, then [ChartView.defaults], then the
+/// Material default. [copyWith] cannot unset a field — a `null` argument keeps the
 /// current value.
 ///
 /// Layout stays internal: bar widths, slice gaps, fill opacity, a radial
@@ -128,7 +117,7 @@ class ChartThemeData with Diagnosticable {
 
   /// The style of axis tick labels, of a radar's spoke labels, and of a
   /// heatmap's row, column and legend labels. Falls back to 10pt in the
-  /// Stream theme's `textSecondary`.
+  /// Material color scheme's `onSurfaceVariant`.
   final TextStyle? axisLabelStyle;
 
   /// The style of the labels on [USpecKind.pie] slices and
@@ -141,12 +130,12 @@ class ChartThemeData with Diagnosticable {
   final TextStyle? pieLabelStyle;
 
   /// The style of the heading above a chart carrying a [USpec.title]. Falls
-  /// back to the Stream theme's `bodyEmphasis` in `textPrimary`.
+  /// back to the Material text theme's `titleSmall` in `onSurface`.
   final TextStyle? titleTextStyle;
 
   /// The color of grid lines, a radar's rings and spokes, heatmap cell borders
   /// and the legend bar's border — the same hairline chrome. Falls back to the
-  /// Stream theme's `borderDefault`.
+  /// Material color scheme's `outlineVariant`.
   final Color? gridLineColor;
 
   /// The lowest stop of a heatmap's scale. Falls back to a pale blue on a light
@@ -170,8 +159,8 @@ class ChartThemeData with Diagnosticable {
   /// [ChartLegendPosition.bottom].
   final ChartLegendPosition? legendPosition;
 
-  /// The style of the legend's entry names. Falls back to 11pt in the Stream
-  /// theme's `textSecondary`.
+  /// The style of the legend's entry names. Falls back to 11pt in the
+  /// Material color scheme's `onSurfaceVariant`.
   final TextStyle? legendTextStyle;
 
   /// Whether [USpecKind.pie] slices and [USpecKind.singleStackedBar] parts are
@@ -198,7 +187,8 @@ class ChartThemeData with Diagnosticable {
   final double? donutHoleRatio;
 
   /// The color of the full ring drawn behind each arc of a [USpecKind.radial]
-  /// chart. Falls back to the Stream theme's `backgroundSurfaceSubtle`.
+  /// chart. Falls back to the Material color scheme's
+  /// `surfaceContainerHighest`.
   final Color? radialTrackColor;
 
   /// Returns a copy with the given fields replaced. A `null` argument keeps the
@@ -413,13 +403,13 @@ class ChartThemeData with Diagnosticable {
 
 /// Overrides the chart theme for the widgets below it.
 ///
-/// Layers [data] over the ambient [AITheme], so a scope setting only a palette
-/// leaves everything else alone:
+/// Layers [data] over each chart's [ChartView.defaults], so a scope setting
+/// only a palette leaves everything else alone:
 ///
 /// ```dart
 /// ChartTheme(
 ///   data: const ChartThemeData(seriesColors: [Colors.teal, Colors.amber]),
-///   child: AIMarkdownBody(data: message),
+///   child: ChartView(spec: spec),
 /// )
 /// ```
 ///
@@ -435,7 +425,7 @@ class ChartTheme extends InheritedTheme {
   static Widget merge({Key? key, required ChartThemeData data, required Widget child}) => Builder(
     builder: (context) {
       // The enclosing scope, not [of]'s result, which would make `data` a full
-      // snapshot of [AITheme] instead of the overrides it documents.
+      // snapshot instead of the overrides it documents.
       final outer = context.dependOnInheritedWidgetOfExactType<ChartTheme>()?.data;
       return ChartTheme(key: key, data: outer?.merge(data) ?? data, child: child);
     },
@@ -444,14 +434,13 @@ class ChartTheme extends InheritedTheme {
   /// The overrides applied to the subtree.
   final ChartThemeData data;
 
-  /// The chart theme at [context]: the nearest [ChartTheme] layered over
-  /// [AITheme]'s.
+  /// The chart theme at [context]: the nearest [ChartTheme]'s data.
   ///
-  /// Depends on both, so a chart repaints when either changes. Never `null`;
-  /// with neither present every field derives from the Stream theme.
+  /// Depends on it, so a chart repaints when it changes. Never `null`; with
+  /// none present every field is unset, and each chart uses its defaults.
   static ChartThemeData of(BuildContext context) {
     final local = context.dependOnInheritedWidgetOfExactType<ChartTheme>();
-    return AITheme.of(context).chartTheme.merge(local?.data);
+    return local?.data ?? const ChartThemeData();
   }
 
   @override

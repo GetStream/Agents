@@ -1,7 +1,7 @@
 import 'package:alchemist/alchemist.dart';
 import 'package:flutter/material.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 // The horizontal bar, radar, radial and single stacked bar kinds, and every
 // bar layout, curve and pie shape, in the default theme, light and dark. The

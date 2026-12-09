@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 USpec _spec({String? title, List<USeries>? series}) => USpec(
   kind: USpecKind.line,

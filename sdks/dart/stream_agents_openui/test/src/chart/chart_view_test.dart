@@ -2,14 +2,12 @@ import 'package:alchemist/alchemist.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_semantics.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/heatmap_chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
-import 'package:stream_chat_flutter_ai/src/localization/ai_translations.dart';
-import 'package:stream_chat_flutter_ai/src/theme/ai_theme.dart';
-import 'package:stream_chat_flutter_ai/src/theme/components/chart_theme.dart';
-import 'package:stream_core_flutter/chat.dart';
+import 'package:stream_agents_openui/src/chart/chart_semantics.dart';
+import 'package:stream_agents_openui/src/chart/chart_strings.dart';
+import 'package:stream_agents_openui/src/chart/chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
+import 'package:stream_agents_openui/src/chart/heatmap_chart_view.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 void main() {
   group('ChartView', () {
@@ -486,15 +484,10 @@ void main() {
 
       testWidgets('a host heatmap override wins over the brightness default', (tester) async {
         await tester.pumpWidget(
-          MaterialApp(
-            debugShowCheckedModeBanner: false,
-            theme: ThemeData.dark().copyWith(
-              extensions: const [
-                AITheme(chartTheme: ChartThemeData(heatmapLowColor: Color(0xFFFF0000))),
-              ],
-            ),
-            home: const Scaffold(
-              body: Center(child: ChartView(spec: _heatmapSpec)),
+          _wrapDark(
+            const ChartView(
+              spec: _heatmapSpec,
+              defaults: ChartThemeData(heatmapLowColor: Color(0xFFFF0000)),
             ),
           ),
         );
@@ -503,11 +496,12 @@ void main() {
       });
 
       group('precedence', () {
-        testWidgets('the theme parameter wins over the ambient extension', (tester) async {
+        testWidgets('the theme parameter wins over the scope and the defaults', (tester) async {
           await tester.pumpWidget(
             _wrapThemed(
               const ChartView(
                 spec: _lineSpec,
+                defaults: ChartThemeData(seriesColors: [Color(0xFF00FF00)]),
                 theme: ChartThemeData(seriesColors: [Color(0xFF0000FF)]),
               ),
               const ChartThemeData(seriesColors: [Color(0xFFFF0000)]),
@@ -518,14 +512,16 @@ void main() {
           expect(data.lineBarsData.single.color, const Color(0xFF0000FF));
         });
 
-        testWidgets('a ChartTheme scope wins over the ambient extension', (tester) async {
+        testWidgets('a ChartTheme scope wins over the defaults', (tester) async {
           await tester.pumpWidget(
-            _wrapThemed(
+            _wrap(
               const ChartTheme(
                 data: ChartThemeData(seriesColors: [Color(0xFF0000FF)]),
-                child: ChartView(spec: _lineSpec),
+                child: ChartView(
+                  spec: _lineSpec,
+                  defaults: ChartThemeData(seriesColors: [Color(0xFFFF0000)], height: 320),
+                ),
               ),
-              const ChartThemeData(seriesColors: [Color(0xFFFF0000)], height: 320),
             ),
           );
 
@@ -536,7 +532,7 @@ void main() {
           expect(
             tester.getSize(plot.first).height,
             320,
-            reason: 'what the scope leaves unset still comes from AITheme',
+            reason: 'what the scope leaves unset still comes from the defaults',
           );
         });
       });
@@ -664,10 +660,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            const AITranslationsScope(
-              translations: _TestTranslations(),
-              child: ChartView(spec: spec),
-            ),
+            const ChartView(spec: spec, strings: _TestTranslations()),
           ),
         );
         expect(find.text('Stuk 2'), findsOneWidget);
@@ -874,7 +867,7 @@ void main() {
         final context = tester.element(find.byType(ChartView));
         final style = tester.widget<Text>(find.text('Sales')).style!;
         expect(style.fontSize, 15);
-        expect(style.color, StreamTheme.of(context).colorScheme.textSecondary);
+        expect(style.color, Theme.of(context).colorScheme.onSurfaceVariant);
       });
 
       testWidgets('the legend text style follows the theme', (tester) async {
@@ -890,12 +883,12 @@ void main() {
         expect(style.color, const Color(0xFF123456));
       });
 
-      testWidgets('defaults its text to textSecondary', (tester) async {
+      testWidgets("defaults its text to the Material theme's onSurfaceVariant", (tester) async {
         await tester.pumpWidget(_wrap(const ChartView(spec: _multiLineSpec)));
 
         final context = tester.element(find.byType(ChartView));
         final style = tester.widget<Text>(find.text('Sales')).style!;
-        expect(style.color, StreamTheme.of(context).colorScheme.textSecondary);
+        expect(style.color, Theme.of(context).colorScheme.onSurfaceVariant);
         expect(style.fontSize, 11);
       });
 
@@ -919,10 +912,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            const AITranslationsScope(
-              translations: _TestTranslations(),
-              child: ChartView(spec: spec),
-            ),
+            const ChartView(spec: spec, strings: _TestTranslations()),
           ),
         );
         expect(find.text('Reeks'), findsOneWidget);
@@ -1167,10 +1157,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            const AITranslationsScope(
-              translations: _TestTranslations(),
-              child: ChartView(spec: _barSpec),
-            ),
+            const ChartView(spec: _barSpec, strings: _TestTranslations()),
           ),
         );
 
@@ -1194,10 +1181,7 @@ void main() {
 
         await tester.pumpWidget(
           _wrap(
-            const AITranslationsScope(
-              translations: _TestTranslations(),
-              child: ChartView(spec: spec),
-            ),
+            const ChartView(spec: spec, strings: _TestTranslations()),
           ),
         );
         expect(find.text('Reeks'), findsOneWidget);
@@ -1572,14 +1556,8 @@ Widget _wrap(Widget child) {
   );
 }
 
-/// [_wrap] with [chartTheme] registered the way a host app would register it.
-Widget _wrapThemed(Widget child, ChartThemeData chartTheme) {
-  return MaterialApp(
-    debugShowCheckedModeBanner: false,
-    theme: ThemeData(extensions: [AITheme(chartTheme: chartTheme)]),
-    home: Scaffold(body: Center(child: child)),
-  );
-}
+/// [_wrap] with [chartTheme] in a [ChartTheme] scope above [child].
+Widget _wrapThemed(Widget child, ChartThemeData chartTheme) => _wrap(ChartTheme(data: chartTheme, child: child));
 
 /// [_wrap] under a dark [ThemeData], for the half of the chart theme that
 /// resolves from [Brightness].
@@ -1591,7 +1569,7 @@ Widget _wrapDark(Widget child) {
   );
 }
 
-class _TestTranslations extends DefaultAITranslations {
+class _TestTranslations extends DefaultChartStrings {
   const _TestTranslations();
 
   @override

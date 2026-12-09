@@ -44,6 +44,12 @@ class _German extends DefaultOpenUITranslations {
 
   @override
   String snippetCardItem(int index) => 'Karte $index';
+
+  @override
+  String unnamedChartSlice(int number) => 'Stück $number';
+
+  @override
+  String chartLegendMore(int count) => '+$count weitere';
 }
 
 // [value] with German separators, as `intl` would write it.
@@ -279,6 +285,27 @@ void main() {
     await _pumpIn(tester, 'root = Card([Table([Col("N", [$rows])])])', const _German());
 
     expect(find.bySemanticsLabel('Nächste Seite'), findsOneWidget);
+  });
+
+  group("a chart's legend", () {
+    // Twelve slices, the first without a name: more than a legend lists.
+    final labels = ['""', for (var i = 2; i <= 12; i++) '"S$i"'].join(', ');
+    final values = [for (var i = 1; i <= 12; i++) '$i'].join(', ');
+    final pie = 'root = Card([PieChart([$labels], [$values])])';
+
+    testWidgets('names an unnamed slice and its overflow in English', (tester) async {
+      await _pumpIn(tester, pie, null);
+
+      expect(find.text('Slice 1'), findsOneWidget);
+      expect(find.text('+3 more'), findsOneWidget);
+    });
+
+    testWidgets("names an unnamed slice and its overflow in the translations' words", (tester) async {
+      await _pumpIn(tester, pie, const _German());
+
+      expect(find.text('Stück 1'), findsOneWidget);
+      expect(find.text('+3 weitere'), findsOneWidget);
+    });
   });
 
   testWidgets("a delegate supplies the translations of the app's locale", (tester) async {

@@ -2,15 +2,15 @@ import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
-import 'package:stream_chat_flutter_ai/src/localization/ai_translations.dart';
+import 'package:stream_agents_openui/src/chart/chart_strings.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 /// What a chart is showing, reduced to the facts a spoken summary needs.
 ///
 /// `fl_chart` paints to a canvas and exposes no accessibility nodes, so without
 /// a summary a [ChartView] is an empty box to a screen reader. This gathers the
-/// facts, already formatted; [AITranslations.chartSemanticsLabel] composes the
+/// facts, already formatted; [ChartStrings.chartSemanticsLabel] composes the
 /// sentence, which is the half that gets translated.
 @immutable
 class ChartSemantics {

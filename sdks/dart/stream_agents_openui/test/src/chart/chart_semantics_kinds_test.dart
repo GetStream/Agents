@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/chart/chart.dart';
 
 // The facts and the English sentence for the horizontal bar, radar, radial and
 // single stacked bar kinds, and for the bar layout, curve and pie shape
@@ -343,6 +343,6 @@ USpec _withUndrawn(USpecKind kind) => USpec(
   ],
 );
 
-const _translations = DefaultAITranslations();
+const _translations = DefaultChartStrings();
 
 String _label(USpec spec) => _translations.chartSemanticsLabel(ChartSemantics.fromSpec(spec, unnamedSeries: 'Series'));

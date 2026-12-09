@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_semantics.dart';
-import 'package:stream_chat_flutter_ai/src/chart/chart_view.dart';
-import 'package:stream_chat_flutter_ai/src/chart/resolved_chart_theme.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
-import 'package:stream_chat_flutter_ai/src/localization/ai_translations.dart';
-import 'package:stream_chat_flutter_ai/src/theme/ai_theme.dart';
-import 'package:stream_chat_flutter_ai/src/theme/components/chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/chart_semantics.dart';
+import 'package:stream_agents_openui/src/chart/chart_strings.dart';
+import 'package:stream_agents_openui/src/chart/chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/chart_view.dart';
+import 'package:stream_agents_openui/src/chart/resolved_chart_theme.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 /// The width of the row-label gutter, matching the `leftTitles` reserved size
 /// the `fl_chart` kinds use. Not themeable: the two have to move together or a
@@ -27,24 +26,36 @@ const _kLegendBarHeight = 10.0;
 /// carries the range, since color is the only encoding of the value.
 class HeatmapChartView extends StatelessWidget {
   /// Creates a [HeatmapChartView].
-  const HeatmapChartView({super.key, required this.spec, this.theme, this.semanticsLabel});
+  const HeatmapChartView({
+    super.key,
+    required this.spec,
+    this.defaults,
+    this.theme,
+    this.strings = const DefaultChartStrings(),
+    this.semanticsLabel,
+  });
 
   /// The chart data to display. Its [USpec.kind] is expected to be
   /// [USpecKind.heatmap].
   final USpec spec;
 
-  /// Overrides the ambient chart theme for this grid alone, layered over the
-  /// nearest [ChartTheme] and the ambient [AITheme]. See [ChartThemeData].
+  /// See [ChartView.defaults].
+  final ChartThemeData? defaults;
+
+  /// Overrides the chart theme for this grid alone, layered over the nearest
+  /// [ChartTheme] and [defaults]. See [ChartThemeData].
   final ChartThemeData? theme;
+
+  /// See [ChartView.strings].
+  final ChartStrings strings;
 
   /// See [ChartView.semanticsLabel].
   final String? semanticsLabel;
 
   @override
   Widget build(BuildContext context) {
-    final chartTheme = ResolvedChartTheme.resolve(context, override: theme);
-    final translations = AITranslations.of(context);
-    final unnamed = translations.unnamedChartSeries;
+    final chartTheme = ResolvedChartTheme.resolve(context, defaults: defaults, override: theme);
+    final unnamed = strings.unnamedChartSeries;
     final grid = _HeatmapGrid.fromSpec(spec, unnamedSeries: unnamed);
     final labelStyle = chartTheme.axisLabelStyle;
     final borderColor = chartTheme.gridLineColor;
@@ -147,8 +158,7 @@ class HeatmapChartView extends StatelessWidget {
       );
     }
 
-    final label =
-        semanticsLabel ?? translations.chartSemanticsLabel(ChartSemantics.fromSpec(spec, unnamedSeries: unnamed));
+    final label = semanticsLabel ?? strings.chartSemanticsLabel(ChartSemantics.fromSpec(spec, unnamedSeries: unnamed));
     if (label.isEmpty) return content;
     // Excluding the subtree is deliberate — see [ChartView.semanticsLabel].
     // The row, column and legend labels are real Text widgets, and a reader

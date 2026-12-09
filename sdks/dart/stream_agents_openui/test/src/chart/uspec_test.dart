@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/src/chart/uspec.dart';
+import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 void main() {
   group('USpecParser.tryParse', () {
@@ -142,7 +142,7 @@ void main() {
       test('leaves an unlabelled dataset unnamed rather than calling it "Series"', () {
         // The parser has no BuildContext, so it can't translate a fallback
         // name. It leaves the name empty and the widgets fill it in at render
-        // time from AITranslations.unnamedChartSeries.
+        // time from ChartStrings.unnamedChartSeries.
         final spec = USpecParser.tryParse('''
         {
           "type": "line",

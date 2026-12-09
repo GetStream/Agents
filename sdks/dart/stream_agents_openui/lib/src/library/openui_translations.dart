@@ -201,6 +201,18 @@ abstract class OpenUITranslations {
   /// The message sent when the person taps a control that has no label of
   /// its own, such as a button without text.
   String get uiActionUntitled;
+
+  /// The name of a chart series the program didn't name.
+  String get unnamedChartSeries;
+
+  /// The name of a pie slice, a radial chart's ring or a single stacked bar's
+  /// part the program didn't name, given its 1-based [number]. Shown in the
+  /// chart's legend and read out in its summary.
+  String unnamedChartSlice(int number);
+
+  /// The last entry of a chart legend too long to list in full, standing for
+  /// the [count] entries left out.
+  String chartLegendMore(int count);
 }
 
 /// The English texts the OpenUI components ship, and what they draw when
@@ -335,6 +347,15 @@ class DefaultOpenUITranslations extends OpenUITranslations {
 
   @override
   String get uiActionUntitled => 'Continue';
+
+  @override
+  String get unnamedChartSeries => 'Series';
+
+  @override
+  String unnamedChartSlice(int number) => 'Slice $number';
+
+  @override
+  String chartLegendMore(int count) => '+$count more';
 }
 
 /// Pins [translations] for the OpenUI components below it, whatever the

@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/chart/chart.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
@@ -355,6 +355,20 @@ void main() {
 
       expect(tester.widget<ChartView>(find.byType(ChartView)).theme!.seriesColors, palette);
       expect(tester.renderObject(painted), partsIn(palette));
+    });
+
+    testWidgets("the legend's text and the chart's chrome take the renderer theme's colors", (tester) async {
+      const secondary = Color(0xFF123456);
+      const border = Color(0xFF654321);
+      final chart = await _draw(
+        tester,
+        'PieChart(["A", "B"], [40, 60])',
+        theme: OpenUIThemeData(secondaryText: secondary, border: border),
+      );
+
+      final legendText = find.descendant(of: find.byKey(ChartView.legendKey), matching: find.text('A'));
+      expect(tester.widget<Text>(legendText).style!.color, secondary);
+      expect(chart!.defaults!.gridLineColor, border);
     });
   });
 }

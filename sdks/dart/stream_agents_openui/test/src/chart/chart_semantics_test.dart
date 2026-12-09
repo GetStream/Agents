@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/chart/chart.dart';
 
-const _translations = DefaultAITranslations();
+const _translations = DefaultChartStrings();
 
 String _label(USpec spec) => _translations.chartSemanticsLabel(ChartSemantics.fromSpec(spec, unnamedSeries: 'Series'));
 
@@ -596,7 +596,7 @@ void main() {
     }
   });
 
-  group('DefaultAITranslations.chartSemanticsLabel', () {
+  group('DefaultChartStrings.chartSemanticsLabel', () {
     test('describes every kind', () {
       expect(_label(_lineSpec), 'Line chart, Sales, 3 points, values 10 to 25');
       expect(_label(_areaSpec), 'Area chart, 3 points, values 10 to 25');

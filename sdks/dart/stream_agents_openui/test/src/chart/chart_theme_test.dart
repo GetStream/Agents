@@ -1,7 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/chart/chart.dart';
+import 'package:stream_agents_openui/src/chart/resolved_chart_theme.dart';
 
 void main() {
   group('ChartThemeData', () {
@@ -423,18 +424,18 @@ void main() {
   });
 
   group('ChartTheme', () {
-    testWidgets('layers its data over the AITheme extension', (tester) async {
-      late ChartThemeData resolved;
+    testWidgets("layers its data over a chart's defaults", (tester) async {
+      late ResolvedChartTheme resolved;
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(
-            extensions: const [AITheme(chartTheme: ChartThemeData(height: 300, histogramBinCount: 4))],
-          ),
           home: ChartTheme(
             data: const ChartThemeData(height: 400),
             child: Builder(
               builder: (context) {
-                resolved = ChartTheme.of(context);
+                resolved = ResolvedChartTheme.resolve(
+                  context,
+                  defaults: const ChartThemeData(height: 300, histogramBinCount: 4),
+                );
                 return const SizedBox.shrink();
               },
             ),
@@ -443,10 +444,10 @@ void main() {
       );
 
       expect(resolved.height, 400, reason: 'the nearest scope wins');
-      expect(resolved.histogramBinCount, 4, reason: 'what it leaves unset still comes from AITheme');
+      expect(resolved.histogramBinCount, 4, reason: 'what it leaves unset still comes from the defaults');
     });
 
-    testWidgets('of returns bare defaults with no scope and no extension', (tester) async {
+    testWidgets('of returns bare defaults with no scope', (tester) async {
       late ChartThemeData resolved;
       await tester.pumpWidget(
         MaterialApp(
@@ -491,7 +492,6 @@ void main() {
       late ChartThemeData resolved;
       await tester.pumpWidget(
         MaterialApp(
-          theme: ThemeData(extensions: const [AITheme(chartTheme: ChartThemeData(histogramBinCount: 4))]),
           home: ChartTheme(
             data: const ChartThemeData(seriesColors: [Color(0xFF00FF00)], height: 300),
             child: ChartTheme.merge(
@@ -509,7 +509,6 @@ void main() {
 
       expect(resolved.height, 400, reason: 'the merged data wins its own field');
       expect(resolved.seriesColors, [const Color(0xFF00FF00)], reason: 'the outer scope survives');
-      expect(resolved.histogramBinCount, 4, reason: 'AITheme still fills in what neither scope set');
     });
 
     testWidgets('merge with no scope above it is just a scope', (tester) async {
@@ -546,8 +545,7 @@ void main() {
     // pushed from inside the scope — showDialog, showModalBottomSheet, a
     // pushed page. Return `child` from `wrap` and nothing else in the suite
     // notices, while every chart in a dialog silently loses the host's theme.
-    // Mirrors the AITranslationsScope route test for the same reason: pin the
-    // mechanism, not one caller.
+    // Pin the mechanism, not one caller.
     testWidgets('a chart in a dialog pushed from inside the scope keeps the theme', (tester) async {
       await tester.pumpWidget(
         MaterialApp(
