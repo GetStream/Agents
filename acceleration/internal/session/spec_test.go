@@ -699,6 +699,33 @@ func (s *SpecSuite) enforcing() *Manager {
 	return &Manager{options: ManagerOptions{Permissions: testPermissions}}
 }
 
+// A guest's fork of a backend's session still holds the backend's client tools as asked: the
+// guest is refused them, not silently dropped.
+func (s *SpecSuite) TestAGuestsForkOfABackendsSessionIsRefusedItsClientTools() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "client_tool"}},
+		Caller: routing.Caller{UserID: "guest-1", Guest: true}, CallerKind: auth.KindGuest}
+	spec.Forked(true)
+
+	asked, configured := spec.features()
+	s.Contains(asked, permission.SessionTools)
+	s.NotContains(configured, permission.SessionTools)
+	s.Error(s.enforcing().checkPermissions(s.T().Context(), &spec))
+}
+
+// A server-side caller with no kind is the router's own session, not a run for a device, so it
+// keeps every feature.
+func (s *SpecSuite) TestAServerSideCallerWithNoKindKeepsEveryFeature() {
+	spec := Spec{Text: true, SearchTarget: noSearch, Tools: []harness.Tool{{Name: "t"}},
+		ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}, Scheduling: store.AgentScheduling{Enabled: true},
+		Caller: routing.Caller{UserID: "u", ServerSide: true}}
+
+	s.Require().NoError(s.enforcing().checkPermissions(s.T().Context(), &spec))
+
+	s.Len(spec.Tools, 1)
+	s.Len(spec.ConnectorBindings, 1)
+	s.True(spec.Scheduling.Enabled)
+}
+
 // A fork of the backend's session copies features no config turns on. A permission check that
 // counted them as dropped while drop left them on would still offer them to the guest.
 func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
