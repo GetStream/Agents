@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	errNoPolicies     = notConfigured("policies are not available: no database configured")
+	errNoPolicies     = notConfigured("policies", "policies are not available: no database configured")
 	errNoOrganization = APIError{
 		Type: ErrorTypeInvalidRequest, Code: codeMissingOrganization,
 		Message: "this request names no organization: use an API key that belongs to one, " +

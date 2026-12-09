@@ -236,6 +236,48 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
+    testWidgets('drops a reply\'s finished tool calls once its text begins, keeping failures', (
+      tester,
+    ) async {
+      MessagePart call(String name, String status) => MessagePart(
+        id: name,
+        kind: MessagePartKind.toolCall,
+        payload: {'id': name, 'name': name, 'status': status},
+      );
+      final preview = AgentSessionController.preview(
+        messages: [
+          AIMessage(id: 'm-user', role: MessageRole.user, text: 'Order?'),
+          AIMessage(
+            id: 'm-quiet',
+            role: MessageRole.assistant,
+            text: '',
+            parts: [call('lookup_order', 'completed')],
+          ),
+          AIMessage(id: 'm-user-2', role: MessageRole.user, text: 'Weather and stocks?'),
+          AIMessage(
+            id: 'm-said',
+            role: MessageRole.assistant,
+            text: 'Sunny.',
+            parts: [call('get_weather', 'completed'), call('get_stocks', 'failed')],
+          ),
+        ],
+      );
+      addTearDown(preview.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: AgentSessionView(controller: preview)),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Lookup order'), findsOneWidget);
+      expect(find.text('Get weather'), findsNothing);
+      expect(find.text('Get stocks'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets('supports preview slots, cited sources, audio attachments, SourcesRow, and '
         'AgentSessionBuilder swaps', (tester) async {
       final preview = AgentSessionController.preview(

@@ -137,6 +137,7 @@ type Config struct {
 	Usage       Usage       `koanf:"usage"`
 	Knowledge   Knowledge   `koanf:"knowledge"`
 	Limits      Limits      `koanf:"limits"`
+	Permissions Permissions `koanf:"permissions"`
 	// Async configures background task queueing, in-process or standalone worker pools,
 	// queue selection, concurrency, and periodic scheduling.
 	Async Async `koanf:"async"`
@@ -214,6 +215,18 @@ type Knowledge struct {
 // router enforces.
 type LimitsMode string
 
+// PermissionsMode says whether the router refuses end-user devices that lack a permission.
+type PermissionsMode string
+
+const (
+	// PermissionsEnforce refuses them.
+	PermissionsEnforce PermissionsMode = "enforce"
+	// PermissionsShadow only logs `would refuse` and lets the request through.
+	PermissionsShadow PermissionsMode = "shadow"
+	// PermissionsOff does not check, not even the apps in Permissions.EnforceApps.
+	PermissionsOff PermissionsMode = "off"
+)
+
 const (
 	// LimitsEnforce refuses what they refuse.
 	LimitsEnforce LimitsMode = "enforce"
@@ -290,6 +303,15 @@ type AsyncWorker struct {
 // AsyncScheduler configures periodic task scheduling.
 type AsyncScheduler struct {
 	Enabled bool `koanf:"enabled"`
+}
+
+// Permissions holds the settings for end-user permissions.
+type Permissions struct {
+	// Mode is enforce, shadow or off. Empty is shadow.
+	Mode PermissionsMode `koanf:"mode"`
+	// EnforceApps are the apps the router runs in enforce when Mode is shadow, so enforce can be
+	// turned on one app at a time. Mode off checks none of them.
+	EnforceApps []string `koanf:"enforce_apps"`
 }
 
 // Limits is what the router does about an organization's money before its work: a suspension,
@@ -819,11 +841,13 @@ var variables = map[string]string{
 	"usage.manage_key": "ROUTER_USAGE_MANAGE_KEY",
 	"usage.redis_url":  "ROUTER_USAGE_REDIS_URL",
 
-	"limits.mode":          "ROUTER_LIMITS_MODE",
-	"limits.slack_token":   "ROUTER_LIMITS_SLACK_TOKEN",
-	"limits.slack_channel": "ROUTER_LIMITS_SLACK_CHANNEL",
-	"limits.app_url":       "ROUTER_LIMITS_APP_URL",
-	"limits.staff_url":     "ROUTER_LIMITS_STAFF_URL",
+	"limits.mode":              "ROUTER_LIMITS_MODE",
+	"permissions.mode":         "ROUTER_PERMISSIONS_MODE",
+	"permissions.enforce_apps": "ROUTER_PERMISSIONS_ENFORCE_APPS",
+	"limits.slack_token":       "ROUTER_LIMITS_SLACK_TOKEN",
+	"limits.slack_channel":     "ROUTER_LIMITS_SLACK_CHANNEL",
+	"limits.app_url":           "ROUTER_LIMITS_APP_URL",
+	"limits.staff_url":         "ROUTER_LIMITS_STAFF_URL",
 
 	"knowledge.min_chunk":   "ROUTER_KNOWLEDGE_MIN_CHUNK",
 	"knowledge.max_heading": "ROUTER_KNOWLEDGE_MAX_HEADING",
@@ -848,10 +872,11 @@ var variables = map[string]string{
 
 // lists are the settings written as a comma-separated variable and as a sequence in YAML.
 var lists = map[string]bool{
-	"trusted_proxies":     true,
-	"chat.inbound_keys":   true,
-	"shards":              true,
-	"async.worker.queues": true,
+	"trusted_proxies":          true,
+	"chat.inbound_keys":        true,
+	"shards":                   true,
+	"async.worker.queues":      true,
+	"permissions.enforce_apps": true,
 }
 
 // pairs are the settings written as a comma-separated variable of name=value and as a
@@ -925,7 +950,8 @@ func Defaults() Config {
 			string(pricing.BytesWritten):  {USD: 2, Per: 1_000_000_000, Minimum: 10_000},
 			string(pricing.ByteHours):     {USD: 0.33, Per: 730_000_000_000},
 		}, MinChunk: ingest.DefaultLimits.MinChunk, MaxHeading: ingest.DefaultLimits.MaxHeading},
-		Limits: Limits{Mode: LimitsEnforce},
+		Limits:      Limits{Mode: LimitsEnforce},
+		Permissions: Permissions{Mode: PermissionsShadow},
 		Async: Async{
 			Backend: AsyncBackendAsynq,
 			Scope:   AsyncScopeBoth,
@@ -1029,6 +1055,9 @@ func Load(path string) (Config, string, error) {
 	}
 	if os.Getenv("ROUTER_CHORUS_ASR_MODE") != "" || k.Exists("agent.chorus_asr_mode") {
 		config.Retired = append(config.Retired, chorusASRModeRetired)
+	}
+	if config.Permissions.Mode == "" {
+		config.Permissions.Mode = PermissionsShadow
 	}
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
@@ -1318,11 +1347,35 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: limits.mode (ROUTER_LIMITS_MODE) is %s, %s or %s, got %q",
 			LimitsEnforce, LimitsShadow, LimitsOff, c.Limits.Mode)
 	}
+	switch c.Permissions.Mode {
+	case PermissionsEnforce, PermissionsShadow, PermissionsOff:
+	default:
+		return fmt.Errorf("config: permissions.mode (ROUTER_PERMISSIONS_MODE) is %s, %s or %s, got %q",
+			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
+	}
+	for _, app := range c.Permissions.EnforceApps {
+		if app == "" {
+			return errors.New("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: " +
+				"remove the empty item")
+		}
+		if app != strings.TrimSpace(app) {
+			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
+				"with no spaces around them, got %q", app)
+		}
+		if !enforceAppID.MatchString(app) {
+			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", app)
+		}
+	}
 	if err := c.Async.validate(); err != nil {
 		return err
 	}
 	return c.validateShard()
 }
+
+// enforceAppID is the shape of an app id in enforce_apps: a comma, a space or a semicolon in it would
+// mean the operator meant two ids, and one id that matches no app leaves that app in shadow.
+var enforceAppID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{
@@ -1744,11 +1797,13 @@ func (c Config) export() error {
 		"usage.manage_key": c.Usage.ManageKey,
 		"usage.redis_url":  c.Usage.RedisURL,
 
-		"limits.mode":          string(c.Limits.Mode),
-		"limits.slack_token":   c.Limits.SlackToken,
-		"limits.slack_channel": c.Limits.SlackChannel,
-		"limits.app_url":       c.Limits.AppURL,
-		"limits.staff_url":     c.Limits.StaffURL,
+		"limits.mode":              string(c.Limits.Mode),
+		"permissions.mode":         string(c.Permissions.Mode),
+		"permissions.enforce_apps": strings.Join(c.Permissions.EnforceApps, ","),
+		"limits.slack_token":       c.Limits.SlackToken,
+		"limits.slack_channel":     c.Limits.SlackChannel,
+		"limits.app_url":           c.Limits.AppURL,
+		"limits.staff_url":         c.Limits.StaffURL,
 
 		"knowledge.min_chunk":   fmt.Sprint(c.Knowledge.MinChunk),
 		"knowledge.max_heading": fmt.Sprint(c.Knowledge.MaxHeading),

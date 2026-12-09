@@ -113,6 +113,33 @@ class AgentSessionComponentFactoryTest {
     }
 
     @Test
+    fun `connecting again with messages keeps the conversation under the connecting content`() {
+        val factory = RecordingFactory()
+        var readyDrawn = false
+        compose {
+            SessionPhaseContent(
+                SessionConnectionState.Connecting,
+                isOffline = false,
+                onRetry = {},
+                factory = factory,
+                hasMessages = true,
+            ) {
+                readyDrawn = true
+            }
+        }
+        assertEquals(listOf("connecting"), factory.calls)
+        assertTrue(readyDrawn)
+    }
+
+    @Test
+    fun `the conversation and composer show once connected, or while connecting with messages`() {
+        assertTrue(showsConversation(SessionConnectionState.Ready, hasMessages = false))
+        assertTrue(showsConversation(SessionConnectionState.Connecting, hasMessages = true))
+        assertTrue(!showsConversation(SessionConnectionState.Connecting, hasMessages = false))
+        assertTrue(!showsConversation(SessionConnectionState.Failed(message = "boom"), hasMessages = true))
+    }
+
+    @Test
     fun `the screen's host reaches a custom MessageList`() {
         val host = AIUIHost(emptyList()) {}
         val received = mutableListOf<AIUIHost?>()

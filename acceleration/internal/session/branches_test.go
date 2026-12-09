@@ -167,7 +167,8 @@ func (s *BranchesSuite) SetupTest() {
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Store: s.store, Logger: logger,
 		Conversations: s.service, Memory: metered.NewMemory(s.memory, nil),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return attendedEdge{newQuietEdge()}, nil
@@ -576,7 +577,8 @@ func (s *BranchesSuite) TestTruncatingAUsersMemoriesDeletesTheCopiesOfTheirBranc
 	s.Require().NoError(err)
 	s.Require().NotEmpty(copies)
 
-	s.Require().NoError(s.manager.TruncateMemories(s.ctx, s.customer, "employee-1"))
+	_, err = s.manager.TruncateMemories(s.ctx, s.customer, "employee-1")
+	s.Require().NoError(err)
 
 	copies, err = s.store.BranchMessages.Select(s.ctx, s.customer, session.ID(), nil)
 	s.Require().NoError(err)

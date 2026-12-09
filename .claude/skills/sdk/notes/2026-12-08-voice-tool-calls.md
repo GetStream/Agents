@@ -6,4 +6,4 @@ Other SDKs need to update:
 - Kotlin: `VoiceState.toolCalls` with a `VoiceComponentFactory.ToolCalls` slot, and the cut for `:ui`'s `activeToolCalls` and a reply's rows (keeping failures). In flight in #3167.
 - JavaScript: `VoiceStateValue.toolCalls`, and the cut in `activeToolCalls`. In flight in #3164.
 - React: a `ToolCalls` slot on `VoiceView`, and the cut for a reply's rows in `AssistantMessageItem` (keeping failures). In flight in #3165, on #3164.
-- Dart: `VoiceController` and `VoiceView` (`stream_agents_voice`) show only a tool's question, and its chat keeps a reply's tool calls after its text begins.
+- Dart: `VoiceController.toolCalls` with a `VoiceView.toolCallsBuilder` slot, `AIToolCallPart.latestAnswer` (the rule for `activeToolCalls` and the call) and `AIToolCallPart.shown` (a reply's rows, keeping failures). Live rows drop failures, as Swift's do. In flight in #3230.

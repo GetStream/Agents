@@ -59,6 +59,32 @@ describe("CameraFrames", () => {
     frames.record("b", at);
     assert.equal(frames.select(at, 1)[0]?.id, 2);
   });
+
+  it("loads a frame recorded with a loader only when it is read, leaving out one that fails", async () => {
+    const frames = new CameraFrames();
+    const loaded: string[] = [];
+    const loader = (jpeg: string) => async () => {
+      loaded.push(jpeg);
+      return jpeg;
+    };
+    frames.record(loader("a"), at - 1_000);
+    frames.record(async () => Promise.reject(new Error("gone")), at - 500);
+    frames.record(loader("c"), at);
+    assert.deepEqual(loaded, []);
+
+    assert.deepEqual(
+      (await frames.read(at, 2)).map((each) => each.jpeg),
+      ["c"],
+    );
+    assert.deepEqual(loaded, ["c"]);
+    assert.throws(() => frames.select(at, 1), /read\(\)/);
+  });
+
+  it("throws NoFrames from read when no frame it picked loads", async () => {
+    const frames = new CameraFrames();
+    frames.record(async () => Promise.reject(new Error("gone")), at);
+    await assert.rejects(frames.read(at, 1), NoFrames);
+  });
 });
 
 describe("get_video_frames", () => {
@@ -133,6 +159,26 @@ describe("get_video_frames", () => {
         { type: "image_url", image_url: { url: "data:image/jpeg;base64,BBBB" } },
       ],
     });
+    await session.close();
+  });
+
+  it("answers with frames loaded only once the router asks for them", async () => {
+    const [session, connection] = await opened();
+    const now = Date.now();
+    const frames = new CameraFrames();
+    session.provideCameraFrames(frames);
+    let loads = 0;
+    frames.record(async () => {
+      loads += 1;
+      return "AAAA";
+    }, now);
+    assert.equal(loads, 0);
+
+    connection.send(asked(now, 1));
+
+    const answer = (await connection.next()) as { output: unknown[] };
+    assert.deepEqual(answer.output[1], { type: "image_url", image_url: { url: "data:image/jpeg;base64,AAAA" } });
+    assert.equal(loads, 1);
     await session.close();
   });
 

@@ -171,17 +171,23 @@ internal data class Accessibility(val label: String?, val description: String?, 
  */
 internal object A2UIStream {
     /** The complete top-level JSON objects in [text], as written. */
-    fun messages(text: String): List<String> {
-        val scanner = Scanner(text)
-        text.indices.forEach(scanner::read)
-        return scanner.messages
-    }
+    fun messages(text: String): List<String> = Scanner().apply { scan(text) }.messages
 
     /** The characters a value inside an object or array can follow. */
     private const val VALUE_STARTS = ":,["
 
-    private class Scanner(private val text: String) {
-        val messages = mutableListOf<String>()
+    /**
+     * Finds the complete messages of a reply as it grows, reading only the text added since the
+     * last scan, so a reply streamed in many chunks is read once rather than once per chunk.
+     */
+    class Scanner {
+        private val found = mutableListOf<String>()
+
+        // The messages found, as a list that doesn't change, until another one is found.
+        private var snapshot: List<String>? = null
+
+        private var text = ""
+        private var scanned = 0
         private var depth = 0
         private var start = 0
         private var inString = false
@@ -193,7 +199,38 @@ internal object A2UIStream {
         // The last character outside a string that isn't whitespace.
         private var previous = ' '
 
-        fun read(index: Int) {
+        /** The complete messages in the text scanned last, as written. */
+        val messages: List<String> get() = snapshot ?: found.toList().also { snapshot = it }
+
+        /** Whether the text after the last complete message starts one that isn't complete. */
+        val hasOpenMessage: Boolean get() = depth > 0
+
+        /**
+         * Scans [text] for messages. Returns `false` when it doesn't carry on from the text scanned
+         * before, so it was scanned again from its start and messages found before may have changed.
+         */
+        fun scan(text: String): Boolean {
+            val carriesOn = text === this.text || text.startsWith(this.text)
+            if (!carriesOn) reset()
+            this.text = text
+            for (index in scanned until text.length) read(index)
+            scanned = text.length
+            return carriesOn
+        }
+
+        private fun reset() {
+            found.clear()
+            snapshot = null
+            scanned = 0
+            depth = 0
+            start = 0
+            inString = false
+            escaped = false
+            resyncing = false
+            previous = ' '
+        }
+
+        private fun read(index: Int) {
             val char = text[index]
             when {
                 inString -> readString(char, index)
@@ -233,17 +270,22 @@ internal object A2UIStream {
                 }
                 char == '}' && depth > 0 -> {
                     depth--
-                    if (depth == 0) messages.add(text.substring(start, index + 1))
+                    if (depth == 0) add(text.substring(start, index + 1))
                 }
             }
         }
 
         private fun breakOff(index: Int) {
-            messages.add(text.substring(start, index).trimEnd())
+            add(text.substring(start, index).trimEnd())
             depth = 0
             inString = false
             escaped = false
             resyncing = true
+        }
+
+        private fun add(message: String) {
+            found.add(message)
+            snapshot = null
         }
     }
 }

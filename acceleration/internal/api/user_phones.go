@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	errNoUserLinks = notConfigured("linking a user to a phone number is not available: no database configured")
+	errNoUserLinks = notConfigured("user_phones", "linking a user to a phone number is not available: no database configured")
 	// errPhoneTaken names neither the number nor the other user: the caller sent the one and
 	// may not learn the other.
 	errPhoneTaken = APIError{Type: ErrorTypeConflict, Code: codePhoneTaken,

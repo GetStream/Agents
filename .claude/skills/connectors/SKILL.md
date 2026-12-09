@@ -169,7 +169,7 @@ nothing reaches the provider before they answer with `tool_approval` (`tool_call
 that opened the session, as they reach it (`session.Owner.Reaches`): a guest token with a signed-in
 user's id is not them. Declined, or not answered in ten
 minutes, the call is not sent and the model is told. A session with nobody to ask (incognito, a
-run, a shared chat, an MCP event's) refuses the call at once. In a channel of a type
+run, a shared chat, an MCP event's) refuses the call at once. A caller that may not answer approvals (a guest or an anonymous device) gets no binding with `require_approval`: in enforce the session drops it when it opens, and in shadow it is only counted. In enforce, a call that still needs approval is answered at once, and the model is told that this user may not allow it. That happens when the binding gained `require_approval` after the session opened, or when a guest sends a turn into a session its backend opened. In a channel of a type
 `chat_channels` names, the call asks the writer of the message the reply answers, who answers
 with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` while a
 member of the channel. The hook names the writer by id alone, so any verified token of that id

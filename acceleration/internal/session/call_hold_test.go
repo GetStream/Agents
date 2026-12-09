@@ -82,12 +82,13 @@ func (s *CallHoldSuite) manager(client rueidis.Client, address string, edge agen
 	s.T().Cleanup(speaker.Close)
 
 	m, err := NewManager(ManagerOptions{
-		LLM:       reasoner,
-		STT:       transcriber,
-		TTS:       speaker,
-		Directory: directory,
-		Logger:    logger,
-		Edge:      func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) { return edge, nil },
+		Permissions: testPermissions,
+		LLM:         reasoner,
+		STT:         transcriber,
+		TTS:         speaker,
+		Directory:   directory,
+		Logger:      logger,
+		Edge:        func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) { return edge, nil },
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(m.Shutdown()) })

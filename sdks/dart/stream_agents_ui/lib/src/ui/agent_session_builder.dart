@@ -90,10 +90,10 @@ final class AgentSessionSnapshot {
   /// Whether the session currently reports an offline or unreachable network state.
   final bool isOffline;
 
-  /// Live tool calls in the latest agent turn.
+  /// The tool calls of the answer the agent is working on ([AgentSessionController.activeToolCalls]).
   final List<AIToolCallPart> activeToolCalls;
 
-  /// First-seen start timestamps for tool calls observed in this session, keyed by tool call id.
+  /// When those calls began ([AgentSessionController.toolCallStartTimes]).
   final Map<String, DateTime> toolCallStartTimes;
 
   /// Whether the conversation currently contains at least one message.

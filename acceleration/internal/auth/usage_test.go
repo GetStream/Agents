@@ -126,6 +126,36 @@ func TestTheProxyIgnoresTheKYCHeader(t *testing.T) {
 	}
 }
 
+func TestTheProxyNamesTheOrganizationAndTheApp(t *testing.T) {
+	tok, err := SignTokenHS256("k1", proxyUsageSecret, TokenClaims{
+		Kind: KindServer, OrganizationID: "7", OrganizationName: "Łódź & Co", AppID: "42", AppName: " Acme Prod ",
+		ExpiresAt: time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	r := httptest.NewRequest(http.MethodGet, "/v1/calls", nil)
+	r.Header.Set("Authorization", "Bearer "+tok)
+
+	principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), r)
+
+	require.NoError(t, err)
+	require.Equal(t, "Łódź & Co", principal.OrganizationName)
+	require.Equal(t, "Acme Prod", principal.AppName)
+
+	principal, err = proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, nil))
+	require.NoError(t, err)
+	require.Empty(t, principal.OrganizationName+principal.AppName, "a proxy that names none")
+}
+
+func TestAKeyedRequestNamesNoOrganizationOrApp(t *testing.T) {
+	a, keyID, priv := keyedForUsage(t)
+	principal, err := a.Authenticate(context.Background(), keyedRequest(t, keyID, priv, jwt.MapClaims{
+		"user_id": "user-1", "organization_name": "Acme", "app_name": "Prod",
+	}))
+
+	require.NoError(t, err)
+	require.Empty(t, principal.OrganizationName+principal.AppName, "only the proxy names them")
+}
+
 func TestAProxyNamingNoCategoriesNamesNone(t *testing.T) {
 	principal, err := proxyAuthForUsage(t).Authenticate(context.Background(), proxiedRequest(t, nil))
 

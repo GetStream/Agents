@@ -102,6 +102,9 @@ final readonly class SyncAgentRequest
         public ?string $uiInstructions = null,
         // agent.yaml's prompt_cache_ttl. Left out, the stored one stays.
         public PromptCacheTtl|string|null $promptCacheTtl = null,
+        // The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word docume...
+        /** @var list<KnowledgeFileDigest>|null */
+        public ?array $knowledgeFiles = null,
     ) {
     }
 
@@ -155,6 +158,7 @@ final readonly class SyncAgentRequest
             image: array_key_exists('image', $data) && $data['image'] !== null ? Json::string($data, 'image') : null,
             uiInstructions: array_key_exists('ui_instructions', $data) && $data['ui_instructions'] !== null ? Json::string($data, 'ui_instructions') : null,
             promptCacheTtl: array_key_exists('prompt_cache_ttl', $data) && $data['prompt_cache_ttl'] !== null ? Json::enum($data, 'prompt_cache_ttl', PromptCacheTtl::class) : null,
+            knowledgeFiles: array_key_exists('knowledge_files', $data) && $data['knowledge_files'] !== null ? array_map(KnowledgeFileDigest::fromArray(...), Json::objects($data, 'knowledge_files')) : null,
         );
     }
 
@@ -293,6 +297,9 @@ final readonly class SyncAgentRequest
         }
         if ($this->promptCacheTtl !== null) {
             $out['prompt_cache_ttl'] = Json::enumValue($this->promptCacheTtl);
+        }
+        if ($this->knowledgeFiles !== null) {
+            $out['knowledge_files'] = array_map(static fn (KnowledgeFileDigest $each): array => $each->toArray(), $this->knowledgeFiles);
         }
         return $out;
     }

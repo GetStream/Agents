@@ -23,7 +23,7 @@ import (
 // errNoChannels is what the channel paths say on a deployment that cannot hold the credentials.
 // Sealing them needs a key encryption key, and without one there is nowhere safe to put a
 // WhatsApp token, so the line is refused rather than stored in the clear.
-var errNoChannels = notConfigured("channels are not available: no key encryption key configured")
+var errNoChannels = notConfigured("channels", "channels are not available: no key encryption key configured")
 
 var errUnknownAccount = notFound("no such channel account")
 

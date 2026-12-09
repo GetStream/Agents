@@ -26,7 +26,7 @@ func (s *APIErrSuite) TestEveryConstructorAnswersItsOwnStatusTypeAndCode() {
 		{PayloadTooLarge("x"), 413, "payload_too_large", "payload_too_large"},
 		{RateLimited("x"), 429, "rate_limited", "rate_limited"},
 		{Unavailable("x"), 503, "unavailable", "unavailable"},
-		{NotConfigured("x"), 400, "invalid_request", "not_configured"},
+		{NotConfigured("billing", "x"), 400, "invalid_request", "not_configured"},
 		{InvalidTimezone("x"), 400, "invalid_request", "invalid_timezone"},
 		{New(ErrorTypeNotAcceptable, "x"), 406, "not_acceptable", "not_acceptable"},
 	} {
@@ -35,6 +35,14 @@ func (s *APIErrSuite) TestEveryConstructorAnswersItsOwnStatusTypeAndCode() {
 		s.Equal(want.code, want.failure.Code)
 		s.Equal("x", want.failure.Message, want.code)
 	}
+}
+
+func (s *APIErrSuite) TestANotConfiguredSetsItsFeature() {
+	failure := NotConfigured("billing", "x")
+
+	s.Equal("billing", failure.Feature)
+	s.Equal("not_configured", failure.Code)
+	s.Equal(ErrorTypeInvalidRequest, failure.Type)
 }
 
 // The session package's prefix would read as noise to the person who named the function.
@@ -79,6 +87,8 @@ func (s *APIErrSuite) TestEveryCodeIsSentAsTheStringClientsBranchOn() {
 		"spend_limit_reached":     errcode.SpendLimitReached,
 		"user_limit_reached":      errcode.UserLimitReached,
 		"spend_check_unavailable": errcode.SpendCheckUnavailable,
+		"call_not_confirmed":      errcode.CallNotConfirmed,
+		"call_refused":            errcode.CallRefused,
 	} {
 		s.Equal(want, code)
 	}

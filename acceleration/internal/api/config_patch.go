@@ -336,10 +336,10 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, was); refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, config, &original); err != nil {
+	if refusal, ok, err := s.regionComplaint(ctx, config, &original); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 
 	// Only over original, which may have come from the cache: every field this patch does not

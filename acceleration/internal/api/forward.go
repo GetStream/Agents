@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -154,17 +155,6 @@ func (s *Server) owningNode(r *http.Request) (string, bool, error) {
 	// existed, and what reads the row is as able to answer here as anywhere in the shard.
 	if address == "" || address == s.directory.Address() {
 		return "", false, nil
-	}
-	// A socket cannot be carried over a call that answers once, and within a shard does not
-	// need to be: the relay reaches a session's events wherever the socket lands. The relay
-	// is the shard's own, so a socket for a session another shard runs is proxied there.
-	if r.Header.Get("Upgrade") != "" {
-		other, err := s.directory.InAnotherShard(r.Context(), address)
-		if err != nil {
-			s.logger.Warn("could not find out which shard a node is in", "node", address, "error", err)
-			return "", false, nil
-		}
-		return address, other, nil
 	}
 	return address, true, nil
 }
@@ -362,6 +352,19 @@ func (s *Server) callNode(ctx context.Context, customer, id string) (string, boo
 	return address, true, nil
 }
 
+// socketProxyTransport dials a peer directly without an HTTP proxy so internal pod-to-pod
+// WebSocket upgrades and streams never route through HTTP_PROXY. ResponseHeaderTimeout bounds
+// the handshake wait without timing out upgraded connections or long-lived streams.
+var socketProxyTransport = &http.Transport{
+	Proxy: nil,
+	DialContext: (&net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ResponseHeaderTimeout: forwardTimeout,
+	IdleConnTimeout:       90 * time.Second,
+}
+
 // proxySocket carries a socket to the node running its session, upgrade and all, for as long
 // as it stays open. The node at the other end answers it as one that landed there.
 func (s *Server) proxySocket(w http.ResponseWriter, r *http.Request, address string) {
@@ -377,10 +380,27 @@ func (s *Server) proxySocket(w http.ResponseWriter, r *http.Request, address str
 func carrySocket(w http.ResponseWriter, r *http.Request, address string) error {
 	var failed error
 	proxy := &httputil.ReverseProxy{
+		Transport: socketProxyTransport,
 		Rewrite: func(out *httputil.ProxyRequest) {
 			out.SetURL(&url.URL{Scheme: "http", Host: address})
 			out.Out.Host = r.Host
 			out.Out.Header.Set(node.ForwardedHeader, "1")
+			if out.Out.Header.Get(RequestIDHeader) == "" {
+				if id := RequestIDFrom(r.Context()); id != "" {
+					out.Out.Header.Set(RequestIDHeader, id)
+				}
+			}
+		},
+		// The owning node already ran its own CORS, request-id and timing middlewares; drop
+		// overlapping headers that outer middleware on this node already wrote to w so
+		// ReverseProxy does not duplicate them, while ErrorHandler still keeps them if the
+		// peer is unreachable.
+		ModifyResponse: func(resp *http.Response) error {
+			leaveUntimed(r.Context())
+			for k := range resp.Header {
+				w.Header().Del(k)
+			}
+			return nil
 		},
 		ErrorHandler: func(_ http.ResponseWriter, _ *http.Request, err error) { failed = err },
 	}

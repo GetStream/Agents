@@ -517,6 +517,7 @@ void main() {
       // Live AgentSessionController tracks activeToolCalls & preserves toolCallStartTimes.
       final live = AgentSessionController(agents: agents);
       await live.open();
+      final beforeStart = DateTime.now();
       router.latestSocket
         ..send({'type': 'responding', 'turn_id': 't-live'})
         ..send({
@@ -533,8 +534,9 @@ void main() {
       expect(startedCall.id, 'tc-live-1');
       expect(startedCall.displayName, 'Get weather');
       expect(startedCall.status, AIToolCallStatus.running);
-      final firstSeenStart = live.toolCallStartTimes.value['tc-live-1'];
-      expect(firstSeenStart, DateTime.utc(2026, 1, 1, 12));
+      // On this device's clock, not the router's started_at, as Kotlin and Swift time it.
+      final firstSeenStart = live.toolCallStartTimes.value['tc-live-1']!;
+      expect(firstSeenStart.isBefore(beforeStart), isFalse);
 
       router.latestSocket.send({
         'type': 'tool_call.progress',
@@ -544,7 +546,11 @@ void main() {
         'status': 'in_progress',
         'progress': 'Fetching forecast...',
       });
-      await waitUntil(() => live.activeToolCalls.value.single.summary == 'Fetching forecast...');
+      // Titled by what it is doing while it runs, as Kotlin and Swift title it.
+      await waitUntil(
+        () => live.activeToolCalls.value.single.displayName == 'Fetching forecast...',
+      );
+      expect(live.activeToolCalls.value.single.summary, 'Get weather');
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
 
       router.latestSocket.send({
@@ -553,13 +559,38 @@ void main() {
         'tool_call_id': 'tc-live-1',
         'tool': 'get_weather',
         'status': 'success',
+        'progress': 'Fetching forecast...',
         'duration_ms': 420,
       });
       await waitUntil(() => live.activeToolCalls.value.single.status == AIToolCallStatus.completed);
       final finishedCall = live.activeToolCalls.value.single;
+      // Once over, its progress is no longer what it is doing.
+      expect(finishedCall.displayName, 'Get weather');
+      expect(finishedCall.summary, isNull);
       expect(finishedCall.duration, const Duration(milliseconds: 420));
       expect(finishedCall.startedAt, firstSeenStart);
       expect(live.toolCallStartTimes.value['tc-live-1'], firstSeenStart);
+
+      // Once the agent writes, the call it is done with goes and one still running stays, until
+      // the answer is done.
+      router.latestSocket
+        ..send({
+          'type': 'tool_call.started',
+          'turn_id': 't-live',
+          'tool_call_id': 'tc-live-2',
+          'tool': 'get_news',
+          'status': 'in_progress',
+        })
+        ..send({'type': 'response_delta', 'turn_id': 't-live', 'text': 'Sunny'});
+      await waitUntil(() => live.messages.value.lastOrNull?.text == 'Sunny');
+      expect(live.activeToolCalls.value.map((call) => call.id), ['tc-live-2']);
+      router.latestSocket.send({
+        'type': 'responded',
+        'turn_id': 't-live',
+        'text': 'Sunny.',
+        'pending_work': false,
+      });
+      await waitUntil(() => live.activeToolCalls.value.isEmpty);
 
       await live.close();
       live.dispose();

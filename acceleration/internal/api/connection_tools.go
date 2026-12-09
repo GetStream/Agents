@@ -35,7 +35,7 @@ import (
 
 // errConnectionToolsOff is the answer to a validate on a deployment with no resolver or no
 // transports, which is what cmd/router builds with connectors off.
-var errConnectionToolsOff = notConfigured("connections cannot be validated: connectors are not enabled on this deployment")
+var errConnectionToolsOff = notConfigured("connectors", "connections cannot be validated: connectors are not enabled on this deployment")
 
 // errCredentialKeyUnavailable is the answer when a connection's credentials could not be opened
 // because the key they are sealed under could not be used (pgsealed.ErrKeyUnavailable). The
@@ -276,7 +276,7 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 		return nil, err
 	}
 	if s.credentials == nil {
-		return nil, notConfigured("credentials cannot be stored: connectors are not enabled on this deployment")
+		return nil, notConfigured("connectors", "credentials cannot be stored: connectors are not enabled on this deployment")
 	}
 	sent := request.Body
 	// Checked before the scheme runs, so a stale write asks no token endpoint. Checked again

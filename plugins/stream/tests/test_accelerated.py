@@ -26,7 +26,8 @@ from vision_agents.core.llm.remote import (
     RemoteFile,
     RemotePipelineError,
 )
-from vision_agents.plugins import stream, getstream
+from vision_agents.plugins import getstream
+import stream_agents as stream
 
 SETTLE = 2.0
 

@@ -25,6 +25,21 @@ var (
 	ErrSKUChanged = errors.New("store: an item in force keeps its SKU")
 )
 
+// skuRefusal is an ErrSKUInUse or an ErrSKUChanged with the item of the refused write.
+type skuRefusal struct {
+	error
+	item string
+}
+
+func (e skuRefusal) Unwrap() error { return e.error }
+
+// SKUItem returns the item (prices.Name) of the write that caused the SKU refusal in err. It
+// returns false when err is not a SKU refusal.
+func SKUItem(err error) (string, bool) {
+	refused, ok := errors.AsType[skuRefusal](err)
+	return refused.item, ok
+}
+
 // PriceSKU is the SKU one entry of a change not cancelled gave its item.
 type PriceSKU struct {
 	// Item is the entry's prices.Name.
@@ -121,10 +136,10 @@ func AssignSKUs(history []PriceSKU, at time.Time, writes []PriceEntryWrite) ([]P
 		}
 		item := prices.Name(write.Entry)
 		if own, ok := inForce(item); ok && own != write.SKU {
-			return nil, fmt.Errorf("%w: %s has the SKU %s, not %s", ErrSKUChanged, item, own, write.SKU)
+			return nil, skuRefusal{fmt.Errorf("%w: %s has the SKU %s, not %s", ErrSKUChanged, item, own, write.SKU), item}
 		} else if !ok {
 			if err := free(write.SKU, item); err != nil {
-				return nil, err
+				return nil, skuRefusal{err, item}
 			}
 		}
 		claimed[assigned[i].SKU] = item

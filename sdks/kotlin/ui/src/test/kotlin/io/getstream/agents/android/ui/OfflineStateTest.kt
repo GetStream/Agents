@@ -9,6 +9,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -25,6 +27,13 @@ class OfflineStateTest {
         assertFalse(isOfflineError(AgentsException.Http(status = 401, reason = "Unauthorized")))
         assertFalse(isOfflineError(AgentsException.Configuration("missing API key")))
         assertFalse(isOfflineError(null))
+    }
+
+    @Test
+    fun onlyANetworkThatWentAwayCountsAsOffline() = runTest {
+        // A first reading of none is not believed.
+        assertEquals(listOf(false), flowOf(true, true).wentOffline().toList())
+        assertEquals(listOf(false, true, false), flowOf(true, false, true, true, false).wentOffline().toList())
     }
 
     @Test

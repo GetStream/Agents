@@ -516,6 +516,7 @@ final class SessionOptions {
     this.custom,
     this.incognito,
     this.tools = const [],
+    this.toolTimeout,
     this.returnUrl,
     this.memory,
     this.timezone,
@@ -557,6 +558,11 @@ final class SessionOptions {
 
   /// Functions of yours the agent may call, answered on this device.
   final List<AgentTool> tools;
+
+  /// How long the model waits for the result of a tool, one of [tools] or a worker's. Null or
+  /// zero is 30 seconds. A tool's own [AgentTool.timeout] replaces it for that tool. In a written
+  /// conversation a call that asks first waits for the person's answer within it too.
+  final Duration? toolTimeout;
 
   /// Where a sign-in the conversation asks for goes back to. Name the app's own scheme in
   /// reverse domain form, such as `com.example.app:/connected`, and the router hands the
@@ -605,6 +611,7 @@ final class SessionOptions {
     custom,
     incognito,
     tools,
+    toolTimeout,
     returnUrl,
     memory,
     timezone,
@@ -623,7 +630,7 @@ final class SessionOptions {
   String toString() =>
       'SessionOptions(id: $id, agent: $agent, configId: $configId, startVoice: $startVoice, '
       'title: $title, projectId: $projectId, incognito: $incognito, tools: ${tools.length}, '
-      'timezone: $timezone, watch: $watch, ui: $ui)';
+      'toolTimeout: $toolTimeout, timezone: $timezone, watch: $watch, ui: $ui)';
 }
 
 /// What a session remembers about the user [Backend.setUser] names.

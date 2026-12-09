@@ -1024,6 +1024,27 @@ func (e ConnectorOnInterrupt) Valid() bool {
 	}
 }
 
+// Defines values for ConnectorRateLimitScope.
+const (
+	ConnectorRateLimitScopeApp    ConnectorRateLimitScope = "app"
+	ConnectorRateLimitScopeTenant ConnectorRateLimitScope = "tenant"
+	ConnectorRateLimitScopeUser   ConnectorRateLimitScope = "user"
+)
+
+// Valid indicates whether the value is a known member of the ConnectorRateLimitScope enum.
+func (e ConnectorRateLimitScope) Valid() bool {
+	switch e {
+	case ConnectorRateLimitScopeApp:
+		return true
+	case ConnectorRateLimitScopeTenant:
+		return true
+	case ConnectorRateLimitScopeUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for ConnectorSourceKind.
 const (
 	ConnectorSourceKindHTTP ConnectorSourceKind = "http"
@@ -6003,18 +6024,33 @@ type Connector struct {
 	// Id Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does.
 	Id string `json:"id"`
 
+	// Identity The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+	Identity *[]string `json:"identity,omitempty"`
+
 	// Inputs What a connection is created with, such as a region or a shop.
 	Inputs *[]ConnectorInput `json:"inputs"`
 	Name   string            `json:"name"`
 
+	// OwnerEmail If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
+	OwnerEmail *bool `json:"owner_email,omitempty"`
+
 	// ProviderApp The customer's own provider app a channel's events are verified with.
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty"`
+
+	// RateLimitPer Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
 
 	// RedirectUri The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
 	RedirectUri *string `json:"redirect_uri,omitempty"`
 
+	// RefreshTtlSeconds How long a refresh token lives, in seconds. Shown only on a custom connector.
+	RefreshTtlSeconds *int64 `json:"refresh_ttl_seconds,omitempty"`
+
 	// Revision The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
 	Revision *int64 `json:"revision,omitempty"`
+
+	// RevokeOnDelete If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+	RevokeOnDelete *bool `json:"revoke_on_delete,omitempty"`
 
 	// Sandbox How code in an agent's sandbox reaches the provider's API with a connection's credential.
 	Sandbox *ConnectorSandbox `json:"sandbox,omitempty"`
@@ -6024,6 +6060,9 @@ type Connector struct {
 
 	// Scopes The scopes a consent asks for.
 	Scopes *[]string `json:"scopes"`
+
+	// Sensitive If true, the connector's tools read private data. Shown only on a custom connector.
+	Sensitive *bool `json:"sensitive,omitempty"`
 
 	// Setup What a person does at the provider before the first consent.
 	Setup *ConnectorSetup `json:"setup,omitempty"`
@@ -6347,6 +6386,9 @@ type ConnectorProviderAppRequest struct {
 	Name string `json:"name"`
 }
 
+// ConnectorRateLimitScope Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+type ConnectorRateLimitScope string
+
 // ConnectorSandbox How code in an agent's sandbox reaches the provider's API with a connection's credential.
 type ConnectorSandbox struct {
 	// Env The env var code in the sandbox reads, such as GITHUB_TOKEN. Its value is a placeholder: the sandbox's egress puts the connection's credential in its place, only in a request header and only to one of hosts.
@@ -6371,10 +6413,16 @@ type ConnectorSetupStep struct {
 	Title       string `json:"title"`
 }
 
-// ConnectorSource One way a connector's tools are reached. Only its kind is shown.
+// ConnectorSource One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.
 type ConnectorSource struct {
 	// Kind mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
 	Kind ConnectorSourceKind `json:"kind"`
+
+	// ReadOnly If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
+	ReadOnly *bool `json:"read_only,omitempty"`
+
+	// ReadOnlyTools The tools of the source that only read, by name. Shown only on a custom connector.
+	ReadOnlyTools *[]string `json:"read_only_tools,omitempty"`
 }
 
 // ConnectorSourceKind mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
@@ -6387,6 +6435,30 @@ type ConnectorToolGrant struct {
 
 	// SchemaDigest The SHA-256 of the tool's name, description and input schema, as 64 lowercase hex characters. A tool whose schema has changed since no longer matches and is not offered. Required on a fixed binding. A session binding may leave it out: the first session that opens a person's connection pins the digest the provider lists then, later sessions offer the tool only while it still matches, and a reconnect pins again.
 	SchemaDigest *string `json:"schema_digest,omitempty"`
+}
+
+// ConnectorUseBinding defines model for ConnectorUseBinding.
+type ConnectorUseBinding struct {
+	// Binding The name the agent config binds the connector under.
+	Binding string `json:"binding"`
+
+	// ConfigName The name of the agent config.
+	ConfigName string `json:"config_name"`
+}
+
+// ConnectorUseConnection defines model for ConnectorUseConnection.
+type ConnectorUseConnection struct {
+	// Id The ID of the connection.
+	Id string `json:"id"`
+}
+
+// ConnectorUses defines model for ConnectorUses.
+type ConnectorUses struct {
+	// Bindings The bindings of live agent configs that name the connector.
+	Bindings []ConnectorUseBinding `json:"bindings"`
+
+	// Connections The live connections to the connector.
+	Connections []ConnectorUseConnection `json:"connections"`
 }
 
 // Contact defines model for Contact.
@@ -6552,14 +6624,14 @@ type CreateOptOutRequestSource string
 type CreateResponseRequest struct {
 	Audio *AudioSource `json:"audio,omitempty"`
 
-	// Files A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy.
+	// Files A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy. A device without the turn.files permission is refused with a 403.
 	Files  *[]FileSource  `json:"files,omitempty"`
 	Images *[]ImageSource `json:"images,omitempty"`
 
-	// MaxOutputTokens Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's.
+	// MaxOutputTokens Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403.
 	MaxOutputTokens *int `json:"max_output_tokens,omitempty"`
 
-	// ReasoningEffort How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's.
+	// ReasoningEffort How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403.
 	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 
 	// Replaces An earlier response of a conversation kept in Stream Chat to regenerate or edit. With text sent empty, as "", its question is answered again: text is required, so it is sent even then. With text, the text is asked in its place. Requires request_id, and takes no images, audio, videos, files or ui_action.
@@ -6574,7 +6646,7 @@ type CreateResponseRequest struct {
 	// UiAction What the person did in the generated UI of an earlier reply, such as tapping a place or submitting a form, which the text says in their words: an object naming the reply (message_id), the UI's format and the action (name), with what it carries (payload), of at most 8 KB as JSON. Their message carries it as custom.ai_ui_action, and the model is told it after the text.
 	UiAction *map[string]interface{} `json:"ui_action,omitempty"`
 
-	// Videos Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole.
+	// Videos Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole. A device without the session.video permission is refused with a 403.
 	Videos *[]VideoSource `json:"videos,omitempty"`
 }
 
@@ -6831,14 +6903,38 @@ type CustomConnectorRequest struct {
 	Http *CustomHTTPAPI `json:"http,omitempty"`
 
 	// Id Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same.
-	Id   string `json:"id"`
-	Name string `json:"name"`
+	Id string `json:"id"`
+
+	// Identity The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+	Identity *[]string `json:"identity,omitempty"`
+	Name     string    `json:"name"`
+
+	// OwnerEmail If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
+	OwnerEmail *bool `json:"owner_email,omitempty"`
+
+	// RateLimitPer Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+	RateLimitPer *ConnectorRateLimitScope `json:"rate_limit_per,omitempty"`
+
+	// ReadOnly If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
+	ReadOnly *bool `json:"read_only,omitempty"`
+
+	// ReadOnlyTools The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+	ReadOnlyTools *[]string `json:"read_only_tools,omitempty"`
+
+	// RefreshTtlSeconds How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+	RefreshTtlSeconds *int64 `json:"refresh_ttl_seconds,omitempty"`
+
+	// RevokeOnDelete If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+	RevokeOnDelete *bool `json:"revoke_on_delete,omitempty"`
 
 	// Schemes How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
 	Schemes *[]string `json:"schemes"`
 
 	// Scopes The scopes a consent asks for, each an RFC 6749 scope token.
 	Scopes *[]string `json:"scopes,omitempty"`
+
+	// Sensitive If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
+	Sensitive *bool `json:"sensitive,omitempty"`
 
 	// SyncHash The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.
 	SyncHash *string `json:"sync_hash,omitempty"`
@@ -7196,16 +7292,27 @@ type EqualsOrIn1 struct {
 	In *[]string `json:"$in,omitempty"`
 }
 
+// ErrorContext defines model for ErrorContext.
+type ErrorContext struct {
+	// Feature The feature that this deployment does not have, present with not_configured only: for example agent_configs, sessions, memory, spend_limits, connectors, connections, knowledge, knowledge_urls, telephony, sip_trunks, dlc, campaigns, billing, price_list, policies, scheduled_tasks, voices, simulations, management or agent_call_type. More may be added.
+	Feature *string `json:"feature,omitempty"`
+
+	// Limit Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config's sandbox. More may be added.
+	Limit *string        `json:"limit,omitempty"`
+	Uses  *ConnectorUses `json:"uses,omitempty"`
+}
+
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
-	// Code What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
-	Code string `json:"code"`
+	// Code What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
+	Code    string        `json:"code"`
+	Context *ErrorContext `json:"context,omitempty"`
 
 	// DocUrl Where the code is explained.
 	DocUrl string `json:"doc_url"`
 
-	// Limit Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config's sandbox. More may be added.
-	Limit *string `json:"limit,omitempty"`
+	// ExceptionFields The fields of the request that the failure is about. It is present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a query parameter starts with query. (query.limit). Each value is a text to show at that field. Most values are a sentence for a person.
+	ExceptionFields *map[string]string `json:"exception_fields,omitempty"`
 
 	// Message What went wrong, for a person to read. Its wording may change; branch on code.
 	Message string `json:"message"`
@@ -7684,6 +7791,17 @@ type KnowledgeDocument struct {
 
 // KnowledgeDocumentState Where the document has got to. Pending is an uploaded file waiting to be read or being read, or posted text whose passages are being written; text that stays pending was cut off and is fixed by posting it again. Failed is a file that could not be read, posted text whose write stopped part way, a document whose removal did not finish, or one whose passages a read of a removed document of its source may have written over, and error says why: the passages still stored can be looked up, and posting or uploading the document again or deleting it fixes it.
 type KnowledgeDocumentState string
+
+// KnowledgeFileDigest A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+type KnowledgeFileDigest struct {
+	// Sha256 The hex SHA-256 of the file's content.
+	Sha256 string `json:"sha256"`
+
+	// Source The file's path under knowledge/, which the upload is keyed by.
+	//
+	// Example: manual.pdf
+	Source string `json:"source"`
+}
 
 // KnowledgePassage defines model for KnowledgePassage.
 type KnowledgePassage struct {
@@ -8242,6 +8360,13 @@ type ManagedOrganization struct {
 	Id        string    `json:"id"`
 	Name      string    `json:"name"`
 	Tier      *string   `json:"tier,omitempty"`
+}
+
+// MemoryPage defines model for MemoryPage.
+type MemoryPage struct {
+	HasMore    bool         `json:"has_more"`
+	Items      []UserMemory `json:"items"`
+	NextCursor *string      `json:"next_cursor,omitempty"`
 }
 
 // MessageContent defines model for MessageContent.
@@ -10957,6 +11082,9 @@ type SyncAgentRequest struct {
 	Keyterms     *[]string            `json:"keyterms,omitempty"`
 	Knowledge    *[]KnowledgeDocument `json:"knowledge,omitempty"`
 
+	// KnowledgeFiles The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.
+	KnowledgeFiles *[]KnowledgeFileDigest `json:"knowledge_files,omitempty"`
+
 	// KnowledgeUrls The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
 	KnowledgeUrls *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty"`
 
@@ -11046,6 +11174,9 @@ type SyncAgentResult struct {
 	// Changes What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
 	Changes *[]SyncChange `json:"changes,omitempty"`
 	Config  AgentConfig   `json:"config"`
+
+	// KnowledgeFilesToUpload Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.
+	KnowledgeFilesToUpload *[]string `json:"knowledge_files_to_upload,omitempty"`
 
 	// Unchanged True when the hash matched and nothing was written.
 	Unchanged bool `json:"unchanged"`
@@ -12030,6 +12161,30 @@ type UseCaseReview struct {
 // UseCaseStatus Where a use case stands. draft, changes_requested and vendor_rejected can be edited and submitted; submitted waits on Stream's review; vendor_pending on the vendor's; approved numbers may send. rejected is final.
 type UseCaseStatus string
 
+// UserMemory defines model for UserMemory.
+type UserMemory struct {
+	// AgentId The agent config that learned it, or the agent id of a session that named no config.
+	AgentId *string `json:"agent_id,omitempty"`
+
+	// CreatedAt When it was learned.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The memory store's id for it.
+	Id string `json:"id"`
+
+	// SessionId The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+	SessionId *string `json:"session_id,omitempty"`
+
+	// Text The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+	Text string `json:"text"`
+
+	// UpdatedAt When the memory store last rewrote it, as it does when a later conversation corrects it.
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// UserId Who it is about: the memory user id of the session that learned it.
+	UserId string `json:"user_id"`
+}
+
 // UserPolicy One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.
 type UserPolicy struct {
 	// Effective The quota a user is held to: each number is the first set of the user's own, the app's, the organization's and the router's default. Both are 0 on a router that counts nothing.
@@ -12559,6 +12714,15 @@ type ListScheduledTaskRunsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
+// ListSessionMemoriesParams defines parameters for ListSessionMemories.
+type ListSessionMemoriesParams struct {
+	// Limit Up to 200. Omitted is 50.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The next_cursor of the previous page. Omitted is the first page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
 // ListResponsesParams defines parameters for ListResponses.
 type ListResponsesParams struct {
 	// Limit Up to 200. Omitted is 25.
@@ -12620,6 +12784,15 @@ type ListSimulationRunsParamsState string
 type ListSkillsParams struct {
 	// ConfigId Only the skills belonging to this agent config. Omit for every skill the customer has, across all of their agents.
 	ConfigId *string `form:"config_id,omitempty" json:"config_id,omitempty"`
+}
+
+// ListUserMemoriesParams defines parameters for ListUserMemories.
+type ListUserMemoriesParams struct {
+	// Limit Up to 200. Omitted is 50.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The next_cursor of the previous page. Omitted is the first page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // ListLibraryVoicesParams defines parameters for ListLibraryVoices.
@@ -14628,7 +14801,7 @@ type ClientInterface interface {
 
 	// CreateConnectorWithBody Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14639,7 +14812,7 @@ type ClientInterface interface {
 
 	// CreateConnector Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14678,7 +14851,7 @@ type ClientInterface interface {
 
 	// DeleteConnector Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -15493,6 +15666,13 @@ type ClientInterface interface {
 	// Corresponds with DELETE /v1/agents/sessions/{id}/memories (the `DeleteSessionMemories` operationId).
 	DeleteSessionMemories(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListSessionMemories What one session taught the memory store
+	//
+	// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+	//
+	// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+	ListSessionMemories(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RespondSessionWithBody Answer a piece of text through the model, as though it had been said
 	//
 	// A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -15967,6 +16147,15 @@ type ClientInterface interface {
 	// Corresponds with DELETE /v1/agents/users/{user_id}/memories (the `TruncateMemories` operationId).
 	TruncateMemories(ctx context.Context, userId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListUserMemories What is remembered about one user
+	//
+	// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+	//
+	// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+	//
+	// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+	ListUserMemories(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListVoices The voices the calling customer has brought with them
 	//
 	// Corresponds with GET /v1/agents/voices (the `ListVoices` operationId).
@@ -16319,7 +16508,7 @@ type ClientInterface interface {
 
 	// PlacePhoneCallWithBody Place an outbound call and bridge it into a Stream call
 	//
-	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -16328,7 +16517,7 @@ type ClientInterface interface {
 
 	// PlacePhoneCall Place an outbound call and bridge it into a Stream call
 	//
-	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -16337,7 +16526,7 @@ type ClientInterface interface {
 
 	// TransferPhoneCallWithBody Bring a human onto a call that is already happening
 	//
-	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -16346,7 +16535,7 @@ type ClientInterface interface {
 
 	// TransferPhoneCall Bring a human onto a call that is already happening
 	//
-	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -16737,7 +16926,7 @@ type ClientInterface interface {
 
 	// SubmitUseCase Submit a 10DLC use case for review
 	//
-	// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+	// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream approving it registers it with the vendor.
 	//
 	// Server-side only.
 	//
@@ -18873,7 +19062,7 @@ func (c *Client) ListConnectors(ctx context.Context, params *ListConnectorsParam
 
 // CreateConnectorWithBody Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18894,7 +19083,7 @@ func (c *Client) CreateConnectorWithBody(ctx context.Context, contentType string
 
 // CreateConnector Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18983,7 +19172,7 @@ func (c *Client) HandOffConnectorLaunch(ctx context.Context, id string, reqEdito
 
 // DeleteConnector Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -20578,6 +20767,23 @@ func (c *Client) DeleteSessionMemories(ctx context.Context, id string, reqEditor
 	return c.Client.Do(req)
 }
 
+// ListSessionMemories What one session taught the memory store
+//
+// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+//
+// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+func (c *Client) ListSessionMemories(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSessionMemoriesRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // RespondSessionWithBody Answer a piece of text through the model, as though it had been said
 //
 // A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -21562,6 +21768,25 @@ func (c *Client) TruncateMemories(ctx context.Context, userId string, reqEditors
 	return c.Client.Do(req)
 }
 
+// ListUserMemories What is remembered about one user
+//
+// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+//
+// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+//
+// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+func (c *Client) ListUserMemories(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListUserMemoriesRequest(c.Server, userId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListVoices The voices the calling customer has brought with them
 //
 // Corresponds with GET /v1/agents/voices (the `ListVoices` operationId).
@@ -22274,7 +22499,7 @@ func (c *Client) SaveBusinessProfile(ctx context.Context, body SaveBusinessProfi
 
 // PlacePhoneCallWithBody Place an outbound call and bridge it into a Stream call
 //
-// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 //
 // Takes any type of body and a specified content type.
 //
@@ -22293,7 +22518,7 @@ func (c *Client) PlacePhoneCallWithBody(ctx context.Context, contentType string,
 
 // PlacePhoneCall Place an outbound call and bridge it into a Stream call
 //
-// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -22312,7 +22537,7 @@ func (c *Client) PlacePhoneCall(ctx context.Context, body PlacePhoneCallJSONRequ
 
 // TransferPhoneCallWithBody Bring a human onto a call that is already happening
 //
-// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 //
 // Takes any type of body and a specified content type.
 //
@@ -22331,7 +22556,7 @@ func (c *Client) TransferPhoneCallWithBody(ctx context.Context, contentType stri
 
 // TransferPhoneCall Bring a human onto a call that is already happening
 //
-// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -23172,7 +23397,7 @@ func (c *Client) ListUseCaseReviews(ctx context.Context, id string, params *List
 
 // SubmitUseCase Submit a 10DLC use case for review
 //
-// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream approving it registers it with the vendor.
 //
 // Server-side only.
 //
@@ -30450,6 +30675,79 @@ func NewDeleteSessionMemoriesRequest(server string, id string) (*http.Request, e
 	return req, nil
 }
 
+// NewListSessionMemoriesRequest constructs an http.Request for the ListSessionMemories method
+func NewListSessionMemoriesRequest(server string, id string, params *ListSessionMemoriesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agents/sessions/%s/memories", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewRespondSessionRequest calls the generic RespondSession builder with application/json body
 func NewRespondSessionRequest(server string, id string, body RespondSessionJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -32127,6 +32425,79 @@ func NewTruncateMemoriesRequest(server string, userId string) (*http.Request, er
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListUserMemoriesRequest constructs an http.Request for the ListUserMemories method
+func NewListUserMemoriesRequest(server string, userId string, params *ListUserMemoriesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agents/users/%s/memories", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -38216,7 +38587,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithBodyWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38227,7 +38598,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38274,7 +38645,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteConnectorWithResponse Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -39171,6 +39542,15 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /v1/agents/sessions/{id}/memories (the `DeleteSessionMemories` operationId).
 	DeleteSessionMemoriesWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*DeleteSessionMemoriesResponse, error)
 
+	// ListSessionMemoriesWithResponse What one session taught the memory store
+	//
+	// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+	ListSessionMemoriesWithResponse(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*ListSessionMemoriesResponse, error)
+
 	// RespondSessionWithBodyWithResponse Answer a piece of text through the model, as though it had been said
 	//
 	// A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -39691,6 +40071,17 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /v1/agents/users/{user_id}/memories (the `TruncateMemories` operationId).
 	TruncateMemoriesWithResponse(ctx context.Context, userId string, reqEditors ...RequestEditorFn) (*TruncateMemoriesResponse, error)
 
+	// ListUserMemoriesWithResponse What is remembered about one user
+	//
+	// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+	//
+	// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+	ListUserMemoriesWithResponse(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*ListUserMemoriesResponse, error)
+
 	// ListVoicesWithResponse The voices the calling customer has brought with them
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -40069,7 +40460,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlacePhoneCallWithBodyWithResponse Place an outbound call and bridge it into a Stream call
 	//
-	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40078,7 +40469,7 @@ type ClientWithResponsesInterface interface {
 
 	// PlacePhoneCallWithResponse Place an outbound call and bridge it into a Stream call
 	//
-	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+	// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40087,7 +40478,7 @@ type ClientWithResponsesInterface interface {
 
 	// TransferPhoneCallWithBodyWithResponse Bring a human onto a call that is already happening
 	//
-	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40096,7 +40487,7 @@ type ClientWithResponsesInterface interface {
 
 	// TransferPhoneCallWithResponse Bring a human onto a call that is already happening
 	//
-	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+	// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -40531,7 +40922,7 @@ type ClientWithResponsesInterface interface {
 
 	// SubmitUseCaseWithResponse Submit a 10DLC use case for review
 	//
-	// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+	// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream approving it registers it with the vendor.
 	//
 	// Server-side only.
 	//
@@ -49329,6 +49720,8 @@ type GetConversationMessagesResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -49362,6 +49755,11 @@ func (r GetConversationMessagesResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r GetConversationMessagesResponse) GetJSON403() *Forbidden {
 	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r GetConversationMessagesResponse) GetJSON404() *NotFound {
+	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -53528,6 +53926,8 @@ type QuerySessionsResponse struct {
 	JSON401 *Unauthorized
 	// JSON402 the response for an HTTP 402 `application/json` response
 	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -53556,6 +53956,11 @@ func (r QuerySessionsResponse) GetJSON401() *Unauthorized {
 // GetJSON402 returns the response for an HTTP 402 `application/json` response
 func (r QuerySessionsResponse) GetJSON402() *PaymentRequired {
 	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r QuerySessionsResponse) GetJSON403() *Forbidden {
+	return r.JSON403
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -53620,6 +54025,8 @@ type DeleteSessionResponse struct {
 	JSON401 *Unauthorized
 	// JSON402 the response for an HTTP 402 `application/json` response
 	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
@@ -53645,6 +54052,11 @@ func (r DeleteSessionResponse) GetJSON401() *Unauthorized {
 // GetJSON402 returns the response for an HTTP 402 `application/json` response
 func (r DeleteSessionResponse) GetJSON402() *PaymentRequired {
 	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r DeleteSessionResponse) GetJSON403() *Forbidden {
+	return r.JSON403
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -54320,6 +54732,7 @@ func (r InterruptSessionResponse) ContentType() string {
 
 // DeleteSessionMemoriesResponse204Headers the declared response headers of an HTTP 204 response for DeleteSessionMemories
 type DeleteSessionMemoriesResponse204Headers struct {
+	XDeletedCount         *int64
 	XStreamBalanceMicros  *int64
 	XStreamBalanceWarning *string
 	XStreamCostEstimated  *string
@@ -54413,6 +54826,114 @@ func (r DeleteSessionMemoriesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r DeleteSessionMemoriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListSessionMemoriesResponse200Headers the declared response headers of an HTTP 200 response for ListSessionMemories
+type ListSessionMemoriesResponse200Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+	XStreamCostEstimated  *string
+	XStreamCostMicros     *int64
+}
+
+// ListSessionMemoriesResponse402Headers the declared response headers of an HTTP 402 response for ListSessionMemories
+type ListSessionMemoriesResponse402Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+}
+
+type ListSessionMemoriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemoryPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON402 the response for an HTTP 402 `application/json` response
+	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListSessionMemoriesResponse200Headers
+	// Headers402 the parsed response headers for an HTTP 402 response
+	Headers402 *ListSessionMemoriesResponse402Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON200() *MemoryPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON402 returns the response for an HTTP 402 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON402() *PaymentRequired {
+	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON503() *Unavailable {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListSessionMemoriesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListSessionMemoriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListSessionMemoriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListSessionMemoriesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -55668,6 +56189,8 @@ type StopSessionResponse struct {
 	JSON401 *Unauthorized
 	// JSON402 the response for an HTTP 402 `application/json` response
 	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
@@ -55693,6 +56216,11 @@ func (r StopSessionResponse) GetJSON401() *Unauthorized {
 // GetJSON402 returns the response for an HTTP 402 `application/json` response
 func (r StopSessionResponse) GetJSON402() *PaymentRequired {
 	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r StopSessionResponse) GetJSON403() *Forbidden {
+	return r.JSON403
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -56182,6 +56710,8 @@ type StopSessionVoiceResponse struct {
 	JSON401 *Unauthorized
 	// JSON402 the response for an HTTP 402 `application/json` response
 	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
@@ -56212,6 +56742,11 @@ func (r StopSessionVoiceResponse) GetJSON401() *Unauthorized {
 // GetJSON402 returns the response for an HTTP 402 `application/json` response
 func (r StopSessionVoiceResponse) GetJSON402() *PaymentRequired {
 	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r StopSessionVoiceResponse) GetJSON403() *Forbidden {
+	return r.JSON403
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -58284,6 +58819,7 @@ func (r DeleteUserConnectionsResponse) ContentType() string {
 
 // TruncateMemoriesResponse204Headers the declared response headers of an HTTP 204 response for TruncateMemories
 type TruncateMemoriesResponse204Headers struct {
+	XDeletedCount         *int64
 	XStreamBalanceMicros  *int64
 	XStreamBalanceWarning *string
 	XStreamCostEstimated  *string
@@ -58370,6 +58906,107 @@ func (r TruncateMemoriesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r TruncateMemoriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListUserMemoriesResponse200Headers the declared response headers of an HTTP 200 response for ListUserMemories
+type ListUserMemoriesResponse200Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+	XStreamCostEstimated  *string
+	XStreamCostMicros     *int64
+}
+
+// ListUserMemoriesResponse402Headers the declared response headers of an HTTP 402 response for ListUserMemories
+type ListUserMemoriesResponse402Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+}
+
+type ListUserMemoriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemoryPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON402 the response for an HTTP 402 `application/json` response
+	JSON402 *PaymentRequired
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *Forbidden
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListUserMemoriesResponse200Headers
+	// Headers402 the parsed response headers for an HTTP 402 response
+	Headers402 *ListUserMemoriesResponse402Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON200() *MemoryPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON402 returns the response for an HTTP 402 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON402() *PaymentRequired {
+	return r.JSON402
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON403() *Forbidden {
+	return r.JSON403
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON503() *Unavailable {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListUserMemoriesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListUserMemoriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListUserMemoriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListUserMemoriesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -70247,7 +70884,7 @@ func (c *ClientWithResponses) ListConnectorsWithResponse(ctx context.Context, pa
 
 // CreateConnectorWithBodyWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70264,7 +70901,7 @@ func (c *ClientWithResponses) CreateConnectorWithBodyWithResponse(ctx context.Co
 
 // CreateConnectorWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70341,7 +70978,7 @@ func (c *ClientWithResponses) HandOffConnectorLaunchWithResponse(ctx context.Con
 
 // DeleteConnectorWithResponse Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -71706,6 +72343,21 @@ func (c *ClientWithResponses) DeleteSessionMemoriesWithResponse(ctx context.Cont
 	return ParseDeleteSessionMemoriesResponse(rsp)
 }
 
+// ListSessionMemoriesWithResponse What one session taught the memory store
+//
+// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+func (c *ClientWithResponses) ListSessionMemoriesWithResponse(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*ListSessionMemoriesResponse, error) {
+	rsp, err := c.ListSessionMemories(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSessionMemoriesResponse(rsp)
+}
+
 // RespondSessionWithBodyWithResponse Answer a piece of text through the model, as though it had been said
 //
 // A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -72532,6 +73184,23 @@ func (c *ClientWithResponses) TruncateMemoriesWithResponse(ctx context.Context, 
 	return ParseTruncateMemoriesResponse(rsp)
 }
 
+// ListUserMemoriesWithResponse What is remembered about one user
+//
+// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+//
+// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+func (c *ClientWithResponses) ListUserMemoriesWithResponse(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*ListUserMemoriesResponse, error) {
+	rsp, err := c.ListUserMemories(ctx, userId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListUserMemoriesResponse(rsp)
+}
+
 // ListVoicesWithResponse The voices the calling customer has brought with them
 //
 // Returns a wrapper object for the known response body format(s).
@@ -73126,7 +73795,7 @@ func (c *ClientWithResponses) SaveBusinessProfileWithResponse(ctx context.Contex
 
 // PlacePhoneCallWithBodyWithResponse Place an outbound call and bridge it into a Stream call
 //
-// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -73141,7 +73810,7 @@ func (c *ClientWithResponses) PlacePhoneCallWithBodyWithResponse(ctx context.Con
 
 // PlacePhoneCallWithResponse Place an outbound call and bridge it into a Stream call
 //
-// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+// Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -73156,7 +73825,7 @@ func (c *ClientWithResponses) PlacePhoneCallWithResponse(ctx context.Context, bo
 
 // TransferPhoneCallWithBodyWithResponse Bring a human onto a call that is already happening
 //
-// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -73171,7 +73840,7 @@ func (c *ClientWithResponses) TransferPhoneCallWithBodyWithResponse(ctx context.
 
 // TransferPhoneCallWithResponse Bring a human onto a call that is already happening
 //
-// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+// Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -73876,7 +74545,7 @@ func (c *ClientWithResponses) ListUseCaseReviewsWithResponse(ctx context.Context
 
 // SubmitUseCaseWithResponse Submit a 10DLC use case for review
 //
-// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+// Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream approving it registers it with the vendor.
 //
 // Server-side only.
 //
@@ -84360,6 +85029,13 @@ func ParseGetConversationMessagesResponse(rsp *http.Response) (*GetConversationM
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -89295,6 +89971,13 @@ func ParseQuerySessionsResponse(rsp *http.Response) (*QuerySessionsResponse, err
 		}
 		response.JSON402 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -89402,6 +90085,13 @@ func ParseDeleteSessionResponse(rsp *http.Response) (*DeleteSessionResponse, err
 			return nil, err
 		}
 		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest NotFound
@@ -90289,6 +90979,13 @@ func ParseDeleteSessionMemoriesResponse(rsp *http.Response) (*DeleteSessionMemor
 	switch {
 	case rsp.StatusCode == 204:
 		var headers DeleteSessionMemoriesResponse204Headers
+		if values := rsp.Header.Values("X-Deleted-Count"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Deleted-Count", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XDeletedCount = &value
+		}
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -90320,6 +91017,132 @@ func ParseDeleteSessionMemoriesResponse(rsp *http.Response) (*DeleteSessionMemor
 		response.Headers204 = &headers
 	case rsp.StatusCode == 402:
 		var headers DeleteSessionMemoriesResponse402Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		response.Headers402 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListSessionMemoriesResponse parses an HTTP response from a ListSessionMemoriesWithResponse call
+func ParseListSessionMemoriesResponse(rsp *http.Response) (*ListSessionMemoriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListSessionMemoriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemoryPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 402:
+		var dest PaymentRequired
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListSessionMemoriesResponse200Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Estimated"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Estimated", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostEstimated = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostMicros = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 402:
+		var headers ListSessionMemoriesResponse402Headers
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -91832,6 +92655,13 @@ func ParseStopSessionResponse(rsp *http.Response) (*StopSessionResponse, error) 
 		}
 		response.JSON402 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest NotFound
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -92446,6 +93276,13 @@ func ParseStopSessionVoiceResponse(rsp *http.Response) (*StopSessionVoiceRespons
 			return nil, err
 		}
 		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest NotFound
@@ -94963,6 +95800,13 @@ func ParseTruncateMemoriesResponse(rsp *http.Response) (*TruncateMemoriesRespons
 	switch {
 	case rsp.StatusCode == 204:
 		var headers TruncateMemoriesResponse204Headers
+		if values := rsp.Header.Values("X-Deleted-Count"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Deleted-Count", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XDeletedCount = &value
+		}
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -94994,6 +95838,125 @@ func ParseTruncateMemoriesResponse(rsp *http.Response) (*TruncateMemoriesRespons
 		response.Headers204 = &headers
 	case rsp.StatusCode == 402:
 		var headers TruncateMemoriesResponse402Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		response.Headers402 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListUserMemoriesResponse parses an HTTP response from a ListUserMemoriesWithResponse call
+func ParseListUserMemoriesResponse(rsp *http.Response) (*ListUserMemoriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListUserMemoriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemoryPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 402:
+		var dest PaymentRequired
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListUserMemoriesResponse200Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Estimated"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Estimated", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostEstimated = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostMicros = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 402:
+		var headers ListUserMemoriesResponse402Headers
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {

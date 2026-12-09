@@ -113,8 +113,9 @@ func (s *ServerSuite) unreachableDatabase(logger *slog.Logger) string {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.NoError(unreachable.Close()) })
 	server, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:   unreachable, Logger: logger,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       unreachable, Logger: logger,
 	})
 	s.Require().NoError(err)
 	listener := httptest.NewServer(server.Handler())

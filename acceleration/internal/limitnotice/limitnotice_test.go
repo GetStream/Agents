@@ -163,11 +163,11 @@ func TestTheMessageSaysWhetherTheWorkWasRefused(t *testing.T) {
 		Enforced: true, Message: "the organization's day spend hard limit of $5.00 is reached",
 	}
 	require.Equal(t, ":no_entry: Organization `org-1` was refused for the first time at Stream's spend hard limit."+
-		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice))
+		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice, store.Organization{}, store.App{}))
 
 	notice.Enforced = false
-	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice), "[STAGING] :eyes: Organization `org-1`"))
-	require.Contains(t, Message("staging", Links{}, notice), "limits are in shadow, so the work was admitted")
+	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice, store.Organization{}, store.App{}), "[STAGING] :eyes: Organization `org-1`"))
+	require.Contains(t, Message("staging", Links{}, notice, store.Organization{}, store.App{}), "limits are in shadow, so the work was admitted")
 }
 
 func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
@@ -175,16 +175,62 @@ func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
 		Staff: "https://dash.example/internal/organizations/{organization}"}
 	notice := store.LimitNotice{OrganizationID: "5380", Kind: store.LimitNoCredit, AppID: "1733675", Message: "no credit"}
 
-	require.Contains(t, Message("staging", links, notice), "\nApp: `1733675`\n"+
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "\nApp: `1733675`\n"+
 		"<https://dash.example/organization/5380/1733675/agents/|App> · <https://dash.example/internal/organizations/5380|Staff page>\n> no credit")
 
 	notice.AppID = ""
-	require.Contains(t, Message("staging", links, notice), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
 		"with no app, only what names none")
-	require.NotContains(t, Message("staging", Links{}, notice), "<", "no templates, no links")
+	require.NotContains(t, Message("staging", Links{}, notice, store.Organization{}, store.App{}), "<", "no templates, no links")
 
 	notice.AppID = "a|b>c"
-	require.Contains(t, Message("staging", links, notice), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
+}
+
+// organizations and apps are Organizations and Apps of their own.
+type organizations map[string]store.Organization
+
+func (o organizations) Get(_ context.Context, id string) (store.Organization, error) {
+	if org, ok := o[id]; ok {
+		return org, nil
+	}
+	return store.Organization{}, store.ErrNoOrganization
+}
+
+type apps map[string]store.App
+
+func (a apps) Get(_ context.Context, id string) (store.App, error) {
+	if app, ok := a[id]; ok {
+		return app, nil
+	}
+	return store.App{}, store.ErrNoApp
+}
+
+func TestTheNoticesNameTheirOrganizationAndTheirApp(t *testing.T) {
+	db, slack := newMemory(), &posts{}
+	sender := NewSender(SenderOptions{
+		Store: db, Poster: slack, Environment: "prod", Logger: slog.New(slog.DiscardHandler),
+		Organizations: organizations{"5380": {ID: "5380", Name: "Acme & Co"}},
+		Apps:          apps{"1733675": {ID: "1733675", OrganizationID: "5380", Name: "Acme Prod"}},
+	})
+	for _, made := range []func() (store.Notice, error){
+		store.LimitNotice{OrganizationID: "5380", Kind: store.LimitNoCredit, AppID: "1733675", Enforced: true}.Notice,
+		store.CostAnomaly{OrganizationID: "5380", Day: time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC), SpentMicros: 50_000_000, BaselineMicros: 1_000_000}.Notice,
+		store.LimitNotice{OrganizationID: "9", Kind: store.LimitNoCredit, AppID: "10", Enforced: true}.Notice,
+	} {
+		notice, err := made()
+		require.NoError(t, err)
+		_, err = sender.Note(context.Background(), notice)
+		require.NoError(t, err)
+	}
+
+	sent := slack.all()
+	require.Len(t, sent, 3)
+	require.Contains(t, sent[0], "Organization `5380` (Acme & Co) was refused")
+	require.Contains(t, sent[0], "\nApp: `1733675` (Acme Prod)")
+	require.Contains(t, sent[1], "Organization `5380` (Acme & Co) spent $50.00")
+	require.Contains(t, sent[2], "Organization `9` was refused", "one the router does not know is named by its id")
+	require.Contains(t, sent[2], "\nApp: `10`")
 }
 
 func TestOnlyProductionIsNotTagged(t *testing.T) {
@@ -253,7 +299,7 @@ func TestTheAnomalyMessageIsTaggedAndLinksOnlyTheStaffPage(t *testing.T) {
 
 	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` spent $12.35 on 2026-03-10 (UTC), "+
 		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
-		AnomalyMessage("staging", links, anomaly))
-	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly), "<",
+		AnomalyMessage("staging", links, anomaly, store.Organization{}))
+	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly, store.Organization{}), "<",
 		"a staff page naming an app links nothing: an anomaly has none")
 }

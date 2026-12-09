@@ -939,6 +939,7 @@ TABLE knowledge_documents
     object_key text NOT NULL DEFAULT ''::text
     pages integer NOT NULL DEFAULT 0
     passages integer NOT NULL DEFAULT 0
+    sha256 text
     source text NOT NULL
     state text NOT NULL DEFAULT 'indexed'::text
     text text NOT NULL DEFAULT ''::text

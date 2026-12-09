@@ -44,12 +44,16 @@ import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,18 +64,27 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,6 +102,10 @@ import com.mikepenz.markdown.m3.Markdown
 import com.mikepenz.markdown.m3.markdownColor
 import com.mikepenz.markdown.m3.markdownTypography
 import com.mikepenz.markdown.model.rememberMarkdownState
+import io.getstream.agents.android.ui.internal.DefaultLinkSchemes
+import io.getstream.agents.android.ui.internal.isOpenableLink
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 
 /** Precomputed chat markdown typography shared by [AgentSessionScreen] / [MessageList] across bubbles. */
 internal val LocalChatMarkdownTypography = staticCompositionLocalOf<Typography?> { null }
@@ -147,11 +164,14 @@ public fun AIMessageItem(
         }
     }
 
-    val text = remember(message.text, partitioned.textParts) {
+    val fullText = remember(message.text, partitioned.textParts) {
         message.text.ifBlank {
             partitioned.textParts.joinToString("\n") { it.text }
         }
     }
+    // A reply that arrives in bursts is typed out while it streams.
+    val animationsEnabled = rememberAnimationsEnabled()
+    val text by rememberRevealedText(text = fullText, animated = message.isGenerating && animationsEnabled)
     val hasMathSyntax = remember(text) {
         text.indexOf('$') >= 0 || text.indexOf('\\') >= 0
     }
@@ -218,9 +238,11 @@ public fun AIMessageItem(
             modifier = liveRegionModifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            partitioned.reasoning.forEach { step ->
+            val turnThinkingSince = LocalThinkingSince.current
+            partitioned.reasoning.forEachIndexed { index, step ->
                 key(step.id) {
-                    ReasoningPanel(part = step)
+                    // The first step takes over from the turn's thinking, so its clock carries on.
+                    ReasoningPanel(part = step, thinkingSince = turnThinkingSince.takeIf { index == 0 })
                 }
             }
 
@@ -439,12 +461,155 @@ private fun Code(code: String, language: String?, style: TextStyle, maxHighlight
  */
 internal fun reasoningOpens(choice: Boolean?, isStreaming: Boolean): Boolean = choice ?: isStreaming
 
+/**
+ * When the thinking of the latest turn began, in epoch milliseconds, so its first reasoning step
+ * counts on from the thinking shown before it. `null` outside a [MessageList].
+ */
+internal val LocalThinkingSince = compositionLocalOf<Long?> { null }
+
+/**
+ * The seconds a live thinking header counts, such as `7s` or `1m 05s`, or `null` before a whole
+ * second has passed.
+ */
+internal fun thinkingElapsedText(elapsedMs: Long): String? {
+    if (elapsedMs < 1_000L) return null
+    val totalSeconds = elapsedMs / 1_000L
+    if (totalSeconds < 60L) return "${totalSeconds}s"
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return if (seconds < 10L) "${minutes}m 0${seconds}s" else "${minutes}m ${seconds}s"
+}
+
+/**
+ * Milliseconds since [since], or since the first composition when it is `null`, and never less
+ * than [floorMs]. Ticks on each whole second.
+ */
+@Composable
+internal fun rememberThinkingClock(since: Long?, floorMs: Long = 0L): State<Long> {
+    val start = remember(since) { since ?: System.currentTimeMillis() }
+    return produceState(initialValue = maxOf(floorMs, System.currentTimeMillis() - start), start, floorMs) {
+        while (true) {
+            val elapsed = maxOf(floorMs, System.currentTimeMillis() - start)
+            value = elapsed
+            delay(1_000L - elapsed % 1_000L)
+        }
+    }
+}
+
+/**
+ * Whether a scroll at [value] of [maxValue] is at its end, within [slop]: live reasoning keeps
+ * its newest lines in view only while the reader is there.
+ */
+internal fun isAtScrollEnd(value: Int, maxValue: Int, slop: Int): Boolean = value >= maxValue - slop
+
+/**
+ * [text] with its inline Markdown applied: `**bold**`, `*italic*`, `` `code` `` in [codeStyle], and
+ * `[links](https://…)` in [linkStyle] for the schemes that may open. Unclosed markers stay as they
+ * are, and each line is read on its own.
+ */
+internal fun inlineMarkdown(text: String, codeStyle: SpanStyle, linkStyle: SpanStyle): AnnotatedString =
+    buildAnnotatedString {
+        text.split('\n').forEachIndexed { index, line ->
+            if (index > 0) append('\n')
+            appendInlineMarkdown(line, codeStyle, linkStyle, depth = 0)
+        }
+    }
+
+private enum class InlineKind { Code, Bold, Italic, Link }
+
+private class InlineSpan(val end: Int, val content: String, val kind: InlineKind, val url: String? = null)
+
+// How deep emphasis nests before the rest shows as it is.
+private const val MaxInlineDepth = 4
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(
+    line: String,
+    codeStyle: SpanStyle,
+    linkStyle: SpanStyle,
+    depth: Int,
+) {
+    var plainStart = 0
+    var i = 0
+    while (i < line.length) {
+        val span = if (depth < MaxInlineDepth) inlineSpanAt(line, i) else null
+        if (span == null) {
+            i++
+            continue
+        }
+        append(line, plainStart, i)
+        when (span.kind) {
+            InlineKind.Code -> withStyle(codeStyle) { append(span.content) }
+            InlineKind.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                appendInlineMarkdown(span.content, codeStyle, linkStyle, depth + 1)
+            }
+            InlineKind.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                appendInlineMarkdown(span.content, codeStyle, linkStyle, depth + 1)
+            }
+            InlineKind.Link -> {
+                val url = span.url.orEmpty()
+                if (isOpenableLink(url, DefaultLinkSchemes)) {
+                    withLink(LinkAnnotation.Url(url, TextLinkStyles(style = linkStyle))) {
+                        appendInlineMarkdown(span.content, codeStyle, linkStyle, depth + 1)
+                    }
+                } else {
+                    appendInlineMarkdown(span.content, codeStyle, linkStyle, depth + 1)
+                }
+            }
+        }
+        i = span.end
+        plainStart = i
+    }
+    append(line, plainStart, line.length)
+}
+
+private fun inlineSpanAt(line: String, i: Int): InlineSpan? = when (val c = line[i]) {
+    '`' -> {
+        val close = line.indexOf('`', i + 1)
+        if (close > i + 1) InlineSpan(close + 1, line.substring(i + 1, close), InlineKind.Code) else null
+    }
+    '*', '_' -> emphasisAt(line, i, c)
+    '[' -> linkAt(line, i)
+    else -> null
+}
+
+private fun emphasisAt(line: String, i: Int, marker: Char): InlineSpan? {
+    // An underscore inside a word, as in snake_case, is not emphasis.
+    if (marker == '_' && i > 0 && line[i - 1].isLetterOrDigit()) return null
+    val isBold = i + 1 < line.length && line[i + 1] == marker
+    val delimiter = if (isBold) "$marker$marker" else "$marker"
+    val start = i + delimiter.length
+    if (start >= line.length || line[start].isWhitespace()) return null
+    var close = line.indexOf(delimiter, start + 1)
+    while (close > 0) {
+        val after = close + delimiter.length
+        val closesWord = marker != '_' || after >= line.length || !line[after].isLetterOrDigit()
+        if (!line[close - 1].isWhitespace() && closesWord) {
+            return InlineSpan(after, line.substring(start, close), if (isBold) InlineKind.Bold else InlineKind.Italic)
+        }
+        close = line.indexOf(delimiter, close + 1)
+    }
+    return null
+}
+
+private fun linkAt(line: String, i: Int): InlineSpan? {
+    val closeBracket = line.indexOf(']', i + 1)
+    if (closeBracket <= i + 1 || closeBracket + 1 >= line.length || line[closeBracket + 1] != '(') return null
+    val closeParen = line.indexOf(')', closeBracket + 2)
+    if (closeParen < 0) return null
+    val url = line.substring(closeBracket + 2, closeParen).trim()
+    return InlineSpan(closeParen + 1, line.substring(i + 1, closeBracket), InlineKind.Link, url)
+}
+
 private val ReasoningMaxHeight = 260.dp
+
+// How near its end the reader may leave live reasoning and still follow it.
+private val ReasoningFollowSlop = 24.dp
 
 @Composable
 private fun ReasoningPanel(
     part: MessagePart.Reasoning,
     modifier: Modifier = Modifier,
+    thinkingSince: Long? = null,
 ) {
     val prose = part.text.takeIf { it.isNotBlank() }
     val hasProse = prose != null
@@ -471,8 +636,13 @@ private fun ReasoningPanel(
         1f
     }
 
+    val thinkingLabel = stringResource(R.string.stream_ai_reasoning_thinking)
     val headerLabel = when {
-        part.isStreaming -> stringResource(R.string.stream_ai_reasoning_thinking)
+        part.isStreaming -> {
+            val elapsedMs by rememberThinkingClock(since = thinkingSince, floorMs = part.durationMs ?: 0L)
+            thinkingElapsedText(elapsedMs)?.let { stringResource(R.string.stream_ai_reasoning_thinking_for, it) }
+                ?: thinkingLabel
+        }
         part.durationMs != null && part.durationMs > 0L -> stringResource(
             R.string.stream_ai_reasoning_thought_for,
             formatToolCallDuration(part.durationMs, isRunning = false),
@@ -526,7 +696,15 @@ private fun ReasoningPanel(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .weight(1f)
-                        .alpha(shimmerAlpha),
+                        .alpha(shimmerAlpha)
+                        .then(
+                            // The ticking seconds are left out of what is announced.
+                            if (part.isStreaming) {
+                                Modifier.clearAndSetSemantics { contentDescription = thinkingLabel }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
                 if (hasProse) {
                     Icon(
@@ -559,12 +737,33 @@ private fun ReasoningPanel(
                     text = prose.orEmpty().trim(),
                     animated = part.isStreaming && animationsEnabled,
                 )
-                // Live reasoning keeps its newest lines in view.
+                // Live reasoning keeps its newest lines in view, unless the reader scrolled up
+                // from them; scrolling back to the end follows again.
+                var following by remember { mutableStateOf(true) }
+                val followSlop = with(LocalDensity.current) { ReasoningFollowSlop.roundToPx() }
+                LaunchedEffect(proseScroll, followSlop) {
+                    snapshotFlow { proseScroll.isScrollInProgress }
+                        .drop(1)
+                        .collect { scrolling ->
+                            if (!scrolling) {
+                                following = isAtScrollEnd(proseScroll.value, proseScroll.maxValue, followSlop)
+                            }
+                        }
+                }
                 LaunchedEffect(shownProse, part.isStreaming) {
-                    if (part.isStreaming) proseScroll.scrollTo(proseScroll.maxValue)
+                    if (part.isStreaming && following) proseScroll.scrollTo(proseScroll.maxValue)
+                }
+                val codeBackground = MaterialTheme.colorScheme.surfaceContainerHigh
+                val linkColor = MaterialTheme.colorScheme.primary
+                val styledProse = remember(shownProse, codeBackground, linkColor) {
+                    inlineMarkdown(
+                        text = shownProse,
+                        codeStyle = SpanStyle(fontFamily = FontFamily.Monospace, background = codeBackground),
+                        linkStyle = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline),
+                    )
                 }
                 Text(
-                    text = shownProse,
+                    text = styledProse,
                     style = MaterialTheme.typography.bodySmall.copy(
                         lineHeight = 19.sp,
                     ),

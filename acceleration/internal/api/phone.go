@@ -106,7 +106,7 @@ func (s *Server) searchPhoneNumbers(ctx context.Context, request *searchPhoneNum
 
 	offers, err := s.searchOffers(ctx, request.Vendor.ptr(), search)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -214,7 +214,7 @@ func (s *Server) buyPhoneNumber(ctx context.Context, request *buyPhoneNumberRequ
 
 	bought, err := s.phone.Buy(ctx, purchase)
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -426,8 +426,11 @@ func (s *Server) placePhoneCall(ctx context.Context, request *placePhoneCallRequ
 	if errors.Is(err, store.ErrCallUnchecked) {
 		return nil, errCallUnchecked
 	}
+	if dlc.SandboxMinutesSpent(err) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeSandboxMinutesReached, Message: err.Error()}
+	}
 	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
-		return nil, forbidden(err.Error())
+		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
 	}
 	if isNumberNotHeld(err) {
 		return nil, notFound(err.Error())
@@ -492,7 +495,7 @@ const callStatusLimit = 64 << 10
 var errNoCallStatus = conflict("that call is not waiting for its status")
 
 // errTelephonyNotConfigured is the error for a vendor request to a deployment without telephony.
-var errTelephonyNotConfigured = notConfigured("telephony is not configured")
+var errTelephonyNotConfigured = notConfigured("telephony", "telephony is not configured")
 
 // receiveCallStatus takes how a placed call ended from the vendor that placed it.
 //
@@ -592,11 +595,11 @@ func (s *Server) transferPhoneCall(ctx context.Context, request *transferPhoneCa
 	if failure, over := tierLimitReached(err); over {
 		return nil, failure
 	}
-	if errors.Is(err, phone.ErrDestinationRefused) {
-		return nil, forbidden(err.Error())
+	if dlc.SandboxMinutesSpent(err) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeSandboxMinutesReached, Message: err.Error()}
 	}
-	if errors.Is(err, dlc.ErrRefused) {
-		return nil, forbidden(err.Error())
+	if errors.Is(err, dlc.ErrRefused) || errors.Is(err, phone.ErrDestinationRefused) {
+		return nil, APIError{Type: ErrorTypePermission, Code: codeCallRefused, Message: err.Error()}
 	}
 	if isNumberNotHeld(err) {
 		return nil, notFound(err.Error())
@@ -627,7 +630,7 @@ func (s *Server) pressPhoneDigits(ctx context.Context, request *pressPhoneDigits
 		return nil, notFound("No call with this vendor_call_id was placed from here.")
 	}
 	if errors.Is(err, phone.ErrNotImplemented) {
-		return nil, notConfigured(err.Error())
+		return nil, notConfigured("telephony", err.Error())
 	}
 	if err != nil {
 		return nil, phoneFailure(s.logger, err)
@@ -651,18 +654,18 @@ var (
 		Message: "This number needs a verified address, which is not supported. Choose a number in the US or Canada, or contact support."}
 	errTrunkKeyUnavailable = unavailable("The router could not read the password of your number's trunk because " +
 		"the key that protects it is unavailable. Try again in a few minutes.")
-	errNoKeyring = notConfigured("Numbers from this vendor cannot be attached on this deployment: " +
+	errNoKeyring = notConfigured("phone_keyring", "Numbers from this vendor cannot be attached on this deployment: "+
 		"it has no key encryption key to seal their trunk passwords with.")
-	errCallNoKeyring = notConfigured("Calls from numbers of this vendor cannot be placed on this deployment: " +
+	errCallNoKeyring = notConfigured("phone_keyring", "Calls from numbers of this vendor cannot be placed on this deployment: "+
 		"it has no key encryption key to seal the trunk password the vendor fetches on answer.")
 	errPhoneVendorFailed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
 		Message: "The phone vendor could not complete the request. Try again, or contact support if it keeps failing."}
 	errNumberSettling = APIError{Type: ErrorTypeConflict, Code: codePhoneNumberSettling,
 		Message: "The phone vendor is still setting up this number, bought moments ago. Release it again in a minute."}
-	errCallNotConfirmed = APIError{Type: ErrorTypeUnavailable, Code: codePhoneVendorFailed,
+	errCallNotConfirmed = APIError{Type: ErrorTypeUnavailable, Code: codeCallNotConfirmed,
 		Message: "The phone vendor did not confirm the call, so it can still ring. Do not place it again at once. Contact support if this keeps happening."}
-	errPhoneNoStream      = notConfigured("phone lines are not available: this deployment has no Stream app to make them in")
-	errPhoneNotConfigured = notConfigured("This deployment is not set up for this phone operation. Try another vendor, or contact support.")
+	errPhoneNoStream      = notConfigured("telephony", "phone lines are not available: this deployment has no Stream app to make them in")
+	errPhoneNotConfigured = notConfigured("telephony", "This deployment is not set up for this phone operation. Try another vendor, or contact support.")
 	errCallHookUnpointed  = unavailable("this app's Stream call hook could not be pointed at this router, so its calls would not reach an agent: try again")
 	// errNumberHeldElsewhere names neither the app nor the trunk that holds the number: which
 	// app holds one is not the caller's to learn.
@@ -734,7 +737,7 @@ func phoneFailure(logger *slog.Logger, err error) error {
 		return errPhoneNoStream
 	}
 	if errors.Is(err, phone.ErrSIPTrunksDisabled) {
-		return notConfigured(phone.ErrSIPTrunksDisabled.Error())
+		return notConfigured("sip_trunks", phone.ErrSIPTrunksDisabled.Error())
 	}
 	if errors.Is(err, store.ErrNumberHeldElsewhere) {
 		return errNumberHeldElsewhere
@@ -786,7 +789,7 @@ func skipReason(logger *slog.Logger, skip phone.Skip) string {
 func sipTrunkFailure(err error) error {
 	switch {
 	case errors.Is(err, phone.ErrSIPTrunksDisabled):
-		return notConfigured(err.Error())
+		return notConfigured("sip_trunks", err.Error())
 	case errors.Is(err, store.ErrNoSIPTrunk):
 		return notFound(err.Error())
 	case errors.Is(err, store.ErrNumberHeldElsewhere):
@@ -794,7 +797,7 @@ func sipTrunkFailure(err error) error {
 	case errors.Is(err, store.ErrSIPTrunkInUse), errors.Is(err, store.ErrNumberHeld):
 		return conflict(err.Error())
 	case errors.Is(err, phone.ErrInvalidSIPTrunk):
-		return invalidRequest(err.Error())
+		return invalidRequest(err.Error()).WithExceptionFields(phone.InvalidFields(err))
 	default:
 		// Anything else is this deployment's failure, not the caller's: Huma answers it 500.
 		return err
@@ -1015,7 +1018,7 @@ var errSessionTaken = conflict("session_id is taken")
 
 var errCallUnchecked = apierr.ErrCallUnchecked
 
-var errNoTelephony = notConfigured("phone numbers are not available: no telephony configured")
+var errNoTelephony = notConfigured("telephony", "phone numbers are not available: no telephony configured")
 
 func (s *Server) callApp(ctx context.Context, customerID, callType, callID string) (int64, error) {
 	return callapp.App(ctx, s.sessions, s.store, s.stream, customerID, callType, callID)
@@ -1157,12 +1160,17 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		OperationID: "placePhoneCall",
 		Summary:     "Place an outbound call and bridge it into a Stream call",
 		Description: "Stream's SIP is inbound only, so the vendor originates the call and connects it to a " +
-			"trunk the agent is already on, rather than Stream dialling out.",
+			"trunk the agent is already on, rather than Stream dialling out. A number that the router does not " +
+			"call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a " +
+			"sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call " +
+			"that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not " +
+			"place it again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is placing the call"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
+			http.StatusServiceUnavailable},
 	}, s.placePhoneCall))
 	route.Post("/phone/calls/transfer", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "transferPhoneCall",
@@ -1170,12 +1178,16 @@ func (s *Server) registerPhone(route *apirouting.Router) {
 		Description: "Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the " +
 			"vendor dials the human and the answered leg is routed into the same Stream call, after " +
 			"which the agent can leave. The caller is never moved, so nothing is lost if nobody " +
-			"answers.",
+			"answers. A number that the router does not call, for example the number of a person who opted " +
+			"out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for " +
+			"the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 " +
+			"`call_not_confirmed`. The human can still get the call. Do not transfer again at once.",
 		DefaultStatus: http.StatusAccepted,
 		Responses: map[string]*huma.Response{
 			"202": {Description: "The vendor is dialling the human"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict,
+			http.StatusServiceUnavailable},
 	}, s.transferPhoneCall))
 	route.Post("/phone/calls/{vendor_call_id}/digits", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pressPhoneDigits",

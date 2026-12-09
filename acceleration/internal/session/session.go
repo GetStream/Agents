@@ -31,6 +31,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -1366,6 +1367,21 @@ func (s *Session) Report(err error, context string) {
 	}
 	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
 	s.events.Publish(agent.Error{Err: err, Context: context})
+}
+
+// ReportTo sends a failure only to the watcher that reads watching, so a watcher that waits for its own reply does not see it.
+// The failure has no cursor and is not in the agent log, so a watcher that resumes does not get it again.
+// It logs the failure as Report does.
+func (s *Session) ReportTo(watching <-chan Event, err error, context string) {
+	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, attached := range s.watchers {
+		if attached.events == watching {
+			attached.send(agent.Error{Err: err, Context: context})
+			return
+		}
+	}
 }
 
 // IgnoreApproval tells the watchers a tool_approval reached no call, naming the ids it sent so
@@ -2842,16 +2858,44 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 		}
 		return harness.Skills{Skills: available}, nil
 	}
-	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
-	if err != nil {
-		return harness.Skills{}, err
+	var named harness.Skills
+	if spec.checkedSkills != nil {
+		named = *spec.checkedSkills
+	} else {
+		read, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
+		if err != nil {
+			return harness.Skills{}, err
+		}
+		named = read
 	}
+	// The skills stay, so vision still looks at the images a caller sends, but none turns the camera on.
+	if spec.dropped(permission.SessionVideo) {
+		for i := range named.Skills {
+			named.Skills[i].CaptureVideo = false
+		}
+	}
+	// A session that lost its sandbox still loads a skill that runs scripts. A session past its
+	// organization's sandbox limits does the same (see Manager.box).
+	sandboxed := spec.Sandbox != "" || spec.dropped(permission.SandboxRun)
 	for _, skill := range named.Skills {
-		if err := harness.NeedsSandbox(skill.Name, skill.Files, spec.Sandbox != ""); err != nil {
+		if err := harness.NeedsSandbox(skill.Name, skill.Files, sandboxed); err != nil {
 			return harness.Skills{}, stack.Wrap(invalid(fmt.Errorf("session: %w", err)))
 		}
 	}
 	return named, nil
+}
+
+// capturing reports whether a skill the config names captures video, and returns the skills it read.
+// A failed read is returned, not refused, since a voice session without a subagent never loads its skills.
+func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, *harness.Skills, error) {
+	if len(spec.SkillNames) == 0 {
+		return false, nil, nil
+	}
+	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
+	if err != nil {
+		return false, nil, err
+	}
+	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), &named, nil
 }
 
 // namedSkills looks up skills by name, against the config's own and the built-in set.

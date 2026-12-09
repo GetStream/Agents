@@ -210,10 +210,10 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, nil); refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, config, nil); err != nil {
+	if refusal, ok, err := s.regionComplaint(ctx, config, nil); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 	if err := s.store.AgentConfigs.Insert(ctx, &config); err != nil {
 		return nil, storeFailure(err, errAgentNameTaken)
@@ -399,10 +399,10 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if failure, refused := s.sandboxLimitsComplaint(ctx, customerID, config, sandboxOfConfig(existing)); refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, config, &existing); err != nil {
+	if refusal, ok, err := s.regionComplaint(ctx, config, &existing); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 	// Only over existing, which may have come from the cache: the fields kept from it above are
 	// what another save since then wrote.
@@ -614,11 +614,11 @@ var (
 	errAgentNameTaken = APIError{
 		Type: ErrorTypeConflict, Code: codeNameTaken,
 		Message: "an agent with this name already exists",
-	}
+	}.WithExceptionFields(map[string]string{"name": "an agent with this name already exists"})
 	errSkillNameTaken = APIError{
 		Type: ErrorTypeConflict, Code: codeNameTaken,
 		Message: "this agent already has a skill with this name",
-	}
+	}.WithExceptionFields(map[string]string{"name": "this agent already has a skill with this name"})
 )
 
 // errAgentConfigChanged is a patch made from a copy of the config older than the config: it

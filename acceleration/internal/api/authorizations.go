@@ -236,7 +236,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, err
 	}
 	if s.connectorSecrets == nil || s.credentials == nil {
-		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
+		return nil, notConfigured("connectors", "consents cannot be started: connectors are not enabled on this deployment").
 			Because("connectors are not enabled on this deployment")
 	}
 	var returnURL, ownerEmail string
@@ -423,7 +423,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
 	if public == "" {
-		return Authorization{}, notConfigured("this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
+		return Authorization{}, notConfigured("consents", "this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
 	}
 	scheme, found := c.registry.Schemes[connection.AuthScheme]
 	if !found {

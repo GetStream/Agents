@@ -158,17 +158,19 @@ func (ks KeySet) Entries() []KeyEntry { return slices.Clone(ks.ordered) }
 
 // TokenClaims are the JWT claims carried on Router API requests.
 type TokenClaims struct {
-	Kind            Kind
-	UserID          string
-	Email           string
-	OrganizationID  string
-	OrganizationKYC string
-	AppID           string
-	APIKey          string
-	UsageCategories []string
-	Team            string
-	IssuedAt        time.Time
-	ExpiresAt       time.Time
+	Kind             Kind
+	UserID           string
+	Email            string
+	OrganizationID   string
+	OrganizationKYC  string
+	OrganizationName string
+	AppID            string
+	AppName          string
+	APIKey           string
+	UsageCategories  []string
+	Team             string
+	IssuedAt         time.Time
+	ExpiresAt        time.Time
 }
 
 func (c TokenClaims) toMap() jwt.MapClaims {
@@ -188,8 +190,14 @@ func (c TokenClaims) toMap() jwt.MapClaims {
 	if c.OrganizationKYC != "" {
 		m["organization_kyc"] = c.OrganizationKYC
 	}
+	if c.OrganizationName != "" {
+		m["organization_name"] = c.OrganizationName
+	}
 	if c.AppID != "" {
 		m["app_id"] = c.AppID
+	}
+	if c.AppName != "" {
+		m["app_name"] = c.AppName
 	}
 	if c.APIKey != "" {
 		m["api_key"] = c.APIKey

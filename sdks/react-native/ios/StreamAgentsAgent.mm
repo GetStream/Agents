@@ -2,13 +2,11 @@
 
 #ifdef RCT_NEW_ARCH_ENABLED
 
-#if __has_include(<stream_agents_react_native/stream_agents_react_native-Swift.h>)
-#import <stream_agents_react_native/stream_agents_react_native-Swift.h>
-#elif __has_include("stream_agents_react_native-Swift.h")
-#import "stream_agents_react_native-Swift.h"
-#else
-#error "Unable to import generated Swift header for StreamAgentsAgent."
-#endif
+#import "StreamAgentsAgentAPI.h"
+
+// Implemented in StreamAgentsAgentModule.swift.
+@interface StreamAgentsAgentModule : NSObject <StreamAgentsAgentModuleAPI>
+@end
 
 @implementation StreamAgentsAgent {
   StreamAgentsAgentModule *moduleInstance;

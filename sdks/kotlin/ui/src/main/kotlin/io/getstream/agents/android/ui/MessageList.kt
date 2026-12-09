@@ -2,11 +2,15 @@
 
 package io.getstream.agents.android.ui
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.FileUriExposedException
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -23,6 +27,8 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +51,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
@@ -70,12 +77,21 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,6 +168,7 @@ private fun MessageListContent(
     val messages by state.messages.collectAsStateWithLifecycle()
     val status by state.status.collectAsStateWithLifecycle()
     val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
+    val isLoadingOlder by state.isLoadingOlderMessages.collectAsStateWithLifecycle()
 
     // The rows show only the replies on screen, so the host takes every reply's UI first, and a
     // streamed card grows from its first piece to the whole document.
@@ -197,6 +214,12 @@ private fun MessageListContent(
     val activeThinking = thinking?.takeIf { !isStreamingAssistantText }
 
     var autoScrollEnabled by remember { mutableStateOf(true) }
+
+    // When the latest turn began thinking, so its clock counts on into the reply's first reasoning.
+    var thinkingSince by remember(latestUserId) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(latestUserId, thinking != null) {
+        if (thinking != null && thinkingSince == null) thinkingSince = System.currentTimeMillis()
+    }
 
     // Pause auto-scroll when the user manually scrolls away from the bottom; resume when they return.
     LaunchedEffect(listState) {
@@ -244,6 +267,18 @@ private fun MessageListContent(
         }
     }
 
+    // A reply that is typed out grows between updates, so keep following it while pinned.
+    val isGenerating = lastMessage?.isGenerating == true
+    LaunchedEffect(isGenerating, listState) {
+        if (!isGenerating) return@LaunchedEffect
+        snapshotFlow { listState.canScrollForward }
+            .collect { canScrollForward ->
+                if (canScrollForward && autoScrollEnabled && !listState.isScrollInProgress) {
+                    listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                }
+            }
+    }
+
     // Load older pages when scrolling to the top.
     val shouldLoadOlder by remember(listState, hasOlderMessages, messages.size) {
         derivedStateOf {
@@ -285,15 +320,17 @@ private fun MessageListContent(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            factory.AssistantMessage(
-                                AssistantMessageParams(
-                                    message = msg,
-                                    onDecideTool = onDecideTool,
-                                    onConnectTool = onConnectTool,
-                                    onDeclineAuthorization = onDeclineAuthorization,
-                                    onRetryAuthorization = onRetryAuthorization,
-                                ),
-                            )
+                            CompositionLocalProvider(LocalThinkingSince provides thinkingSince) {
+                                factory.AssistantMessage(
+                                    AssistantMessageParams(
+                                        message = msg,
+                                        onDecideTool = onDecideTool,
+                                        onConnectTool = onConnectTool,
+                                        onDeclineAuthorization = onDeclineAuthorization,
+                                        onRetryAuthorization = onRetryAuthorization,
+                                    ),
+                                )
+                            }
                             factory.ReplyActions(
                                 ReplyActionsParams(
                                     message = msg,
@@ -310,7 +347,7 @@ private fun MessageListContent(
                     key = "__agent_thinking__",
                     contentType = "thinking",
                 ) {
-                    AgentThinkingIndicator(thinking = activeThinking)
+                    AgentThinkingIndicator(thinking = activeThinking, since = thinkingSince)
                 }
             }
 
@@ -327,6 +364,18 @@ private fun MessageListContent(
             ) {
                 Spacer(Modifier.height(1.dp))
             }
+        }
+
+        if (isLoadingOlder) {
+            val loadingDescription = stringResource(R.string.stream_ai_loading_older)
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 8.dp)
+                    .size(20.dp)
+                    .semantics { contentDescription = loadingDescription },
+            )
         }
 
         AnimatedVisibility(
@@ -391,10 +440,35 @@ internal fun DefaultUserMessage(params: UserMessageParams) {
             }
         }
         if (message.text.isNotBlank()) {
+            // A long press copies the message.
+            val clipboard = LocalClipboard.current
+            val haptics = LocalHapticFeedback.current
+            val scope = rememberCoroutineScope()
+            val copyLabel = stringResource(R.string.stream_ai_reply_copy)
+            val copy = remember(message.text, clipboard, scope) {
+                fun() {
+                    scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, message.text))) }
+                }
+            }
             Surface(
                 shape = LocalStreamAIShapes.current.userBubble,
                 color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.widthIn(max = 312.dp),
+                modifier = Modifier
+                    .widthIn(max = 312.dp)
+                    .pointerInput(copy) {
+                        detectTapGestures(
+                            onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                copy()
+                            },
+                        )
+                    }
+                    .semantics {
+                        onLongClick(label = copyLabel) {
+                            copy()
+                            true
+                        }
+                    },
             ) {
                 Text(
                     text = message.text,
@@ -416,11 +490,23 @@ internal fun DefaultAttachmentView(params: AttachmentParams) {
     val attachment = params.attachment
     val isImage = attachment.kind == MessageAttachment.Kind.Image ||
         attachment.mimeType?.startsWith("image/") == true
+    // A tap opens the attachment in an app that shows it.
+    val context = LocalContext.current
+    val openIntent = remember(attachment) { attachmentViewIntent(attachment) }
+    val openModifier = if (openIntent != null) {
+        Modifier.clickable(
+            onClickLabel = stringResource(R.string.stream_ai_attachment_open),
+            role = Role.Button,
+        ) { openAttachment(context, openIntent) }
+    } else {
+        Modifier
+    }
     if (isImage) {
         ImageAttachmentCard(
             uri = attachment.uri,
             contentDescription = attachment.name ?: stringResource(R.string.stream_ai_attachment_image),
             modifier = params.modifier,
+            openModifier = openModifier,
         )
         return
     }
@@ -428,7 +514,48 @@ internal fun DefaultAttachmentView(params: AttachmentParams) {
     FileAttachmentChip(
         attachment = attachment,
         modifier = params.modifier,
+        openModifier = openModifier,
     )
+}
+
+/**
+ * The type an attachment opens as: its MIME type, or a wildcard for its kind. `null` for a web
+ * address, which opens in whatever app handles the link.
+ */
+internal fun attachmentViewType(kind: MessageAttachment.Kind, mimeType: String?, scheme: String?): String? {
+    val lowerScheme = scheme?.lowercase(Locale.US)
+    if (lowerScheme == "http" || lowerScheme == "https") return null
+    return mimeType?.takeIf { it.contains('/') } ?: when (kind) {
+        MessageAttachment.Kind.Image -> "image/*"
+        MessageAttachment.Kind.Video -> "video/*"
+        MessageAttachment.Kind.Audio -> "audio/*"
+        MessageAttachment.Kind.File -> "*/*"
+    }
+}
+
+/** An intent that views [attachment], or `null` when it has no URI. */
+internal fun attachmentViewIntent(attachment: MessageAttachment): Intent? {
+    val uri = attachment.uri ?: return null
+    val type = attachmentViewType(attachment.kind, attachment.mimeType, uri.scheme)
+    return Intent(Intent.ACTION_VIEW).apply {
+        if (type != null) setDataAndType(uri, type) else data = uri
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+}
+
+/** Opens [intent] in the app that views its attachment, and does nothing when none can. */
+internal fun openAttachment(context: Context, intent: Intent) {
+    // Outside an activity the viewer needs a task of its own.
+    if (context.findActivity() == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        // No app on the device views this attachment.
+    } catch (_: FileUriExposedException) {
+        // A file:// address can't be handed to another app.
+    } catch (_: SecurityException) {
+        // The right to read it is gone, as after a restart, so it can't be handed on.
+    }
 }
 
 @Composable
@@ -436,14 +563,16 @@ private fun ImageAttachmentCard(
     uri: Uri?,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    openModifier: Modifier = Modifier,
 ) {
     val bitmap by rememberAsyncImageBitmap(uri)
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
+    val shape = LocalStreamAIShapes.current.imageAttachment
 
     Surface(
-        modifier = modifier,
-        shape = LocalStreamAIShapes.current.imageAttachment,
+        modifier = modifier.clip(shape).then(openModifier),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = border,
     ) {
@@ -477,6 +606,7 @@ private fun ImageAttachmentCard(
 private fun FileAttachmentChip(
     attachment: MessageAttachment,
     modifier: Modifier = Modifier,
+    openModifier: Modifier = Modifier,
 ) {
     val isVideo = attachment.kind == MessageAttachment.Kind.Video ||
         attachment.mimeType?.startsWith("video/") == true
@@ -486,9 +616,14 @@ private fun FileAttachmentChip(
     val outlineColor = MaterialTheme.colorScheme.outlineVariant
     val border = remember(outlineColor) { BorderStroke(1.dp, outlineColor) }
 
+    val shape = LocalStreamAIShapes.current.fileChip
+
     Surface(
-        modifier = modifier.widthIn(max = 260.dp),
-        shape = LocalStreamAIShapes.current.fileChip,
+        modifier = modifier
+            .widthIn(max = 260.dp)
+            .clip(shape)
+            .then(openModifier),
+        shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         border = border,
     ) {
@@ -527,9 +662,10 @@ private fun FileAttachmentChip(
 @Composable
 private fun AgentThinkingIndicator(
     thinking: ThinkingStatus.Thinking,
+    since: Long?,
     modifier: Modifier = Modifier,
 ) {
-    val displayLabel = when {
+    val label = when {
         !thinking.label.isNullOrBlank() -> thinking.label
         thinking.skills.isNotEmpty() -> {
             val separator = stringResource(R.string.stream_ai_list_conjunction)
@@ -537,7 +673,14 @@ private fun AgentThinkingIndicator(
             stringResource(R.string.stream_ai_thinking_working_on, formatted)
         }
         thinking.isWorking -> stringResource(R.string.stream_ai_thinking_checking_sources)
-        else -> stringResource(R.string.stream_ai_thinking)
+        else -> null
+    }
+    val announcedLabel = label ?: stringResource(R.string.stream_ai_thinking)
+    // Plain thinking counts the seconds it takes.
+    val displayLabel = label ?: run {
+        val elapsedMs by rememberThinkingClock(since)
+        thinkingElapsedText(elapsedMs)?.let { stringResource(R.string.stream_ai_reasoning_thinking_for, it) }
+            ?: announcedLabel
     }
 
     val animationsEnabled = rememberAnimationsEnabled()
@@ -575,7 +718,10 @@ private fun AgentThinkingIndicator(
             text = displayLabel,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.alpha(pulseAlpha),
+            modifier = Modifier
+                .alpha(pulseAlpha)
+                // The ticking seconds are left out of what is announced.
+                .clearAndSetSemantics { contentDescription = announcedLabel },
         )
     }
 }
