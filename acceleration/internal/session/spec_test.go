@@ -689,6 +689,23 @@ func (s *SpecSuite) TestShadowKeepsAGuestsRunsClientTools() {
 	s.Len(spec.Tools, 1)
 }
 
+// A guest can send turns into a scheduled run for its task, so the run goes without the sandbox, the
+// image model, the child agents and the camera of its config, as the guest's own session does.
+func (s *SpecSuite) TestAGuestsScheduledRunGoesWithoutTheSandboxImagesChildAgentsAndCamera() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions, Drawings: &imagejobs.Service{}}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}, Sandbox: store.AgentSandbox{Provider: "daytona"},
+		Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}}})
+	spec.Text, spec.SearchTarget = true, noSearch
+	asGuestsRun(&spec)
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Empty(spec.Sandbox)
+	s.Empty(spec.ImageTarget)
+	s.Empty(spec.Agents)
+	s.False(s.captures(manager, spec), "the vision skill's camera")
+}
+
 // asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
 func asGuestsRun(spec *Spec) {
 	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest

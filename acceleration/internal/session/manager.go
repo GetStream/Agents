@@ -3100,7 +3100,7 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	set := permission.For(spec.CallerKind, caller)
 	// Reading the skills costs a store query, so only a device that may lose session.video pays it. A
 	// device that carries on a backend's session keeps what its config turned on (CarriedOn).
-	if endUserKind(*spec) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+	if (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
 		spec.configCaptures, spec.checkedSkills = m.capturing(ctx, *spec)
 	}
 	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
