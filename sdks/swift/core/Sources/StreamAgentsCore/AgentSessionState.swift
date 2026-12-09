@@ -25,14 +25,18 @@ public final class AgentSessionState: ObservableObject {
     /// The conversation, oldest first: the question being sent last, and each tool call's
     /// answer on its way, or failed, on its card.
     @Published public fileprivate(set) var messages: [AIMessage] = [] {
-        didSet {
-            let any = !messages.isEmpty
-            if hasMessages != any {
-                hasMessages = any
-            }
-        }
+        didSet { countMessages() }
     }
-    /// Whether the conversation has any message.
+    /// For a fork, the conversation it was forked from, oldest first, up to where the fork's
+    /// history stops: shown above `messages`, and read-only, since the person goes on in the
+    /// fork. A fork's own conversation starts empty; its agent was handed this. Empty for a
+    /// session that is not a fork, a fork made without history, one whose parent cannot be read,
+    /// and while older messages of the fork's own are still to load. One level: a fork of a fork
+    /// shows its parent's turns, not its grandparent's, as its agent was handed.
+    @Published public fileprivate(set) var parentMessages: [AIMessage] = [] {
+        didSet { countMessages() }
+    }
+    /// Whether the conversation has any message, its parent's included.
     @Published public fileprivate(set) var hasMessages = false
     @Published public fileprivate(set) var status: ThinkingStatus = .idle
     /// Whether the channel holds messages before the oldest one loaded: `loadOlderMessages()`.
@@ -53,6 +57,13 @@ public final class AgentSessionState: ObservableObject {
     fileprivate var driver: (any Driver)?
 
     fileprivate init() { /* Made by `connect`, `fromSession` and `preview`. */ }
+
+    private func countMessages() {
+        let any = !messages.isEmpty || !parentMessages.isEmpty
+        if hasMessages != any {
+            hasMessages = any
+        }
+    }
 
     /// Whether it is a preview, with no session behind it.
     package var isPreview: Bool { driver is PreviewChat }
@@ -282,6 +293,10 @@ private final class LiveChat: Driver {
     private var connecting: Task<Void, Never>?
     private var sending: Task<Void, Never>?
     private var loading: Task<Void, Never>?
+    /// Reads what the session, a fork, carried of its parent's conversation.
+    private var readingHistory: Task<Void, Never>?
+    /// What the session carried of its parent's conversation, read-only.
+    private var history: [AIMessage] = []
     private let requests = Requests()
     private var isClosed = false
     /// The latest attempt to open the session. An earlier one can still be waiting, since reading
@@ -423,6 +438,7 @@ private final class LiveChat: Driver {
         connecting?.cancel()
         sending?.cancel()
         loading?.cancel()
+        readingHistory?.cancel()
         requests.cancelAll()
         following = []
         watching = nil
@@ -507,6 +523,7 @@ private final class LiveChat: Driver {
                 guard attempt == self.attempt, !isClosed else { return }
                 self.feed = feed
                 follow(session, feed)
+                readHistory(of: session)
             }
             state?.connection = .ready
             showOffline()
@@ -564,6 +581,38 @@ private final class LiveChat: Driver {
             })
         if state?.hasOlderMessages != hasOlderMessages {
             state?.hasOlderMessages = hasOlderMessages
+        }
+        showHistory()
+    }
+
+    /// Reads what `session`, if it is a fork, carried of its parent's conversation. Nothing to
+    /// answer in it: its calls ask nobody. One that cannot be read shows none, and the fork goes
+    /// on.
+    private func readHistory(of session: AgentSession) {
+        readingHistory?.cancel()
+        history = []
+        showHistory()
+        readingHistory = Task { [weak self] in
+            let read = try? await ForkHistory.read(session.session, backend: session.backend) { conversationID in
+                try await session.messages(in: conversationID)
+            }
+            guard let self, !Task.isCancelled, !isClosed, state?.session === session else { return }
+            history = (read ?? []).map { message in
+                var shown = AIMessage(message, userID: "", agentID: "")
+                shown.isGenerating = false
+                return shown
+            }
+            showHistory()
+        }
+    }
+
+    /// Shows the parent's conversation above the session's own, once nothing older of its own is
+    /// left to load in between.
+    private func showHistory() {
+        guard let state else { return }
+        let shown = state.hasOlderMessages ? [] : history
+        if state.parentMessages != shown {
+            state.parentMessages = shown
         }
     }
 

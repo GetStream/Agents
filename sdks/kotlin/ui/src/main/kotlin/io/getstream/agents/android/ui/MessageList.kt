@@ -129,7 +129,9 @@ private val AttachmentBitmapCache: LruCache<String, ImageBitmap> = run {
  * Scrollable AI message list backed by [AgentSessionState]: top-down turn layout, streaming
  * markdown + LaTeX, syntax-highlighted code blocks, collapsible reasoning, tool calls with live
  * running timers & inline approvals, audio notes, image/file attachments, pagination, and
- * auto-scroll with a floating scroll-to-latest button.
+ * auto-scroll with a floating scroll-to-latest button. A fork shows the conversation it was
+ * forked from, up to where its history stops, above its own and read-only
+ * ([AgentSessionState.parentMessages]).
  *
  * With [ui], a reply shows the UI the agent wrote for it in place of its text when one of the
  * host's renderers shows it, and grows it as the agent writes it. Keep one host for as long as
@@ -166,6 +168,7 @@ private fun MessageListContent(
     val factory = LocalAgentSessionComponentFactory.current
     val footer: @Composable () -> Unit = { factory.Footer(FooterParams(state = state, showToolCalls = showToolCalls)) }
     val messages by state.messages.collectAsStateWithLifecycle()
+    val parentMessages by state.parentMessages.collectAsStateWithLifecycle()
     val status by state.status.collectAsStateWithLifecycle()
     val hasOlderMessages by state.hasOlderMessages.collectAsStateWithLifecycle()
     val isLoadingOlder by state.isLoadingOlderMessages.collectAsStateWithLifecycle()
@@ -176,7 +179,7 @@ private fun MessageListContent(
 
     val thinking = status as? ThinkingStatus.Thinking
 
-    if (messages.isEmpty() && thinking == null) {
+    if (messages.isEmpty() && parentMessages.isEmpty() && thinking == null) {
         Column(modifier = modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -255,7 +258,7 @@ private fun MessageListContent(
     } else {
         0
     }
-    LaunchedEffect(messages.size, showThinking, streamingLength, animationsEnabled) {
+    LaunchedEffect(messages.size, parentMessages.size, showThinking, streamingLength, animationsEnabled) {
         if (!autoScrollEnabled) return@LaunchedEffect
         val total = listState.layoutInfo.totalItemsCount
         if (total <= 0) return@LaunchedEffect
@@ -306,6 +309,18 @@ private fun MessageListContent(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // A fork's parent's conversation, above the fork's own: read-only, so nothing to
+            // decide and no reply to act on.
+            items(
+                items = parentMessages,
+                key = { "parent:${it.id}" },
+                contentType = { it.role },
+            ) { msg ->
+                when (msg.role) {
+                    MessageRole.User -> factory.UserMessage(UserMessageParams(message = msg))
+                    MessageRole.Assistant -> factory.AssistantMessage(AssistantMessageParams(message = msg))
+                }
+            }
             items(
                 items = messages,
                 key = { it.id },

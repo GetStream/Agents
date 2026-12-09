@@ -167,6 +167,7 @@ class AgentSessionComponentFactoryTest {
     private fun sessionState() = AgentSessionState(
         connection = MutableStateFlow<SessionConnectionState>(SessionConnectionState.Ready),
         messages = MutableStateFlow(emptyList()),
+        parentMessages = MutableStateFlow(emptyList()),
         status = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle),
         hasMessages = MutableStateFlow(false),
         hasOlderMessages = MutableStateFlow(false),

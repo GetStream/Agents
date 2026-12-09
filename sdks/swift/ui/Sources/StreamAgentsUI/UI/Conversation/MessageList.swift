@@ -10,7 +10,9 @@ import SwiftUI
 /// The conversation starts at the top of the list and grows down. When the person sends a
 /// message, the list scrolls it to the top, and the reply streams in below it without moving
 /// anything on screen. A conversation that loads, or replaces the one shown, opens at its end,
-/// and a button brings the end back into view whenever it is out of it.
+/// and a button brings the end back into view whenever it is out of it. A fork shows the
+/// conversation it was forked from, up to where its history stops, above its own and read-only
+/// (``AgentSessionState/parentMessages``).
 ///
 /// Handles older-message pagination, thinking indicators, active tool calls, turn errors,
 /// generative UI, and custom rendering through ``AgentSessionComponentFactory``.
@@ -75,7 +77,14 @@ public struct MessageList<
         let loadOlder: (@MainActor () async -> Void)? = state.hasOlderMessages
             ? { @MainActor in state.loadOlderMessages() }
             : nil
-        let turns = AIMessageTurn.turns(of: entries)
+        // A fork's parent's conversation, above the fork's own: read-only, so no action and no UI
+        // to answer.
+        let history = AIMessageTurn.turns(
+            of: state.parentMessages.filter { !$0.hasEmptyContent }.map {
+                MessageListEntry(id: AnyHashable($0.id), message: $0, sentAttachments: [])
+            }
+        )
+        let turns = history + AIMessageTurn.turns(of: entries)
         let above = MessageListAbove(firstTurnID: turns.first?.id, loadsOlder: loadOlder != nil)
         // Both repeat harmlessly on every update: a turn's thinking starts and ends once, and
         // what is above the turns is noted only when it changes.
@@ -92,6 +101,7 @@ public struct MessageList<
             content: { height in
                 turnList(
                     turns,
+                    history: Set(history.map(\.id)),
                     isThinking: isThinking,
                     loadOlder: loadOlder,
                     effectiveShowToolCalls: effectiveShowToolCalls,
@@ -106,6 +116,7 @@ public struct MessageList<
     @ViewBuilder
     private func turnList(
         _ turns: [AIMessageTurn],
+        history: Set<AnyHashable>,
         isThinking: Bool,
         loadOlder: (@MainActor () async -> Void)?,
         effectiveShowToolCalls: Bool,
@@ -122,6 +133,7 @@ public struct MessageList<
         } else {
             turnStack(
                 turns,
+                history: history,
                 isThinking: isThinking,
                 loadOlder: loadOlder,
                 effectiveShowToolCalls: effectiveShowToolCalls,
@@ -131,9 +143,10 @@ public struct MessageList<
     }
 
     // The turns, the latest at least as tall as the list, after a spinner while older messages
-    // can still load.
+    // can still load. Those of `history`, the parent's, offer nothing to do.
     private func turnStack(
         _ turns: [AIMessageTurn],
+        history: Set<AnyHashable>,
         isThinking: Bool,
         loadOlder loadOlderMessages: (@MainActor () async -> Void)?,
         effectiveShowToolCalls: Bool,
@@ -145,14 +158,15 @@ public struct MessageList<
             }
             ForEach(turns) { turn in
                 let isLatest = turn.id == turns.last?.id
+                let isHistory = history.contains(turn.id)
                 VStack(alignment: .leading, spacing: layout.spacingMd) {
                     ForEach(turn.entries) { entry in
                         MessageListEntryView(
                             entry: entry,
                             factory: componentFactory,
-                            host: ui,
+                            host: isHistory ? nil : ui,
                             state: state,
-                            actions: actions
+                            actions: isHistory ? [] : actions
                         )
                         .equatable()
                     }

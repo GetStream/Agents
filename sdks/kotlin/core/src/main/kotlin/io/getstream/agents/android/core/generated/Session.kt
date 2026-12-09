@@ -29,6 +29,7 @@ import io.getstream.agents.android.core.generated.SessionCallOutcome
 import io.getstream.agents.android.core.generated.SessionEndFault
 import io.getstream.agents.android.core.generated.SessionEndReason
 import io.getstream.agents.android.core.generated.SessionEndStage
+import io.getstream.agents.android.core.generated.SessionForkPoint
 import io.getstream.agents.android.core.generated.SessionModality
 import io.getstream.agents.android.core.generated.SessionMode
 import io.getstream.agents.android.core.generated.SessionState
@@ -65,6 +66,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param endFault 
  * @param endReason 
  * @param endStage 
+ * @param forkPoint 
  * @param forkedFrom The session this one continued from, empty for one opened fresh.
  * @param incognito Nothing about this session was recorded. It is reported so a caller can see that what they asked for is what they got, but it is never read back from storage: an incognito session has no row to read it from.
  * @param instructions What the agent was told, the session's own or its config's. Read by a backend only: a device is never given it.
@@ -156,6 +158,9 @@ internal data class Session (
 
     @Contextual @SerialName(value = "end_stage")
     val endStage: SessionEndStage? = null,
+
+    @SerialName(value = "fork_point")
+    val forkPoint: SessionForkPoint? = null,
 
     /* The session this one continued from, empty for one opened fresh. */
     @SerialName(value = "forked_from")

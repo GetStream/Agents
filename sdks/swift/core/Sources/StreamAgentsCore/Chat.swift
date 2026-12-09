@@ -29,7 +29,39 @@ extension AgentSession {
                 "this session keeps no transcript, so there is no channel to read: an incognito "
                     + "session never has one")
         }
-        let cid = try ChannelId(cid: session.conversationID)
+        return try await channel(ChannelQuery(cid: try ChannelId(cid: session.conversationID)))
+    }
+
+    /// Every message of the channel `conversationID` that is not deleted, oldest first, read
+    /// once rather than followed: a fork's parent's conversation, which shows above the fork's
+    /// own (`ForkHistory`).
+    func messages(in conversationID: String) async throws -> [AgentMessage] {
+        // Its state alone: the screen does not follow it.
+        var query = ChannelQuery(cid: try ChannelId(cid: conversationID), pageSize: 100)
+        query.options = .state
+        let channel = try await channel(query)
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+            channel.synchronize { error in
+                if let error { done.resume(throwing: error) } else { done.resume() }
+            }
+        }
+        // A page that loads nothing more ends it too, so a channel that never says it is
+        // complete is not asked forever.
+        var loaded = -1
+        while !channel.hasLoadedAllPreviousMessages, channel.messages.count > loaded {
+            loaded = channel.messages.count
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+                channel.loadPreviousMessages(limit: 100) { error in
+                    if let error { done.resume(throwing: error) } else { done.resume() }
+                }
+            }
+        }
+        return channel.messages.reversed().filter { $0.deletedAt == nil }
+            .map { AgentMessage($0, reasoning: LiveReasoning(), customData: nil) }
+    }
+
+    /// The channel `query` asks for, on the client every session of this user shares.
+    private func channel(_ query: ChannelQuery) async throws -> ChatChannelController {
         let backend = backend
         let client = try await backend.shared(
             kind,
@@ -40,7 +72,7 @@ extension AgentSession {
         if let connected = client.currentUserId {
             try backend.check("chat", connectedAs: connected, opening: "conversation")
         }
-        return client.channelController(for: cid)
+        return client.channelController(for: query)
     }
 }
 

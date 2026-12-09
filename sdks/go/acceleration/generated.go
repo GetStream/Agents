@@ -10004,6 +10004,9 @@ type Session struct {
 	// EndStage How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.
 	EndStage *SessionEndStage `json:"end_stage,omitempty"`
 
+	// ForkPoint Where the history that a fork carried from its parent stops.
+	ForkPoint *SessionForkPoint `json:"fork_point,omitempty"`
+
 	// ForkedFrom The session this one continued from, empty for one opened fresh.
 	ForkedFrom *string `json:"forked_from,omitempty"`
 	Id         string  `json:"id"`
@@ -10158,6 +10161,15 @@ type SessionFilter struct {
 
 	// UserId Matches one value exactly: "value" is short for {"$eq": "value"}.
 	UserId *Equals `json:"user_id,omitempty"`
+}
+
+// SessionForkPoint Where the history that a fork carried from its parent stops.
+type SessionForkPoint struct {
+	// Messages If true, the fork carried its parent's history. If false, it carried none.
+	Messages bool `json:"messages"`
+
+	// ResponseId The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at.
+	ResponseId *string `json:"response_id,omitempty"`
 }
 
 // SessionMemory The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.

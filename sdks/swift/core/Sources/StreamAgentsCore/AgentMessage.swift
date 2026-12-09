@@ -30,6 +30,12 @@ struct AgentMessage: Sendable {
     /// a tool call it shows carries. Empty when it has none.
     let requestID: String
     let turnID: String
+    /// When Stream Chat says it was written. Nil for an incognito session's turns.
+    let createdAt: Date?
+    /// The response it belongs to (its `support_branch`), as the router marks the question and
+    /// reply of a turn written in a conversation it records. Empty for one with no mark, such as
+    /// a turn spoken on a call.
+    let responseID: String
     /// Each reply's thinking in full, from the channel's live updates.
     private let reasoning: LiveReasoning
     /// The whole of each round of an incognito reply's thinking, by its step.
@@ -45,14 +51,27 @@ struct AgentMessage: Sendable {
                 + message.fileAttachments.map {
                     .file($0.assetURL, name: $0.title, size: $0.file.size, mimeType: $0.file.mimeType.nonBlank)
                 },
-            reasoning: reasoning, customData: customData)
+            createdAt: message.createdAt, reasoning: reasoning, customData: customData)
+    }
+
+    /// A message of a branch the conversation's channel no longer shows, as the router kept it.
+    init(_ message: BranchMessage) {
+        self.init(
+            id: message.id, text: message.text, extraData: message.custom, writtenBy: message.userId,
+            steps: message.attachments.compactMap { attachment in
+                guard let type = attachment["type"]?.stringValue,
+                    let payload = try? JSONEncoder().encode(attachment)
+                else { return nil }
+                return (type: type, payload: payload)
+            },
+            createdAt: message.createdAt)
     }
 
     /// One of the channel's messages, by what it holds: its custom data, its author, and its
     /// attachments' types and payloads, of which the router's steps become `parts`.
     init(
         id: String, text: String, extraData: [String: RawJSON], writtenBy: String,
-        steps: [(type: String, payload: Data)], attachments: [MessageAttachment] = [],
+        steps: [(type: String, payload: Data)], attachments: [MessageAttachment] = [], createdAt: Date? = nil,
         reasoning: LiveReasoning = LiveReasoning(), customData: [String: RawJSON]? = nil
     ) {
         self.id = id
@@ -68,6 +87,8 @@ struct AgentMessage: Sendable {
         let runtime = extraData["support_runtime"]?.dictionaryValue
         requestID = runtime?["command_id"]?.stringValue ?? ""
         turnID = runtime?["turn_id"]?.stringValue ?? ""
+        self.createdAt = createdAt
+        responseID = extraData["support_branch"]?.dictionaryValue?["response_id"]?.stringValue ?? ""
         self.reasoning = reasoning
         thinking = [:]
     }
@@ -86,6 +107,8 @@ struct AgentMessage: Sendable {
         isTurn = true
         requestID = ""
         turnID = ""
+        createdAt = nil
+        responseID = ""
         reasoning = LiveReasoning()
         thinking = message.reasoning
     }

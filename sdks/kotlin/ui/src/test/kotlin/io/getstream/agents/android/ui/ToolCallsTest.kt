@@ -357,6 +357,7 @@ class ToolCallsTest {
         val state = AgentSessionState(
             connection = kotlinx.coroutines.flow.MutableStateFlow(SessionConnectionState.Ready),
             messages = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
+            parentMessages = kotlinx.coroutines.flow.MutableStateFlow(emptyList()),
             status = kotlinx.coroutines.flow.MutableStateFlow(ThinkingStatus.Idle),
             hasMessages = kotlinx.coroutines.flow.MutableStateFlow(false),
             hasOlderMessages = kotlinx.coroutines.flow.MutableStateFlow(false),

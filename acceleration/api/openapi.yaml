@@ -9792,6 +9792,10 @@ components:
           $ref: '#/components/schemas/SessionEndStage'
           description: How far the session had got when it ended. Absent while it is running.
           readOnly: true
+        fork_point:
+          $ref: '#/components/schemas/SessionForkPoint'
+          description: Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for a fork made before this was kept.
+          readOnly: true
         forked_from:
           description: The session this one continued from, empty for one opened fresh.
           type: string
@@ -10006,6 +10010,18 @@ components:
         user_id:
           $ref: '#/components/schemas/Equals'
           description: 'Whose sessions to list. Only a server-side caller may set it: an end user is narrowed to their own whatever they ask for. Only at the top level of the filter or in a top-level $and.'
+      type: object
+    SessionForkPoint:
+      description: Where the history that a fork carried from its parent stops.
+      properties:
+        messages:
+          description: If true, the fork carried its parent's history. If false, it carried none.
+          type: boolean
+        response_id:
+          description: The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at.
+          type: string
+      required:
+        - messages
       type: object
     SessionMemory:
       description: 'The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.'

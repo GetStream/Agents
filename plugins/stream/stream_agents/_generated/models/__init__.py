@@ -540,6 +540,7 @@ from .session_end_reason import SessionEndReason
 from .session_end_stage import SessionEndStage
 from .session_filter import SessionFilter
 from .session_filter_custom import SessionFilterCustom
+from .session_fork_point import SessionForkPoint
 from .session_memory import SessionMemory
 from .session_memory_filter import SessionMemoryFilter
 from .session_modality import SessionModality
@@ -1241,6 +1242,7 @@ __all__ = (
     "SessionEndStage",
     "SessionFilter",
     "SessionFilterCustom",
+    "SessionForkPoint",
     "SessionMemory",
     "SessionMemoryFilter",
     "SessionModality",

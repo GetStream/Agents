@@ -2008,6 +2008,7 @@ final class Session {
     this.endFault,
     this.endReason,
     this.endStage,
+    this.forkPoint,
     this.forkedFrom,
     required this.id,
     this.incognito,
@@ -2087,6 +2088,10 @@ final class Session {
       endStage: switch (json['end_stage']) {
         null => null,
         final Object value => _string(value, 'Session.end_stage'),
+      },
+      forkPoint: switch (json['fork_point']) {
+        null => null,
+        final Object value => SessionForkPoint.fromJson(value),
       },
       forkedFrom: switch (json['forked_from']) {
         null => null,
@@ -2202,6 +2207,7 @@ final class Session {
   final String? endFault;
   final String? endReason;
   final String? endStage;
+  final SessionForkPoint? forkPoint;
   final String? forkedFrom;
   final String id;
   final bool? incognito;
@@ -2246,6 +2252,7 @@ final class Session {
     'end_fault': ?endFault,
     'end_reason': ?endReason,
     'end_stage': ?endStage,
+    if (forkPoint case final value?) 'fork_point': value.toJson(),
     'forked_from': ?forkedFrom,
     'id': id,
     'incognito': ?incognito,
@@ -2440,6 +2447,27 @@ final class SessionFilter {
     if (text case final value?) 'text': value.toJson(),
     'user_id': ?userId,
   };
+}
+
+/// Where the history that a fork carried from its parent stops.
+final class SessionForkPoint {
+  const SessionForkPoint({required this.messages, this.responseId});
+
+  factory SessionForkPoint.fromJson(Object? value) {
+    final json = _object(value, 'SessionForkPoint');
+    return SessionForkPoint(
+      messages: _bool(json['messages'], 'SessionForkPoint.messages'),
+      responseId: switch (json['response_id']) {
+        null => null,
+        final Object value => _string(value, 'SessionForkPoint.response_id'),
+      },
+    );
+  }
+
+  final bool messages;
+  final String? responseId;
+
+  Map<String, Object?> toJson() => {'messages': messages, 'response_id': ?responseId};
 }
 
 /// The memory of a session: whether it is on, and whose memories the session keeps.

@@ -6,6 +6,10 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.Conversation
+import io.getstream.agents.android.core.InternalAgentsApi
+import io.getstream.agents.android.core.LiveReasoning
+import io.getstream.agents.android.core.parentMessages
+import io.getstream.chat.android.models.Message
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -57,8 +61,17 @@ public sealed interface SessionConnectionState {
 public class AgentSessionState internal constructor(
     public val connection: StateFlow<SessionConnectionState>,
     public val messages: StateFlow<List<AIMessage>>,
+    /**
+     * For a fork, the conversation it was forked from, oldest first, up to where the fork's
+     * history stops: shown above [messages], and read-only, since the person goes on in the
+     * fork. A fork's own conversation starts empty; its agent was handed this. Empty for a
+     * session that is not a fork, a fork made without history, one whose parent cannot be read,
+     * and while older messages of the fork's own are still to load. One level: a fork of a fork
+     * shows its parent's turns, not its grandparent's, as its agent was handed.
+     */
+    public val parentMessages: StateFlow<List<AIMessage>>,
     public val status: StateFlow<ThinkingStatus>,
-    /** Whether the conversation has at least one message. */
+    /** Whether the conversation has at least one message, its parent's included. */
     public val hasMessages: StateFlow<Boolean>,
     /** Whether older message pages can be fetched via [loadOlderMessages]. */
     public val hasOlderMessages: StateFlow<Boolean>,
@@ -230,6 +243,7 @@ public class AgentSessionState internal constructor(
             return AgentSessionState(
                 connection = MutableStateFlow(connection).asStateFlow(),
                 messages = engine.messages,
+                parentMessages = MutableStateFlow(emptyList<AIMessage>()).asStateFlow(),
                 status = engine.status,
                 hasMessages = hasMessages,
                 hasOlderMessages = engine.hasOlderMessages,
@@ -292,6 +306,7 @@ private class LiveSessionController(
     private val observedToolStarts = HashMap<String, Long>()
 
     private val messagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
+    private val parentMessagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
     private val statusFlow = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle)
     private val hasMessagesFlow = MutableStateFlow(false)
     private val hasOlderMessagesFlow = MutableStateFlow(false)
@@ -372,6 +387,18 @@ private class LiveSessionController(
                         publishMessages()
                     }
                 }
+                val history = MutableStateFlow<List<AIMessage>>(emptyList())
+                if (context != null) {
+                    childScope.launch { history.value = readHistory(session, context) }
+                }
+                childScope.launch {
+                    // Shown once nothing older of the fork's own is left to load in between.
+                    combine(history, engine.hasOlderMessages) { read, older -> if (older) emptyList() else read }
+                        .collect {
+                            parentMessagesFlow.value = it
+                            publishMessages()
+                        }
+                }
                 childScope.launch {
                     engine.status.collect { statusFlow.value = it }
                 }
@@ -416,6 +443,19 @@ private class LiveSessionController(
                 )
             }
         }
+    }
+
+    /**
+     * What [session], if it is a fork, carried of its parent's conversation. Nothing to answer in
+     * it: its calls ask nobody. One that cannot be read shows none, and the fork goes on.
+     */
+    @OptIn(InternalAgentsApi::class)
+    private suspend fun readHistory(session: AgentSession, context: Context): List<AIMessage> = try {
+        session.parentMessages(context).map(::historyMessage)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        emptyList()
     }
 
     private fun updateToolCalls(conv: Conversation) {
@@ -521,7 +561,7 @@ private class LiveSessionController(
         val queued = synchronized(unsent) { unsent.map { (id, attempt) -> attempt.asPendingMessage(id) } }
         val msgs = if (queued.isEmpty()) engineMessages else engineMessages + queued
         messagesFlow.value = msgs
-        hasMessagesFlow.value = msgs.isNotEmpty()
+        hasMessagesFlow.value = msgs.isNotEmpty() || parentMessagesFlow.value.isNotEmpty()
     }
 
     fun stop() {
@@ -606,6 +646,7 @@ private class LiveSessionController(
     fun toPublicState(): AgentSessionState = AgentSessionState(
         connection = connection.asStateFlow(),
         messages = messagesFlow.asStateFlow(),
+        parentMessages = parentMessagesFlow.asStateFlow(),
         status = statusFlow.asStateFlow(),
         hasMessages = hasMessagesFlow.asStateFlow(),
         hasOlderMessages = hasOlderMessagesFlow.asStateFlow(),
@@ -625,3 +666,17 @@ private class LiveSessionController(
         latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }
+
+/**
+ * A message of a fork's parent's conversation, as the fork shows it: read-only, so it is not being
+ * written and, as no agent of the fork wrote it, none of its tool calls asks to be allowed or
+ * connected.
+ */
+internal fun historyMessage(message: Message): AIMessage = buildChannelMessage(
+    message,
+    LiveReasoning(),
+    null,
+    startTimeLookup = { _, _, _ -> null },
+    agentId = "",
+    userId = "",
+).copy(isGenerating = false)

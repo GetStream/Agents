@@ -638,6 +638,10 @@ public final class io/getstream/agents/android/core/FileGuestStore : io/getstrea
 	public fun write (Ljava/lang/String;)V
 }
 
+public final class io/getstream/agents/android/core/ForkHistoryKt {
+	public static final fun parentMessages (Lio/getstream/agents/android/core/AgentSession;Landroid/content/Context;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class io/getstream/agents/android/core/ForkOptions {
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/Boolean;Z)V
@@ -663,6 +667,20 @@ public final class io/getstream/agents/android/core/ForkOptions {
 	public final fun getResponseId ()Ljava/lang/String;
 	public final fun getTitle ()Ljava/lang/String;
 	public final fun getWithoutHistory ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class io/getstream/agents/android/core/ForkPoint {
+	public fun <init> (ZLjava/lang/String;)V
+	public synthetic fun <init> (ZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Z
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (ZLjava/lang/String;)Lio/getstream/agents/android/core/ForkPoint;
+	public static synthetic fun copy$default (Lio/getstream/agents/android/core/ForkPoint;ZLjava/lang/String;ILjava/lang/Object;)Lio/getstream/agents/android/core/ForkPoint;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCarriedHistory ()Z
+	public final fun getResponseId ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -1137,8 +1155,8 @@ public final class io/getstream/agents/android/core/SearchHit {
 }
 
 public final class io/getstream/agents/android/core/Session {
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ForkPoint;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ForkPoint;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/lang/String;
 	public final fun component11 ()Ljava/lang/String;
@@ -1155,6 +1173,7 @@ public final class io/getstream/agents/android/core/Session {
 	public final fun component21 ()Lkotlin/time/Instant;
 	public final fun component22 ()Lkotlin/time/Instant;
 	public final fun component23 ()Lkotlin/time/Instant;
+	public final fun component24 ()Lio/getstream/agents/android/core/ForkPoint;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
 	public final fun component5 ()Ljava/lang/String;
@@ -1162,8 +1181,8 @@ public final class io/getstream/agents/android/core/Session {
 	public final fun component7 ()Z
 	public final fun component8-Y1cKRFE ()Ljava/lang/String;
 	public final fun component9-a4hYh5Y ()Ljava/lang/String;
-	public final fun copy-BCk-ywk (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lio/getstream/agents/android/core/Session;
-	public static synthetic fun copy-BCk-ywk$default (Lio/getstream/agents/android/core/Session;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lio/getstream/agents/android/core/Session;
+	public final fun copy-jbYAyYQ (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ForkPoint;)Lio/getstream/agents/android/core/Session;
+	public static synthetic fun copy-jbYAyYQ$default (Lio/getstream/agents/android/core/Session;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlinx/serialization/json/JsonObject;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lio/getstream/agents/android/core/ForkPoint;ILjava/lang/Object;)Lio/getstream/agents/android/core/Session;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAgent ()Ljava/lang/String;
 	public final fun getAgentId ()Ljava/lang/String;
@@ -1175,6 +1194,7 @@ public final class io/getstream/agents/android/core/Session {
 	public final fun getCreatedAt ()Lkotlin/time/Instant;
 	public final fun getCustom ()Lkotlinx/serialization/json/JsonObject;
 	public final fun getDescription ()Ljava/lang/String;
+	public final fun getForkPoint ()Lio/getstream/agents/android/core/ForkPoint;
 	public final fun getForkedFrom ()Ljava/lang/String;
 	public final fun getId ()Ljava/lang/String;
 	public final fun getInstructions ()Ljava/lang/String;

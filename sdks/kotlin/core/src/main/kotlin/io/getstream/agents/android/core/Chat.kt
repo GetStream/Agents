@@ -4,6 +4,8 @@ package io.getstream.agents.android.core
 
 import android.content.Context
 import io.getstream.chat.android.client.ChatClient
+import io.getstream.chat.android.client.api.models.Pagination
+import io.getstream.chat.android.client.api.models.QueryChannelRequest
 import io.getstream.chat.android.client.api.state.watchChannelAsState
 import io.getstream.chat.android.client.channel.ChannelClient
 import io.getstream.chat.android.client.channel.state.ChannelState
@@ -17,6 +19,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 
 private const val KIND = "chat"
+
+/** How many messages each read of a channel read once, rather than watched, asks for. */
+private const val READ_PAGE = 100
 
 /** The last client built here, so the process-wide instance can be told apart from the app's. */
 @Volatile private var builtHere: ChatClient? = null
@@ -64,6 +69,27 @@ public suspend fun AgentSession.channelState(
     return client.watchChannelAsState(channel, messageLimit, scope)
 }
 
+/**
+ * Every message of the channel [cid] that is not deleted, oldest first, read once rather than
+ * watched: a fork's parent's conversation, which shows above the fork's own ([ForkHistory]).
+ */
+internal suspend fun AgentSession.messages(context: Context, cid: String): List<Message> {
+    val channel = client(context).channel(cid)
+    var messages = emptyList<Message>()
+    var request = QueryChannelRequest().withState().withMessages(READ_PAGE)
+    while (true) {
+        val page = when (val read = channel.query(request).await()) {
+            is Result.Success -> read.value.messages
+            is Result.Failure -> throw AgentsException.ChatFailed(read.value.message)
+        }
+        messages = page + messages
+        // A page short of full is the oldest.
+        if (page.size < READ_PAGE) break
+        request = QueryChannelRequest().withState().withMessages(Pagination.LESS_THAN, page.first().id, READ_PAGE)
+    }
+    return messages.filter { it.deletedAt == null }
+}
+
 /** The client [chat] opens on, connected as the user `setUser` named, and the conversation's channel id. */
 private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String> {
     val channel = session.conversationId
@@ -73,6 +99,11 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
                 "session never has one",
         )
     }
+    return client(context) to channel
+}
+
+/** The client every session of this user shares, connected as the user `setUser` named. */
+private suspend fun AgentSession.client(context: Context): ChatClient {
     if (ChatClient.isInitialized && ChatClient.instance() !== builtHere) {
         adopt(backend, ChatClient.instance())
     }
@@ -82,7 +113,7 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
         disconnect = { it.disconnect(flushPersistence = false).await() },
     )
     client.getCurrentUser()?.id?.let { backend.checkConnectedAs("chat", it, "conversation") }
-    return client to channel
+    return client
 }
 
 /** Uses a client the app built without handing it over, if it is connected as the same user. */

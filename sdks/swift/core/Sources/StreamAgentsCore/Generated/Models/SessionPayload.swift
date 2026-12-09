@@ -27,6 +27,8 @@ final class SessionPayload: Sendable, Decodable {
     let endReason: SessionEndReason?
     /// How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.
     let endStage: SessionEndStage?
+    /// Where the history that a fork carried from its parent stops.
+    let forkPoint: SessionForkPoint?
     /// The session this one continued from, empty for one opened fresh.
     let forkedFrom: String?
     let id: String
@@ -79,7 +81,7 @@ final class SessionPayload: Sendable, Decodable {
     /// The voice speaking, in the provider's own terms. It is the provider's default when the session asked for none.
     let voice: String?
 
-    init(agent: String? = nil, agentId: String, callId: String, callOutcome: SessionCallOutcome? = nil, callType: String, closedAt: Date? = nil, configId: String? = nil, contextTruncated: Bool? = nil, conversationId: String? = nil, createdAt: Date, custom: [String: RawJSON]? = nil, description: String? = nil, endFault: SessionEndFault? = nil, endReason: SessionEndReason? = nil, endStage: SessionEndStage? = nil, forkedFrom: String? = nil, id: String, incognito: Bool? = nil, instructions: String? = nil, lastResponseAt: Date? = nil, llm: String? = nil, modality: SessionModality, mode: SessionMode? = nil, modelOverwrites: ModelOverwritesPayload? = nil, pinnedAt: Date? = nil, projectId: String? = nil, region: String? = nil, reviewNotes: String? = nil, reviewScore: Int? = nil, state: SessionState, sts: String? = nil, stt: String? = nil, subagent: String? = nil, summary: String? = nil, team: String? = nil, text: Bool? = nil, title: String? = nil, tts: String? = nil, usage: CallUsage? = nil, userId: String, video: SessionVideo? = nil, voice: String? = nil) {
+    init(agent: String? = nil, agentId: String, callId: String, callOutcome: SessionCallOutcome? = nil, callType: String, closedAt: Date? = nil, configId: String? = nil, contextTruncated: Bool? = nil, conversationId: String? = nil, createdAt: Date, custom: [String: RawJSON]? = nil, description: String? = nil, endFault: SessionEndFault? = nil, endReason: SessionEndReason? = nil, endStage: SessionEndStage? = nil, forkPoint: SessionForkPoint? = nil, forkedFrom: String? = nil, id: String, incognito: Bool? = nil, instructions: String? = nil, lastResponseAt: Date? = nil, llm: String? = nil, modality: SessionModality, mode: SessionMode? = nil, modelOverwrites: ModelOverwritesPayload? = nil, pinnedAt: Date? = nil, projectId: String? = nil, region: String? = nil, reviewNotes: String? = nil, reviewScore: Int? = nil, state: SessionState, sts: String? = nil, stt: String? = nil, subagent: String? = nil, summary: String? = nil, team: String? = nil, text: Bool? = nil, title: String? = nil, tts: String? = nil, usage: CallUsage? = nil, userId: String, video: SessionVideo? = nil, voice: String? = nil) {
         self.agent = agent
         self.agentId = agentId
         self.callId = callId
@@ -95,6 +97,7 @@ final class SessionPayload: Sendable, Decodable {
         self.endFault = endFault
         self.endReason = endReason
         self.endStage = endStage
+        self.forkPoint = forkPoint
         self.forkedFrom = forkedFrom
         self.id = id
         self.incognito = incognito
@@ -141,6 +144,7 @@ final class SessionPayload: Sendable, Decodable {
         self.endFault = try container.decodeIfPresent(SessionEndFault.self, forKey: .endFault)
         self.endReason = try container.decodeIfPresent(SessionEndReason.self, forKey: .endReason)
         self.endStage = try container.decodeIfPresent(SessionEndStage.self, forKey: .endStage)
+        self.forkPoint = try container.decodeIfPresent(SessionForkPoint.self, forKey: .forkPoint)
         self.forkedFrom = try container.decodeIfPresent(String.self, forKey: .forkedFrom)
         self.id = try container.decode(String.self, forKey: .id)
         self.incognito = try container.decodeIfPresent(Bool.self, forKey: .incognito)

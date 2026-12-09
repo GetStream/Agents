@@ -56,6 +56,11 @@ public data class Session(
     val lastResponseAt: Instant?,
     /** When this was pinned, or null for one that is not. */
     val pinnedAt: Instant? = null,
+    /**
+     * Where the history the fork carried from [forkedFrom] stops. Null for a session opened
+     * fresh, and for a fork made before the router kept it.
+     */
+    val forkPoint: ForkPoint? = null,
 ) {
     /**
      * Whether the session is still running. A state the router added after this SDK shipped
@@ -118,9 +123,22 @@ public data class Session(
             closedAt = instantOrNull(schema.closedAt),
             lastResponseAt = instantOrNull(schema.lastResponseAt),
             pinnedAt = instantOrNull(schema.pinnedAt),
+            forkPoint = schema.forkPoint?.let { ForkPoint(carriedHistory = it.messages, responseId = it.responseId) },
         )
     }
 }
+
+/** Where the history a fork carried from its parent stops: [Session.forkPoint]. */
+public data class ForkPoint(
+    /** Whether the fork carried its parent's history. False for one forked [ForkOptions.withoutHistory]. */
+    val carriedHistory: Boolean,
+    /**
+     * The parent's response the carried history ends with. Null for a fork that carried none,
+     * and for one of a parent that had recorded no response: its history is the parent's
+     * conversation as it was at the fork's [Session.createdAt].
+     */
+    val responseId: String? = null,
+)
 
 /** One page of a list, and where the next one starts. */
 public data class Page<T>(

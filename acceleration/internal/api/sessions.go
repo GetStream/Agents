@@ -1149,6 +1149,9 @@ func mergeStored(rendered *Session, row *store.AgentSession) {
 	if row.ForkedFrom != "" {
 		rendered.ForkedFrom = &row.ForkedFrom
 	}
+	if row.ForkPoint != nil {
+		rendered.ForkPoint = controller.RenderForkPoint(row.ForkPoint)
+	}
 	if !row.ModelOverwrites.Empty() {
 		rendered.ModelOverwrites = renderModelOverwrites(row.ModelOverwrites)
 	}

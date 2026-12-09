@@ -11848,6 +11848,9 @@ pub struct Session {
     ///How far the session had got when it ended. Absent while it is running.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub end_stage: ::std::option::Option<SessionEndStage>,
+    ///Where the history the fork carried from its parent stops. Absent for a session that is not a fork, and for a fork made before this was kept.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub fork_point: ::std::option::Option<SessionForkPoint>,
     ///The session this one continued from, empty for one opened fresh.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub forked_from: ::std::option::Option<::std::string::String>,
@@ -12191,6 +12194,15 @@ pub struct SessionFilter {
     ///Whose sessions to list. Only a server-side caller may set it: an end user is narrowed to their own whatever they ask for. Only at the top level of the filter or in a top-level $and.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_id: ::std::option::Option<Equals>,
+}
+///Where the history that a fork carried from its parent stops.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct SessionForkPoint {
+    ///If true, the fork carried its parent's history. If false, it carried none.
+    pub messages: bool,
+    ///The parent's response that the carried history ends with. If it is absent and messages is true, the history is the parent's conversation as it was at the fork's created_at.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub response_id: ::std::option::Option<::std::string::String>,
 }
 ///The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]

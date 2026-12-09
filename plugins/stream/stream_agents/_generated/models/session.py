@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from ..models.model_overwrites import ModelOverwrites
     from ..models.session_call_outcome import SessionCallOutcome
     from ..models.session_custom import SessionCustom
+    from ..models.session_fork_point import SessionForkPoint
     from ..models.session_video import SessionVideo
 
 
@@ -111,6 +112,7 @@ class Session:
         pinned_at (datetime.datetime | Unset): When the session was pinned. Absent for one that is not pinned.
         region (str | Unset): The shard the session is kept in, which answers for its logs. Set on a listed session of a
             deployment with shards.
+        fork_point (SessionForkPoint | Unset): Where the history that a fork carried from its parent stops.
     """
 
     agent_id: str
@@ -155,6 +157,7 @@ class Session:
     team: str | Unset = UNSET
     pinned_at: datetime.datetime | Unset = UNSET
     region: str | Unset = UNSET
+    fork_point: SessionForkPoint | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -266,6 +269,10 @@ class Session:
 
         region = self.region
 
+        fork_point: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.fork_point, Unset):
+            fork_point = self.fork_point.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -348,6 +355,8 @@ class Session:
             field_dict["pinned_at"] = pinned_at
         if region is not UNSET:
             field_dict["region"] = region
+        if fork_point is not UNSET:
+            field_dict["fork_point"] = fork_point
 
         return field_dict
 
@@ -357,6 +366,7 @@ class Session:
         from ..models.model_overwrites import ModelOverwrites
         from ..models.session_call_outcome import SessionCallOutcome
         from ..models.session_custom import SessionCustom
+        from ..models.session_fork_point import SessionForkPoint
         from ..models.session_video import SessionVideo
 
         d = dict(src_dict)
@@ -504,6 +514,13 @@ class Session:
 
         region = d.pop("region", UNSET)
 
+        _fork_point = d.pop("fork_point", UNSET)
+        fork_point: SessionForkPoint | Unset
+        if isinstance(_fork_point, Unset):
+            fork_point = UNSET
+        else:
+            fork_point = SessionForkPoint.from_dict(_fork_point)
+
         session = cls(
             agent_id=agent_id,
             call_id=call_id,
@@ -547,6 +564,7 @@ class Session:
             team=team,
             pinned_at=pinned_at,
             region=region,
+            fork_point=fork_point,
         )
 
         session.additional_properties = d
