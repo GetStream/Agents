@@ -729,6 +729,47 @@ func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAga
 	s.Equal(0.0, testutil.ToFloat64(counted)-before)
 }
 
+// enforcingTheApp makes the router enforce for the suite's app while the mode stays shadow, as
+// ROUTER_PERMISSIONS_ENFORCE_APPS does. The sessions' own checker stays in shadow.
+func (s *ShadowPermissionsSuite) enforcingTheApp() {
+	shadow := s.router.permissions
+	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow,
+		EnforceApps: []string{s.customerID()}}, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(func() { s.router.permissions = shadow })
+}
+
+// A frame is checked in the mode of its own app: a check given another app id would only count the
+// frame in an app that is listed for enforce.
+func (s *ShadowPermissionsSuite) TestAFrameIsRefusedInAnAppListedForEnforce() {
+	s.enforcingTheApp()
+	opened := s.serverClient.createSession(offTheRecord())
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "respond", Text: "hello"})
+
+	s.Equal(errcode.PermissionDenied, s.await(events, "error")["code"])
+}
+
+// A close frame that is refused does not end the socket as the caller's own close. Marked before the
+// check, the access line would say client_closed for a session that is still running.
+func (s *ShadowPermissionsSuite) TestARefusedCloseFrameIsNotTheCallersClose() {
+	s.enforcingTheApp()
+	userID := s.utils.uuid()
+	owner := session.Owner{CustomerID: s.customerID(), UserID: userID, Kind: readerKind}
+	opened, err := s.router.sessions.Create(s.T().Context(), session.Spec{CustomerID: s.customerID(), Text: true,
+		Incognito: true, Attribution: routing.Attribution{APIKey: "key"},
+		Caller: routing.Caller{UserID: userID}, CallerKind: readerKind})
+	s.Require().NoError(err)
+	var closing atomic.Bool
+
+	s.router.applyCommand(s.T().Context(), opened, session.Seat{Owner: owner},
+		routing.Caller{UserID: userID}, watcherCommand{Type: "close"}, &closing)
+
+	s.False(closing.Load())
+	_, held := s.router.sessions.Get(opened.ID(), owner)
+	s.True(held, "the session is still running")
+}
+
 // A guest the router minted holds a token of kind authenticated; counted under that kind it would
 // hide among signed-in users.
 func (s *ShadowPermissionsSuite) TestARouterMintedGuestIsCountedAsAGuest() {
