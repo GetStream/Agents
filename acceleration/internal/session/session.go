@@ -2865,16 +2865,20 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 }
 
 // capturing reports whether a skill the config names captures video. A config that names no skills
-// gets the built-in set without those (skills).
-func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, error) {
+// gets the built-in skills, and Manager.skills leaves out the ones that capture video.
+//
+// A failed read does not refuse the session, because a voice session with no subagent never loads its
+// skills. Manager.skills reads them again when the session loads them, and returns the error then. Until
+// then the skills count as capturing, so a device that may not use the camera still loses it.
+func (m *Manager) capturing(ctx context.Context, spec Spec) bool {
 	if len(spec.SkillNames) == 0 {
-		return false, nil
+		return false
 	}
 	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
 	if err != nil {
-		return false, stack.Wrap(err)
+		return true
 	}
-	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), nil
+	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo })
 }
 
 // namedSkills looks up skills by name, against the config's own and the built-in set.

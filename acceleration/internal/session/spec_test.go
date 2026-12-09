@@ -1003,14 +1003,31 @@ func (s *SpecSuite) TestSkillsThatCaptureNoVideoAreNoVideo() {
 	}
 }
 
-// The check reads the config's skills, so a name no skill has fails the session there, as it would
-// once the skills load. If the check let it through, it would read no camera from a skill it never found.
-func (s *SpecSuite) TestAGuestsSessionNamingNoSuchSkillIsRefused() {
+// A guest's voice session with no subagent never loads its skills, so a config that names a deleted
+// skill opened it before the check read skills. Shadow and off must still open it.
+func (s *SpecSuite) TestAFailedSkillReadRefusesNoSessionInShadowOrOff() {
+	for _, mode := range []config.PermissionsMode{config.PermissionsShadow, config.PermissionsOff} {
+		checker := permission.NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
+		manager := &Manager{options: ManagerOptions{Permissions: checker}}
+		spec := FromConfig(store.AgentConfig{Skills: []string{"deleted-skill"}, Models: store.AgentModels{Subagent: noSubagent}})
+		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+		s.NoError(manager.checkPermissions(s.T().Context(), &spec), mode)
+	}
+}
+
+// When the check cannot read the skills, they count as capturing, so a guest's session still loses
+// the camera. A session that loads its skills gets the error from the second read.
+func (s *SpecSuite) TestAGuestsSessionWhoseSkillsCannotBeReadLosesTheCameraAndFailsOnLoad() {
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"no-such-skill"}})
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 
-	s.ErrorContains(manager.checkPermissions(s.T().Context(), &spec), `there is no skill called "no-such-skill"`)
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.True(spec.dropped(permission.SessionVideo))
+	_, err := manager.skills(s.T().Context(), spec)
+	s.ErrorContains(err, `there is no skill called "no-such-skill"`)
 }
 
 // A guest carrying on a session the backend opened keeps what its config turned on, the camera of
