@@ -286,6 +286,7 @@ from .endpointing import Endpointing
 from .episode_cards_mode import EpisodeCardsMode
 from .equals_or_in_type_1 import EqualsOrInType1
 from .equals_type_1 import EqualsType1
+from .error_context import ErrorContext
 from .error_detail import ErrorDetail
 from .error_detail_exception_fields import ErrorDetailExceptionFields
 from .error_response import ErrorResponse
@@ -987,6 +988,7 @@ __all__ = (
     "EpisodeCardsMode",
     "EqualsOrInType1",
     "EqualsType1",
+    "ErrorContext",
     "ErrorDetail",
     "ErrorDetailExceptionFields",
     "ErrorResponse",

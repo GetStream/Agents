@@ -1164,7 +1164,8 @@ func (s *AdmissionSuite) tierLimitReached(answers map[string]ErrorDetail, limit,
 	for name, failure := range answers {
 		s.Equal(ErrorTypeInvalidRequest, failure.Type, name)
 		s.Equal("tier_limit_reached", failure.Code, name)
-		s.Equal(limit, failure.Limit, name)
+		s.Require().NotNil(failure.Context, name)
+		s.Equal(limit, failure.Context.Limit, name)
 		s.Contains(failure.Message, message, name)
 		s.NotContains(failure.Message, "+1555", "%s: the refusal does not name the number", name)
 	}
@@ -1199,7 +1200,7 @@ func (s *AdmissionSuite) TestACallToSomebodyWhoOptedOutIsACallRefused() {
 
 	for name, failure := range answers {
 		s.Equal("call_refused", failure.Code, name)
-		s.Empty(failure.Limit, name)
+		s.Nil(failure.Context, name)
 		s.Contains(failure.Message, "opted out", name)
 	}
 }

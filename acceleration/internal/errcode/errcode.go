@@ -92,7 +92,7 @@ const (
 	SystemLimitReached  = "system_limit_reached"
 	SpendLimitReached   = "spend_limit_reached"
 	UserLimitReached    = "user_limit_reached"
-	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
+	// Work the organization's tier limits refuse, with the limit in ErrorContext.Limit.
 	TierLimitReached = "tier_limit_reached"
 	// SpendCheckUnavailable is for billable work that this router refuses because it cannot
 	// share the spend of the organization with the other routers (internal/api/refusal).

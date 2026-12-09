@@ -2571,8 +2571,12 @@ module GetStream
           properties: %w[enabled when].freeze,
           required: [].freeze, open: false
         }.freeze,
+        "ErrorContext" => {
+          properties: %w[feature limit uses].freeze,
+          required: [].freeze, open: false
+        }.freeze,
         "ErrorDetail" => {
-          properties: %w[code doc_url exception_fields feature limit message type uses].freeze,
+          properties: %w[code context doc_url exception_fields message type].freeze,
           required: %w[message type code doc_url].freeze, open: false
         }.freeze,
         "ErrorResponse" => {

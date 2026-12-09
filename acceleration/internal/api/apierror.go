@@ -18,6 +18,7 @@ type (
 	APIError      = apierr.APIError
 	ErrorResponse = apierr.ErrorResponse
 	ErrorDetail   = apierr.ErrorDetail
+	ErrorContext  = apierr.ErrorContext
 )
 
 const (
@@ -106,7 +107,7 @@ const (
 	codeSystemLimitReached  = errcode.SystemLimitReached
 	codeSpendLimitReached   = errcode.SpendLimitReached
 	codeUserLimitReached    = errcode.UserLimitReached
-	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
+	// Work the organization's tier limits refuse, with the limit in ErrorContext.Limit.
 	codeTierLimitReached = errcode.TierLimitReached
 	// codeSpendCheckUnavailable is billable work refused while this router cannot share what it
 	// holds with the others (internal/api/refusal).

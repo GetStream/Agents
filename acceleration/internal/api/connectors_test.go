@@ -1001,9 +1001,10 @@ func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseReturnsEveryConnectionAndB
 	s.Equal(http.StatusConflict, status)
 	s.Equal("conflict", failure.Code)
 	s.Contains(failure.Message, " and 1 more and by agent config bindings")
-	s.Require().NotNil(failure.Uses)
-	s.ElementsMatch(connections, failure.Uses.Connections)
-	s.Equal([]apierr.ConnectorUseBinding{{ConfigName: config.Name, Binding: "crm"}}, failure.Uses.Bindings)
+	s.Require().NotNil(failure.Context)
+	s.Require().NotNil(failure.Context.Uses)
+	s.ElementsMatch(connections, failure.Context.Uses.Connections)
+	s.Equal([]apierr.ConnectorUseBinding{{ConfigName: config.Name, Binding: "crm"}}, failure.Context.Uses.Bindings)
 }
 
 func (s *ConnectorsSuite) TestARefusalNamesTenUsersOfEachKindAndCountsTheRest() {

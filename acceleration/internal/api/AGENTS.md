@@ -135,9 +135,9 @@ has one status. A resource in the path that does not exist is a 404 `not_found`.
 A feature that the deployment does not have is a 400 `not_configured`, and it sets the feature
 (`apierr.NotConfigured("telephony", message)`). A wrong state is a 409:
 `conflict`, or a code of its own when the caller must act first. A refusal about one field sets
-`exception_fields` with `WithExceptionFields`. The context of one code is a top-level field of
-`ErrorDetail` (`limit`, `feature`, `uses`). The description of the field states the code. These
-fields copy Stream Chat. Do not change the envelope to the shape of the Chat error.
+`exception_fields` with `WithExceptionFields`. The context of one code is a field of
+`context` in `ErrorDetail` (`limit`, `feature`, `uses`). The description of the field states the code.
+`exception_fields` copies Stream Chat. Do not change the envelope to the shape of the Chat error.
 Declare a new code in `internal/errcode`, and give it a short alias name in `apierror.go`.
 `TestA404HasOnlyTheCodeNotFound`, `TestACodeHasOneType` and `TestACodeIsDeclaredInErrcode` in `apierr` check these rules.
 An ID in the request body that refers to nothing is a 400 `validation_failed`.
