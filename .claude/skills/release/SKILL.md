@@ -28,7 +28,8 @@ gh release list -R GetStream/Agents --limit 50 --json tagName,publishedAt \
 This prints the newest release whose tag is a bare version. Tags are `vX.Y.Z`; `0.7.0` is the
 one exception, with no `v`. While the version is 0.x, a breaking change bumps the minor and
 anything else bumps the patch. No file holds the version: the Python packages read it from the
-tag (`sdks/python/pyproject.toml`, `[tool.hatch.version] source = "vcs"`).
+tag (`plugins/stream/pyproject.toml` for stream-agents and `sdks/python/pyproject.toml` for the
+vision-agents compatibility package, `[tool.hatch.version] source = "vcs"`).
 
 ## 2. Write the CHANGELOG section in a PR
 
@@ -94,7 +95,7 @@ tag: between releases, `hatch version` prints a version like `0.6.372.dev14`, fr
 
 ```bash
 git worktree add --detach <scratch dir> vX.Y.Z
-(cd <scratch dir>/sdks/python && uvx -q --from 'hatch==1.18.2' hatch version)
+(cd <scratch dir>/plugins/stream && uvx -q --from 'hatch==1.18.2' hatch version)
 git worktree remove <scratch dir>
 ```
 
@@ -127,7 +128,8 @@ generated notes by using the `--notes` flag"). The CHANGELOG section is not copi
   `gh run view <run id> -R GetStream/Agents --json jobs --jq '.jobs[] | [.name, .conclusion]'` must
   show `success` for `Build & Test Core SDK` (build, version check and upload) and for
   `Verify PIP install works`.
-- `curl -s https://pypi.org/pypi/vision-agents/json | jq -r .info.version` must print `X.Y.Z`.
+- `curl -s https://pypi.org/pypi/stream-agents/json | jq -r .info.version` and the same for
+  `vision-agents` (the compatibility package) must both print `X.Y.Z`.
 - `gh run list -R GetStream/Agents --workflow publish-sdk-kotlin.yml --event release --limit 1`
   must show `success`. Its run says whether it published Kotlin `X.Y.Z` or why not.
 - `gh run list -R GetStream/Agents --workflow release-sdks.yml --event release --limit 1` must

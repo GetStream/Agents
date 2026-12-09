@@ -11,7 +11,7 @@ own workflow, so one can also be released alone, between releases of the repo.
 
 | SDK | Package | Registry | Workflow | On a release `vX.Y.Z` | Tag |
 | --- | --- | --- | --- | --- | --- |
-| Python | `vision-agents` and the plugins | PyPI | `release.yml` | `X.Y.Z`, from the tag | `v*` |
+| Python | `stream-agents` and its compatibility package `vision-agents` | PyPI | `release.yml` | `X.Y.Z`, from the tag | `v*` |
 | Swift | `stream-agents` (SwiftPM) | this repository | none | the tag is the version | `v*` |
 | Kotlin | `io.getstream:stream-agents-android-core` | stream-io-repo.com | `publish-sdk-kotlin.yml` | `X.Y.Z` | `sdk-kotlin-v*` |
 | .NET | `getstream-calypso` | NuGet | `release-sdk-dotnet.yml` | `X.Y.Z` | `sdk-dotnet-v*` |

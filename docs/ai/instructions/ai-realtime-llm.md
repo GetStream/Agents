@@ -3,10 +3,10 @@
 Here is a minimal example of developing a new Realtime LLM.
 
 ```python
-from vision_agents.core.llm.llm import LLM, LLMResponseEvent
-from vision_agents.core.llm.events import LLMResponseCompletedEvent, LLMResponseChunkEvent
-from vision_agents.core.processors import Processor
-from vision_agents.core.llm import realtime
+from stream_agents.core.llm.llm import LLM, LLMResponseEvent
+from stream_agents.core.llm.events import LLMResponseCompletedEvent, LLMResponseChunkEvent
+from stream_agents.core.processors import Processor
+from stream_agents.core.llm import realtime
 
 class MyRealtime(realtime.Realtime):
     def __init__(self, model: str, client: Optional[ClientType]):

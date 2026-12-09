@@ -9,11 +9,11 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | Path              | What it is                                                              |
 | ----------------- | ----------------------------------------------------------------------- |
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
-| `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
+| `sdks/python/`    | `vision-agents`, the compatibility package: its `vision_agents.core`, `.cli`, `.testing` and `.plugins.getstream` alias the `stream_agents` modules |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
 | `sdks/react/`     | `@stream-io/stream-agents-react`: the React views of a conversation (`AgentSessionView`, `MessageComposer`, the voice views in `./voice`), on the core's `AgentSessionState`, as Swift's `StreamAgentsUI`/`StreamAgentsVoice` |
 | `sdks/react-native/` | `@stream-io/stream-agents-react-native`: the React Native views of a conversation (`AgentSessionView`, `MessageComposer`, `VoiceView` (a voice call over Stream Video) and `VoiceGlow`/`VoiceWave` in `./voice`, A2UI in `./a2ui`), on the core's `AgentSessionState`, with its native modules (dictation, sign-in, install id) and an Expo config plugin |
-| `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
+| `plugins/`        | `plugins/stream` is `stream-agents`, the Python SDK: the client for `acceleration/`, `stream_agents.core` (`Agent`, `Runner`, the plugin contracts), `.cli`, `.testing` and the Stream edge `stream_agents.getstream`. The others are the legacy `vision-agents-plugins-*`, one per provider, frozen at 0.6.9 on PyPI |
 | `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
@@ -319,8 +319,8 @@ slots, merge order and how not to burn tokens.
 ### Imports:
 
 - ordered as: stdlib, third-party, local package, relative. Use `TYPE_CHECKING` guard for imports only needed by type annotations.
-- Never import from private modules (`_foo`) outside of the package's own `__init__.py`. Use the public re-export (e.g. `from vision_agents.testing import TestResponse`, not
-  `from vision_agents.testing._run_result import TestResponse`).
+- Never import from private modules (`_foo`) outside of the package's own `__init__.py`. Use the public re-export (e.g. `from stream_agents.testing import TestResponse`, not
+  `from stream_agents.testing._run_result import TestResponse`).
 
 ### Naming:
 
@@ -368,7 +368,7 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
 
 ## Plugins
 
-- In every `plugins/*/pyproject.toml`, the wheel target must be `packages = ["vision_agents"]`. Listing `"."` pulls `tests/`, `README.md`, `example/`, etc. into the published wheel.
+- In every legacy `plugins/*/pyproject.toml` (all but `plugins/stream`), the wheel target must be `packages = ["vision_agents"]`. Listing `"."` pulls `tests/`, `README.md`, `example/`, etc. into the published wheel.
 - Each plugin must keep `readme = "README.md"` in `[project]` and a `README.md` next to its `pyproject.toml` so PyPI renders a description page.
 
 ## Token efficiency

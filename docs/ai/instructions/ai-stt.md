@@ -1,8 +1,8 @@
 ## STT
 
 ```python
-from vision_agents.core import stt
-from vision_agents.core.stt import Transcript, TranscriptResponse
+from stream_agents.core import stt
+from stream_agents.core.stt import Transcript, TranscriptResponse
 
 class MySTT(stt.STT):
 
@@ -71,7 +71,7 @@ Do not write code that directly manipulates PCM, use the audio utilities instead
 If your STT supports Turn detection/turn events do the following
 
 ```
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
 
 class MySTT(stt.STT):
     turn_detection: bool = True

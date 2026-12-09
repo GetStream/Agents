@@ -29,7 +29,7 @@ The `EventManager` is the core component that handles event registration, subscr
 ### Basic Event Manager
 
 ```python
-from vision_agents.core.events.manager import EventManager
+from stream_agents.core.events.manager import EventManager
 
 # Create a basic event manager
 manager = EventManager()
@@ -57,7 +57,7 @@ class MyPlugin:
 ### Register Individual Events
 
 ```python
-from vision_agents.core.events.manager import EventManager
+from stream_agents.core.events.manager import EventManager
 from my_plugin.events import MyCustomEvent
 
 manager = EventManager()
@@ -92,7 +92,7 @@ All events must inherit from `PluginBaseEvent` and follow this pattern:
 
 ```python
 from dataclasses import dataclass, field
-from vision_agents.core.events import PluginBaseEvent
+from stream_agents.core.events import PluginBaseEvent
 from typing import Optional, Any
 
 
@@ -249,7 +249,7 @@ async def handle_gemini_events(event: GeminiConnectedEvent):
 ```python
 # my_plugin/events.py
 from dataclasses import dataclass, field
-from vision_agents.core.events import PluginBaseEvent
+from stream_agents.core.events import PluginBaseEvent
 
 
 @dataclass
@@ -266,7 +266,7 @@ class MyPluginDataEvent(PluginBaseEvent):
 
 
 # my_plugin/plugin.py
-from vision_agents.core.plugin_base import PluginBase
+from stream_agents.core.plugin_base import PluginBase
 from . import events
 
 
@@ -296,8 +296,8 @@ class MyPlugin(PluginBase):
 
 ```python
 # Simple plugin using base class events
-from vision_agents.core.stt.stt import STT
-from vision_agents.core.stt.events import STTTranscriptEvent, STTErrorEvent
+from stream_agents.core.stt.stt import STT
+from stream_agents.core.stt.events import STTTranscriptEvent, STTErrorEvent
 
 
 class SimpleSTT(STT):
@@ -333,8 +333,8 @@ class SimpleSTT(STT):
 
 ```python
 # Agent with event-driven architecture
-from vision_agents.core.agents import Agent
-from vision_agents.core.agents.events import AgentSayEvent
+from stream_agents.core.agents import Agent
+from stream_agents.core.agents.events import AgentSayEvent
 
 
 class MyAgent(Agent):

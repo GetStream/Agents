@@ -150,7 +150,7 @@ for chunk in pcm.chunks(chunk_size=4000, overlap=200):
 Use `AudioQueue` from `utils.audio_queue` if you need to enqueue PCM and dequeue audio with a given format and duration.
 
 ```python
-from vision_agents.core.utils.audio_queue import AudioQueue
+from stream_agents.core.utils.audio_queue import AudioQueue
 
 queue = AudioQueue(buffer_limit_ms=1000)
 

@@ -5,14 +5,14 @@ Build a TTS plugin that streams audio and emits events. Keep it minimal and foll
 ## What to create
 
 - Make sure to follow PEP 420: Do NOT add `__init__.py` in plugin folders. Use this layout:
-    - `plugins/<provider>/pyproject.toml` (depends on `vision-agents`)
+    - `plugins/<provider>/pyproject.toml` (depends on `stream-agents`)
     - `plugins/<provider>/vision_agents/plugins/<provider>/tts.py`
     - `plugins/<provider>/tests/test_tts.py` (pytest tests at plugin root)
     - `plugins/<provider>/example/` (optional, see `plugins/deepgram/example/deepgram_tts_example.py`)
 
 ## Implementation essentials
 
-- Inherit from `vision_agents.core.tts.tts.TTS`.
+- Inherit from `stream_agents.core.tts.tts.TTS`.
 - Implement `stream_audio(self, text, ...)` and return a single `PcmData`.
 
   ```python

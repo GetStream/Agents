@@ -62,6 +62,7 @@ myplugin = { path = "plugins/myplugin", develop = true }
 [tool.uv.workspace]
 members = [
     "sdks/python",
+    "plugins/stream",
     "plugins/myplugin",
     # ... other plugins
 ]

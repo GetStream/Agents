@@ -129,7 +129,7 @@ Any backend SDK can provide tools to the agent. Tools are registered once for th
 ```python
 import asyncio
 
-from vision_agents.core.llm import ToolCallContext
+from stream_agents.core.llm import ToolCallContext
 import stream_agents as stream
 
 client = stream.Client()
