@@ -429,6 +429,9 @@ type Server struct {
 	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
 	// give back what a device's check took out, to once a minute per app.
 	restoreLogs quota.Throttle
+	// chatWriterLogs throttles the lines a Chat writer whose kind cannot be read logs, to once a
+	// minute per app and read: every message of a channel asks while the store or Chat is down.
+	chatWriterLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer

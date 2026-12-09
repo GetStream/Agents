@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -212,8 +213,10 @@ func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *
 	writer := event.Message.User
 	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)
 	if err != nil {
-		s.logger.Warn("could not read whether the router minted a Chat user, so the router answers them as a guest",
-			"user", writer.ID, "app_id", customerID, "error", err)
+		if s.chatWriterLogs.Due("minted\x00"+customerID, time.Minute) {
+			s.logger.Warn("could not read whether the router minted a Chat user, so the router answers them as a guest",
+				"user", writer.ID, "app_id", customerID, "error", err)
+		}
 		return auth.KindGuest
 	}
 	if minted {
@@ -221,7 +224,7 @@ func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *
 	}
 	role := writer.Role
 	if role == "" {
-		if role, err = conversation.UserRole(ctx, client, writer.ID); err != nil {
+		if role, err = conversation.UserRole(ctx, client, writer.ID); err != nil && s.chatWriterLogs.Due("role\x00"+customerID, time.Minute) {
 			s.logger.Warn("could not read the role of a Chat user, so the router answers them as a guest",
 				"user", writer.ID, "app_id", customerID, "error", err)
 		}
