@@ -112,6 +112,7 @@ func (a *Agent) respondNative(ctx context.Context, text string, images []llm.Ima
 	a.lastParticipant = caller
 	a.lastWriter = writer{}
 	a.scheduled = scheduled
+	a.nativeSender = sender
 	a.mu.Unlock()
 	a.turns.typedTurn()
 	if err := session.SendText(text, caller); err != nil {
@@ -286,6 +287,7 @@ func (a *Agent) receiveSTS(p *pipeline, source <-chan sts.Event, events chan<- s
 			a.nativeListening = true
 			a.nativeAwaiting = false
 			a.scheduled = false
+			a.nativeSender = routing.Caller{}
 			if a.goodbye != nil {
 				a.goodbye.cancel()
 			}

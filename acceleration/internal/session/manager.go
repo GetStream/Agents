@@ -905,6 +905,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		scheduling.approvals.changed = created.trackToolCall
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
 		scheduling.approvals.poll = m.options.Connectors.LoginPoll
+		scheduling.approvals.permissions = m.options.Permissions
 		created.scheduling = scheduling
 	}
 	templates, offered, err := m.templateRunner(ctx, spec, tools, conv)
