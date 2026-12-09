@@ -115,6 +115,7 @@ func (s *CallToolsSuite) TestAPhoneSessionWithDestinationsOffersThemByName() {
 	}}}
 
 	spec := FromConfig(config)
+	spec.Origin = OriginBackend
 
 	s.Contains(s.offered(spec), "transfer")
 	s.Equal([]agent.Destination{
@@ -129,6 +130,7 @@ func (s *CallToolsSuite) TestASessionsOwnTransferIgnoresTheConfigsDestinations()
 		Destinations: []store.TransferDestination{{Name: "billing", Number: "+15551230001"}},
 	}}}
 	spec := FromConfig(config)
+	spec.Origin = OriginBackend
 	spec.Tools = []harness.Tool{{Name: "transfer", Description: "the caller's own"}}
 
 	s.Empty(spec.destinations())

@@ -96,6 +96,7 @@ func (s *ModerationToolsSuite) TestANameTheCallerDeclaredStaysTheCallers() {
 
 func (s *ModerationToolsSuite) TestAConfigsRoleReachesTheSpec() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Role: store.RoleAgentModerator})
+	spec.Origin = OriginBackend
 
 	s.Equal(store.RoleAgentModerator, spec.Role)
 }

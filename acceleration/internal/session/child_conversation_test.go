@@ -313,6 +313,7 @@ func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSa
 	s.Require().NoError(s.store.Skills.Insert(s.ctx, &store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "pdf",
 		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
 	spec := FromConfig(config)
+	spec.Origin = OriginBackend
 	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -335,6 +336,7 @@ func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScr
 		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
 	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
 		spec := FromConfig(config)
+		spec.Origin = OriginBackend
 		spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "u-1", ServerSide: kind == auth.KindServer}, kind
 		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -358,6 +360,7 @@ func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
 		Description: "watches the room", Instructions: "Look."}
 	s.Require().NoError(s.store.Skills.Insert(s.ctx, &skill))
 	spec := FromConfig(config)
+	spec.Origin = OriginBackend
 	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))

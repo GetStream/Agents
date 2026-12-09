@@ -45,12 +45,14 @@ func (s *SpecSuite) TestAConfigsKeytermsBecomeTheSessions() {
 		CustomerID: "acme",
 		Keyterms:   []string{"Vision Agents", "Stream"},
 	})
+	spec.Origin = OriginBackend
 
 	s.Equal([]string{"Vision Agents", "Stream"}, spec.Keyterms)
 }
 
 func (s *SpecSuite) TestAConfigsCacheLifetimeRidesOnEveryModelRequest() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", PromptCacheTTL: "1h"})
+	spec.Origin = OriginBackend
 
 	s.Equal("1h", spec.LLMOverwrites().PromptCacheTTL)
 	s.Empty(FromConfig(store.AgentConfig{CustomerID: "acme"}).LLMOverwrites().PromptCacheTTL)
@@ -58,6 +60,7 @@ func (s *SpecSuite) TestAConfigsCacheLifetimeRidesOnEveryModelRequest() {
 
 func (s *SpecSuite) TestAConfigsReviewInstructionsAreWhatItsCallsAreReviewedBy() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", ReviewInstructions: "Score the upsell."})
+	spec.Origin = OriginBackend
 
 	s.Equal("Score the upsell.", spec.ReviewInstructions)
 }
@@ -65,6 +68,7 @@ func (s *SpecSuite) TestAConfigsReviewInstructionsAreWhatItsCallsAreReviewedBy()
 func (s *SpecSuite) TestAConfigsMaxWaitIsWhatItsSessionsEndTurnsBy() {
 	chosen := store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 900}
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", FloorControl: chosen})
+	spec.Origin = OriginBackend
 
 	s.Equal(chosen, spec.FloorControl)
 	s.Equal(audiofloor.EndOfTurn{MaxWaitMs: 900}, EndOfTurnOf(spec.FloorControl))
@@ -73,6 +77,7 @@ func (s *SpecSuite) TestAConfigsMaxWaitIsWhatItsSessionsEndTurnsBy() {
 
 func (s *SpecSuite) TestAConfigsFloorControlIsWhatItsSessionsAreRuledBy() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", FloorControl: store.FloorControl{Model: store.FloorControlChorusASR}})
+	spec.Origin = OriginBackend
 
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR}, spec.FloorControl)
 	s.Equal(audiofloor.Act, FloorModeOf(spec.FloorControl))
@@ -83,6 +88,7 @@ func (s *SpecSuite) TestAConfigsFloorControlIsWhatItsSessionsAreRuledBy() {
 
 func (s *SpecSuite) TestAConfigsVariedGreetingIsVariedInTheSession() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Greeting: "Hello.", GreetingMode: store.GreetingVariation})
+	spec.Origin = OriginBackend
 
 	s.Equal("Hello.", spec.Greeting)
 	s.True(spec.VaryGreeting)
@@ -90,6 +96,7 @@ func (s *SpecSuite) TestAConfigsVariedGreetingIsVariedInTheSession() {
 
 func (s *SpecSuite) TestAConfigsExactGreetingIsSaidAsWritten() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Greeting: "Hello.", GreetingMode: store.GreetingExact})
+	spec.Origin = OriginBackend
 
 	s.False(spec.VaryGreeting)
 }
@@ -97,6 +104,7 @@ func (s *SpecSuite) TestAConfigsExactGreetingIsSaidAsWritten() {
 func (s *SpecSuite) TestAConfigsSchedulingBecomesTheSessions() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme",
 		Scheduling: store.AgentScheduling{Enabled: true, MaxTasksPerUser: 5, DefaultTimezone: "Europe/Amsterdam"}})
+	spec.Origin = OriginBackend
 
 	s.Equal(store.AgentScheduling{Enabled: true, MaxTasksPerUser: 5, DefaultTimezone: "Europe/Amsterdam"}, spec.Scheduling)
 }
@@ -112,6 +120,7 @@ func (s *SpecSuite) TestThePromptIsWhatTheAgentWasToldWithoutTheClock() {
 
 func (s *SpecSuite) TestAConfigsUIIsToldAfterItsInstructions() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Instructions: "Be brief.", UIInstructions: "Draw a card."})
+	spec.Origin = OriginBackend
 	spec.ServerInstructions = "Keep links whole."
 
 	s.Equal("Be brief.\n\nDraw a card.\n\nKeep links whole.", spec.prompt())
@@ -119,6 +128,7 @@ func (s *SpecSuite) TestAConfigsUIIsToldAfterItsInstructions() {
 
 func (s *SpecSuite) TestASessionWithoutUIIsNotToldTheConfigsUI() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Instructions: "Be brief.", UIInstructions: "Draw a card."})
+	spec.Origin = OriginBackend
 	spec.NoUI = true
 
 	s.Equal("Be brief.", spec.prompt())
@@ -129,6 +139,7 @@ func (s *SpecSuite) TestAConfigsConnectorBindingsBecomeTheSessions() {
 		Connection: store.ConnectionBinding{Type: selectionSession}}}
 
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Connectors: bindings})
+	spec.Origin = OriginBackend
 
 	s.Equal(bindings, spec.ConnectorBindings)
 }
@@ -206,6 +217,7 @@ func (s *SpecSuite) TestAConfigsSandboxBecomesTheSessions() {
 		CustomerID: "acme",
 		Sandbox:    store.AgentSandbox{Provider: daytonaProvider},
 	})
+	spec.Origin = OriginBackend
 
 	s.Equal(daytonaProvider, spec.Sandbox)
 }
@@ -214,6 +226,7 @@ func (s *SpecSuite) TestHowAConfigsSandboxIsBuiltBecomesTheSessions() {
 	options := sandbox.Config{Setup: []string{"pip install bpy==5.2.2"}, TimeoutMs: 300_000, MemoryGB: 4}
 
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Sandbox: store.AgentSandbox{Provider: daytonaProvider, Options: options}})
+	spec.Origin = OriginBackend
 
 	s.Equal(options, spec.SandboxOptions)
 }
@@ -272,6 +285,7 @@ func (s *SpecSuite) TestNativeSessionsKeepDelegatedWork() {
 
 func (s *SpecSuite) TestAConfigsNameIsCarriedOnTheSession() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", ID: "cfg-1", Name: "docs"})
+	spec.Origin = OriginBackend
 
 	s.Equal("docs", spec.AgentName)
 	s.Equal("cfg-1", spec.ConfigID)
@@ -279,6 +293,7 @@ func (s *SpecSuite) TestAConfigsNameIsCarriedOnTheSession() {
 
 func (s *SpecSuite) TestModelOverwritesBeatTheConfigsRoutes() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "llm-flow", STT: "stt-fast"}})
+	spec.Origin = OriginBackend
 	spec.CallID = "call-1"
 	spec.ModelOverwrites = store.ModelOverwrites{LLM: "llm-thinking"}
 
@@ -292,6 +307,7 @@ func (s *SpecSuite) TestAConversationOnAMockDecidesOnTheMockToo() {
 	// What a load test measures is the router. A real flow controller would spend money
 	// and add a provider's wait to every turn of it.
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "mock/mock-llm"}})
+	spec.Origin = OriginBackend
 	spec.CallID = "call-1"
 
 	s.Require().NoError(spec.Normalize())
@@ -301,6 +317,7 @@ func (s *SpecSuite) TestAConversationOnAMockDecidesOnTheMockToo() {
 
 func (s *SpecSuite) TestAConversationOnARealModelDecidesOnTheFlowModel() {
 	spec := FromConfig(store.AgentConfig{CustomerID: "acme", Models: store.AgentModels{LLM: "llm-fast"}})
+	spec.Origin = OriginBackend
 	spec.CallID = "call-1"
 
 	s.Require().NoError(spec.Normalize())
@@ -559,6 +576,7 @@ func (s *SpecSuite) TestAReopenKeepsTheRowsTagsAndFillsTheLimitWithTheConfigsInK
 // still be offered.
 func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	spec := FromConfig(everyConfiguredFeature)
+	spec.Origin = OriginBackend
 	spec.Text, spec.configCaptures = true, true
 	nothing := permission.For("", routing.Caller{})
 	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
@@ -755,6 +773,7 @@ func (s *SpecSuite) TestAGuestsScheduledRunGoesWithoutTheSandboxImagesChildAgent
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions, Drawings: &imagejobs.Service{}}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}, Sandbox: store.AgentSandbox{Provider: "daytona"},
 		Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget = true, noSearch
 	asGuestsRun(&spec)
 
@@ -825,6 +844,7 @@ func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
 // config's would give a guest that asks for video a session without it, and no refusal.
 func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave() {
 	spec := FromConfig(store.AgentConfig{Video: store.AgentVideo{Source: "camera"}})
+	spec.Origin = OriginBackend
 	asked, configured := spec.features()
 	s.NotContains(asked, permission.SessionVideo)
 	s.Contains(configured, permission.SessionVideo)
@@ -956,6 +976,7 @@ func (s *SpecSuite) TestEachDropTurnsOffItsOwnFeatureInARunForADevice() {
 
 func fullSpec() Spec {
 	full := FromConfig(everyConfiguredFeature)
+	full.Origin = OriginBackend
 	full.Text = true
 	full.Memory = MemorySpec{UserID: "u"}
 	full.Tools = []harness.Tool{{Name: "t"}}
@@ -1077,6 +1098,7 @@ var configFeatures = []configFeature{
 func (s *SpecSuite) checkedFor(checker *permission.Checker, feature configFeature, caller routing.Caller, kind auth.Kind) (*Manager, Spec) {
 	manager := &Manager{options: ManagerOptions{Permissions: checker, Drawings: &imagejobs.Service{}}}
 	spec := FromConfig(feature.config)
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, caller, kind
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
@@ -1166,6 +1188,7 @@ func (s *SpecSuite) TestAFailedSkillReadRefusesNoSessionInShadowOrOff() {
 		checker := permission.NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
 		manager := &Manager{options: ManagerOptions{Permissions: checker}}
 		spec := FromConfig(store.AgentConfig{Skills: []string{"deleted-skill"}, Models: store.AgentModels{Subagent: noSubagent}})
+		spec.Origin = OriginBackend
 		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1181,6 +1204,7 @@ func (s *SpecSuite) TestShadowCountsNoCameraForSkillsItCouldNotRead() {
 		checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
 		manager := &Manager{options: ManagerOptions{Permissions: checker}}
 		spec := FromConfig(store.AgentConfig{Skills: []string{skill}, Models: store.AgentModels{Subagent: noSubagent}})
+		spec.Origin = OriginBackend
 		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 		spec.CustomerID = "app-" + rand.Text()
@@ -1198,6 +1222,7 @@ func (s *SpecSuite) TestTheSessionLoadsTheSkillsTheCheckRead() {
 		checker := permission.NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
 		manager := &Manager{options: ManagerOptions{Permissions: checker}}
 		spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+		spec.Origin = OriginBackend
 		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1215,6 +1240,7 @@ func (s *SpecSuite) TestAnAppListedForEnforceLosesTheCameraOfSkillsItCouldNotRea
 	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{app}}, slog.New(slog.DiscardHandler))
 	manager := &Manager{options: ManagerOptions{Permissions: checker}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"deleted-skill"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind, spec.CustomerID = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest, app
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1229,6 +1255,7 @@ func (s *SpecSuite) TestOffReadsNoSkillsForAGuest() {
 	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsOff}, slog.New(slog.DiscardHandler))
 	manager := &Manager{options: ManagerOptions{Permissions: checker}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}, Models: store.AgentModels{Subagent: noSubagent}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1243,6 +1270,7 @@ func (s *SpecSuite) TestOffReadsNoSkillsForAGuestsRun() {
 	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsOff}, slog.New(slog.DiscardHandler))
 	manager := &Manager{options: ManagerOptions{Permissions: checker}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget = true, noSearch
 	asGuestsRun(&spec)
 
@@ -1259,6 +1287,7 @@ func (s *SpecSuite) TestShadowCountsNoCameraForAGuestsRunWhoseSkillsCouldNotBeRe
 		checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
 		manager := &Manager{options: ManagerOptions{Permissions: checker}}
 		spec := FromConfig(store.AgentConfig{Skills: []string{skill}})
+		spec.Origin = OriginBackend
 		spec.Text, spec.SearchTarget = true, noSearch
 		asGuestsRun(&spec)
 		spec.CustomerID = "app-" + rand.Text()
@@ -1275,6 +1304,7 @@ func (s *SpecSuite) TestTheCheckReadsNoSkillsForTheBackendOrASignedInUser() {
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
 	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
 		spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+		spec.Origin = OriginBackend
 		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "u", ServerSide: kind == auth.KindServer}, kind
 		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1290,6 +1320,7 @@ func (s *SpecSuite) TestTheCheckReadsNoSkillsForTheBackendOrASignedInUser() {
 func (s *SpecSuite) TestAGuestsSessionWhoseSkillsCannotBeReadLosesTheCameraAndFailsOnLoad() {
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"no-such-skill"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1305,6 +1336,7 @@ func (s *SpecSuite) TestAGuestsSessionWhoseSkillsCannotBeReadLosesTheCameraAndFa
 func (s *SpecSuite) TestAGuestCarryingOnABackendsSessionKeepsItsCapture() {
 	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
 	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.BackendOpened = true, noSearch, true
 	spec.CarriedOn(routing.Caller{UserID: "g"}, auth.KindGuest)
 
@@ -1320,6 +1352,7 @@ func (s *SpecSuite) TestAGuestsVoiceSessionDoesNotCountTheImageModel() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.ImageGenerate))
 	before := testutil.ToFloat64(counted)
 	spec := FromConfig(store.AgentConfig{Models: store.AgentModels{Image: "image-fast"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
@@ -1335,6 +1368,7 @@ func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindAnonymous), string(permission.ImageGenerate))
 	before := testutil.ToFloat64(counted)
 	spec := FromConfig(store.AgentConfig{Models: store.AgentModels{Image: "image-fast"}})
+	spec.Origin = OriginBackend
 	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "a"}, auth.KindAnonymous
 	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 

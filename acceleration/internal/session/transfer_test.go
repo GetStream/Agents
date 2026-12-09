@@ -180,6 +180,7 @@ func (s *TransferSuite) answers() *Session {
 		},
 		EndCall: &store.EndCallSettings{Enabled: true},
 	}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}
@@ -290,6 +291,7 @@ func (s *TransferSuite) TestAKnowledgeBaseOfPagesLeavesOnlyTheInstructionsToTran
 			spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: c.instructions, KnowledgeNamespace: c.namespace,
 				ToolGroups: []store.ToolGroup{{Name: "duty", Tools: []string{"find_line"}}},
 				Calls:      store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+			spec.Origin = OriginBackend
 			spec.UIInstructions = c.ui
 			spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 			spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
@@ -337,6 +339,7 @@ func (s *TransferSuite) TestAnAgentThatNamesNoSearchIsNotOfferedIt() {
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.",
 		Models: store.AgentModels{Search: "none"},
 		Calls:  store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}
@@ -366,6 +369,7 @@ func (s *TransferSuite) TestOnlyASessionOnAPhoneLineAsksWhetherItsKnowledgeBaseH
 	s.Require().NoError(closed.Close())
 	s.manager.options.Store = closed
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.", KnowledgeNamespace: "faq"})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.Text, spec.LLMTarget = s.customer, true, "en-low-latency"
 
 	_, err = s.manager.Create(s.ctx, spec)
@@ -390,6 +394,7 @@ func (s *TransferSuite) TestANumberInAConnectorsServerInstructionsIsNotOneToTran
 	spec := FromConfig(store.AgentConfig{ID: "cfg-1", Instructions: "Be brief.",
 		Connectors: []store.ConnectorBinding{s.connecting.fixed("crm", s.connecting.connection("", "primary"), "whoami")},
 		Calls:      store.AgentCalls{Transfer: &store.TransferSettings{Enabled: true}}})
+	spec.Origin = OriginBackend
 	spec.CustomerID, spec.CallType, spec.CallID = s.customer, "default", "phone-"+uuid.NewString()
 	spec.LLMTarget, spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency", "en-low-latency"
 	spec.Phone = &PhoneSpec{Number: s.number}

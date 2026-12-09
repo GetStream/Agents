@@ -296,6 +296,7 @@ func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker 
 	config := s.config(binding)
 	d := s.asking(config, "alice")
 	d.spec.CallerKind, d.approvals.permissions = kind, checker
+	d.spec.Origin = OriginOf(d.spec.Caller.ServerSide, d.spec.CallerKind)
 	binding.RequireApproval = []string{"whoami"}
 	s.rebind(config, binding)
 	return d, connection
@@ -318,6 +319,7 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() 
 		s.Run(name, func() {
 			d, connection := s.approvalAddedAfterOpen(caller.kind, testPermissions)
 			d.spec.Caller.Guest, d.spec.Caller.ServerSide = caller.guest, caller.serverSide
+			d.spec.Origin = OriginOf(caller.serverSide, caller.kind)
 			d.approvals.wait = time.Minute
 			ctx := s.ctx
 			if caller.sender != nil {
@@ -343,13 +345,14 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	for name, caller := range map[string]struct {
 		kind       auth.Kind
 		serverSide bool
+		origin     Origin
 	}{
-		"signed in": {auth.KindAuthenticated, false}, "backend": {auth.KindServer, true},
-		"run of a signed-in user's task": {auth.KindAuthenticated, true}, "router": {"", false},
+		"signed in": {auth.KindAuthenticated, false, OriginDevice}, "backend": {auth.KindServer, true, OriginBackend},
+		"run of a signed-in user's task": {auth.KindAuthenticated, true, OriginScheduledRun}, "router": {"", false, OriginRouter},
 	} {
 		s.Run(name, func() {
 			d, _ := s.approvalAddedAfterOpen(caller.kind, testPermissions)
-			d.spec.Caller.ServerSide = caller.serverSide
+			d.spec.Caller.ServerSide, d.spec.Origin = caller.serverSide, caller.origin
 			callID := "call-" + name
 
 			answer := s.callInBackground(s.ctx, d, callID, "crm__whoami", "{}")
@@ -369,6 +372,7 @@ func (s *ConnectorApprovalSuite) backendsSession(checker *permission.Checker) *d
 	binding.RequireApproval = []string{"whoami"}
 	d := s.asking(s.config(binding), "alice")
 	d.spec.CallerKind, d.spec.Caller.ServerSide, d.approvals.permissions = auth.KindServer, true, checker
+	d.spec.Origin = OriginOf(d.spec.Caller.ServerSide, d.spec.CallerKind)
 	return d
 }
 
@@ -434,6 +438,7 @@ func (s *ConnectorApprovalSuite) TestShadowDoesNotCountABindingCheckedWhenTheSes
 	binding.RequireApproval = []string{"whoami"}
 	d := s.asking(s.config(binding), "alice")
 	d.spec.CallerKind, d.approvals.permissions = auth.KindGuest, checker
+	d.spec.Origin = OriginOf(d.spec.Caller.ServerSide, d.spec.CallerKind)
 	turn := agent.WithSender(s.ctx, routing.Caller{UserID: "alice", Verified: true, Guest: true})
 
 	answer := s.callInBackground(turn, d, "call-1", "crm__whoami", "{}")
@@ -759,6 +764,7 @@ func (s *ConnectorApprovalSuite) holdingWith(change func(*store.ConnectorBinding
 func (s *ConnectorApprovalSuite) holdingAs(kind auth.Kind) *Session {
 	d, _ := s.holding("whoami")
 	d.spec.CallerKind = kind
+	d.spec.Origin = OriginOf(d.spec.Caller.ServerSide, d.spec.CallerKind)
 	return &Session{spec: d.spec, connectors: d}
 }
 
