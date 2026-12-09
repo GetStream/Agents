@@ -30,7 +30,7 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenTheParentIsSensitiveAndAC
 
 	s.refusedAll(run)
 	s.Contains(s.refusals(parent), strconv.Quote(parent.Name)+
-		`'s connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "code" `+
+		`'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "code" `+
 		"of the agent "+strconv.Quote(writer.Name)+" can send data out with no person's approval")
 }
 
@@ -43,7 +43,7 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenAChildIsSensitiveAndThePa
 	run := s.run(CreateRunRequest{ConfigId: parent.Id, Input: "review this"})
 
 	s.refusedAll(run)
-	s.Contains(s.refusals(parent), strconv.Quote(reader.Name)+`'s connector binding "customers" binds "internal_data"`)
+	s.Contains(s.refusals(parent), strconv.Quote(reader.Name)+`'s connector binding "customers" binds "`+internaltest.ID+`"`)
 	s.Contains(s.refusals(parent), `and connector binding "code" of the agent `+strconv.Quote(parent.Name)+" can send data out")
 }
 
@@ -60,7 +60,7 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenOneChildIsSensitiveAndASi
 
 	s.refusedAll(run)
 	s.Contains(s.refusals(reader), strconv.Quote(reader.Name)+
-		`'s connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "code" `+
+		`'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "code" `+
 		"of the agent "+strconv.Quote(writer.Name)+" can send data out")
 }
 
@@ -74,7 +74,7 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenAChildsSandboxReachesTheN
 
 	s.refusedAll(run)
 	s.Contains(s.refusals(coder), strconv.Quote(parent.Name)+
-		`'s connector binding "customers" binds "internal_data", whose tools read private data, and the sandbox's network `+
+		`'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and the sandbox's network `+
 		"access of the agent "+strconv.Quote(coder.Name)+" can send data out")
 	s.NotContains(s.refusals(coder), "require_approval", "a sandbox has no tool a require_approval could hold")
 }
@@ -90,7 +90,7 @@ func (s *ChildAgentsSuite) TestADelegationIsRefusedWhenTheParentsSandboxReachesT
 
 	s.refusedAll(run)
 	s.Contains(s.refusals(parent), strconv.Quote(reader.Name)+
-		`'s connector binding "customers" binds "internal_data", whose tools read private data, and the sandbox's network `+
+		`'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and the sandbox's network `+
 		"access of the agent "+strconv.Quote(parent.Name)+" can send data out")
 }
 
@@ -198,7 +198,7 @@ func (s *ChildAgentsSuite) TestASessionOfAConfigThatBreaksTheRuleAloneIsRefused(
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &agent.Id})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `session: connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `session: connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "code" can send data out with no person's approval`)
 }
 
@@ -213,7 +213,7 @@ func (s *ChildAgentsSuite) TestASessionOfAConfigWhoseSandboxReachesTheNetworkBes
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &agent.Id})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `session: connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `session: connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and the sandbox's network access can send data out with no person's approval`)
 }
 
@@ -229,7 +229,7 @@ func (s *ChildAgentsSuite) TestARunOfAConfigThatBreaksTheRuleAloneIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/runs", CreateRunRequest{ConfigId: agent.Id, Input: "review this"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `session: connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `session: connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "code" can send data out with no person's approval`)
 }
 

@@ -16,6 +16,7 @@ import (
 
 	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -1224,7 +1225,7 @@ func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefuse
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and the sandbox's network access can send data out`)
 	s.Empty(s.configsNamed("athena"))
 }

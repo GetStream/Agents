@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
@@ -61,7 +62,7 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 		full    string
 	}{
 		{"a config that binds a sensitive connector beside one that sends data out", s.session(sensitive, nil),
-			`session: connector binding "customers" binds "internal_data", whose tools read private data, ` +
+			`session: connector binding "customers" binds "` + internaltest.ID + `", whose tools read private data, ` +
 				`and connector binding "code" can send data out with no person's approval: take them out of this ` +
 				`config, or add to each binding's require_approval its tools that do not only read: "code" create_issue`},
 		{"a fixed binding given a connection of the caller's", s.session(fixed, map[string]string{"crm": mine}),

@@ -44,7 +44,7 @@ func (s *ReplicateRepeatSuite) refusesThePage(parentFirst bool) {
 	err := s.once("acme", false)
 
 	s.Require().ErrorIs(err, store.ErrInvalidImport)
-	s.ErrorContains(err, `connector binding "customers" binds "internal_data", whose tools read private data`)
+	s.ErrorContains(err, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data`)
 	s.Empty(s.copied(parent).Agents, "nothing of the page is written")
 	s.Empty(s.copied(child).Connectors, "nothing of the page is written")
 }
@@ -91,7 +91,7 @@ func (s *ReplicateRepeatSuite) TestAFirstCopyIsWeighedWithTheConnectorsItDefines
 
 	s.Require().ErrorIs(err, store.ErrInvalidImport)
 	s.ErrorContains(err, `store: import connector_definitions:{"id":"custom_crm","revision":1}: the agent "parent" binds it: `+
-		`connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "crm" can send data out`)
+		`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "crm" can send data out`)
 	s.notDefined("custom_crm")
 	s.Len(s.copied(parent).Connectors, 2, "the agent was written before the connector was refused")
 }
@@ -108,7 +108,7 @@ func (s *ReplicateRepeatSuite) TestAPageDefiningAConnectorAnEarlierPageBoundIsRe
 
 	s.Require().ErrorIs(err, store.ErrInvalidImport)
 	s.ErrorContains(err, `store: import connector_definitions:{"id":"custom_crm","revision":1}: the agent "parent" binds it: `+
-		`connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "crm" can send data out`)
+		`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "crm" can send data out`)
 	s.notDefined("custom_crm")
 }
 
@@ -135,7 +135,7 @@ func (s *ReplicateRepeatSuite) TestAPageBindingAConnectorBeforeDefiningItIsRefus
 	err := s.once("acme", false)
 
 	s.Require().ErrorIs(err, store.ErrInvalidImport)
-	s.ErrorContains(err, `connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "crm" can send data out`)
+	s.ErrorContains(err, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "crm" can send data out`)
 	s.Len(s.copied(parent).Connectors, 1, "nothing of the page is written")
 	s.notDefined("custom_crm")
 }

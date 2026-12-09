@@ -2165,7 +2165,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideAnotherConnectorsWriteToolIs
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "code" can send data out with no person's approval`)
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs?name=athena", nil, &listed))
@@ -2224,7 +2224,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideSeveralOutboundToolsNamesThe
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "internal_data"`)
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`"`)
 	s.Contains(failure, `and connector binding "code", `+
 		`the sandbox's network access can send data out with no person's approval`)
 }
@@ -2318,7 +2318,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideAWriteToolOfDriveDocsOrBigQu
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "drive_copy", connector binding "drive_create", connector binding "docs_update", `+
 		`connector binding "bq_execute", connector binding "bq_cancel" can send data out with no person's approval`)
 }
@@ -2376,7 +2376,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolGmailCalendarLinearOrSl
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "mail_trash", connector binding "mail_draft", connector binding "calendar_create", `+
 		`connector binding "calendar_respond", connector binding "linear_save", connector binding "linear_images", `+
 		`connector binding "slack_send", connector binding "slack_schedule" can send data out with no person's approval`)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -739,7 +740,7 @@ func (s *ConfigsSuite) TestARefusalNamingNoConnectorToolSaysWhatItSaidBefore() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "customers" binds "internal_data", whose tools read private data, and the sandbox's `+
+	s.Equal(`connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and the sandbox's `+
 		`network access can send data out with no person's approval: take them out of this config`, failure)
 }
 

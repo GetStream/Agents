@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -26,7 +27,7 @@ func (s *DataMoveSuite) TestAnImportedAgentBindingASensitiveConnectorBesideAnOut
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "internal_data", `+
+	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "`+internaltest.ID+`", `+
 		`whose tools read private data, and connector binding "code" can send data out with no person's approval`)
 	s.False(s.holds(id), "the refused row is not written")
 }
@@ -56,7 +57,7 @@ func (s *DataMoveSuite) TestAnImportedAgentIsWeighedByTheIDItIsWrittenUnder() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "internal_data"`)
+	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "`+internaltest.ID+`"`)
 	s.False(s.holds(id))
 }
 
@@ -70,7 +71,7 @@ func (s *DataMoveSuite) TestAnImportedAgentWhoseSandboxReachesTheNetworkBesideAS
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{line}))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "internal_data", `+
+	s.Contains(failure, `store: import agent_configs:{"id":"`+id+`"}: connector binding "customers" binds "`+internaltest.ID+`", `+
 		`whose tools read private data, and the sandbox's network access can send data out with no person's approval`)
 	s.False(s.holds(id))
 }
@@ -94,7 +95,7 @@ func (s *DataMoveSuite) TestAnImportedParentAndChildThatBreakTheRuleTogetherAreR
 
 		s.Equal(http.StatusBadRequest, status, "parent first: %v", parentFirst)
 		s.Contains(failure, `store: import agent_configs:{"id":"`+second+`"}: the agent `)
-		s.Contains(failure, `'s connector binding "customers" binds "internal_data", whose tools read private data, and connector binding "code" of the agent "`+childName+`"`)
+		s.Contains(failure, `'s connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, and connector binding "code" of the agent "`+childName+`"`)
 		s.False(s.holds(second), "parent first: %v", parentFirst)
 	}
 }
@@ -231,7 +232,7 @@ func (s *DataMoveSuite) TestAnImportedConnectorAnAgentBindsBesideASensitiveOneIs
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `store: import connector_definitions:{"id":"`+connector+`","revision":1}: the agent "`)
-	s.Contains(failure, `" binds it: connector binding "customers" binds "internal_data", whose tools read private data, `+
+	s.Contains(failure, `" binds it: connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and connector binding "crm" can send data out`)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil),
 		"the refused definition is not written")
@@ -311,7 +312,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPConnectorAnAgentBindsBesideASensitiveO
 		}
 		s.Equal(http.StatusBadRequest, status, name)
 		s.Contains(failure, `store: import connector_definitions:{"id":"`+connector+`","revision":1}: the agent "`, name)
-		s.Contains(failure, `" binds it: connector binding "customers" binds "internal_data", whose tools read private data, `+
+		s.Contains(failure, `" binds it: connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 			`and connector binding "api" can send data out`, name)
 		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil), name)
 	}
