@@ -38,6 +38,25 @@ import os
     #expect(session.tools["reserve_table"] != nil)
   }
 
+  /// A call of a tool answered here waits as long as the tool's own timeout, or else the
+  /// session's. How long the router waits for any other tool is the router's to know.
+  @Test func aCallWaitsForItsToolsOwnTimeoutOrElseTheSessions() throws {
+    let url = try #require(URL(string: "http://127.0.0.1:9"))
+    let location = AgentTool(name: "get_location", description: "Where the phone is", timeout: 60) { _ in "Amsterdam" }
+    let unset = AgentTool(name: "reserve_table", description: "Reserve a table", timeout: 0) { _ in "Reserved." }
+
+    let limited = AgentSession(
+      backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [location, unset], toolTimeout: 20)
+    #expect(limited.toolTimeout(for: "get_location") == 60)
+    #expect(limited.toolTimeout(for: "reserve_table") == 20)
+    #expect(limited.toolTimeout(for: "github_search_issues") == nil, "a connector's call is the router's to time")
+
+    let unlimited = AgentSession(
+      backend: Backend(url: url, customerID: "test"), session: Self.session, tools: [location, unset], toolTimeout: 0)
+    #expect(unlimited.toolTimeout(for: "get_location") == 60)
+    #expect(unlimited.toolTimeout(for: "reserve_table") == nil, "the router's default is not assumed here")
+  }
+
   /// The router never replaces a tool the session has, so the handler answering that tool's
   /// calls stays the one it was added with, even when the request's answer is lost.
   @Test func aToolAddedUnderANameTheSessionHasKeepsItsHandler() async throws {
