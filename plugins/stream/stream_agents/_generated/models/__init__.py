@@ -195,6 +195,7 @@ from .connector_audit_page import ConnectorAuditPage
 from .connector_binding_event import ConnectorBindingEvent
 from .connector_binding_event_arguments import ConnectorBindingEventArguments
 from .connector_binding_policy import ConnectorBindingPolicy
+from .connector_binding_use import ConnectorBindingUse
 from .connector_client import ConnectorClient
 from .connector_client_alg import ConnectorClientAlg
 from .connector_client_auth_method import ConnectorClientAuthMethod
@@ -351,6 +352,7 @@ from .knowledge_url_request import KnowledgeUrlRequest
 from .knowledge_url_state import KnowledgeUrlState
 from .launch_campaign_request import LaunchCampaignRequest
 from .left_out_connector import LeftOutConnector
+from .left_out_reason import LeftOutReason
 from .library_voice import LibraryVoice
 from .library_voices import LibraryVoices
 from .limit import Limit
@@ -636,6 +638,8 @@ from .tool_call_frame_type import ToolCallFrameType
 from .tool_call_state import ToolCallState
 from .tool_call_state_custom import ToolCallStateCustom
 from .tool_call_status import ToolCallStatus
+from .tool_definition import ToolDefinition
+from .tool_definition_parameters import ToolDefinitionParameters
 from .tool_group import ToolGroup
 from .tool_loading import ToolLoading
 from .tool_result_command import ToolResultCommand
@@ -898,6 +902,7 @@ __all__ = (
     "ConnectorBindingEvent",
     "ConnectorBindingEventArguments",
     "ConnectorBindingPolicy",
+    "ConnectorBindingUse",
     "ConnectorClient",
     "ConnectorClientAlg",
     "ConnectorClientAuthMethod",
@@ -1052,6 +1057,7 @@ __all__ = (
     "KnowledgeUrlState",
     "LaunchCampaignRequest",
     "LeftOutConnector",
+    "LeftOutReason",
     "LibraryVoice",
     "LibraryVoices",
     "Limit",
@@ -1337,6 +1343,8 @@ __all__ = (
     "ToolCallState",
     "ToolCallStateCustom",
     "ToolCallStatus",
+    "ToolDefinition",
+    "ToolDefinitionParameters",
     "ToolGroup",
     "ToolLoading",
     "ToolResultCommand",
