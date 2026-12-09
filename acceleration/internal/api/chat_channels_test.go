@@ -470,6 +470,15 @@ func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 	s.lacksWhatAGuestMayNotUse(offered)
 }
 
+// A writer whose id is shaped like a minted guest's, whose record cannot be read, is still answered, as a guest.
+func (s *ChatGuestSuite) TestAChatWriterWhoseGuestRecordCannotBeReadIsAnsweredAsAGuest() {
+	s.failQueries("minted OR minted_elsewhere")
+
+	offered, _ := s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
+
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
 // A guest the router minted is a user in Chat. Its role says nothing, so the router's own record decides.
 func (s *ChatGuestSuite) TestAGuestTheRouterMintedIsAGuestWhateverItsChatRole() {
 	id := guestPrefix + s.utils.uuid()

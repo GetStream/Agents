@@ -206,15 +206,18 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 }
 
 // chatWriterKind returns the caller kind of the person who wrote the message: guest for a guest the
-// router minted, else the kind of their Chat role. An empty role is read from Chat.
-func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) (auth.Kind, error) {
+// router minted, else the kind of their Chat role. An empty role is read from Chat. A writer neither
+// read can place is a guest, and is still answered.
+func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) auth.Kind {
 	writer := event.Message.User
 	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)
 	if err != nil {
-		return "", err
+		s.logger.Warn("could not read whether the router minted a Chat user, so the router answers them as a guest",
+			"user", writer.ID, "app_id", customerID, "error", err)
+		return auth.KindGuest
 	}
 	if minted {
-		return auth.KindGuest, nil
+		return auth.KindGuest
 	}
 	role := writer.Role
 	if role == "" {
@@ -223,7 +226,7 @@ func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *
 				"user", writer.ID, "app_id", customerID, "error", err)
 		}
 	}
-	return chatRoleKind(role), nil
+	return chatRoleKind(role)
 }
 
 // chatRoleKind is the caller kind of a Chat user with the role given. A role the router cannot
@@ -257,11 +260,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 	spec.ConversationID, spec.Dispatched = cid, true
 	spec.AgentID = config.ID
 	spec.Attribution = chatHookAttribution(event)
-	kind, err := s.chatWriterKind(ctx, config.CustomerID, bound.Client, event)
-	if err != nil {
-		return nil, err
-	}
-	spec.ForPerson(kind)
+	spec.ForPerson(s.chatWriterKind(ctx, config.CustomerID, bound.Client, event))
 	opening := conversation.RouterOpensDispatched(ctx, cid)
 	if config.AnswersOnlyMentionsIn(event.ChannelType) {
 		// What was written since the last reply without mentioning the agent was never answered:
