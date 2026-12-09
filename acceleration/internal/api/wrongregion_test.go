@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // The deployment of the wrong region suites: the suite's node in the US shard, and one EU shard.
@@ -151,7 +153,7 @@ func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtThe
 	s.requireWrongRegion(response)
 }
 
-// The refusal gets an access log line with the request id the caller was sent.
+// The refusal gets an access log line with the request id the caller was sent, and a count.
 func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
@@ -163,6 +165,8 @@ func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
 	served := linesWith(s.logged, "request_id="+id, `msg="served a request"`)
 	s.Require().Len(served, 1, "the refusal has no access line of its own")
 	s.Contains(served[0], "status=403")
+	row := s.countedOnce(activity.AreaDashboardReads, store.AuditSourceAPI)
+	s.Equal(int64(1), row.refused)
 }
 
 func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThatNamesNoGatewayIsServed() {
