@@ -6,15 +6,19 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/core/openui_action_event.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
-import 'package:stream_agents_openui/src/library/openui_theme.dart';
+import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
 
 import '../../openui_test_app.dart';
 
 final _standard = OpenUILibrary.standard;
-final _theme = OpenUIThemeData.defaults(StreamTheme.light());
+
+// The theme the pumped view draws with.
+OpenUIResolvedTheme _themeOf(WidgetTester tester) =>
+    tester.widget<OpenUIViewScope>(find.byType(OpenUIViewScope).first).theme;
 
 Future<(OpenUIRuntime, List<OpenUIActionEvent>)> _pump(
   WidgetTester tester,
@@ -69,7 +73,7 @@ void main() {
 
       final a = tester.getRect(find.text('A'));
       final b = tester.getRect(find.text('B'));
-      expect(b.top - a.bottom, greaterThanOrEqualTo(_theme.lSpacing!));
+      expect(b.top - a.bottom, greaterThanOrEqualTo(_themeOf(tester).lSpacing));
       final column = tester.widget<Column>(find.ancestor(of: find.text('A'), matching: find.byType(Column)).last);
       expect(column.crossAxisAlignment, CrossAxisAlignment.stretch);
     });
@@ -153,9 +157,9 @@ void main() {
           .whereType<BoxDecoration>()
           .where((decoration) => decoration.color != null)
           .firstOrNull;
-      expect(surface('A')!.color, _theme.surface);
-      expect(surface('A')!.borderRadius, BorderRadius.circular(_theme.cornerRadius!));
-      expect(surface('B')!.color, _theme.sunkenSurface);
+      expect(surface('A')!.color, _themeOf(tester).surface);
+      expect(surface('A')!.borderRadius, BorderRadius.circular(_themeOf(tester).cornerRadius));
+      expect(surface('B')!.color, _themeOf(tester).sunkenSurface);
       expect(surface('C'), isNull);
     });
   });
@@ -190,33 +194,31 @@ void main() {
       expect(tester.getSemantics(find.text('Two')).getSemanticsData().role, SemanticsRole.tab);
     });
 
-    for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
-      testWidgets("draws the bar in the theme's subtle fill, outlined, in $name mode", (tester) async {
-        final theme = OpenUIThemeData.defaults(stream);
-        final runtime = testRuntime(library: _standard);
-        addTearDown(runtime.dispose);
-        await pumpOpenUI(tester, runtime, program: program, library: _standard, stream: stream);
-        await tester.pump();
+    testWidgets("draws the bar in the theme's subtle fill, outlined", (tester) async {
+      final runtime = testRuntime(library: _standard);
+      addTearDown(runtime.dispose);
+      await pumpOpenUI(tester, runtime, program: program, library: _standard);
+      await tester.pump();
+      final theme = _themeOf(tester);
 
-        BoxDecoration decorationOf(String label, int index) =>
-            tester
-                    .widget<DecoratedBox>(
-                      find.ancestor(of: find.text(label), matching: find.byType(DecoratedBox)).at(index),
-                    )
-                    .decoration
-                as BoxDecoration;
+      BoxDecoration decorationOf(String label, int index) =>
+          tester
+                  .widget<DecoratedBox>(
+                    find.ancestor(of: find.text(label), matching: find.byType(DecoratedBox)).at(index),
+                  )
+                  .decoration
+              as BoxDecoration;
 
-        // The pill of the selected tab, then the bar around all the tabs.
-        final pill = decorationOf('One', 0);
-        final bar = decorationOf('One', 1);
-        expect(bar.color, theme.subtleFill);
-        expect(bar.border, Border.all(color: theme.border!));
-        expect(pill.color, theme.surface);
-        expect(pill.border, Border.all(color: theme.border!));
-        expect(decorationOf('Two', 0).color, isNull);
-        expect(bar.color, isNot(theme.sunkenSurface));
-      });
-    }
+      // The pill of the selected tab, then the bar around all the tabs.
+      final pill = decorationOf('One', 0);
+      final bar = decorationOf('One', 1);
+      expect(bar.color, theme.subtleFill);
+      expect(bar.border, Border.all(color: theme.border));
+      expect(pill.color, theme.surface);
+      expect(pill.border, Border.all(color: theme.border));
+      expect(decorationOf('Two', 0).color, isNull);
+      expect(bar.color, isNot(theme.sunkenSurface));
+    });
 
     testWidgets('follows the tab that grows while streaming, until one is tapped', (tester) async {
       final (runtime, _) = await _pump(
@@ -468,7 +470,7 @@ root = Stack([Modal("Details", $open, [Button("Hide", @Set($open, false))])])
 
       // How far down the sheet's header sits, as a share of the screen.
       double headerTop(WidgetTester tester) =>
-          tester.getTopLeft(find.byType(StreamSheetHeader)).dy /
+          tester.getTopLeft(find.byType(OpenUISheetHeader)).dy /
           tester.view.physicalSize.height *
           tester.view.devicePixelRatio;
 
@@ -476,13 +478,13 @@ root = Stack([Modal("Details", $open, [Button("Hide", @Set($open, false))])])
         final screen = tester.view.physicalSize.height / tester.view.devicePixelRatio;
         await _pump(tester, 'root = Stack([Modal("Note", true, [$lines], "lg")])');
         await tester.pumpAndSettle();
-        final large = screen - tester.getTopLeft(find.byType(StreamSheetHeader)).dy;
+        final large = screen - tester.getTopLeft(find.byType(OpenUISheetHeader)).dy;
         await tester.pumpWidget(const SizedBox());
         await tester.pumpAndSettle();
 
         await _pump(tester, 'root = Stack([Modal("Note", true, [$lines], "sm")])');
         await tester.pumpAndSettle();
-        final small = screen - tester.getTopLeft(find.byType(StreamSheetHeader)).dy;
+        final small = screen - tester.getTopLeft(find.byType(OpenUISheetHeader)).dy;
 
         expect(small, moreOrLessEquals(large / 2, epsilon: 1));
       });
@@ -496,7 +498,7 @@ root = Stack([Modal("Details", $open, [Button("Hide", @Set($open, false))])])
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        expect(find.byType(StreamSheetHeader), findsOneWidget);
+        expect(find.byType(OpenUISheetHeader), findsOneWidget);
       });
 
       for (final size in ['', ', "lg"']) {

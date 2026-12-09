@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds an `Image`: its `src` across the space it is given, 180 tall,
 /// with rounded corners.
@@ -124,25 +124,10 @@ class _Gallery extends StatelessWidget {
   }
 
   void _preview(BuildContext context, int initial) {
-    // Read on a tap, outside a build, so without depending on the scope.
-    final view = context.getInheritedWidgetOfExactType<OpenUIViewScope>()!;
-    final captured = InheritedTheme.capture(from: context, to: Navigator.of(context, rootNavigator: true).context);
-    showGeneralDialog<void>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      pageBuilder: (dialogContext, _, _) => captured.wrap(
-        OpenUIViewScope(
-          runtime: view.runtime,
-          library: view.library,
-          theme: view.theme,
-          mediaUrl: view.mediaUrl,
-          openLink: view.openLink,
-          isStreaming: view.isStreaming,
-          unknownTypes: view.unknownTypes,
-          child: _Preview(images: images, initial: initial),
-        ),
-      ),
+    // The viewer carries the OpenUI's scope with the other themes.
+    showOpenUIMediaViewer(
+      context,
+      builder: (_) => _Preview(images: images, initial: initial),
     );
   }
 }
@@ -172,20 +157,21 @@ class _PreviewState extends State<_Preview> {
   Widget build(BuildContext context) {
     final current = widget.images[_index];
     final caption = current.details ?? current.alt;
-    return StreamMediaViewer(
+    return OpenUIMediaViewer(
       showChrome: _showChrome,
-      header: StreamAppBar(
-        automaticallyImplyLeading: false,
-        leading: StreamButton.icon(
-          style: .secondary,
-          type: .ghost,
-          size: .small,
-          icon: Icon(context.streamIcons.xmark),
+      header: Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: OpenUIButton.icon(
+          kind: OpenUIButtonKind.text,
+          size: OpenUIButtonSize.small,
+          icon: const Icon(Icons.close_rounded),
           tooltip: OpenUITranslations.of(context).done,
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
-      footer: caption == null || caption.isEmpty ? null : StreamBottomAppBar(title: Text(caption)),
+      footer: caption == null || caption.isEmpty
+          ? null
+          : Padding(padding: const EdgeInsets.all(16), child: Text(caption)),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: () => setState(() => _showChrome = !_showChrome),

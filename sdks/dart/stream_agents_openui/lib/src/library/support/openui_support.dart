@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
-import 'package:stream_agents_openui/src/view/openui_stream_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/internal.dart' show AINetworkImage;
+import 'package:stream_agents_ui/stream_agents_ui.dart' show AIMarkdownBody, AITheme;
 
 /// How opaque the accent is where it highlights something, such as a chosen
 /// chip, a slider's overlay or a list's marker.
@@ -217,8 +217,24 @@ class OpenUIMarkdownText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = OpenUIViewScope.of(context).theme;
-    return OpenUIStreamTheme(
-      theme: theme.copyWith(body: style, text: color),
+    final themed = theme.copyWith(body: style, text: color);
+    final material = Theme.of(context);
+    // The Markdown draws from the SDK's theme, so the OpenUI's tokens go there.
+    return Theme(
+      data: material.copyWith(
+        extensions: [
+          for (final extension in material.extensions.values)
+            if (extension is! AITheme) extension,
+          AITheme(
+            primaryColor: themed.accent,
+            textPrimaryColor: themed.text,
+            textSecondaryColor: themed.secondaryText,
+            borderColor: themed.border,
+            surfaceSubtleColor: themed.subtleFill,
+            assistantTextStyle: themed.body.copyWith(color: themed.text),
+          ),
+        ],
+      ),
       child: AIMarkdownBody(
         data: openUIImagesAsLinks(inline ? openUIEscapeBlockMarkers(data) : data),
         onTapLink: (text, href, title) => openOpenUILink(context, href),
@@ -268,14 +284,13 @@ class OpenUIRemoteImage extends StatelessWidget {
     final label = alt ?? '';
     final child = url == null
         ? _Placeholder(alt: label)
-        : StreamNetworkImage(
+        : AINetworkImage(
             url.toString(),
             fit: fit,
             width: double.infinity,
             height: double.infinity,
-            cacheWidth: openUIDecodeWidth(context, extent: extent, fit: fit),
-            placeholderBuilder: (context) => _Placeholder(alt: label, loading: true),
-            errorBuilder: (context, error, retry) => _Placeholder(alt: label),
+            loadingBuilder: (context) => _Placeholder(alt: label, loading: true),
+            errorBuilder: (context) => _Placeholder(alt: label),
           );
     if (label.isEmpty) return ExcludeSemantics(child: child);
     return Semantics(image: true, label: label, excludeSemantics: true, child: child);
@@ -323,12 +338,12 @@ class _Placeholder extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.all(theme.sSpacing),
           child: loading
-              ? StreamLoadingSpinner()
+              ? const OpenUISpinner()
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   spacing: theme.xsSpacing,
                   children: [
-                    Icon(context.streamIcons.image, color: theme.tertiaryText),
+                    Icon(Icons.image_outlined, color: theme.tertiaryText),
                     if (alt.isNotEmpty)
                       Text(
                         alt,

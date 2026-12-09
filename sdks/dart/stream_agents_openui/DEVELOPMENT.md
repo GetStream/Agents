@@ -43,6 +43,11 @@ Beyond the renames the copy script makes:
   the kit's buttons and a Material `TextField` (table pager, reset and save, cell editor), Material
   icons, `openUIIconOf` without a `StreamIcons`, and the image cards' scrim and white text as
   fixed colors, in place of the Stream design system.
+- `lib/src/library/components/openui_disclosures.dart`, `openui_modal.dart`, `openui_images.dart`,
+  `lib/src/view/openui_view.dart`, `lib/src/library/support/openui_support.dart`: the kit's pager
+  button, sheet route and header, media viewer and spinner; `AINetworkImage` (no decode width any
+  more) and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
+  `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
 - Tests: `test/src/openui_renderer_test.dart` (a test host that implements `AIUIHosting`, the
   link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
   `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,
