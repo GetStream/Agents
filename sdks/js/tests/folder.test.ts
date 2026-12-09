@@ -601,6 +601,60 @@ describe("loadFolder", () => {
     ]);
   });
 
+  it("refuses a description or a display_title that is a list or a mapping, as Go does", async () => {
+    const group = "tools:\n  - name: device\n    tools: [get_location]\n    definitions:\n";
+    for (const [definition, reason] of [
+      ["{name: get_location, description: [a, b]}", /description is one value, not a list or a mapping/],
+      ["{name: get_location, description: {a: b}}", /description is one value, not a list or a mapping/],
+      ["{name: get_location, description: Where., display_title: [a, b]}", /display_title is one value, not a list or a mapping/],
+      ["{name: get_location, description: Where., approval: {title: [a, b]}}", /title is one value, not a list or a mapping/],
+    ] as const) {
+      await assert.rejects(
+        async () => loadFolder(await agentDir({ "agent.yaml": `${group}      - ${definition}\n` })),
+        reason,
+        definition,
+      );
+    }
+  });
+
+  it("sends an approval that has no title with an empty one, as the Go reader does", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., approval: {message: Only the city}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions?.[0]?.approval, { title: "", message: "Only the city" });
+  });
+
+  it("reads a number written without a leading digit as a number", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., parameters: {type: number, multipleOf: .5, minimum: -.25}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions?.[0]?.parameters, {
+      type: "number",
+      multipleOf: 0.5,
+      minimum: -0.25,
+    });
+  });
+
   it("reads the escapes of double-quoted text and refuses one YAML has none of", async () => {
     const read = async (description: string) =>
       (

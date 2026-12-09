@@ -438,6 +438,7 @@ func TestAToolDefinitionThatSaysTooLittleOrTooMuchIsRefused(t *testing.T) {
 	group := "tools:\n  - name: device\n    tools: [get_location]\n    definitions:\n"
 	for declared, says := range map[string]string{
 		group + "      - {description: Where the person is.}\n":                                "line 5: a tool definition needs a name",
+		group + "      - {name: \"\", description: Where the person is.}\n":                    "line 5: a tool definition needs a name",
 		group + "      - {name: get_location, summary: Where.}\n":                              `line 5: "summary" is not something a tool definition says`,
 		group + "      - {name: get_location, parameters: object}\n":                           "line 5: parameters must be a JSON Schema object",
 		group + "      - {name: get_location, approval: Share it}\n":                           "line 5: approval must be a mapping",
